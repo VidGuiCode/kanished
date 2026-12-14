@@ -1,0 +1,252 @@
+package config
+
+import (
+	"math"
+	"strings"
+	"testing"
+	"time"
+)
+
+// envMap returns a getenv function backed by a map; missing keys behave as unset.
+func envMap(m map[string]string) func(string) string {
+	return func(key string) string { return m[key] }
+}
+
+func TestLoadDefaults(t *testing.T) {
+	cfg, err := Load(envMap(map[string]string{}))
+	if err != nil {
+		t.Fatalf("Load with empty env: %v", err)
+	}
+	want := Default()
+	if cfg.Addr != want.Addr || cfg.DataDir != want.DataDir || cfg.LogLevel != want.LogLevel ||
+		cfg.MaxRooms != want.MaxRooms || cfg.RoomsPerIPPerDay != want.RoomsPerIPPerDay ||
+		cfg.MaxRoomSize != want.MaxRoomSize || cfg.MaxTotalStorage != want.MaxTotalStorage ||
+		cfg.MaxCardsPerRoom != want.MaxCardsPerRoom || cfg.MaxColumnsPerBoard != want.MaxColumnsPerBoard ||
+		cfg.MaxTokensPerRoom != want.MaxTokensPerRoom || cfg.UnusedRoomTTL != want.UnusedRoomTTL ||
+		cfg.RateLimit != want.RateLimit || cfg.RateLimitToken != want.RateLimitToken ||
+		cfg.CreatePassword != want.CreatePassword || len(cfg.TrustedProxies) != 0 {
+		t.Fatalf("defaults mismatch:\n got %+v\nwant %+v", cfg, want)
+	}
+	if cfg.MaxRoomSize != 50*1024*1024 {
+		t.Errorf("MaxRoomSize = %d, want %d", cfg.MaxRoomSize, 50*1024*1024)
+	}
+	if cfg.MaxTotalStorage != 5*1024*1024*1024 {
+		t.Errorf("MaxTotalStorage = %d, want %d", cfg.MaxTotalStorage, 5*1024*1024*1024)
+	}
+	if cfg.UnusedRoomTTL != 24*time.Hour {
+		t.Errorf("UnusedRoomTTL = %v, want 24h", cfg.UnusedRoomTTL)
+	}
+	if cfg.RateLimit != (RateLimit{N: 60, Per: time.Minute}) {
+		t.Errorf("RateLimit = %+v, want 60/min", cfg.RateLimit)
+	}
+	if cfg.RateLimitToken != (RateLimit{N: 300, Per: time.Minute}) {
+		t.Errorf("RateLimitToken = %+v, want 300/min", cfg.RateLimitToken)
+	}
+}
+
+func TestLoadSizes(t *testing.T) {
+	cases := []struct {
+		in   string
+		want int64
+	}{
+		{"50MB", 50 * 1024 * 1024},
+		{"512kb", 512 * 1024},
+		{"1GB", 1024 * 1024 * 1024},
+		{"100B", 100},
+		{"100b", 100},
+		{"2gb", 2 * 1024 * 1024 * 1024},
+		{"1024", 1024},
+		{"9223372036854775807B", math.MaxInt64},
+	}
+	for _, c := range cases {
+		t.Run(c.in, func(t *testing.T) {
+			cfg, err := Load(envMap(map[string]string{"KANISHED_MAX_ROOM_SIZE": c.in}))
+			if err != nil {
+				t.Fatalf("Load(%q): %v", c.in, err)
+			}
+			if cfg.MaxRoomSize != c.want {
+				t.Errorf("MaxRoomSize = %d, want %d", cfg.MaxRoomSize, c.want)
+			}
+		})
+	}
+}
+
+func TestLoadRates(t *testing.T) {
+	cases := []struct {
+		in   string
+		want RateLimit
+	}{
+		{"60/min", RateLimit{N: 60, Per: time.Minute}},
+		{"30/sec", RateLimit{N: 30, Per: time.Second}},
+		{"2/hour", RateLimit{N: 2, Per: time.Hour}},
+		{"300/MIN", RateLimit{N: 300, Per: time.Minute}},
+	}
+	for _, c := range cases {
+		t.Run(c.in, func(t *testing.T) {
+			cfg, err := Load(envMap(map[string]string{"KANISHED_RATE_LIMIT": c.in}))
+			if err != nil {
+				t.Fatalf("Load(%q): %v", c.in, err)
+			}
+			if cfg.RateLimit != c.want {
+				t.Errorf("RateLimit = %+v, want %+v", cfg.RateLimit, c.want)
+			}
+			if got := cfg.RateLimit.String(); !strings.EqualFold(got, c.in) {
+				t.Errorf("RateLimit.String() = %q, want %q", got, c.in)
+			}
+		})
+	}
+}
+
+func TestLoadInvalid(t *testing.T) {
+	cases := []struct {
+		name string
+		env  map[string]string
+	}{
+		{"invalid int", map[string]string{"KANISHED_MAX_ROOMS": "abc"}},
+		{"zero int", map[string]string{"KANISHED_MAX_ROOMS": "0"}},
+		{"negative int", map[string]string{"KANISHED_MAX_CARDS_PER_ROOM": "-3"}},
+		{"invalid size", map[string]string{"KANISHED_MAX_ROOM_SIZE": "lots"}},
+		{"zero size", map[string]string{"KANISHED_MAX_TOTAL_STORAGE": "0MB"}},
+		{"size overflows int64", map[string]string{"KANISHED_MAX_ROOM_SIZE": "21474836480GB"}},
+		{"bare number out of range", map[string]string{"KANISHED_MAX_TOTAL_STORAGE": "18446744073709551615B"}},
+		{"invalid rate", map[string]string{"KANISHED_RATE_LIMIT": "fast"}},
+		{"invalid rate unit", map[string]string{"KANISHED_RATE_LIMIT_TOKEN": "10/day"}},
+		{"rate overflows int", map[string]string{"KANISHED_RATE_LIMIT": "99999999999999999999/min"}},
+		{"invalid duration", map[string]string{"KANISHED_UNUSED_ROOM_TTL": "forever"}},
+		{"zero duration", map[string]string{"KANISHED_UNUSED_ROOM_TTL": "0s"}},
+		{"invalid CIDR", map[string]string{"KANISHED_TRUSTED_PROXIES": "10.0.0.0/99"}},
+		{"invalid IP", map[string]string{"KANISHED_TRUSTED_PROXIES": "not-an-ip"}},
+		{"invalid log level", map[string]string{"KANISHED_LOG_LEVEL": "shout"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			for k := range c.env {
+				_, err := Load(envMap(c.env))
+				if err == nil {
+					t.Fatalf("Load(%v) succeeded, want error", c.env)
+				}
+				if !strings.Contains(err.Error(), k) {
+					t.Errorf("error %q does not name the variable %s", err.Error(), k)
+				}
+			}
+		})
+	}
+}
+
+func TestLoadTrustedProxies(t *testing.T) {
+	cfg, err := Load(envMap(map[string]string{
+		"KANISHED_TRUSTED_PROXIES": "10.0.0.0/8, 192.168.1.1, 2001:db8::/32",
+	}))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(cfg.TrustedProxies) != 3 {
+		t.Fatalf("len(TrustedProxies) = %d, want 3", len(cfg.TrustedProxies))
+	}
+	if cfg.TrustedProxies[0].String() != "10.0.0.0/8" {
+		t.Errorf("TrustedProxies[0] = %s, want 10.0.0.0/8", cfg.TrustedProxies[0])
+	}
+	if cfg.TrustedProxies[1].String() != "192.168.1.1/32" {
+		t.Errorf("TrustedProxies[1] = %s, want 192.168.1.1/32", cfg.TrustedProxies[1])
+	}
+	if cfg.TrustedProxies[2].String() != "2001:db8::/32" {
+		t.Errorf("TrustedProxies[2] = %s, want 2001:db8::/32", cfg.TrustedProxies[2])
+	}
+}
+
+func TestCreatePasswordNeverLeaks(t *testing.T) {
+	const secret = "secret123"
+	// The password must not appear in an error caused by another variable.
+	_, err := Load(envMap(map[string]string{
+		"KANISHED_CREATE_PASSWORD": secret,
+		"KANISHED_MAX_ROOMS":       "abc",
+	}))
+	if err == nil {
+		t.Fatal("Load succeeded, want error from KANISHED_MAX_ROOMS")
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Errorf("error leaks the create password: %q", err.Error())
+	}
+
+	// LogValue shows "set" and never the value.
+	cfg, err := Load(envMap(map[string]string{"KANISHED_CREATE_PASSWORD": secret}))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	logLine := cfg.LogValue().String()
+	if strings.Contains(logLine, secret) {
+		t.Errorf("LogValue leaks the create password: %q", logLine)
+	}
+	if !strings.Contains(logLine, "set") {
+		t.Errorf("LogValue = %q, want create_password=set", logLine)
+	}
+
+	// Unset shows "unset".
+	cfg2, err := Load(envMap(map[string]string{}))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := cfg2.LogValue().String(); !strings.Contains(got, "unset") {
+		t.Errorf("LogValue = %q, want create_password=unset", got)
+	}
+}
+
+func TestLogValueContainsAllFields(t *testing.T) {
+	cfg, err := Load(envMap(map[string]string{"KANISHED_ADDR": ":9090", "KANISHED_MAX_ROOMS": "42"}))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	got := cfg.LogValue().String()
+	for _, want := range []string{"addr=:9090", "max_rooms=42", "data_dir=/data", "rate_limit=60/min", "unused_room_ttl=24h0m0s"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("LogValue = %q, want it to contain %q", got, want)
+		}
+	}
+}
+
+// TestCreatePasswordLength checks the 256-byte limit of KANISHED_CREATE_PASSWORD (P3-14): one byte
+// more stops the server with an error that never holds the value.
+func TestCreatePasswordLength(t *testing.T) {
+	ok256 := strings.Repeat("я", 128) // 2 bytes each → 256 bytes
+	cfg, err := Load(envMap(map[string]string{"KANISHED_CREATE_PASSWORD": ok256}))
+	if err != nil {
+		t.Fatalf("256 bytes: Load: %v", err)
+	}
+	if cfg.CreatePassword != ok256 {
+		t.Errorf("256 bytes: CreatePassword not kept unchanged")
+	}
+	long := ok256 + "x" // 257 bytes
+	_, err = Load(envMap(map[string]string{"KANISHED_CREATE_PASSWORD": long}))
+	if err == nil {
+		t.Fatal("257 bytes: Load succeeded, want error")
+	}
+	if want := "KANISHED_CREATE_PASSWORD: must be at most 256 bytes"; err.Error() != want {
+		t.Errorf("257 bytes: error = %q, want %q", err.Error(), want)
+	}
+	if strings.Contains(err.Error(), "я") {
+		t.Errorf("error leaks the value: %q", err.Error())
+	}
+}
+
+func TestCredentialRates(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		n    int
+		get  func(Config) RateLimit
+	}{
+		{"KANISHED_RATE_LIMIT_LINK", 600, func(c Config) RateLimit { return c.RateLimitLink }},
+		{"KANISHED_RATE_LIMIT_ADDRESS", 600, func(c Config) RateLimit { return c.RateLimitAddress }},
+		{"KANISHED_RATE_LIMIT_PRESENCE", 120, func(c Config) RateLimit { return c.RateLimitPresence }},
+	} {
+		if tc.get(Default()) != (RateLimit{N: tc.n, Per: time.Minute}) {
+			t.Error(tc.name, "default")
+		}
+		cfg, err := Load(envMap(map[string]string{tc.name: "7/sec"}))
+		if err != nil || tc.get(cfg) != (RateLimit{N: 7, Per: time.Second}) {
+			t.Error(tc.name, "override", err)
+		}
+		if _, err := Load(envMap(map[string]string{tc.name: "bad"})); err == nil || !strings.Contains(err.Error(), tc.name) {
+			t.Error(tc.name, "bad value", err)
+		}
+	}
+}

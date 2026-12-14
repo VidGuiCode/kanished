@@ -1,0 +1,681 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { b64u } from "../crypto/b64u";
+import { formatLink } from "../crypto/link";
+
+// Mock the session module: openRoom must not do real crypto/network.
+const { openMock, MockSessionError } = vi.hoisted(() => {
+  class MockSessionError extends Error {
+    readonly code: string;
+    constructor(code: string, reason?: string) {
+      super(reason ?? code);
+      this.code = code;
+    }
+  }
+  return { openMock: vi.fn(), MockSessionError };
+});
+vi.mock("../room/session", () => ({
+  RoomSession: { open: openMock },
+  canEdit: (s: { role: string }) => s.role !== "view",
+  SessionError: MockSessionError,
+}));
+
+import { leaveRoom, openRoom, renderRoomView, showCreatedRoom } from "./room";
+import { SessionError } from "../room/session";
+import { ApiError } from "../api/client";
+import { getRoom, saveRoom } from "../device/rooms";
+import type { DeviceRoom } from "../device/rooms";
+import { makeFakeSession, makeState, TEST_ROOM } from "../testutil/fakes";
+import type { CreatedRoom } from "../room/create";
+
+const KEY = b64u(new Uint8Array(32).fill(1));
+const SECRET = b64u(new Uint8Array(32).fill(2));
+const VIEW_SECRET = b64u(new Uint8Array(32).fill(3));
+const HOST = location.origin;
+const FRAG = `k=${KEY}&t=${SECRET}`;
+const VIEW_FRAG = `k=${KEY}&t=${VIEW_SECRET}`;
+const HREF = `${HOST}/r/${TEST_ROOM}#${FRAG}`;
+
+async function flush(): Promise<void> {
+  for (let i = 0; i < 30; i++) await Promise.resolve();
+}
+
+function record(over: Partial<DeviceRoom> = {}): DeviceRoom {
+  return {
+    roomId: TEST_ROOM,
+    host: HOST,
+    link: formatLink({ host: HOST, roomId: TEST_ROOM, key: new Uint8Array(32).fill(1), secret: new Uint8Array(32).fill(2) }),
+    role: "owner",
+    name: "Uni project",
+    memberId: "BBBBBBBBBBB",
+    memberName: "Ana",
+    joined: true,
+    ownerKeySaved: false,
+    ownerKeyReminderOff: false,
+    addedAt: 1000,
+    lastOpenedAt: 2000,
+    ...over,
+  };
+}
+
+describe("openRoom / renderRoomView", () => {
+  afterEach(() => {
+    openMock.mockReset();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    localStorage.clear();
+    document.body.replaceChildren();
+    history.replaceState(null, "", "/");
+  });
+
+  it("malformed fragment → 'This link is incomplete…' with Back to start, no open", () => {
+    const root = document.createElement("div");
+    openRoom(root, TEST_ROOM, "k=too-short");
+    expect(root.querySelector(".problem-page h2")?.textContent).toBe("This link is incomplete");
+    expect(root.querySelector(".problem-page p")?.textContent).toBe("Copy the whole link, including the part after #, and open it again.");
+    expect(root.querySelector(".problem-actions button")?.textContent).toBe("Back to start");
+    expect(root.querySelector(".problem-actions button")?.className).toBe("problem-back secondary-button"); // P2-FIX-28
+    expect(root.querySelector(".problem-retry")).toBeNull(); // the same link stays incomplete
+    expect(openMock).not.toHaveBeenCalled();
+  });
+
+  it("no fragment and no record → 'This link has no key' with Back to start", () => {
+    const root = document.createElement("div");
+    openRoom(root, TEST_ROOM, "");
+    expect(root.querySelector(".problem-page h2")?.textContent).toBe("This link has no key");
+    expect(root.querySelector(".problem-page p")?.textContent).toBe("Open this room with its whole link, including the part after #.");
+    expect(root.querySelector(".problem-actions button")?.textContent).toBe("Back to start");
+    expect(root.querySelector(".problem-actions button")?.className).toBe("problem-back secondary-button"); // P2-FIX-28
+    expect(root.querySelector(".problem-retry")).toBeNull();
+    expect(openMock).not.toHaveBeenCalled();
+  });
+
+  it("no fragment but a record → opens with the stored link", async () => {
+    saveRoom(record());
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState(), "owner");
+    session.state.members["BBBBBBBBBBB"] = { name: "Ana", kind: "human" }; // joined member
+    openMock.mockResolvedValueOnce(session);
+    openRoom(root, TEST_ROOM, "");
+    await flush();
+    expect(openMock).toHaveBeenCalledTimes(1);
+    const link = openMock.mock.calls[0]?.[0] as { roomId: string; host: string };
+    expect(link.roomId).toBe(TEST_ROOM);
+    expect(link.host).toBe(HOST);
+    expect(root.querySelector(".board")).not.toBeNull();
+  });
+
+  it("fragment opens the room (view role: no join prompt, FR-LINK-01), saves the record and strips the fragment from the address bar", async () => {
+    const replaceSpy = vi.spyOn(history, "replaceState");
+    const root = document.createElement("div");
+    openMock.mockResolvedValueOnce(makeFakeSession(makeState(), "view"));
+    openRoom(root, TEST_ROOM, FRAG);
+    await flush();
+    expect(root.querySelector("#join-name")).toBeNull(); // a view link asks no name (OQ-02)
+    expect(root.querySelector(".board")).not.toBeNull();
+    const rec = getRoom(TEST_ROOM);
+    expect(rec?.role).toBe("view");
+    expect(rec?.link).toBe(formatLink({ host: HOST, roomId: TEST_ROOM, key: new Uint8Array(32).fill(1), secret: new Uint8Array(32).fill(2) }));
+    expect(rec?.name).toBe("Uni project");
+    expect(rec?.memberId).toHaveLength(11);
+    expect(replaceSpy).toHaveBeenCalledWith(null, "", `/r/${TEST_ROOM}`);
+  });
+
+  it("P2-05: an edit link in a fresh browser shows the join screen; joining stores the record and shows the board", async () => {
+    const replaceSpy = vi.spyOn(history, "replaceState");
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState(), "edit");
+    openMock.mockResolvedValueOnce(session);
+    openRoom(root, TEST_ROOM, FRAG);
+    await flush();
+    expect(root.querySelector(".board")).toBeNull(); // not yet: the join screen is up
+    expect(root.querySelector("h1")?.textContent).toBe(`Join “Uni project”`);
+    const input = root.querySelector<HTMLInputElement>("#join-name");
+    expect(input).not.toBeNull();
+
+    input!.value = "Bo";
+    root.querySelector("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await flush();
+    expect(session.send).toHaveBeenCalledWith("member.joined", { memberId: getRoom(TEST_ROOM)?.memberId, name: "Bo", kind: "human" });
+    expect(root.querySelector(".board")).not.toBeNull(); // the board appears without waiting for the echo
+    const rec = getRoom(TEST_ROOM);
+    expect(rec?.joined).toBe(true);
+    expect(rec?.memberName).toBe("Bo");
+    expect(rec?.role).toBe("edit");
+    expect(replaceSpy).toHaveBeenCalledWith(null, "", `/r/${TEST_ROOM}`);
+  });
+
+  it("P2-05: a joined record whose member is missing from the state → join screen with the stored name as initial value", async () => {
+    saveRoom(record({ role: "edit", memberName: "Ana", joined: true }));
+    const root = document.createElement("div");
+    openMock.mockResolvedValueOnce(makeFakeSession(makeState(), "edit"));
+    openRoom(root, TEST_ROOM, "");
+    await flush();
+    expect(root.querySelector(".board")).toBeNull();
+    const input = root.querySelector<HTMLInputElement>("#join-name");
+    expect(input?.value).toBe("Ana");
+  });
+
+  it("P2-05: storage blocked → the join screen works, joining succeeds, nothing throws", async () => {
+    vi.stubGlobal("localStorage", {
+      getItem: () => {
+        throw new Error("denied");
+      },
+      setItem: () => {
+        throw new Error("denied");
+      },
+      removeItem: () => {
+        throw new Error("denied");
+      },
+      clear: () => {},
+    });
+    const root = document.createElement("div");
+    openMock.mockResolvedValueOnce(makeFakeSession(makeState(), "edit"));
+    openRoom(root, TEST_ROOM, FRAG);
+    await flush();
+    const input = root.querySelector<HTMLInputElement>("#join-name");
+    expect(input).not.toBeNull();
+    input!.value = "Bo";
+    root.querySelector("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await flush();
+    expect(root.querySelector(".board")).not.toBeNull(); // in-memory record carried the join
+    vi.unstubAllGlobals();
+  });
+
+  it("a lower-role link never replaces the stored owner record, but the fragment is still stripped", async () => {
+    saveRoom(record({ role: "owner" }));
+    const replaceSpy = vi.spyOn(history, "replaceState");
+    const root = document.createElement("div");
+    const ownerLinkBefore = getRoom(TEST_ROOM)?.link;
+    openMock.mockResolvedValueOnce(makeFakeSession(makeState(), "view"));
+    openRoom(root, TEST_ROOM, VIEW_FRAG);
+    await flush();
+    const rec = getRoom(TEST_ROOM);
+    expect(rec?.role).toBe("owner"); // kept
+    expect(rec?.link).toBe(ownerLinkBefore); // kept
+    expect(replaceSpy).toHaveBeenCalledWith(null, "", `/r/${TEST_ROOM}`); // record holds owner ≥ view
+  });
+
+  it("an edit link upgrades a stored view record", async () => {
+    saveRoom(record({ role: "view", link: formatLink({ host: HOST, roomId: TEST_ROOM, key: new Uint8Array(32).fill(1), secret: new Uint8Array(32).fill(3) }) }));
+    const root = document.createElement("div");
+    openMock.mockResolvedValueOnce(makeFakeSession(makeState(), "edit"));
+    openRoom(root, TEST_ROOM, FRAG);
+    await flush();
+    const rec = getRoom(TEST_ROOM);
+    expect(rec?.role).toBe("edit");
+    expect(rec?.link).toContain(`t=${SECRET}`);
+  });
+
+  it("storage blocked → the room (view role) still opens, no record is saved, the fragment is kept", async () => {
+    vi.stubGlobal("localStorage", {
+      getItem: () => {
+        throw new Error("denied");
+      },
+      setItem: () => {
+        throw new Error("denied");
+      },
+      removeItem: () => {
+        throw new Error("denied");
+      },
+      clear: () => {},
+    });
+    const replaceSpy = vi.spyOn(history, "replaceState");
+    const root = document.createElement("div");
+    openMock.mockResolvedValueOnce(makeFakeSession(makeState(), "view"));
+    openRoom(root, TEST_ROOM, FRAG);
+    await flush();
+    expect(root.querySelector(".board")).not.toBeNull(); // works without storage
+    expect(getRoom(TEST_ROOM)).toBeNull();
+    expect(replaceSpy).not.toHaveBeenCalledWith(null, "", `/r/${TEST_ROOM}`); // fragment kept
+    vi.unstubAllGlobals();
+  });
+
+  it("a Phase 1 legacy member id is adopted once into the new record and its key deleted", async () => {
+    localStorage.setItem(`kanished.member.${TEST_ROOM}`, "DDDDDDDDDDD");
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState(), "owner");
+    openMock.mockResolvedValueOnce(session);
+    openRoom(root, TEST_ROOM, FRAG);
+    await flush();
+    expect(getRoom(TEST_ROOM)?.memberId).toBe("DDDDDDDDDDD");
+    expect(localStorage.getItem(`kanished.member.${TEST_ROOM}`)).toBeNull();
+    expect(session.setMemberId).toHaveBeenCalledWith("DDDDDDDDDDD");
+  });
+
+  it("a failure that can pass → the error page with Try again that re-opens", async () => {
+    const root = document.createElement("div");
+    openMock.mockRejectedValueOnce(new (class extends Error {})()); // generic error first
+    openRoom(root, TEST_ROOM, FRAG);
+    await flush();
+    expect(root.querySelector(".problem-page h2")?.textContent).toBe("The room could not be opened");
+    expect(root.querySelector(".problem-actions button")?.textContent).toBe("Try again");
+    openMock.mockResolvedValueOnce(makeFakeSession(makeState(), "view"));
+    (root.querySelector(".problem-retry") as HTMLElement).click();
+    await flush();
+    expect(root.querySelector(".board")).not.toBeNull();
+    expect(root.querySelector(".problem-page")).toBeNull();
+    expect(openMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("room_not_found → the error page without Try again; Back to start leaves the room (P2-FIX-37)", async () => {
+    const root = document.createElement("div");
+    history.replaceState(null, "", `/r/${TEST_ROOM}`);
+    openMock.mockRejectedValueOnce(new ApiError(404, "room_not_found", "room not found"));
+    openRoom(root, TEST_ROOM, FRAG);
+    await flush();
+    expect(root.querySelector("h1")?.textContent).toBe("Kanished");
+    expect(root.querySelector(".problem-page h2")?.textContent).toBe("This room does not exist");
+    expect(root.querySelector(".problem-page p")?.textContent).toBe("It may have been burned, or it expired after a time without activity.");
+    // Opening the same link again cannot bring the room back: one way on.
+    const buttons = Array.from(root.querySelectorAll(".problem-actions button"));
+    expect(buttons.map((b) => b.textContent)).toEqual(["Back to start"]);
+    (buttons[0] as HTMLElement).click();
+    expect(location.pathname).toBe("/");
+    expect(openMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("a failing start() shows an error with Try again instead of 'Opening the room…' (P2-REVIEW)", async () => {
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState(), "view");
+    // The fake session's start is a vi.fn; the fake's type only narrows send, join and the rest.
+    (session.start as unknown as { mockRejectedValueOnce: (e: unknown) => void }).mockRejectedValueOnce(
+      new ApiError(0, "network", "network request failed"),
+    );
+    openMock.mockResolvedValue(session); // the retry opens the same room again
+    openRoom(root, TEST_ROOM, VIEW_FRAG);
+    await flush();
+
+    expect(root.querySelector(".state-loading")).toBeNull(); // not stuck on "Opening the room…"
+    const box = root.querySelector(".problem-page");
+    expect(box?.querySelector("h2")?.textContent).toBe("The room could not be opened");
+    expect(box?.querySelector("p")?.textContent).toBe("Cannot reach the server. Check your connection.");
+    expect(box?.querySelector("button")?.textContent).toBe("Try again");
+    expect(session.stop).toHaveBeenCalled(); // no half-open session is left behind
+
+    (box?.querySelector("button") as HTMLElement).click();
+    await flush();
+    expect(openMock).toHaveBeenCalledTimes(2);
+    expect(root.querySelector(".problem-page")).toBeNull();
+    expect(root.querySelector(".board")).not.toBeNull(); // this time start() resolved
+  });
+
+  it("401 with a member record shows the replaced-link page; without one the invalid-link text", async () => {
+    // A member's record still names the room, so a 401 means the owner reset that link (P2-18).
+    saveRoom(record({ role: "edit" }));
+    const root = document.createElement("div");
+    openMock.mockRejectedValueOnce(new ApiError(401, "unauthorized", "missing or invalid credential"));
+    openRoom(root, TEST_ROOM, "");
+    await flush();
+    expect(root.querySelector(".link-replaced h2")?.textContent).toBe("This link was replaced");
+    expect(root.querySelector(".link-replaced p")?.textContent).toContain("“Uni project”");
+
+    // No record and an owner record: the plain invalid-link error stays.
+    localStorage.clear();
+    const noRecord = document.createElement("div");
+    openMock.mockRejectedValueOnce(new ApiError(401, "unauthorized", "missing or invalid credential"));
+    openRoom(noRecord, TEST_ROOM, FRAG);
+    await flush();
+    expect(noRecord.querySelector(".link-replaced")).toBeNull();
+    expect(noRecord.querySelector(".problem-page h2")?.textContent).toBe("This link is not valid");
+    expect(noRecord.querySelector(".problem-page p")?.textContent).toBe("It does not open this room — ask the owner for a new link.");
+    expect(noRecord.querySelector(".problem-retry")).toBeNull();
+
+    const ownerRoot = document.createElement("div");
+    saveRoom(record({ role: "owner" }));
+    openMock.mockRejectedValueOnce(new ApiError(401, "unauthorized", "missing or invalid credential"));
+    openRoom(ownerRoot, TEST_ROOM, "");
+    await flush();
+    expect(ownerRoot.querySelector(".link-replaced")).toBeNull();
+    expect(ownerRoot.querySelector(".problem-page h2")?.textContent).toBe("This link is not valid");
+  });
+
+  it("key_mismatch → error without retry", async () => {
+    const root = document.createElement("div");
+    openMock.mockRejectedValueOnce(new SessionError("key_mismatch"));
+    openRoom(root, TEST_ROOM, FRAG);
+    await flush();
+    expect(root.querySelector(".problem-page h2")?.textContent).toBe("This link's key does not match this room");
+    expect(root.querySelector(".problem-page p")?.textContent).toBe("Ask for the link again and open all of it, including the part after #.");
+    // No retry, but never a dead end (P2-FIX-37).
+    const buttons = Array.from(root.querySelectorAll(".problem-actions button"));
+    expect(buttons.map((b) => b.textContent)).toEqual(["Back to start"]);
+  });
+
+  it("renderRoomView splits href into room id and fragment; a non-room href renders not-found", async () => {
+    const root = document.createElement("div");
+    openMock.mockResolvedValueOnce(makeFakeSession(makeState()));
+    renderRoomView(root, HREF);
+    await flush();
+    expect(openMock).toHaveBeenCalledTimes(1);
+    const nf = document.createElement("div");
+    renderRoomView(nf, `${HOST}/other`);
+    expect(nf.textContent).toContain("Page not found");
+  });
+});
+
+describe("showCreatedRoom", () => {
+  afterEach(() => {
+    localStorage.clear();
+    document.body.replaceChildren();
+    history.replaceState(null, "", "/");
+  });
+
+  it("saved → address bar /r/<roomId> with no fragment, board rendered, no warning", () => {
+    const replaceSpy = vi.spyOn(history, "replaceState");
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState(), "owner");
+    const created = {
+      roomId: TEST_ROOM,
+      links: { owner: HREF, edit: "e", view: "v" },
+      ownerLink: { host: HOST, roomId: TEST_ROOM },
+      session,
+      saved: true,
+    } as unknown as CreatedRoom;
+    showCreatedRoom(root, created);
+    expect(replaceSpy).toHaveBeenCalledWith(null, "", `/r/${TEST_ROOM}`);
+    expect(root.querySelector(".warning-line")).toBeNull();
+    expect(root.querySelector(".board")).not.toBeNull();
+    expect(session.start).toHaveBeenCalledTimes(1);
+  });
+
+  it("not saved → full owner link in the address bar; the owner-key reminder replaces the warning (P2-04)", () => {
+    const replaceSpy = vi.spyOn(history, "replaceState");
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState(), "owner");
+    const created = {
+      roomId: TEST_ROOM,
+      links: { owner: HREF, edit: "e", view: "v" },
+      ownerLink: { host: HOST, roomId: TEST_ROOM },
+      session,
+      saved: false,
+    } as unknown as CreatedRoom;
+    showCreatedRoom(root, created);
+    expect(replaceSpy).toHaveBeenCalledWith(null, "", HREF);
+    expect(root.querySelector(".warning-line")).toBeNull();
+    // Storage is available here but no record exists yet (saved=false simulates blocked storage):
+    // the owner-key reminder shows instead of the old warning line. It is the header's
+    // "Key not saved" chip (P2-FIX-39).
+    const chip = root.querySelector(".key-chip") as HTMLElement;
+    expect(chip.hidden).toBe(false);
+    expect(chip.querySelector(".key-chip-open")?.textContent).toContain("Save your owner key");
+    expect(root.querySelector(".board")).not.toBeNull();
+  });
+});
+
+// P2-FIX-05: leaving a room tears it down, and an open that finishes late gives up instead of
+// taking over the view, the device record or the address bar.
+describe("leaveRoom and a cancelled open (P2-FIX-05)", () => {
+  afterEach(() => {
+    openMock.mockReset();
+    vi.restoreAllMocks();
+    localStorage.clear();
+    document.body.replaceChildren();
+    history.replaceState(null, "", "/");
+  });
+
+  it("leaveRoom stops the session and is harmless a second time", async () => {
+    saveRoom(record());
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState(), "owner");
+    session.state.members["BBBBBBBBBBB"] = { name: "Ana", kind: "human" };
+    openMock.mockResolvedValueOnce(session);
+    openRoom(root, TEST_ROOM, "");
+    await flush();
+    expect(root.querySelector(".board")).not.toBeNull();
+
+    leaveRoom(root);
+    expect(session.stop).toHaveBeenCalledTimes(1);
+    leaveRoom(root); // nothing is left to tear down
+    expect(session.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("a room that finishes opening after the user left renders nothing and stops itself", async () => {
+    let resolveOpen: (s: unknown) => void = () => {};
+    openMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveOpen = resolve;
+        }),
+    );
+    const root = document.createElement("div");
+    document.body.append(root);
+    const pathBefore = location.pathname;
+    const replaceSpy = vi.spyOn(history, "replaceState");
+
+    openRoom(root, TEST_ROOM, FRAG);
+    await flush();
+    expect(root.textContent).toContain("Opening the room…");
+
+    leaveRoom(root); // the user pressed Back or "Rooms"
+    root.replaceChildren(); // the start page rendered into the same root
+    const session = makeFakeSession(makeState(), "view");
+    resolveOpen(session);
+    await flush();
+
+    expect(session.stop).toHaveBeenCalled();
+    expect(session.start).not.toHaveBeenCalled(); // no stream request outlives the view
+    expect(root.textContent).toBe(""); // the late open drew nothing over the start page
+    expect(location.pathname).toBe(pathBefore);
+    expect(replaceSpy).not.toHaveBeenCalled();
+    expect(getRoom(TEST_ROOM)).toBeNull(); // the device record was not written either
+  });
+
+  it("a slow first open does not replace the second room's cleanup", async () => {
+    saveRoom(record());
+    let resolveFirst: (s: unknown) => void = () => {};
+    openMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveFirst = resolve;
+        }),
+    );
+    const root = document.createElement("div");
+    document.body.append(root);
+    openRoom(root, TEST_ROOM, ""); // still loading
+    await flush();
+
+    const second = makeFakeSession(makeState(), "view");
+    openMock.mockResolvedValueOnce(second);
+    openRoom(root, TEST_ROOM, VIEW_FRAG);
+    await flush();
+    expect(root.querySelector(".board")).not.toBeNull();
+
+    const first = makeFakeSession(makeState(), "view");
+    resolveFirst(first);
+    await flush();
+    expect(first.stop).toHaveBeenCalled(); // the first open gives up
+    expect(root.querySelector(".board")).not.toBeNull(); // the second view stays
+
+    leaveRoom(root);
+    expect(second.stop).toHaveBeenCalled(); // its cleanup was not replaced
+  });
+});
+
+// P3-FIX-03: the API tokens page has its own address inside the room. A step in the browser's
+// history that stays in the room changes the page; the room is not opened a second time.
+// openTokensFromMenu presses "AI agents" in the header's Room menu (P2-FIX-39).
+function openTokensFromMenu(root: HTMLElement): void {
+  (root.querySelector(".room-menu-button") as HTMLElement).click();
+  (document.querySelector(".menu .menu-tokens") as HTMLElement).click();
+}
+
+describe("renderRoomView: the page inside the room (P3-FIX-03)", () => {
+  afterEach(() => {
+    openMock.mockReset();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    localStorage.clear();
+    document.body.replaceChildren();
+    history.replaceState(null, "", "/");
+  });
+
+  function popped(): Promise<void> {
+    return new Promise((resolve) => {
+      window.addEventListener("popstate", () => resolve(), { once: true });
+    });
+  }
+
+  // open renders the room of this device's record at path, as the router does.
+  async function open(path: string, role: "owner" | "edit" | "view" = "owner") {
+    // The tokens page asks the server for its list: no network in a unit test.
+    vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("no network in this test"))));
+    saveRoom(record({ role }));
+    history.replaceState(null, "", path);
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState(), role);
+    session.state.members["BBBBBBBBBBB"] = { name: "Ana", kind: "human" };
+    (session as unknown as { link: unknown }).link = {
+      host: HOST,
+      roomId: TEST_ROOM,
+      key: new Uint8Array(32).fill(1),
+      secret: new Uint8Array(32).fill(2),
+    };
+    openMock.mockResolvedValueOnce(session);
+    renderRoomView(root, location.href);
+    await flush();
+    return { root, session };
+  }
+
+  it("/r/<id>/tokens opens the room with the API tokens page", async () => {
+    const { root } = await open(`/r/${TEST_ROOM}/tokens`);
+    expect(openMock).toHaveBeenCalledTimes(1);
+    expect((openMock.mock.calls[0]?.[0] as { roomId: string }).roomId).toBe(TEST_ROOM);
+    expect(root.querySelector(".tokens-page .tokens-title")?.textContent).toBe("API tokens");
+    expect((root.querySelector(".board") as HTMLElement).hidden).toBe(true);
+    expect(location.pathname).toBe(`/r/${TEST_ROOM}/tokens`);
+  });
+
+  it("the trailing slash is the same page, and another word after the room is no page", async () => {
+    const { root } = await open(`/r/${TEST_ROOM}/tokens/`);
+    expect(root.querySelector(".tokens-page")).not.toBeNull();
+    openMock.mockClear();
+    renderRoomView(root, `${HOST}/r/${TEST_ROOM}/other`);
+    expect(root.querySelector(".problem-page h2")?.textContent).toBe("Page not found");
+    expect(openMock).not.toHaveBeenCalled();
+  });
+
+  it("a step between the board and its tokens page keeps the room open: no second open, no stop", async () => {
+    const { root, session } = await open(`/r/${TEST_ROOM}`);
+    expect(root.querySelector(".tokens-page")).toBeNull();
+    openTokensFromMenu(root);
+    expect(location.pathname).toBe(`/r/${TEST_ROOM}/tokens`);
+    const page = root.querySelector(".tokens-page");
+    expect(page).not.toBeNull();
+
+    // The router renders the address again (a popstate without a change of page).
+    renderRoomView(root, location.href);
+    expect(root.querySelector(".tokens-page")).toBe(page);
+
+    // The browser's Back button: the address is the board's, and the page follows it.
+    const back = popped();
+    history.back();
+    await back;
+    renderRoomView(root, location.href);
+    expect(location.pathname).toBe(`/r/${TEST_ROOM}`);
+    expect(root.querySelector(".tokens-page")).toBeNull();
+    expect((root.querySelector(".board") as HTMLElement).hidden).toBe(false);
+
+    // And Forward shows the page again.
+    const forward = popped();
+    history.forward();
+    await forward;
+    renderRoomView(root, location.href);
+    expect(root.querySelector(".tokens-page")).not.toBeNull();
+
+    expect(openMock).toHaveBeenCalledTimes(1);
+    expect(session.stop).not.toHaveBeenCalled();
+    expect(session.start).toHaveBeenCalledTimes(1);
+  });
+
+  it("Back to board goes one step back in the history, and the room view shows the board", async () => {
+    const { root } = await open(`/r/${TEST_ROOM}`);
+    openTokensFromMenu(root);
+    const before = history.length;
+    const back = popped();
+    (root.querySelector(".tokens-back") as HTMLElement).click();
+    await back;
+    renderRoomView(root, location.href);
+    expect(location.pathname).toBe(`/r/${TEST_ROOM}`);
+    expect(history.length).toBe(before); // no entry was added on the way back
+    expect(root.querySelector(".tokens-page")).toBeNull();
+    expect(openMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("the same room with another part after # is opened again", async () => {
+    const { root, session } = await open(`/r/${TEST_ROOM}`);
+    openMock.mockResolvedValueOnce(makeFakeSession(makeState(), "view"));
+    renderRoomView(root, `${HOST}/r/${TEST_ROOM}#${VIEW_FRAG}`);
+    await flush();
+    expect(openMock).toHaveBeenCalledTimes(2);
+    expect(session.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("a room that was left is opened again", async () => {
+    const { root, session } = await open(`/r/${TEST_ROOM}`);
+    leaveRoom(root);
+    expect(session.stop).toHaveBeenCalledTimes(1);
+    const again = makeFakeSession(makeState(), "owner");
+    again.state.members["BBBBBBBBBBB"] = { name: "Ana", kind: "human" };
+    openMock.mockResolvedValueOnce(again);
+    renderRoomView(root, `${HOST}/r/${TEST_ROOM}`);
+    await flush();
+    expect(openMock).toHaveBeenCalledTimes(2);
+    expect(root.querySelector(".board")).not.toBeNull();
+  });
+
+  it("a link opened at /tokens loses the part after # and keeps the page", async () => {
+    const replaceSpy = vi.spyOn(history, "replaceState");
+    const { root } = await open(`/r/${TEST_ROOM}/tokens#${FRAG}`);
+    expect(replaceSpy).toHaveBeenCalledWith(null, "", `/r/${TEST_ROOM}/tokens`);
+    expect(location.pathname).toBe(`/r/${TEST_ROOM}/tokens`);
+    expect(location.hash).toBe("");
+    expect(location.search).toBe("");
+    expect(root.querySelector(".tokens-page")).not.toBeNull();
+    // The page was opened by its address: Back to board replaces it, inside the room.
+    (root.querySelector(".tokens-back") as HTMLElement).click();
+    expect(location.pathname).toBe(`/r/${TEST_ROOM}`);
+    expect(root.querySelector(".tokens-page")).toBeNull();
+    expect(openMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("a view link at /tokens gets the board and the board's address", async () => {
+    const { root } = await open(`/r/${TEST_ROOM}/tokens`, "view");
+    expect(root.querySelector(".tokens-page")).toBeNull();
+    expect((root.querySelector(".board") as HTMLElement).hidden).toBe(false);
+    expect(location.pathname).toBe(`/r/${TEST_ROOM}`);
+    // Its Room menu has no "AI agents" (P2-FIX-39).
+    (root.querySelector(".room-menu-button") as HTMLElement).click();
+    expect(document.querySelector(".menu .menu-people")).not.toBeNull();
+    expect(document.querySelector(".menu .menu-tokens")).toBeNull();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  });
+
+  it("a room that was just created follows the address too", () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("no network in this test"))));
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState(), "owner");
+    (session as unknown as { link: unknown }).link = {
+      host: HOST,
+      roomId: TEST_ROOM,
+      key: new Uint8Array(32).fill(1),
+      secret: new Uint8Array(32).fill(2),
+    };
+    const created = {
+      roomId: TEST_ROOM,
+      links: { owner: HREF, edit: "e", view: "v" },
+      ownerLink: { host: HOST, roomId: TEST_ROOM },
+      session,
+      saved: true,
+    } as unknown as CreatedRoom;
+    showCreatedRoom(root, created);
+    openTokensFromMenu(root);
+    expect(location.pathname).toBe(`/r/${TEST_ROOM}/tokens`);
+    expect(root.querySelector(".tokens-page")).not.toBeNull();
+    renderRoomView(root, location.href); // the router's render keeps the created room
+    expect(openMock).not.toHaveBeenCalled();
+    expect(session.stop).not.toHaveBeenCalled();
+  });
+});

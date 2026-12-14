@@ -1,0 +1,40 @@
+# Private files — never in the build context.
+.git
+planning
+AGENTS.md
+AGENTS.local.md
+AGENTS.local.example.md
+CLAUDE.md
+.agents
+.vibe
+.claude
+skills
+
+# Local config and secrets.
+.env
+.env.*
+*.pem
+*.key
+*.p12
+**/local.properties
+**/secret.*
+secrets.*
+credentials.*
+
+# Local data and build output.
+data
+bin
+build
+dist
+coverage
+node_modules
+web/node_modules
+web/dist
+*.log
+**/*.db
+**/*.db-*
+**/*.sqlite
+**/*.sqlite-*
+**/*.sqlite3
+**/*.sqlite3-*
+**/room-key*.json

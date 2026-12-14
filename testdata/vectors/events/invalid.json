@@ -1,0 +1,385 @@
+{
+  "cases": [
+    {
+      "events": [
+        {
+          "actor": "link:owner",
+          "id": "evt0000000000000000001",
+          "payload": {
+            "at": 1795770000900,
+            "by": "memberAna01",
+            "data": {
+              "columns": [
+                {
+                  "columnId": "colTodo0001",
+                  "done": false,
+                  "title": "To do"
+                },
+                {
+                  "columnId": "colDoing001",
+                  "done": false,
+                  "title": "Doing"
+                },
+                {
+                  "columnId": "colDone0001",
+                  "done": true,
+                  "title": "Done"
+                }
+              ],
+              "name": "My project"
+            },
+            "type": "room.created",
+            "v": 1
+          },
+          "seq": 1,
+          "ts": 1795770001000
+        },
+        {
+          "actor": "link:owner",
+          "id": "evt0000000000000000002",
+          "payload": {
+            "at": 1795770001900,
+            "by": "memberAna01",
+            "data": {
+              "cardId": "card0000001"
+            },
+            "type": "card.exploded",
+            "v": 1
+          },
+          "seq": 2,
+          "ts": 1795770002000
+        },
+        {
+          "actor": "link:owner",
+          "id": "evt0000000000000000003",
+          "payload": {
+            "at": 1795770000300,
+            "by": "memberAna01",
+            "data": {
+              "cardId": "card0000001",
+              "title": "x"
+            },
+            "type": "card.updated",
+            "v": 2
+          },
+          "seq": 3,
+          "ts": 1795770003000
+        },
+        {
+          "actor": "link:owner",
+          "id": "evt0000000000000000004",
+          "payload": {
+            "at": 1795770003900,
+            "by": "ai",
+            "data": {
+              "cardId": "card0000001",
+              "title": "x"
+            },
+            "type": "card.updated",
+            "v": 1
+          },
+          "seq": 4,
+          "ts": 1795770004000
+        },
+        {
+          "actor": "link:owner",
+          "id": "evt0000000000000000005",
+          "payload": {
+            "at": -1,
+            "by": "memberAna01",
+            "data": {
+              "cardId": "card0000001",
+              "title": "x"
+            },
+            "type": "card.updated",
+            "v": 1
+          },
+          "seq": 5,
+          "ts": 1795770005000
+        },
+        {
+          "actor": "link:owner",
+          "id": "evt0000000000000000006",
+          "payload": {
+            "at": 1795770000600,
+            "by": "memberAna01",
+            "data": [
+              1
+            ],
+            "type": "card.updated",
+            "v": 1
+          },
+          "seq": 6,
+          "ts": 1795770006000
+        },
+        {
+          "actor": "link:owner",
+          "id": "evt0000000000000000007",
+          "payload": {
+            "at": 1795770006900,
+            "by": "memberAna01",
+            "data": {
+              "after": null,
+              "cardId": "card0000009",
+              "columnId": "colTodo0001",
+              "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            },
+            "type": "card.created",
+            "v": 1
+          },
+          "seq": 7,
+          "ts": 1795770007000
+        },
+        {
+          "actor": "link:owner",
+          "id": "evt0000000000000000008",
+          "payload": {
+            "at": 1795770007900,
+            "by": "memberAna01",
+            "data": {
+              "after": null,
+              "cardId": "card0000001",
+              "columnId": "colTodo0001",
+              "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            },
+            "type": "card.created",
+            "v": 1
+          },
+          "seq": 8,
+          "ts": 1795770008000
+        },
+        {
+          "actor": "link:owner",
+          "id": "evt0000000000000000009",
+          "payload": {
+            "at": 1795770008900,
+            "by": "memberAna01",
+            "data": {
+              "after": null,
+              "cardId": "card0000009",
+              "columnId": "colTodo0001",
+              "title": "   "
+            },
+            "type": "card.created",
+            "v": 1
+          },
+          "seq": 9,
+          "ts": 1795770009000
+        },
+        {
+          "actor": "link:owner",
+          "id": "evt0000000000000000010",
+          "payload": {
+            "at": 1795770009900,
+            "by": "memberAna01",
+            "data": {
+              "after": null,
+              "cardId": "card000001",
+              "columnId": "colTodo0001",
+              "title": "Ten chars"
+            },
+            "type": "card.created",
+            "v": 1
+          },
+          "seq": 10,
+          "ts": 1795770010000
+        },
+        {
+          "actor": "link:owner",
+          "id": "evt0000000000000000011",
+          "payload": {
+            "at": 1795770010900,
+            "by": "memberAna01",
+            "data": {
+              "after": null,
+              "cardId": "card0000009",
+              "columnId": "colMissing1",
+              "title": "Missing column"
+            },
+            "type": "card.created",
+            "v": 1
+          },
+          "seq": 11,
+          "ts": 1795770011000
+        },
+        {
+          "actor": "link:owner",
+          "id": "evt0000000000000000012",
+          "payload": {
+            "at": 1795770011900,
+            "by": "memberAna01",
+            "data": {
+              "after": null,
+              "cardId": "card0009999",
+              "columnId": "colTodo0001"
+            },
+            "type": "card.moved",
+            "v": 1
+          },
+          "seq": 12,
+          "ts": 1795770012000
+        },
+        {
+          "actor": "link:owner",
+          "id": "evt0000000000000000013",
+          "payload": {
+            "at": 1795770012900,
+            "by": "memberAna01",
+            "data": {
+              "columns": [
+                {
+                  "columnId": "colTodo0001",
+                  "done": false,
+                  "title": "To do"
+                },
+                {
+                  "columnId": "colDoing001",
+                  "done": false,
+                  "title": "Doing"
+                },
+                {
+                  "columnId": "colDone0001",
+                  "done": true,
+                  "title": "Done"
+                }
+              ],
+              "name": "My project"
+            },
+            "type": "room.created",
+            "v": 1
+          },
+          "seq": 13,
+          "ts": 1795770013000
+        },
+        {
+          "actor": "link:owner",
+          "id": "evt0000000000000000014",
+          "payload": {
+            "at": 1795770013900,
+            "by": "memberAna01",
+            "data": {
+              "columnId": "colTodo0001"
+            },
+            "type": "column.updated",
+            "v": 1
+          },
+          "seq": 14,
+          "ts": 1795770014000
+        },
+        {
+          "actor": "link:owner",
+          "id": "evt0000000000000000015",
+          "payload": {
+            "at": 1795770014900,
+            "by": "memberAna01",
+            "data": {
+              "cardId": "card0000001",
+              "priority": "critical"
+            },
+            "type": "card.updated",
+            "v": 1
+          },
+          "seq": 15,
+          "ts": 1795770015000
+        },
+        {
+          "actor": "link:owner",
+          "id": "evt0000000000000000016",
+          "payload": {
+            "at": 1795770015900,
+            "by": "memberAna01",
+            "data": {
+              "cardId": "card0000001",
+              "dueDate": "2026-02-30"
+            },
+            "type": "card.updated",
+            "v": 1
+          },
+          "seq": 16,
+          "ts": 1795770016000
+        }
+      ],
+      "expectedState": {
+        "audit": [
+          {
+            "actor": "link:owner",
+            "at": 1795770001000,
+            "by": "memberAna01",
+            "seq": 1,
+            "type": "room.created"
+          },
+          {
+            "actor": "link:owner",
+            "at": 1795770008000,
+            "by": "memberAna01",
+            "cardId": "card0000001",
+            "columnId": "colTodo0001",
+            "seq": 8,
+            "type": "card.created"
+          }
+        ],
+        "cards": {
+          "card0000001": {
+            "archived": false,
+            "assignees": [],
+            "blockedBy": [],
+            "checklist": [],
+            "columnId": "colTodo0001",
+            "comments": [],
+            "createdAt": 1795770008000,
+            "createdBy": "memberAna01",
+            "description": "",
+            "dueDate": null,
+            "history": [
+              {
+                "at": 1795770008000,
+                "by": "memberAna01",
+                "cardId": "card0000001",
+                "columnId": "colTodo0001",
+                "seq": 8,
+                "type": "card.created"
+              }
+            ],
+            "labels": [],
+            "links": [],
+            "priority": "none",
+            "startDate": null,
+            "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+          }
+        },
+        "columns": [
+          {
+            "cards": [
+              "card0000001"
+            ],
+            "columnId": "colTodo0001",
+            "done": false,
+            "limit": null,
+            "title": "To do"
+          },
+          {
+            "cards": [],
+            "columnId": "colDoing001",
+            "done": false,
+            "limit": null,
+            "title": "Doing"
+          },
+          {
+            "cards": [],
+            "columnId": "colDone0001",
+            "done": true,
+            "limit": null,
+            "title": "Done"
+          }
+        ],
+        "ignored": 14,
+        "labels": {},
+        "lastSeq": 16,
+        "members": {},
+        "name": "My project"
+      },
+      "name": "invalid events are ignored and counted"
+    }
+  ],
+  "name": "invalid"
+}

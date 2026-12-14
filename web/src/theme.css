@@ -1,0 +1,284 @@
+/* Warm paper and forest ink. Keep colour pairs in both themes and composites in the
+   first block so theme.test.ts can measure contrast. Use system fonts throughout. */
+:root {
+  color-scheme: light dark;
+
+  /* ---- Type: system fonts only, nothing loaded (PRD §7, FR-UI-03). ------------------------ */
+  --font-sans: "Segoe UI Variable Text", "Segoe UI Variable", -apple-system, BlinkMacSystemFont,
+    "SF Pro Text", system-ui, "Segoe UI", Roboto, sans-serif;
+  --font-display: Georgia, "Iowan Old Style", "Palatino Linotype", serif;
+  --font-mono: ui-monospace, "Cascadia Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+
+  /* type scale 12 / 13 / 14 / 16 / 20 / 24 / 32. Nothing is under 12 px. */
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-md: 0.875rem;
+  --text-lg: 1rem;
+  --text-xl: 1.25rem;
+  --text-2xl: 1.5rem;
+  --text-3xl: 2rem;
+  --leading-tight: 1.25;
+  --leading: 1.45;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-strong: 700;
+  --tracking-tight: -0.012em;
+
+  /* Paper and its two tints. */
+  --bg: #f7f3e9;
+  --bg-tint-a: #fbf8f0;
+  --bg-tint-b: #f2ecde;
+
+  /* ---- Surfaces. --------------------------------------------------------------------------- */
+  --stamp-ink: #202e26;
+  --pin: #ed5c47;
+  --tape-violet: #6551ad;
+  --tape-jade: #14776d;
+  --tape-gold: #f9bd35;
+  --note-yellow: #fff1a1;
+  --note-peach: #ffddc1;
+  --note-mint: #cef1cc;
+  --note-blue: #d1eaff;
+
+  --bg-raised: #fffdf7;
+  --bg-raised-2: #f7f4eb;
+  --surface: #eee9dc;
+  --surface-hover: #e4dece;
+  --field: #fffef9;
+  --glass: #fffdf7;
+  --glass-solid: #fffdf7;
+  --glass-edge: #b9b4a4;
+
+  --text: #202e26;
+  --muted: #565e53;
+
+  /* Forest ink and the terracotta spark. */
+  --accent: #164d39;
+  --accent-hi: #215c46;
+  --accent-hover: #0d3b2b;
+  --accent-fg: #fffdf7;
+  --accent-soft: #dcebdd;
+  --accent-text: #154933;
+  --accent-border: #8db39b;
+  --accent-glow: #164d39;
+  --brand-spark: #ce622e;
+
+  /* ---- Semantic states. -------------------------------------------------------------------- */
+  --danger: #b3261e;
+  --danger-fg: #ffffff;
+  --danger-soft: #fde9e6;
+  --success: #17663a; /* Done, a complete checklist, "Saved" */
+  --success-soft: #dbf2e3;
+  --warning-bg: #fbebd0;
+  --warning-fg: #7a3c06;
+
+  --border: #d8d3c4;
+  --border-strong: #b5b09f;
+  --border-control: #747669;
+  --focus: #934010;
+  /* The ink of the dim under a drawer or a dialog. app.css mixes it with transparent, so the
+     token stays a plain colour with a dark value: a slate in light, black in dark. */
+  --scrim: #272820;
+
+  /* Outlines and shadows. */
+  --shadow-ink: #403923;
+  --highlight: #fffef9;
+  --edge: #6d6552;
+
+  /* ---- QR codes stay black on white in both themes (P2-19a). ------------------------------- */
+  --qr-fg: #000000;
+  --qr-bg: #ffffff;
+
+  /* ---- Label chips (P2-09) and priority badges (P2-10): a soft tint per hue with dark text;
+     every pair is 4.5:1 or more. ------------------------------------------------------------ */
+  --label-gray-bg: #e7e5e4;
+  --label-gray-fg: #44403c;
+  --label-red-bg: #fee2e2;
+  --label-red-fg: #991b1b;
+  --label-orange-bg: #ffedd5;
+  --label-orange-fg: #9a3412;
+  --label-yellow-bg: #fef3c7;
+  --label-yellow-fg: #854d0e;
+  --label-green-bg: #dcfce7;
+  --label-green-fg: #166534;
+  --label-teal-bg: #ccfbf1;
+  --label-teal-fg: #115e59;
+  --label-blue-bg: #dbeafe;
+  --label-blue-fg: #1e40af;
+  --label-purple-bg: #ede9fe;
+  --label-purple-fg: #5b21b6;
+  --label-pink-bg: #fce7f3;
+  --label-pink-fg: #9d174d;
+
+  --priority-low-bg: #e7e5e4;
+  --priority-low-fg: #44403c;
+  --priority-medium-bg: #fef3c7;
+  --priority-medium-fg: #854d0e;
+  --priority-high-bg: #ffedd5;
+  --priority-high-fg: #9a3412;
+  --priority-urgent-bg: #fee2e2;
+  --priority-urgent-fg: #991b1b;
+
+  /* ---- Spacing: a 4 px grid. --space keeps its old value for the existing rules. ----------- */
+  --space: 0.75rem;
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+
+  /* ---- Radii: the radius grows with the size of the thing. --------------------------------- */
+  --radius-sm: 3px; /* badges, small buttons, menu items */
+  --radius: 4px; /* buttons, inputs */
+  --radius-lg: 5px; /* card tiles, menus, toasts */
+  --radius-xl: 6px; /* column trays, the top bar, form cards */
+  --radius-2xl: 8px; /* drawers, dialogs, the phone sheet */
+  --radius-pill: 999px; /* label chips, avatars, counts */
+
+  /* ---- Motion. Every transition is off under prefers-reduced-motion (rule in app.css). ----- */
+  --dur-1: 120ms; /* hover, press */
+  --dur-2: 180ms; /* menus, toasts */
+  --dur-3: 220ms; /* drawers, dialogs, the sheet */
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-press: cubic-bezier(0.3, 0, 0.5, 1);
+
+  /* A fine keyline on paper. Only floating surfaces cast long shadows. */
+  --sh-1: color-mix(in srgb, var(--shadow-ink) 8%, transparent);
+  --sh-2: color-mix(in srgb, var(--shadow-ink) 14%, transparent);
+  --sh-3: color-mix(in srgb, var(--shadow-ink) 22%, transparent);
+  --sh-4: color-mix(in srgb, var(--shadow-ink) 30%, transparent);
+  --hl-1: color-mix(in srgb, var(--highlight) 35%, transparent);
+  --hl-2: color-mix(in srgb, var(--highlight) 60%, transparent);
+  --edge-1: color-mix(in srgb, var(--edge) 27%, transparent);
+  --edge-2: color-mix(in srgb, var(--edge) 50%, transparent);
+  --elev-0: none;
+  --elev-well: inset 0 0 0 1px var(--edge-1);
+  --elev-1: inset 0 0 0 1px var(--edge-1), 0 2px 0 var(--sh-1);
+  --elev-2: inset 0 0 0 1px var(--edge-2), 0 3px 6px var(--sh-1);
+  --elev-3: 0 2px 4px var(--sh-1), 0 8px 20px var(--sh-2);
+  --elev-4: 0 4px 12px var(--sh-1), 0 16px 48px var(--sh-3);
+  --elev-pressed: inset 0 0 0 1px var(--edge-2);
+  --elev-accent: 0 2px 0 var(--sh-2);
+
+  /* Keep the floating layer tokens shared by menus, dialogs and drawers. */
+  --glass-blur: 20px;
+  --glass-saturate: 100%;
+  --glass-bg: color-mix(in srgb, var(--glass) 98%, transparent);
+  --glass-bg-strong: color-mix(in srgb, var(--glass) 99%, transparent);
+  --glass-border: color-mix(in srgb, var(--glass-edge) 75%, transparent);
+  --canvas: linear-gradient(110deg, var(--bg-tint-a), var(--bg) 45%, var(--bg-tint-b));
+
+  /* ---- Old names, kept as aliases of the elevation levels. --------------------------------- */
+  --shadow-card: var(--elev-1);
+  --shadow-popover: var(--elev-3);
+  --shadow-menu: var(--elev-3);
+  --shadow-panel: var(--elev-4);
+  --shadow-drag: var(--elev-3);
+  --backdrop: color-mix(in srgb, var(--scrim) 42%, transparent);
+
+  /* ---- Layers (P2-FIX-05): the stacking order of everything that floats over the board. Dark
+     mode does not change them, so they live here only. Board < sticky bars < panels < drag ghost
+     < menus < dialogs < toasts < skip link; the last panel opened is on top because the DOM
+     decides. A drawer's backdrop is the node before the drawer and shares --layer-panel
+     (P2-FIX-30). A sticky bar of the page stays under every panel, sheet and dialog. ---------- */
+  --layer-tile: 1;
+  --layer-sticky: 10;
+  --layer-panel: 20;
+  --layer-drag: 25;
+  --layer-menu: 30;
+  --layer-dialog: 40;
+  --layer-toast: 50;
+  --layer-skip-link: 60;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    /* Charcoal paper, cream type and sage actions. */
+    --bg: #191c19;
+    --bg-tint-a: #1d201c;
+    --bg-tint-b: #171a17;
+
+    --stamp-ink: #202e26;
+    --pin: #ff796a;
+    --tape-violet: #a898ff;
+    --tape-jade: #50cabb;
+    --tape-gold: #ffc650;
+    --note-yellow: #433c20;
+    --note-peach: #493128;
+    --note-mint: #243e30;
+    --note-blue: #253a4a;
+
+    --bg-raised: #292d27;
+    --bg-raised-2: #242822;
+    --surface: #20241e;
+    --surface-hover: #363c32;
+    --field: #1b1f1b;
+    --glass: #252a24;
+    --glass-solid: #252a24;
+    --glass-edge: #585e50;
+
+    --text: #f6f0df;
+    --muted: #bfbfaf;
+
+    --accent: #94d4ad;
+    --accent-hi: #a5dfbd;
+    --accent-hover: #b7e9c2;
+    --accent-fg: #10291d;
+    --accent-soft: #203f30;
+    --accent-text: #a5e0bb;
+    --accent-border: #47745b;
+    --accent-glow: #94d4ad;
+    --brand-spark: #ff9f69;
+
+    --danger: #f28b82;
+    --danger-fg: #2a0b08;
+    --danger-soft: #3b1714;
+    --success: #7fd99d;
+    --success-soft: #0f2e1b;
+    --warning-bg: #3a2208;
+    --warning-fg: #fbd9a5;
+
+    --border: #43483d;
+    --border-strong: #666959;
+    --border-control: #959786;
+    --focus: #f5b280;
+    --scrim: #080c09;
+
+    --shadow-ink: #080b07;
+    --highlight: #666a5e;
+    --edge: #b9b49f;
+
+    --qr-fg: #000000;
+    --qr-bg: #ffffff;
+
+    --label-gray-bg: #2e2a27;
+    --label-gray-fg: #e7e5e4;
+    --label-red-bg: #450a0a;
+    --label-red-fg: #fecaca;
+    --label-orange-bg: #431407;
+    --label-orange-fg: #fed7aa;
+    --label-yellow-bg: #422006;
+    --label-yellow-fg: #fef08a;
+    --label-green-bg: #052e16;
+    --label-green-fg: #bbf7d0;
+    --label-teal-bg: #042f2e;
+    --label-teal-fg: #99f6e4;
+    --label-blue-bg: #172554;
+    --label-blue-fg: #bfdbfe;
+    --label-purple-bg: #3b0764;
+    --label-purple-fg: #ddd6fe;
+    --label-pink-bg: #500724;
+    --label-pink-fg: #fbcfe8;
+
+    --priority-low-bg: #2e2a27;
+    --priority-low-fg: #e7e5e4;
+    --priority-medium-bg: #422006;
+    --priority-medium-fg: #fef08a;
+    --priority-high-bg: #431407;
+    --priority-high-fg: #fed7aa;
+    --priority-urgent-bg: #450a0a;
+    --priority-urgent-fg: #fecaca;
+  }
+}

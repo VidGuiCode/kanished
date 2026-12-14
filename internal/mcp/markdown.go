@@ -1,0 +1,418 @@
+package mcp
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/VidGuiCode/kanished/internal/events"
+)
+
+// historyShown is the number of history entries get_card prints (the newest ones).
+const historyShown = 20
+
+// fmtTime prints an envelope time (ms) as "2006-01-02 15:04 UTC".
+func fmtTime(ms int64) string {
+	return time.UnixMilli(ms).UTC().Format("2006-01-02 15:04 UTC")
+}
+
+// plural returns "1 card" or "N cards".
+func plural(n int, word string) string {
+	if n == 1 {
+		return fmt.Sprintf("1 %s", word)
+	}
+	return fmt.Sprintf("%d %ss", n, word)
+}
+
+// ListBoardsText is the list_boards answer: the one board of the room with the number of active
+// cards per column and the archived total.
+func ListBoardsText(st *events.State, roomID string) string {
+	counts := make([]string, 0, len(st.Columns))
+	for _, c := range st.Columns {
+		counts = append(counts, fmt.Sprintf("%s %d", oneLine(c.Title), len(c.Cards)))
+	}
+	counts = append(counts, fmt.Sprintf("archived %d", archivedCount(st)))
+	var b strings.Builder
+	b.WriteString("1 board in this room:\n\n")
+	fmt.Fprintf(&b, "- **%s** (room `%s`): %s\n\n", oneLine(st.Name), roomID, strings.Join(counts, " · "))
+	b.WriteString("Use get_board to see the cards.")
+	return b.String()
+}
+
+// archivedCount is the number of archived cards.
+func archivedCount(st *events.State) int {
+	n := 0
+	for _, c := range st.Cards {
+		if c.Archived {
+			n++
+		}
+	}
+	return n
+}
+
+// BoardMarkdown is the get_board answer: every column with its cards in board order, then the
+// members and the labels. today is YYYY-MM-DD (for "overdue").
+func BoardMarkdown(st *events.State, id Identity, today string, includeArchived bool) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# %s\n\n", oneLine(st.Name))
+	fmt.Fprintf(&b, "Last change: #%d · Today: %s · You are: %s (`%s`)\n",
+		st.LastSeq, today, memberName(st, id.MemberID()), id.MemberID())
+	for _, col := range st.Columns {
+		head := fmt.Sprintf("## %s — %s", oneLine(col.Title), plural(len(col.Cards), "card"))
+		if col.Limit != nil {
+			head += fmt.Sprintf(" · limit %d", *col.Limit)
+		}
+		if col.Done {
+			head += " · done column"
+		}
+		head += fmt.Sprintf(" · column `%s`", col.ColumnID)
+		fmt.Fprintf(&b, "\n%s\n", head)
+		if len(col.Cards) == 0 {
+			b.WriteString("_No cards._\n")
+		}
+		for _, cid := range col.Cards {
+			if card, ok := st.Cards[cid]; ok {
+				fmt.Fprintf(&b, "%s\n", cardLine(st, cid, card, today))
+			}
+		}
+	}
+	if includeArchived {
+		writeArchived(&b, st, today)
+	}
+	b.WriteString("\n## Members\n")
+	for _, mid := range sortedMembers(st) {
+		m := st.Members[mid]
+		fmt.Fprintf(&b, "- %s (`%s`, %s)\n", oneLine(m.Name), mid, m.Kind)
+	}
+	b.WriteString("- any agent (`ai`)\n")
+	if len(st.Labels) > 0 {
+		ids := sortedKeys(st.Labels)
+		parts := make([]string, 0, len(ids))
+		for _, lid := range ids {
+			l := st.Labels[lid]
+			parts = append(parts, fmt.Sprintf("%s (%s)", oneLine(l.Name), l.Color))
+		}
+		fmt.Fprintf(&b, "\n## Labels\n- %s\n", strings.Join(parts, " · "))
+	}
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
+// writeArchived adds the "## Archived" section: archived cards by id, each with its old column.
+func writeArchived(b *strings.Builder, st *events.State, today string) {
+	var ids []string
+	for cid, c := range st.Cards {
+		if c.Archived {
+			ids = append(ids, cid)
+		}
+	}
+	sort.Strings(ids)
+	fmt.Fprintf(b, "\n## Archived — %s\n", plural(len(ids), "card"))
+	if len(ids) == 0 {
+		b.WriteString("_No cards._\n")
+	}
+	for _, cid := range ids {
+		c := st.Cards[cid]
+		fmt.Fprintf(b, "%s · was in %s\n", cardLine(st, cid, c, today), columnTitle(st, c.ColumnID))
+	}
+}
+
+// cardLine is one card of get_board: id, title and the facts that are present, in a fixed order.
+func cardLine(st *events.State, cid string, c *events.Card, today string) string {
+	parts := []string{fmt.Sprintf("- `%s` **%s**", cid, oneLine(c.Title))}
+	if c.Priority != "" && c.Priority != "none" {
+		parts = append(parts, "priority "+c.Priority)
+	}
+	if c.StartDate != nil {
+		parts = append(parts, "start "+*c.StartDate)
+	}
+	if c.DueDate != nil {
+		due := "due " + *c.DueDate
+		if st.Overdue(cid, today) {
+			due += " (overdue)"
+		}
+		parts = append(parts, due)
+	}
+	if len(c.Assignees) > 0 {
+		names := make([]string, 0, len(c.Assignees))
+		for _, a := range c.Assignees {
+			names = append(names, memberName(st, a))
+		}
+		parts = append(parts, "assigned: "+strings.Join(names, ", "))
+	}
+	if len(c.Labels) > 0 {
+		names := make([]string, 0, len(c.Labels))
+		for _, lid := range c.Labels {
+			names = append(names, labelName(st, lid))
+		}
+		parts = append(parts, "labels: "+strings.Join(names, ", "))
+	}
+	if len(c.Checklist) > 0 {
+		parts = append(parts, fmt.Sprintf("checklist %d/%d", checklistDone(c), len(c.Checklist)))
+	}
+	if active := activeBlockers(st, c); len(active) > 0 {
+		parts = append(parts, "blocked by "+backticked(active))
+	}
+	return strings.Join(parts, " · ")
+}
+
+// activeBlockers are the blockedBy cards that still block: they exist, are not archived and are
+// not in a done column (PROTOCOL.md §5 "Derived").
+func activeBlockers(st *events.State, c *events.Card) []string {
+	var out []string
+	for _, bid := range c.BlockedBy {
+		if blocksNow(st, bid) {
+			out = append(out, bid)
+		}
+	}
+	return out
+}
+
+// blocksNow reports whether card bid still blocks the cards that list it.
+func blocksNow(st *events.State, bid string) bool {
+	b, ok := st.Cards[bid]
+	return ok && !b.Archived && !st.IsDoneColumn(b.ColumnID)
+}
+
+// backticked joins ids as "`a`, `b`".
+func backticked(ids []string) string {
+	out := make([]string, len(ids))
+	for i, id := range ids {
+		out[i] = "`" + id + "`"
+	}
+	return strings.Join(out, ", ")
+}
+
+// checklistDone counts the ticked checklist items.
+func checklistDone(c *events.Card) int {
+	n := 0
+	for _, it := range c.Checklist {
+		if it.Done {
+			n++
+		}
+	}
+	return n
+}
+
+// labelName is a label's name on one line, or its id when the label is unknown.
+func labelName(st *events.State, lid string) string {
+	if l, ok := st.Labels[lid]; ok {
+		return oneLine(l.Name)
+	}
+	return lid
+}
+
+// columnTitle is a column's title on one line, or "a deleted column".
+func columnTitle(st *events.State, colID string) string {
+	if i := st.ColumnIndex(colID); i >= 0 {
+		return oneLine(st.Columns[i].Title)
+	}
+	return "a deleted column"
+}
+
+// sortedMembers returns the member ids ordered by name (case-insensitive), then by id.
+func sortedMembers(st *events.State) []string {
+	ids := sortedKeys(st.Members)
+	sort.SliceStable(ids, func(i, j int) bool {
+		return strings.ToLower(st.Members[ids[i]].Name) < strings.ToLower(st.Members[ids[j]].Name)
+	})
+	return ids
+}
+
+// sortedKeys returns the keys of a map in byte order.
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// CardMarkdown is the get_card answer: one card as a Markdown document (FR-MCP-02). User text
+// (description, checklist items, comments) is put verbatim under its own heading, never into the
+// fact lines (except the title). An unknown card gives "".
+func CardMarkdown(st *events.State, cardID, today string) string {
+	c, ok := st.Cards[cardID]
+	if !ok || c == nil {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "# %s\n\n", oneLine(c.Title))
+	fmt.Fprintf(&b, "- **Card:** `%s`\n", cardID)
+	fmt.Fprintf(&b, "- **Column:** %s (`%s`)\n", columnTitle(st, c.ColumnID), c.ColumnID)
+	fmt.Fprintf(&b, "- **Status:** %s\n", cardStatus(st, cardID, c))
+	fmt.Fprintf(&b, "- **Priority:** %s\n", orNone(c.Priority, "none"))
+	fmt.Fprintf(&b, "- **Dates:** %s\n", cardDates(st, cardID, c, today))
+	fmt.Fprintf(&b, "- **Assigned:** %s\n", cardAssigned(st, c))
+	fmt.Fprintf(&b, "- **Labels:** %s\n", cardLabels(st, c))
+	if len(c.BlockedBy) > 0 {
+		parts := make([]string, 0, len(c.BlockedBy))
+		for _, bid := range c.BlockedBy {
+			s := cardRef(st, bid)
+			if !blocksNow(st, bid) {
+				s += " — no longer blocks"
+			}
+			parts = append(parts, s)
+		}
+		fmt.Fprintf(&b, "- **Blocked by:** %s\n", strings.Join(parts, ", "))
+	}
+	if blocks := blockedCards(st, cardID); len(blocks) > 0 {
+		parts := make([]string, 0, len(blocks))
+		for _, id := range blocks {
+			parts = append(parts, cardRef(st, id))
+		}
+		fmt.Fprintf(&b, "- **Blocks:** %s\n", strings.Join(parts, ", "))
+	}
+	fmt.Fprintf(&b, "- **Created:** by %s, %s\n", memberName(st, c.CreatedBy), fmtTime(c.CreatedAt))
+	writeCardSections(&b, st, c)
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
+// writeCardSections adds Description, Checklist, Links, Comments and History.
+func writeCardSections(b *strings.Builder, st *events.State, c *events.Card) {
+	b.WriteString("\n## Description\n\n")
+	if c.Description == "" {
+		b.WriteString("_No description._\n")
+	} else {
+		b.WriteString(c.Description + "\n")
+	}
+	if len(c.Checklist) == 0 {
+		b.WriteString("\n## Checklist\n\n_None._\n")
+	} else {
+		fmt.Fprintf(b, "\n## Checklist — %d/%d done\n\n", checklistDone(c), len(c.Checklist))
+		for _, it := range c.Checklist {
+			box := " "
+			if it.Done {
+				box = "x"
+			}
+			fmt.Fprintf(b, "- [%s] %s (`%s`)\n", box, it.Text, it.ItemID)
+		}
+	}
+	if len(c.Links) == 0 {
+		b.WriteString("\n## Links\n\n_None._\n")
+	} else {
+		b.WriteString("\n## Links\n\n")
+		for _, l := range c.Links {
+			if l.Title == "" {
+				fmt.Fprintf(b, "- %s\n", l.URL)
+			} else {
+				fmt.Fprintf(b, "- [%s](%s)\n", oneLine(l.Title), l.URL)
+			}
+		}
+	}
+	if len(c.Comments) == 0 {
+		b.WriteString("\n## Comments\n\n_None._\n")
+	} else {
+		fmt.Fprintf(b, "\n## Comments — %d\n", len(c.Comments))
+		for _, cm := range c.Comments {
+			edited := ""
+			if cm.Edited {
+				edited = " · edited"
+			}
+			fmt.Fprintf(b, "\n**%s** · %s%s · `%s`\n\n%s\n", memberName(st, cm.By), fmtTime(cm.At), edited, cm.CommentID, cm.Text)
+		}
+	}
+	writeHistory(b, st, c)
+}
+
+// writeHistory adds the last historyShown entries, oldest first.
+func writeHistory(b *strings.Builder, st *events.State, c *events.Card) {
+	h := c.History
+	if len(h) > historyShown {
+		fmt.Fprintf(b, "\n## History — last %d of %d\n\n", historyShown, len(h))
+		h = h[len(h)-historyShown:]
+	} else {
+		b.WriteString("\n## History\n\n")
+	}
+	if len(h) == 0 {
+		b.WriteString("_None._\n")
+	}
+	for _, e := range h {
+		fmt.Fprintf(b, "- #%d · %s · %s · %s\n", e.Seq, fmtTime(e.At), memberName(st, e.By), e.Type)
+	}
+}
+
+// cardStatus is the first that applies: archived, done, blocked, open.
+func cardStatus(st *events.State, cid string, c *events.Card) string {
+	switch {
+	case c.Archived:
+		return "archived"
+	case st.IsDoneColumn(c.ColumnID):
+		return "done"
+	case st.Blocked(cid):
+		return "blocked"
+	default:
+		return "open"
+	}
+}
+
+// cardDates is "start X · due Y (overdue)" with the parts that are set, or "none".
+func cardDates(st *events.State, cid string, c *events.Card, today string) string {
+	var parts []string
+	if c.StartDate != nil {
+		parts = append(parts, "start "+*c.StartDate)
+	}
+	if c.DueDate != nil {
+		due := "due " + *c.DueDate
+		if st.Overdue(cid, today) {
+			due += " (overdue)"
+		}
+		parts = append(parts, due)
+	}
+	return orNone(strings.Join(parts, " · "), "none")
+}
+
+// cardAssigned is "Ana (`id`), any agent (`ai`)" or "nobody".
+func cardAssigned(st *events.State, c *events.Card) string {
+	parts := make([]string, 0, len(c.Assignees))
+	for _, a := range c.Assignees {
+		parts = append(parts, fmt.Sprintf("%s (`%s`)", memberName(st, a), a))
+	}
+	return orNone(strings.Join(parts, ", "), "nobody")
+}
+
+// cardLabels is "copy (blue), bug (red)" or "none".
+func cardLabels(st *events.State, c *events.Card) string {
+	parts := make([]string, 0, len(c.Labels))
+	for _, lid := range c.Labels {
+		if l, ok := st.Labels[lid]; ok {
+			parts = append(parts, fmt.Sprintf("%s (%s)", oneLine(l.Name), l.Color))
+		} else {
+			parts = append(parts, lid)
+		}
+	}
+	return orNone(strings.Join(parts, ", "), "none")
+}
+
+// cardRef is "`id` Title (Column)" for a card a dependency line names.
+func cardRef(st *events.State, cid string) string {
+	c, ok := st.Cards[cid]
+	if !ok {
+		return "`" + cid + "`"
+	}
+	return fmt.Sprintf("`%s` %s (%s)", cid, oneLine(c.Title), columnTitle(st, c.ColumnID))
+}
+
+// blockedCards are the cards that list cid in their blockedBy, by id.
+func blockedCards(st *events.State, cid string) []string {
+	var out []string
+	for id, c := range st.Cards {
+		for _, b := range c.BlockedBy {
+			if b == cid {
+				out = append(out, id)
+				break
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// orNone returns s, or none when s is empty.
+func orNone(s, none string) string {
+	if s == "" {
+		return none
+	}
+	return s
+}

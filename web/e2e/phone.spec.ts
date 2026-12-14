@@ -1,0 +1,1767 @@
+// phone.spec.ts (P2-03, phone project only): at 360 px the start page with the device list and the
+// freshly created board fit without horizontal page scroll, the board scrolls horizontally, and
+// the card panel covers the viewport. The last block checks the dark theme at this size (P2-19a).
+import type { CDPSession, Locator, Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+import {
+  addCard,
+  baseUrl,
+  boxOf,
+  createRoom,
+  expectOneSidePanelPerPair,
+  expectOnTop,
+  mark,
+  openRoomMenu,
+  openViewer,
+  roomMenu,
+  roomMenuLabels,
+  waitForStoredChanges,
+} from "./helpers";
+
+// styleOf reads a computed style property of the first element that matches the selector.
+async function styleOf(page: Page, selector: string, property: string): Promise<string> {
+  const value = await page.evaluate(
+    ([sel, prop]) => {
+      const el = document.querySelector(sel);
+      return el === null ? null : getComputedStyle(el).getPropertyValue(prop);
+    },
+    [selector, property] as [string, string],
+  );
+  if (value === null) throw new Error(`no ${selector} on the page`);
+  return value;
+}
+
+// tokenColour resolves a theme token to the colour the browser computes, so the hex values in
+// theme.css can be compared with the rgb() a computed style reports.
+async function tokenColour(page: Page, token: string): Promise<string> {
+  return page.evaluate((name) => {
+    const probe = document.createElement("span");
+    document.body.append(probe);
+    const root = getComputedStyle(document.documentElement);
+    probe.style.color = root.getPropertyValue(name).trim();
+    const colour = getComputedStyle(probe).color;
+    probe.remove();
+    return colour;
+  }, token);
+}
+
+test.describe("phone layout", () => {
+  test("start page and board fit, board scrolls horizontally, card panel covers the viewport", async ({ page }) => {
+    await createRoom(page);
+    // The board opened at once (no key card) and fits in 360 px (no horizontal page scroll).
+    await expect(page.locator("main.board")).toBeVisible();
+    const pageScroll = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(pageScroll).toBeLessThanOrEqual(360);
+
+    // The start page lists the room and fits too.
+    await page.goto(`${baseUrl()}/`);
+    await expect(page.locator(".device-rooms-item")).toBeVisible();
+    const startScroll = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(startScroll).toBeLessThanOrEqual(360);
+    await page.locator(".device-rooms-open").click();
+    await expect(page.locator("main.board")).toBeVisible();
+
+    // The board itself is wider than the viewport and scrolls horizontally (overflow-x on .board).
+    const boardScroll = await page.evaluate(() => {
+      const b = document.querySelector("main.board");
+      return b === null ? 0 : b.scrollWidth;
+    });
+    expect(boardScroll).toBeGreaterThan(360);
+
+    // Add a card and open its panel: the panel covers the viewport, then closes.
+    await addCard(page, "To do", `Phone card ${mark()}`);
+    const col = page.locator("section.column").first();
+    const card = col.locator(".card", { hasText: mark() }).first();
+    await expect(card).toBeVisible();
+    await card.click();
+    const panel = page.locator(".card-panel");
+    await expect(panel).toBeVisible();
+    await expect.poll(async () => (await panel.boundingBox())?.width ?? 0).toBeGreaterThanOrEqual(340);
+    await page.click(".card-panel-close");
+    await expect(panel).toHaveCount(0);
+  });
+
+  test("header, owner-key reminder and the Share dialog fit at 360 px without horizontal scroll", async ({ page }) => {
+    await createRoom(page);
+    await expect(page.locator(".board-header")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Rooms", exact: true })).toBeVisible();
+    // The reminder takes no room of the screen on a phone (P2-FIX-39): the bar has no "Key not
+    // saved" chip here, the ember dot on the menu button stands for it, the button's name says it
+    // in words, and the first card is that much higher.
+    await expect(page.locator(".key-chip")).toBeHidden();
+    const menuButton = page.locator(".header-menu-button");
+    await expect(menuButton).toBeVisible();
+    await expect(menuButton.locator(".header-menu-dot")).toBeVisible();
+    await expect(menuButton).toHaveAttribute("aria-label", "Menu. Owner key not saved.");
+    // P2-FIX-17 regression: the desktop's Room button is hidden in computed styles too.
+    await expect(page.locator(".room-menu-button")).toBeHidden();
+    expect(await styleOf(page, ".room-menu-button", "display")).toBe("none");
+
+    let scroll = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(scroll).toBeLessThanOrEqual(360);
+
+    // The menu's "Save owner key" says "Not saved", with "Not now" beside it on the same line,
+    // inside the screen (OQ-34).
+    const sheet = await openRoomMenu(page);
+    const save = sheet.locator(".menu-owner-key");
+    await expect(save.locator(".menu-label")).toHaveText("Save owner key");
+    await expect(save.locator(".menu-meta")).toHaveText("Not saved");
+    const later = sheet.locator(".menu-owner-key-dismiss");
+    await expect(later).toHaveText("Not now");
+    const saveBox = await boxOf(save);
+    const laterBox = await boxOf(later);
+    expect(Math.abs(saveBox.y + saveBox.height / 2 - (laterBox.y + laterBox.height / 2))).toBeLessThan(2);
+    expect(laterBox.x).toBeGreaterThanOrEqual(saveBox.x + saveBox.width - 1);
+    expect(laterBox.x + laterBox.width).toBeLessThanOrEqual(360.5);
+    expect(laterBox.height).toBeGreaterThanOrEqual(44);
+    expect(laterBox.width).toBeGreaterThanOrEqual(44);
+    scroll = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(scroll).toBeLessThanOrEqual(360);
+
+    // "Not now" hides the reminder on this device for good: the dot is gone and stays gone after a
+    // reload, and the menu still says "Not saved", without "Not now".
+    await later.click();
+    await expect(sheet).toHaveCount(0);
+    await expect(menuButton.locator(".header-menu-dot")).toBeHidden();
+    await expect(menuButton).toHaveAttribute("aria-label", "Menu");
+    const off = await page.evaluate(() => JSON.parse(localStorage.getItem("kanished.rooms.v1") ?? "[]")[0]?.ownerKeyReminderOff);
+    expect(off).toBe(true);
+    await waitForStoredChanges(page);
+    await page.reload();
+    await page.waitForSelector("main.board");
+    await expect(menuButton.locator(".header-menu-dot")).toBeHidden();
+    const again = await openRoomMenu(page);
+    await expect(again.locator(".menu-owner-key .menu-meta")).toHaveText("Not saved");
+    await expect(again.locator(".menu-owner-key-dismiss")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(again).toHaveCount(0);
+
+    await page.click(".share-button");
+    await expect(page.locator(".dialog")).toBeVisible();
+    await expect(page.locator(".share-row")).toHaveCount(2);
+    scroll = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(scroll).toBeLessThanOrEqual(360);
+  });
+
+  test("layers at 360 px: the delete confirm and a card from Archived are on top (P2-FIX-05)", async ({ page }) => {
+    await createRoom(page);
+    const title = `Phone layer ${mark()}`;
+    await addCard(page, "To do", title);
+
+    // Deleting the card from its panel: the confirm must sit above the panel and be clickable.
+    await page.locator(".card", { hasText: title }).first().click();
+    await expect(page.locator(".card-panel")).toBeVisible();
+    await page.click(".card-panel-delete");
+    const confirm = page.locator(".dialog-confirm");
+    await expect(confirm).toBeVisible();
+    await expectOnTop(confirm);
+    await page.click(".dialog-cancel");
+    await expect(page.locator(".card-panel")).toBeVisible();
+
+    // Archive it, then open it again from Archived via the phone Menu: the card panel is above that panel.
+    await page.click(".card-panel-archive");
+    await expect(page.locator(".card-panel")).toHaveCount(0);
+    await roomMenu(page, "archived");
+    await page.locator(".archived-card", { hasText: title }).click();
+    const close = page.locator(".card-panel-close");
+    await expect(close).toBeVisible();
+    await expectOnTop(close);
+  });
+});
+
+test.describe("dark theme", () => {
+  test.use({ colorScheme: "dark" });
+
+  test("the board is dark and a default button reads the dark accent text (P2-19a)", async ({ page }) => {
+    await createRoom(page);
+
+    // The theme follows the system setting: the same token gives another colour under the light
+    // scheme, so the dark block is what this page uses.
+    const darkBg = await tokenColour(page, "--bg");
+    await page.emulateMedia({ colorScheme: "light" });
+    const lightBg = await tokenColour(page, "--bg");
+    await page.emulateMedia({ colorScheme: "dark" });
+    expect(darkBg).not.toBe(lightBg);
+
+    // No light-only element: the page background is the dark --bg.
+    expect(await styleOf(page, "body", "background-color")).toBe(darkBg);
+
+    // A default button (the base button rule; .add-card-submit adds no colour of its own) uses
+    // --accent-fg on --accent, which is the pair that failed at 2.57:1 before P2-19a.
+    await addCard(page, "To do", `Dark card ${mark()}`);
+    expect(await styleOf(page, ".add-card-submit", "color")).toBe(
+      await tokenColour(page, "--accent-fg"),
+    );
+  });
+});
+
+test.describe("phone touch layout (P2-19b)", () => {
+  test("one column at a time with a column switcher, a full-screen card sheet and 44 px targets", async ({ page }) => {
+    await createRoom(page);
+    const title = `Phone tabs ${mark()}`;
+    await addCard(page, "To do", title);
+    await addCard(page, "To do", `Phone tabs two ${mark()}`);
+
+    // No horizontal page scroll: the board scrolls inside itself, one column at a time.
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+
+    // The bar and its row of column tabs are all that stands above the cards (P2-FIX-39): the
+    // first card starts above 130 px.
+    const firstCard = await boxOf(page.locator(".card").first());
+    expect(firstCard.y).toBeGreaterThan(0);
+    expect(firstCard.y).toBeLessThan(130);
+
+    // The column switcher: one tab per column, its count, the first one in view.
+    const tabs = page.locator(".column-tabs .column-tab");
+    await expect(tabs).toHaveCount(3);
+    await expect(tabs.first()).toHaveText("To do (2)");
+    await expect(tabs.first()).toHaveAttribute("aria-current", "true");
+
+    // Tapping "Done" brings that column fully into view (one column per screen) and the tab follows.
+    const doneTab = page.locator(".column-tab", { hasText: "Done" });
+    await doneTab.click();
+    const done = page.locator("section.column", { has: page.locator(".column-title", { hasText: "Done" }) });
+    await expect
+      .poll(async () => {
+        const box = await done.boundingBox();
+        return box !== null && box.x >= 0 && box.x + box.width <= 360.5;
+      })
+      .toBe(true);
+    await expect(doneTab).toHaveAttribute("aria-current", "true");
+
+    // A card opens as a full-screen sheet whose own top bar holds the close button; the page behind
+    // it does not scroll.
+    await page.locator(".card", { hasText: title }).first().click();
+    const panel = page.locator(".card-panel");
+    await expect(panel).toBeVisible();
+    await expect.poll(async () => Math.round((await panel.boundingBox())?.width ?? 0)).toBe(360);
+    expect(await page.evaluate(() => getComputedStyle(document.body).overflow)).toBe("hidden");
+    await expect(page.locator(".card-panel .card-panel-top .card-panel-close")).toBeVisible();
+    await page.click(".card-panel-close");
+    await expect(panel).toHaveCount(0);
+    expect(await page.evaluate(() => document.body.classList.contains("sheet-open"))).toBe(false);
+
+    // Every visible control is at least 44 × 44 px (PRD §7, P2-19b): buttons, menu items, column
+    // tabs, and the label / assignee / checklist checkbox rows (P2-REVIEW — the rule used to name
+    // `.swatch` while the radios are `.label-swatch`, and this check measured buttons only).
+    const measure = async (): Promise<string[]> =>
+      page.evaluate(() => {
+        const sel =
+          "button, .menu-item, .column-tab, label.label-swatch, label.label-option, label.assignee-option, .checklist-item label";
+        const out: string[] = [];
+        for (const el of Array.from(document.querySelectorAll<HTMLElement>(sel))) {
+          const r = el.getBoundingClientRect();
+          if (r.width === 0 || r.height === 0) continue;
+          if (r.width < 44 || r.height < 44) out.push(`${el.className}: ${Math.round(r.width)}x${Math.round(r.height)}`);
+        }
+        return out;
+      });
+    expect(await measure()).toEqual([]);
+
+    // The header's Menu holds the actions in order instead of a row of buttons (P2-FIX-39: the
+    // Room menu's items, then Filters and Sort, then Rename room and Save owner key; Share is a
+    // button of the bar). Its rows and "Not now" are touch targets too.
+    const sheet = await openRoomMenu(page);
+    expect(await sheet.locator(".menu-item .menu-label").allTextContents()).toEqual([
+      "People",
+      "Labels",
+      "Archived",
+      "Activity",
+      "AI agents",
+      "Filters",
+      "Sort",
+      "Rename room",
+      "Save owner key",
+    ]);
+    await expect(sheet).toHaveAttribute("aria-label", "Room");
+    expect(await measure()).toEqual([]);
+
+    // The Labels panel holds the colour radios — the smallest controls in the app at 1.4 rem wide
+    // before P2-REVIEW. Creating a label here also gives the card panel a row to measure.
+    await sheet.locator(".menu-labels").click();
+    await expect(page.locator(".labels-panel")).toBeVisible();
+    const touchLabel = `Touch ${mark()}`;
+    await page.fill(".labels-panel .label-name-input", touchLabel);
+    await page.click(".labels-panel .label-create");
+    await expect(page.locator(".labels-panel .label-chip", { hasText: touchLabel })).toBeVisible();
+    expect(await measure()).toEqual([]);
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".labels-panel")).toHaveCount(0);
+
+    // The card panel's label rows are checkbox label rows too.
+    await page.locator(".card", { hasText: title }).first().click();
+    await expect(page.locator(".card-panel")).toBeVisible();
+    await page.click('[data-focus-key="labels:toggle"]');
+    await expect(page.locator(".label-option").first()).toBeVisible();
+    expect(await measure()).toEqual([]);
+    await page.click(".card-panel-close");
+    await expect(page.locator(".card-panel")).toHaveCount(0);
+  });
+
+  test("the card sheet and the Labels panel cover the column tabs bar (P2-FIX-18)", async ({ page }) => {
+    await createRoom(page);
+    const title = `Tabs under ${mark()}`;
+    await addCard(page, "To do", title);
+
+    // The centre of the tabs bar, measured while nothing covers it: polled until a tap there
+    // reaches the bar, so the board still re-rendering after the add cannot fail it (P2-FIX-26).
+    let centre = { x: 0, y: 0 };
+    await expect
+      .poll(async () => {
+        const bar = await boxOf(page.locator(".column-tabs"));
+        centre = { x: bar.x + bar.width / 2, y: bar.y + bar.height / 2 };
+        return page.evaluate((p) => document.elementFromPoint(p.x, p.y)?.closest(".column-tabs") !== null, centre);
+      })
+      .toBe(true);
+
+    // hitAt names what a tap at the tabs bar's centre reaches: inside the open layer, or a tab.
+    const hitAt = (layer: string): Promise<{ inLayer: boolean; onTab: boolean }> =>
+      page.evaluate(
+        ([p, sel]) => {
+          const hit = document.elementFromPoint(p.x, p.y);
+          return { inLayer: hit?.closest(sel) != null, onTab: hit?.closest(".column-tab") != null };
+        },
+        [centre, layer] as [{ x: number; y: number }, string],
+      );
+
+    // The full-screen card sheet covers the tabs bar.
+    await page.locator(".card", { hasText: title }).first().click();
+    await expect(page.locator(".card-panel")).toBeVisible();
+    await expect.poll(() => hitAt(".card-panel")).toEqual({ inLayer: true, onTab: false });
+    await page.click(".card-panel-close");
+    await expect(page.locator(".card-panel")).toHaveCount(0);
+
+    // The Labels side panel, opened from the phone Menu, covers it too.
+    await roomMenu(page, "labels");
+    await expect(page.locator(".labels-panel")).toBeVisible();
+    await expect.poll(() => hitAt(".labels-panel")).toEqual({ inLayer: true, onTab: false });
+  });
+
+  test("2-line card title and badges never clip or overlap the 44 px card actions button (P2-FIX-17)", async ({ page }) => {
+    await createRoom(page);
+    const longTitle = `Audit SSE reconnect backoff on mobile Safari and flaky Wi-Fi networks ${mark()}`;
+    await addCard(page, "To do", longTitle);
+
+    // Populate priority, due date and a checklist item so badges sit below the 2-line title.
+    await page.locator(".card", { hasText: mark() }).first().click();
+    await expect(page.locator(".card-panel")).toBeVisible();
+    await page.selectOption(".priority-select", "high");
+    await page.fill('input[aria-label="Due date"]', "2026-12-01");
+    await page.fill(".checklist-add-input", "Verify reconnect");
+    await page.click(".checklist-add-button");
+    await expect(page.locator(".checklist-item")).toHaveCount(1);
+    await page.click(".card-panel-close");
+    await expect(page.locator(".card-panel")).toHaveCount(0);
+
+    const cardItem = page.locator("li.card-item", { hasText: mark() }).first();
+    await expect(cardItem.locator(".card-title")).toBeVisible();
+    await expect(cardItem.locator(".card-priority")).toBeVisible();
+    await expect(cardItem.locator(".card-due")).toBeVisible();
+    await expect(cardItem.locator(".card-checklist-badge")).toBeVisible();
+
+    // Polled: the tile is rebuilt on every change the server confirms, and on a busy machine a
+    // single read can come before the last rebuild (P2-FIX-26).
+    const geometry = (): Promise<{ ok: boolean; reason: string }> =>
+      cardItem.evaluate((li) => {
+        const card = li.querySelector<HTMLElement>(".card");
+        const title = li.querySelector<HTMLElement>(".card-title");
+        const meta = li.querySelector<HTMLElement>(".card-meta");
+        const actions = li.querySelector<HTMLElement>(".card-actions");
+        if (!card || !title || !meta || !actions) return { ok: false, reason: "missing node" };
+        const c = card.getBoundingClientRect();
+        const t = title.getBoundingClientRect();
+        const m = meta.getBoundingClientRect();
+        const a = actions.getBoundingClientRect();
+        const overlaps = (r1: DOMRect, r2: DOMRect): boolean =>
+          r1.left < r2.right - 0.5 && r1.right > r2.left + 0.5 && r1.top < r2.bottom - 0.5 && r1.bottom > r2.top + 0.5;
+        if (card.scrollHeight > card.clientHeight + 2) {
+          return { ok: false, reason: `card clipped vertically: ${card.scrollHeight} > ${card.clientHeight}` };
+        }
+        if (m.bottom > c.bottom + 1) {
+          return { ok: false, reason: `meta below card: ${m.bottom} > ${c.bottom}` };
+        }
+        if (overlaps(t, a)) {
+          return { ok: false, reason: `title overlaps actions: title.right=${t.right}, actions.left=${a.left}` };
+        }
+        if (overlaps(m, a)) {
+          return { ok: false, reason: `meta overlaps actions: meta.right=${m.right}, actions.left=${a.left}` };
+        }
+        if (a.width < 44 || a.height < 44) {
+          return { ok: false, reason: `actions smaller than 44px: ${a.width}x${a.height}` };
+        }
+        return { ok: true, reason: "" };
+      });
+    await expect.poll(geometry).toEqual({ ok: true, reason: "" });
+  });
+});
+
+// Touch drag through the Chrome DevTools Protocol (P2-FIX-19): Input.dispatchTouchEvent goes through
+// the browser's real touch pipeline, so the page sees touch events and pointer events with
+// pointerType "touch", the 300 ms long press and the non-passive touchmove listener included.
+type Point = { x: number; y: number };
+
+async function touch(cdp: CDPSession, type: "touchStart" | "touchMove" | "touchEnd", p: Point): Promise<void> {
+  await cdp.send("Input.dispatchTouchEvent", {
+    type,
+    touchPoints: type === "touchEnd" ? [] : [{ x: Math.round(p.x), y: Math.round(p.y), id: 1 }],
+  });
+}
+
+// longPressTo presses the centre of `from` for 500 ms (the drag starts after 300 ms), then moves the
+// finger to `to` in small steps, like a finger does. The finger stays down.
+async function longPressTo(page: Page, cdp: CDPSession, from: Locator, to: Point): Promise<void> {
+  const box = await boxOf(from);
+  const start = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  await touch(cdp, "touchStart", start);
+  await page.waitForTimeout(500);
+  await expect(from).toHaveClass(/dragging/);
+  const steps = 12;
+  for (let i = 1; i <= steps; i++) {
+    await touch(cdp, "touchMove", {
+      x: start.x + ((to.x - start.x) * i) / steps,
+      y: start.y + ((to.y - start.y) * i) / steps,
+    });
+    await page.waitForTimeout(16);
+  }
+}
+
+// columnTitleAt names the column under a point of the viewport ("" for none).
+function columnTitleAt(page: Page, p: Point): Promise<string> {
+  return page.evaluate(
+    (q) => document.elementFromPoint(q.x, q.y)?.closest("section.column")?.querySelector(".column-title")?.textContent ?? "",
+    p,
+  );
+}
+
+test.describe("phone long-press drag (P2-FIX-19)", () => {
+  test("a card reaches Doing by holding it at the screen edge and by dropping it on the Doing tab", async ({ page }) => {
+    await createRoom(page);
+    const edge = `Edge drag ${mark()}`;
+    const viaTab = `Tab drag ${mark()}`;
+    await addCard(page, "To do", edge);
+    await addCard(page, "To do", viaTab);
+    await waitForStoredChanges(page);
+    const board = page.locator("main.board");
+    const column = (title: string): Locator =>
+      page.locator("section.column", { has: page.locator(".column-title", { hasText: title }) });
+    const snapType = (): Promise<string> => board.evaluate((b) => getComputedStyle(b).scrollSnapType);
+    expect(await snapType()).toContain("mandatory");
+    const cdp = await page.context().newCDPSession(page);
+
+    // 1. Hold the card near the right edge without moving: the board scrolls (snapping is off while
+    //    the drag runs) one column to Doing and waits there; the card drops into Doing.
+    const edgeCard = column("To do").locator(".card", { hasText: edge });
+    const cardBox = await boxOf(edgeCard);
+    const hold = { x: 340, y: cardBox.y + cardBox.height / 2 }; // inside the board's right 40 px
+    await longPressTo(page, cdp, edgeCard, hold);
+    expect(await snapType()).toBe("none");
+    await expect.poll(() => columnTitleAt(page, hold), { timeout: 5000 }).toBe("Doing");
+    expect(await board.evaluate((b) => b.scrollLeft)).toBeGreaterThan(0);
+    await touch(cdp, "touchEnd", hold);
+    await expect(column("Doing").locator(".card", { hasText: edge })).toHaveCount(1);
+    await expect(column("To do").locator(".card", { hasText: edge })).toHaveCount(0);
+    expect(await snapType()).toContain("mandatory"); // snapping is back after the drop
+    // The screen shows Doing, the column that took the card, and its tab is the current one.
+    await expect
+      .poll(async () => {
+        const box = await column("Doing").boundingBox();
+        return box !== null && box.x >= 0 && box.x + box.width <= 360.5;
+      })
+      .toBe(true);
+    await expect(page.locator(".column-tab", { hasText: "Doing" })).toHaveAttribute("aria-current", "true");
+    await waitForStoredChanges(page);
+
+    // 2. Back on To do, drag the other card onto the "Doing" tab: it goes to the end of Doing.
+    await page.locator(".column-tab", { hasText: "To do" }).click();
+    await expect.poll(() => board.evaluate((b) => b.scrollLeft)).toBe(0);
+    const tabCard = column("To do").locator(".card", { hasText: viaTab });
+    const doingTab = page.locator(".column-tab", { hasText: "Doing" });
+    const tabBox = await boxOf(doingTab);
+    const onTab = { x: tabBox.x + tabBox.width / 2, y: tabBox.y + tabBox.height / 2 };
+    await longPressTo(page, cdp, tabCard, onTab);
+    await expect(doingTab).toHaveClass(/drop-target/);
+    await touch(cdp, "touchEnd", onTab);
+    await expect(column("Doing").locator(".card", { hasText: viaTab })).toHaveCount(1);
+    await expect(page.locator(".card-panel")).toHaveCount(0); // the drop opened no card sheet
+
+    // After a reload both cards are in Doing, the tab-dropped one last.
+    await waitForStoredChanges(page);
+    await page.reload();
+    await page.waitForSelector("main.board");
+    await expect(column("Doing").locator(".card .card-title")).toHaveText([edge, viaTab]);
+    await expect(column("To do").locator(".card")).toHaveCount(0);
+
+    // The next tap on a card still opens it: the drops left no swallowed click behind.
+    await column("Doing").locator(".card", { hasText: edge }).tap();
+    await expect(page.locator(".card-panel")).toBeVisible();
+  });
+});
+
+// Layout polish at 360 px (P2-FIX-24): a two-row header, fields that are touch targets, the card
+// limit on a column tab and label rows that wrap as a group. Every number is read in the browser.
+test.describe("phone layout polish (P2-FIX-24)", () => {
+  // centres reads the vertical centre of each element, rounded: elements on one line share it.
+  async function centres(page: Page, selectors: string[]): Promise<number[]> {
+    return page.evaluate((sels) => {
+      return sels.map((sel) => {
+        const el = document.querySelector(sel);
+        if (el === null) return -1;
+        const r = el.getBoundingClientRect();
+        return Math.round(r.y + r.height / 2);
+      });
+    }, selectors);
+  }
+
+  test("the header is two rows: Rooms, the name, Share and Menu, then the column tabs with the column menu", async ({ page }) => {
+    await createRoom(page, { roomName: `Polish ${mark()}`, displayName: "Ana" });
+    await expect(page.locator(".board-header")).toBeVisible();
+
+    // Row one: Rooms, the name, Share, Menu. Row two: the column tabs and the menu of the column
+    // in view (P2-FIX-39).
+    await expect
+      .poll(async () => {
+        const [rooms, share, menu, tab, tabMenu] = await centres(page, [
+          ".all-rooms-button",
+          ".share-button",
+          ".header-menu-button",
+          ".column-tab",
+          ".column-tabs-menu",
+        ]);
+        const near = (a: number | undefined, b: number | undefined): boolean => Math.abs((a ?? -99) - (b ?? 99)) <= 2;
+        return near(rooms, share) && near(share, menu) && near(tab, tabMenu) && (tab ?? 0) > (rooms ?? 0);
+      })
+      .toBe(true);
+
+    // Two rows of 44 px targets with the bar's padding. Before P2-FIX-24 the header was 143 px
+    // (three rows).
+    const header = await boxOf(page.locator(".board-header"));
+    expect(Math.round(header.height)).toBeLessThanOrEqual(106);
+
+    // The name stands between Rooms and Share, inside their row, with "Saved" under it. A long
+    // name is cut with "…" and still keeps a third of the screen (120 px of 360).
+    const name = await boxOf(page.locator(".board-name"));
+    const rooms = await boxOf(page.locator(".all-rooms-button"));
+    const share = await boxOf(page.locator(".share-button"));
+    expect(name.x).toBeGreaterThanOrEqual(rooms.x + rooms.width);
+    expect(name.x + name.width).toBeLessThanOrEqual(share.x);
+    expect(name.y).toBeGreaterThanOrEqual(rooms.y - 1);
+    expect(name.y + name.height).toBeLessThanOrEqual(rooms.y + rooms.height + 1);
+    expect(name.width).toBeGreaterThanOrEqual(120);
+    expect(await page.locator(".board-name").evaluate((el) => getComputedStyle(el).textOverflow)).toBe("ellipsis");
+    // The owner's role is not in the bar on a phone; a view-only link keeps its badge (below).
+    await expect(page.locator(".board-header .role-badge")).toBeHidden();
+
+    // On this narrow screen the Rooms button shows its arrow only and keeps its name.
+    const words = await boxOf(page.locator(".all-rooms-text"));
+    expect(Math.round(words.width)).toBeLessThanOrEqual(1);
+    await expect(page.getByRole("button", { name: "Rooms", exact: true })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+
+    // The menu says who you are and how many people are online, which the bar has no room for.
+    const sheet = await openRoomMenu(page);
+    await expect(sheet.locator(".menu-head-name")).toHaveText("Ana");
+    await expect(sheet.locator(".menu-people .menu-meta")).toHaveText("1 online of 1");
+    await page.keyboard.press("Escape");
+    await expect(sheet).toHaveCount(0);
+    await expect(page.locator(".header-menu-button")).toBeFocused();
+  });
+
+  test("a view-only link keeps its badge under the room name", async ({ page, browser }) => {
+    const { view } = await createRoom(page, { roomName: `View ${mark()}` });
+    await waitForStoredChanges(page);
+    const ctx = await browser.newContext({ viewport: { width: 360, height: 740 }, hasTouch: true });
+    const viewer = await ctx.newPage();
+    try {
+      await openViewer(viewer, view);
+      const badge = viewer.locator(".board-header .role-badge");
+      await expect(badge).toBeVisible();
+      await expect(badge).toHaveText("View only");
+      const name = await boxOf(viewer.locator(".board-name"));
+      const box = await boxOf(badge);
+      expect(box.y).toBeGreaterThanOrEqual(name.y + name.height - 1);
+      expect(Math.abs(box.x - name.x)).toBeLessThan(2);
+      expect(await viewer.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+      // Its menu has no editing item, and no column menu stands beside the tabs.
+      expect(await roomMenuLabels(viewer)).toEqual(["People", "Labels", "Archived", "Filters", "Sort"]);
+      await expect(viewer.locator(".column-tabs-menu")).toHaveCount(0);
+    } finally {
+      await ctx.close();
+    }
+  });
+
+  test("every text field and select in the card sheet and the board bar is at least 44 px high", async ({ page }) => {
+    await createRoom(page);
+    const title = `Fields ${mark()}`;
+    await addCard(page, "To do", title);
+
+    // fieldsIn lists the visible text fields and selects under root as "class:height".
+    const fieldsIn = async (root: string): Promise<string[]> =>
+      page.evaluate((sel) => {
+        const fields = 'input:not([type="checkbox"]):not([type="radio"]), select, textarea';
+        const out: string[] = [];
+        for (const el of Array.from(document.querySelectorAll<HTMLElement>(sel)).flatMap((r) => Array.from(r.querySelectorAll<HTMLElement>(fields)))) {
+          const r = el.getBoundingClientRect();
+          if (r.width === 0 || r.height === 0) continue;
+          out.push(`${el.classList[0] ?? el.tagName}:${Math.round(r.height) >= 44 ? "ok" : Math.round(r.height)}`);
+        }
+        return out;
+      }, root);
+
+    // The board bar has no row of its own on a phone (P2-FIX-39): Sort is a sheet of the menu,
+    // and the search field is inside the filter sheet.
+    expect(await fieldsIn(".filter-bar")).toEqual([]);
+    await roomMenu(page, "filters");
+    await expect(page.locator(".filter-sheet .filter-search")).toBeVisible();
+    expect(await fieldsIn(".filter-sheet")).toEqual(["filter-search:ok"]);
+    await page.click(".filter-sheet-done");
+
+    // The card sheet with its editors and pickers open.
+    await page.locator(".card", { hasText: title }).first().click();
+    await expect(page.locator(".card-panel")).toBeVisible();
+    await page.click(".card-panel-add-desc");
+    await page.click(".dep-add");
+    await expect(page.locator(".card-panel .dep-filter")).toBeVisible();
+    await expect(page.locator(".card-panel .card-panel-desc-input")).toBeVisible();
+    await expect
+      .poll(() => fieldsIn(".card-panel"))
+      .toEqual([
+        "card-panel-desc-input:ok",
+        "priority-select:ok",
+        "date-input:ok",
+        "date-input:ok",
+        "checklist-add-input:ok",
+        "link-url-input:ok",
+        "link-title-input:ok",
+        "dep-filter:ok",
+        "comment-add-input:ok",
+      ]);
+  });
+
+  test("a column tab shows “n / limit” when its column has a card limit", async ({ page }) => {
+    await createRoom(page);
+    await addCard(page, "To do", `Limit one ${mark()}`);
+    const tab = page.locator(".column-tab", { hasText: "To do" });
+    await expect(tab).toHaveText("To do (1)");
+
+    // The menu of the column in view is at the end of the tab row (P2-FIX-39).
+    await expect(tab).toHaveAttribute("aria-current", "true");
+    await page.click(".column-tabs-menu");
+    await page.locator(".menu-item", { hasText: "Set card limit" }).click();
+    await page.fill(".dialog-input", "2");
+    await page.click(".dialog-confirm");
+    await expect(tab).toHaveText("To do (1 / 2)");
+    await expect(tab).toHaveAttribute("aria-label", "To do, 1 of 2 cards");
+
+    await addCard(page, "To do", `Limit two ${mark()}`);
+    await expect(tab).toHaveText("To do (2 / 2)");
+    await expect(tab).toHaveAttribute("aria-label", "To do, 2 of 2 cards, column is full");
+    // The other tabs keep the plain count.
+    await expect(page.locator(".column-tab", { hasText: "Doing" })).toHaveText("Doing (0)");
+    await waitForStoredChanges(page);
+  });
+
+  test("a label row is two lines: chip and count, then Rename, the colour and Delete together", async ({ page }) => {
+    await createRoom(page);
+    await roomMenu(page, "labels");
+    await expect(page.locator(".labels-panel")).toBeVisible();
+    for (const name of [`Bug ${mark()}`, `A longer label ${mark()}`]) {
+      await page.fill(".labels-panel .label-name-input", name);
+      await page.click(".labels-panel .label-create");
+      await expect(page.locator(".labels-panel .label-chip", { hasText: name })).toBeVisible();
+    }
+
+    // lines gives, per row, the line (0 or 1) of chip, count, Rename, colour and Delete.
+    const lines = async (): Promise<number[][]> =>
+      page.evaluate(() =>
+        Array.from(document.querySelectorAll(".labels-panel .label-row")).map((row) => {
+          const ys = Array.from(row.querySelectorAll(".label-chip, .label-count, .label-rename, .label-recolour, .label-delete")).map((el) => {
+            const r = el.getBoundingClientRect();
+            return Math.round(r.y + r.height / 2);
+          });
+          const first = Math.min(...ys);
+          return ys.map((y) => (y - first <= 2 ? 0 : 1));
+        }),
+      );
+    await expect.poll(lines).toEqual([
+      [0, 0, 1, 1, 1],
+      [0, 0, 1, 1, 1],
+    ]);
+    // Nothing reaches past the panel.
+    const overflow = await page.evaluate(() => {
+      const panel = document.querySelector(".labels-panel");
+      if (panel === null) return ["no panel"];
+      const right = panel.getBoundingClientRect().right;
+      return Array.from(panel.querySelectorAll<HTMLElement>(".label-row *"))
+        .filter((el) => el.getBoundingClientRect().right > right + 0.5 && !el.classList.contains("sr-only"))
+        .map((el) => el.className);
+    });
+    expect(overflow).toEqual([]);
+    await waitForStoredChanges(page);
+  });
+});
+
+// Consistency leftovers at 360 px (P2-FIX-27): only a browser applies the stylesheet, so the People
+// panel's width and the styles of the Label name field and of a dialog's field label are read here.
+test.describe("consistency leftovers (P2-FIX-27)", () => {
+  test("People is as wide as the screen; the Label name field and a dialog's field label look like the other fields", async ({ page }) => {
+    await createRoom(page);
+
+    // People covers the whole 360 px, like Labels.
+    await roomMenu(page, "people");
+    await expect(page.locator(".members-panel")).toBeVisible();
+    await expect
+      .poll(async () => {
+        const box = await boxOf(page.locator(".members-panel"));
+        return [Math.round(box.x), Math.round(box.width)];
+      })
+      .toEqual([0, 360]);
+    await page.click(".members-close");
+    await expect(page.locator(".members-panel")).toHaveCount(0);
+
+    // The Label name field: the theme's border, fill, radius and font, not the browser's own box.
+    await roomMenu(page, "labels");
+    await expect(page.locator(".labels-panel")).toBeVisible();
+    const field = ".labels-panel .label-name-input";
+    // P2-FIX-38: a field is a well, with the --field fill, the --border-control line and 10 px
+    // corners. The panel opens with the focus in this field, and a field that has the focus has
+    // the focus colour as its line, so the resting look is read after the focus left it. The line
+    // changes its colour over 120 ms, so both colours are polled.
+    await expect(page.locator(field)).toBeFocused();
+    await expect.poll(() => styleOf(page, field, "border-top-color")).toBe(await tokenColour(page, "--focus"));
+    await page.locator(field).blur();
+    expect(await styleOf(page, field, "background-color")).toBe(await tokenColour(page, "--field"));
+    await expect.poll(() => styleOf(page, field, "border-top-color")).toBe(await tokenColour(page, "--border-control"));
+    expect(await styleOf(page, field, "border-top-width")).toBe("1px");
+    expect(await styleOf(page, field, "border-top-style")).toBe("solid");
+    expect(await styleOf(page, field, "border-top-left-radius")).toBe("4px");
+    expect(await styleOf(page, field, "font-family")).toBe(await styleOf(page, "body", "font-family"));
+    // Its label: 0.85rem (13.6 px), semibold, on a line of its own.
+    const fieldLabel = ".labels-panel .label-new > label";
+    expect(await styleOf(page, fieldLabel, "font-size")).toBe("13.6px");
+    expect(await styleOf(page, fieldLabel, "font-weight")).toBe("600");
+    expect(await styleOf(page, fieldLabel, "display")).toBe("block");
+
+    // A dialog's field label (Rename label) has the same label style.
+    const name = `Bug ${mark()}`;
+    await page.fill(field, name);
+    await page.click(".labels-panel .label-create");
+    await expect(page.locator(".labels-panel .label-chip", { hasText: name })).toBeVisible();
+    await page.click(".labels-panel .label-rename");
+    await expect(page.locator(".dialog .dialog-label")).toBeVisible();
+    expect(await styleOf(page, ".dialog .dialog-label", "font-size")).toBe("13.6px");
+    expect(await styleOf(page, ".dialog .dialog-label", "font-weight")).toBe("600");
+    expect(await styleOf(page, ".dialog .dialog-label", "display")).toBe("block");
+    await page.click(".dialog-cancel");
+    await waitForStoredChanges(page);
+  });
+});
+
+// The rules of P2-FIX-23/24/27 in every place (P2-FIX-28). Only a browser applies the stylesheet,
+// so the widths, fonts, colours and positions are read here, at 360 px.
+test.describe("the same rules everywhere (P2-FIX-28)", () => {
+  // edges reads the left edge and the width of an element, rounded.
+  async function edges(page: Page, selector: string): Promise<[number, number]> {
+    const box = await boxOf(page.locator(selector));
+    return [Math.round(box.x), Math.round(box.width)];
+  }
+
+  // otherFonts lists the visible text fields and selects under root whose font is not the page's.
+  async function otherFonts(page: Page, root: string): Promise<string[]> {
+    return page.evaluate((sel) => {
+      const page = getComputedStyle(document.body).fontFamily;
+      const out: string[] = [];
+      const fields = document.querySelectorAll(`${sel} input:not([type="checkbox"]):not([type="radio"]), ${sel} select, ${sel} textarea`);
+      for (const f of fields) {
+        if ((f as HTMLElement).offsetParent === null) continue;
+        if (getComputedStyle(f).fontFamily !== page) out.push(f.className);
+      }
+      return out;
+    }, root);
+  }
+
+  test("every side panel, the card sheet and the filter sheet are as wide as the screen", async ({ page }) => {
+    await createRoom(page);
+    const panels = [
+      { item: "people", panel: ".members-panel", close: ".members-close" },
+      { item: "labels", panel: ".labels-panel", close: ".labels-close" },
+      { item: "archived", panel: ".archived-panel", close: ".archived-close" },
+      { item: "activity", panel: ".activity-panel", close: ".activity-close" },
+    ] as const;
+    for (const p of panels) {
+      await roomMenu(page, p.item);
+      // Each one is built by the shared frame, so it carries the frame's class.
+      await expect(page.locator(`aside.side-panel${p.panel}`), p.item).toBeVisible();
+      await expect.poll(() => edges(page, p.panel), p.item).toEqual([0, 360]);
+      await page.click(p.close);
+      await expect(page.locator(p.panel)).toHaveCount(0);
+    }
+    // No panel was left out of the loop: the menu has these four, AI agents, which is a page
+    // (P3-02), Filters and Sort, which are sheets, and Rename room and Save owner key, which are
+    // dialogs.
+    expect(await roomMenuLabels(page)).toEqual([
+      "People",
+      "Labels",
+      "Archived",
+      "Activity",
+      "AI agents",
+      "Filters",
+      "Sort",
+      "Rename room",
+      "Save owner key",
+    ]);
+
+    const title = `Sheet ${mark()}`;
+    await addCard(page, "To do", title);
+    await page.locator(".card-open", { hasText: title }).click();
+    await expect(page.locator(".card-panel")).toBeVisible();
+    await expect.poll(() => edges(page, ".card-panel")).toEqual([0, 360]);
+    await page.click(".card-panel-close");
+    await expect(page.locator(".card-panel")).toHaveCount(0);
+
+    await roomMenu(page, "filters");
+    await expect(page.locator(".filter-sheet")).toBeVisible();
+    await expect.poll(() => edges(page, ".filter-sheet")).toEqual([0, 360]);
+    await page.click(".filter-sheet-done");
+    await waitForStoredChanges(page);
+  });
+
+  test("every pair of side panels at 360 px leaves one panel, on the board and on the API tokens page (P2-FIX-29)", async ({ page }) => {
+    test.setTimeout(120_000);
+    await createRoom(page);
+    await waitForStoredChanges(page);
+    await expectOneSidePanelPerPair(page, true);
+
+    await roomMenu(page, "tokens");
+    await expect(page.locator(".tokens-title")).toBeVisible();
+    await expectOneSidePanelPerPair(page, true);
+    await expect(page.locator(".tokens-title")).toBeVisible(); // the page is still there under the panels
+  });
+
+  test("fields use the app font, forms end with their button at the left, and the archived banner reads in the warning colour", async ({ page }) => {
+    await createRoom(page);
+    const title = `Fonts ${mark()}`;
+    await addCard(page, "To do", title);
+    await page.locator(".card-open", { hasText: title }).click();
+    await expect(page.locator(".card-panel")).toBeVisible();
+
+    // Every field of the card sheet, the blocker search included; the description editor keeps
+    // the monospace font on purpose and is not open here.
+    await page.click(".card-panel .dep-add");
+    await expect(page.locator(".card-panel .dep-filter")).toBeVisible();
+    await expect(page.locator(".card-panel .link-url-input")).toBeVisible();
+    expect(await otherFonts(page, ".card-panel")).toEqual([]);
+    await page.click(".card-panel-edit-title");
+    await expect(page.locator(".card-panel-title-input")).toBeVisible();
+    expect(await otherFonts(page, ".card-panel")).toEqual([]);
+    await page.keyboard.press("Escape");
+
+    // Add link and Comment start at the left edge of their fields and are not stretched.
+    for (const [button, field] of [
+      [".link-add-button", ".link-url-input"],
+      [".comment-add-button", ".comment-add-input"],
+    ] as const) {
+      const b = await boxOf(page.locator(`.card-panel ${button}`));
+      const f = await boxOf(page.locator(`.card-panel ${field}`));
+      expect(Math.round(b.x), button).toBe(Math.round(f.x));
+      expect(b.width, button).toBeLessThan(f.width / 2);
+    }
+
+    // The selects of "Move to…" use the app font too.
+    await page.click(".card-panel-move");
+    await expect(page.locator(".dialog .dialog-select").first()).toBeVisible();
+    expect(await otherFonts(page, ".dialog")).toEqual([]);
+    await page.click(".dialog-cancel");
+
+    // An archived card: the banner's sentence has the warning text colour, not the muted grey.
+    await page.click(".card-panel-archive");
+    await expect(page.locator(".card-panel")).toHaveCount(0);
+    await waitForStoredChanges(page);
+    await roomMenu(page, "archived");
+    await expect(page.locator(".archived-panel")).toBeVisible();
+    expect(await otherFonts(page, ".archived-panel")).toEqual([]);
+    // Restore and Delete stay together on one line.
+    const restore = await boxOf(page.locator(".archived-panel .archived-restore"));
+    const del = await boxOf(page.locator(".archived-panel .archived-delete"));
+    expect(Math.round(restore.y + restore.height / 2)).toBe(Math.round(del.y + del.height / 2));
+    await page.click(".archived-panel .archived-card");
+    await expect(page.locator(".card-panel .archived-banner")).toBeVisible();
+    expect(await styleOf(page, ".archived-banner p", "color")).toBe(await tokenColour(page, "--warning-fg"));
+    await page.click(".card-panel-close");
+    await page.click(".archived-close");
+
+    // Labels: Create ends the form like Add link and Comment.
+    await roomMenu(page, "labels");
+    await expect(page.locator(".labels-panel")).toBeVisible();
+    const create = await boxOf(page.locator(".labels-panel .label-create"));
+    const name = await boxOf(page.locator(".labels-panel .label-name-input"));
+    expect(Math.round(create.x)).toBe(Math.round(name.x));
+    expect(create.width).toBeLessThan(name.width / 2);
+    await page.click(".labels-close");
+    await waitForStoredChanges(page);
+  });
+});
+
+// Modal drawers at 360 px (P2-FIX-30). A drawer covers the whole screen here, so there is no
+// dimmed page to tap: Close and Escape close it. The page under it is inert all the same, Tab
+// stays in the drawer, and the backdrop does not blur what nobody can see.
+test.describe("modal drawers on a phone (P2-FIX-30)", () => {
+  // focusInside reports whether the focus is on an element inside the drawer.
+  async function focusInside(page: Page, panel: string): Promise<boolean> {
+    return page.evaluate((sel) => {
+      const drawer = document.querySelector(sel);
+      const active = document.activeElement;
+      return drawer !== null && active !== null && active !== document.body && drawer.contains(active);
+    }, panel);
+  }
+
+  // coveredBy reports whether the four corners and the centre of the screen all hit the drawer.
+  async function coveredBy(page: Page, panel: string): Promise<boolean> {
+    return page.evaluate((sel) => {
+      const drawer = document.querySelector(sel);
+      if (drawer === null) return false;
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      return [
+        [2, 2],
+        [w - 2, 2],
+        [2, h - 2],
+        [w - 2, h - 2],
+        [w / 2, h / 2],
+      ].every(([x, y]) => {
+        const hit = document.elementFromPoint(x ?? 0, y ?? 0);
+        return hit !== null && drawer.contains(hit);
+      });
+    }, panel);
+  }
+
+  test("a side panel and the card sheet make the page inert, keep Tab inside and give the page back", async ({ page }) => {
+    await createRoom(page);
+    const title = `Modal ${mark()}`;
+    await addCard(page, "To do", title);
+    await waitForStoredChanges(page);
+
+    await roomMenu(page, "people");
+    await expect(page.locator(".members-close")).toBeFocused();
+    await expect(page.locator(".members-panel")).toHaveAttribute("aria-modal", "true");
+    await expect(page.locator("#app")).toHaveAttribute("inert", "");
+    await expect.poll(() => coveredBy(page, ".members-panel")).toBe(true);
+    expect(await styleOf(page, ".drawer-backdrop", "backdrop-filter")).toBe("none");
+    for (let i = 0; i < 8; i++) {
+      await page.keyboard.press("Tab");
+      expect(await focusInside(page, ".members-panel"), `People: Tab press ${i + 1}`).toBe(true);
+    }
+    await page.click(".members-close");
+    await expect(page.locator(".members-panel")).toHaveCount(0);
+    await expect(page.locator(".drawer-backdrop")).toHaveCount(0);
+    await expect(page.locator("#app")).not.toHaveAttribute("inert", "");
+
+    // The card sheet (P2-19b) is the same drawer.
+    await page.locator(".card-open", { hasText: title }).click();
+    await expect(page.locator(".card-panel-close")).toBeFocused();
+    await expect(page.locator(".card-panel")).toHaveAttribute("aria-modal", "true");
+    await expect(page.locator("#app")).toHaveAttribute("inert", "");
+    await expect.poll(() => coveredBy(page, ".card-panel")).toBe(true);
+    for (let i = 0; i < 100; i++) {
+      await page.keyboard.press("Tab");
+      expect(await focusInside(page, ".card-panel"), `card sheet: Tab press ${i + 1}`).toBe(true);
+    }
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".card-panel")).toHaveCount(0);
+    await expect(page.locator(".drawer-backdrop")).toHaveCount(0);
+    await expect(page.locator("#app")).not.toHaveAttribute("inert", "");
+
+    // The board takes a tap again.
+    await page.locator(".card-open", { hasText: title }).click();
+    await expect(page.locator(".card-panel")).toBeVisible();
+    await page.click(".card-panel-close");
+    await expect(page.locator(".card-panel")).toHaveCount(0);
+    await waitForStoredChanges(page);
+  });
+});
+
+test.describe("API tokens page on a phone (P3-02)", () => {
+  test("the page, the shown token and the header note fit at 360 px with 44 px targets", async ({ page }) => {
+    await createRoom(page, { roomName: `Phone tokens ${mark()}` });
+    await roomMenu(page, "tokens");
+    await expect(page.locator(".tokens-title")).toHaveText("API tokens");
+    await expect(page.locator(".tokens-list-slot .state-empty")).toHaveText("No API tokens yet.");
+
+    const fits = async (): Promise<void> => {
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+    };
+    // Every control of the page is a touch target: buttons, the name field and each choice.
+    const small = async (): Promise<string[]> =>
+      page.evaluate(() => {
+        const out: string[] = [];
+        const sel = ".tokens-page button, .tokens-page input[type=text], .tokens-page label.token-option, .board-header button";
+        for (const el of Array.from(document.querySelectorAll<HTMLElement>(sel))) {
+          const r = el.getBoundingClientRect();
+          if (r.width === 0 || r.height === 0) continue;
+          if (r.width < 44 || r.height < 44) out.push(`${el.className}: ${Math.round(r.width)}x${Math.round(r.height)}`);
+        }
+        return out;
+      });
+    await fits();
+    expect(await small()).toEqual([]);
+
+    // A web connector token: the long token and its setup lines wrap inside the screen.
+    const name = `Phone web ${mark()}`;
+    await page.fill(".token-name-input", name);
+    await page.locator('.token-option-box input[value="web"]').check();
+    await page.click(".token-create");
+    await expect(page.locator(".token-once-title")).toHaveText("Copy your token now");
+    await expect(page.locator(".token-snippet")).toHaveCount(3);
+    await fits();
+    expect(await small()).toEqual([]);
+    for (const box of await page.locator(".token-snippet-text").all()) {
+      const b = await boxOf(box);
+      expect(b.x).toBeGreaterThanOrEqual(0);
+      expect(b.x + b.width).toBeLessThanOrEqual(360.5);
+    }
+
+    // The header says the connector is active, inside the screen (FR-TOKEN-05). The bar's row
+    // has no room for it beside the name on a phone, so the badge has a short row of its own
+    // under Rooms, Share and Menu (P2-FIX-39), inside the bar.
+    const badge = page.locator(".board-header .badge-ai");
+    await expect(badge).toContainText("AI connector active");
+    const badgeBox = await boxOf(badge);
+    expect(badgeBox.x).toBeGreaterThanOrEqual(0);
+    expect(badgeBox.x + badgeBox.width).toBeLessThanOrEqual(360.5);
+    const menuBox = await boxOf(page.locator(".header-menu-button"));
+    const barBox = await boxOf(page.locator(".board-header"));
+    expect(badgeBox.y).toBeGreaterThanOrEqual(menuBox.y + menuBox.height - 1);
+    expect(badgeBox.y + badgeBox.height).toBeLessThanOrEqual(barBox.y + barBox.height);
+    expect(badgeBox.height).toBeLessThanOrEqual(32);
+    // Who is online is in the menu: you, of the two members the room has now (the agent of the
+    // new token is a member), and one agent is connected.
+    const sheet = await openRoomMenu(page);
+    await expect(sheet.locator(".menu-people .menu-meta")).toHaveText("1 online of 2");
+    await expect(sheet.locator(".menu-tokens .menu-meta")).toHaveText("1 connected");
+    await page.keyboard.press("Escape");
+    await expect(sheet).toHaveCount(0);
+
+    // Done hides the token; the list has the row; revoking it leaves the lasting note.
+    await page.click(".token-done");
+    await expect(page.locator(".token-once")).toHaveCount(0);
+    const row = page.locator(".token-row", { hasText: name });
+    await expect(row).toBeVisible();
+    await fits();
+    expect(await small()).toEqual([]);
+    await row.locator(".token-revoke").click();
+    await page.locator(".dialog .dialog-confirm").click();
+    await expect(page.locator(".tokens-list-slot .state-empty")).toBeVisible();
+    const note = page.locator(".board-header .badge-ai-used");
+    await expect(note).toContainText("AI connector was used since");
+    await expect(page.locator(".board-header .badge-ai")).toHaveCount(0);
+    const noteBox = await boxOf(note);
+    expect(noteBox.x).toBeGreaterThanOrEqual(0);
+    expect(noteBox.x + noteBox.width).toBeLessThanOrEqual(360.5);
+    await fits();
+
+    // Back to the board: the note stays, also after a reload.
+    await page.click(".tokens-back");
+    await expect(page.locator("main.board")).toBeVisible();
+    await expect(note).toBeVisible();
+    await page.reload();
+    await page.waitForSelector("main.board");
+    await expect(page.locator(".board-header .badge-ai-used")).toContainText("AI connector was used since");
+  });
+});
+
+// The phone card sheet and the fields fit (P2-FIX-33). Only a browser applies the stylesheet, so
+// the widths, heights and text sizes are read here, at 360 px.
+test.describe("phone card sheet and fields fit (P2-FIX-33)", () => {
+  const LONG_COLUMN = "Waiting for the legal team and the design agency to review"; // 58 of 60 characters
+  const LONG_CARD = `Write the launch post for the new website and check every legal page twice before it goes live ${"again ".repeat(8)}`.trim();
+
+  // renameColumn renames the column at index (its tab is tapped first, so it is in view).
+  async function renameColumn(page: Page, index: number, name: string): Promise<void> {
+    await page.locator(".column-tab").nth(index).click();
+    await expect(page.locator(".column-tab").nth(index)).toHaveAttribute("aria-current", "true");
+    // The menu of the column in view is at the end of the tab row (P2-FIX-39). The column's own
+    // header is not on a phone; it comes back with the name field while the column is renamed.
+    await page.click(".column-tabs-menu");
+    await page.locator(".menu .menu-item", { hasText: "Rename" }).first().click();
+    await expect(page.locator(".column-rename")).toBeVisible();
+    await page.locator(".column-rename").fill(name);
+    await page.locator(".column-rename").press("Enter");
+    await expect(page.locator(".column-rename")).toHaveCount(0);
+    await expect(page.locator(".column-tab").nth(index).locator(".column-tab-name")).toHaveText(name);
+    await expect(page.locator("section.column").nth(index).locator(".column-header")).toBeHidden();
+  }
+
+  // smallText lists the visible text fields and selects whose text is below 16 px.
+  async function smallText(page: Page): Promise<string[]> {
+    return page.evaluate(() => {
+      const out: string[] = [];
+      const fields = 'input:not([type="checkbox"]):not([type="radio"]), select, textarea';
+      for (const el of Array.from(document.querySelectorAll<HTMLElement>(fields))) {
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0) continue;
+        const size = parseFloat(getComputedStyle(el).fontSize);
+        if (size < 16) out.push(`${el.classList[0] ?? el.tagName}: ${size}px`);
+      }
+      return out;
+    });
+  }
+
+  // outsideDialog lists the fields, the title and the buttons of the open dialog that reach past
+  // its edges, and says when the dialog itself scrolls sideways.
+  async function outsideDialog(page: Page): Promise<string[]> {
+    return page.evaluate(() => {
+      const dialog = document.querySelector<HTMLElement>(".dialog");
+      if (dialog === null) return ["no dialog"];
+      const d = dialog.getBoundingClientRect();
+      const out: string[] = [];
+      if (d.left < 0 || d.right > window.innerWidth) out.push("the dialog is wider than the screen");
+      if (dialog.scrollWidth > dialog.clientWidth) out.push(`the dialog scrolls sideways (${dialog.scrollWidth} > ${dialog.clientWidth})`);
+      for (const el of Array.from(dialog.querySelectorAll<HTMLElement>("input, select, textarea, h2, button"))) {
+        const r = el.getBoundingClientRect();
+        if (r.left < d.left || r.right > d.right) out.push(`${el.classList[0] ?? el.tagName}: ${Math.round(r.left)}–${Math.round(r.right)}`);
+      }
+      return out;
+    });
+  }
+
+  test("a checklist item is one row with its menu button at the end, and every tap target of the card sheet is 44 px", async ({ page }) => {
+    await createRoom(page);
+    const title = `Sheet ${mark()}`;
+    await addCard(page, "To do", title);
+    await addCard(page, "To do", `Other ${mark()}`);
+    await page.locator(".card", { hasText: title }).first().click();
+    const panel = page.locator(".card-panel");
+    await expect(panel).toBeVisible();
+
+    for (const text of ["Check the GDPR terms with the lawyer", "Publish"]) {
+      await panel.locator(".checklist-add-input").fill(text);
+      await panel.locator(".checklist-add-input").press("Enter");
+      await expect(panel.locator(".checklist-text", { hasText: text })).toBeVisible();
+    }
+    await panel.locator(".link-url-input").fill("https://example.org/brief");
+    await panel.locator(".link-title-input").fill("Design brief");
+    await panel.locator(".link-add-button").click();
+    await expect(panel.locator(".link-anchor")).toHaveText("Design brief");
+    await panel.locator(".dep-add").click();
+    await panel.locator(".dep-filter").fill("Other");
+    await expect(panel.locator(".dep-option")).toHaveCount(1);
+
+    // Each item is one row (P2-FIX-40): the tick box, the text and one button that opens the
+    // item's menu, a 44 px target at the right edge of the sheet. The text has all the room
+    // between the two, so a short text is one line and a long one breaks between its words.
+    const items = await page.evaluate(() =>
+      Array.from(document.querySelectorAll<HTMLElement>(".card-panel .checklist-item")).map((li) => {
+        const text = li.querySelector<HTMLElement>(".checklist-text")!.getBoundingClientRect();
+        const tick = li.querySelector<HTMLElement>(".checklist-toggle")!.getBoundingClientRect();
+        const more = li.querySelector<HTMLElement>(".checklist-item-menu")!.getBoundingClientRect();
+        return {
+          textWidth: Math.round(text.width),
+          textHeight: Math.round(text.height),
+          buttons: li.querySelectorAll("button").length,
+          more: [Math.round(more.width), Math.round(more.height)],
+          oneRow: more.top < text.bottom && more.bottom > text.top && tick.top < text.bottom && tick.bottom > text.top,
+          order: tick.right <= text.left + 0.5 && text.right <= more.left + 0.5,
+          insideSheet: tick.left >= 0 && more.right <= window.innerWidth,
+        };
+      }),
+    );
+    expect(items).toHaveLength(2);
+    for (const item of items) {
+      expect(item.textWidth).toBeGreaterThanOrEqual(250);
+      expect(item.buttons).toBe(1); // no permanent Edit, Move or Delete button
+      expect(item.more).toEqual([44, 44]);
+      expect(item.oneRow).toBe(true);
+      expect(item.order).toBe(true);
+      expect(item.insideSheet).toBe(true);
+    }
+    expect(items[1]?.textHeight).toBeLessThanOrEqual(45); // "Publish": one line in its 44 px row
+    expect(items[0]?.textHeight).toBeLessThanOrEqual(70); // the long text: two lines at most
+
+    // By touch: the menu of the first item opens inside the screen, over the sheet, as a solid
+    // surface with 44 px entries. "Move up" is there and disabled; "Move down" moves the item and
+    // the focus is back on its button.
+    const long = "Check the GDPR terms with the lawyer";
+    const more = panel.getByRole("button", { name: `Actions for: ${long}`, exact: true });
+    await more.tap();
+    const menu = page.getByRole("menu", { name: `Actions for: ${long}`, exact: true });
+    await expect(menu).toBeVisible();
+    await expectOnTop(menu.getByRole("menuitem", { name: "Edit", exact: true }));
+    const menuBox = await boxOf(menu);
+    expect(menuBox.x).toBeGreaterThanOrEqual(0);
+    expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(360);
+    for (const h of await menu.getByRole("menuitem").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().height))) {
+      expect(h).toBeGreaterThanOrEqual(44);
+    }
+    expect(await menu.evaluate((el) => getComputedStyle(el).backdropFilter)).toBe("none");
+    await expect(menu.getByRole("menuitem", { name: "Move up", exact: true })).toBeDisabled();
+    await menu.getByRole("menuitem", { name: "Move down", exact: true }).tap();
+    await expect(menu).toHaveCount(0);
+    await expect(panel.locator(".checklist-text")).toHaveText(["Publish", long]);
+    await expect(more).toBeFocused();
+    await waitForStoredChanges(page);
+    // The other three entries by touch. "Move up" puts the item back, "Edit" opens the editor and
+    // Cancel gives the focus back to the button, "Delete" takes an item away.
+    const tapEntry = async (item: string, entry: string): Promise<void> => {
+      await panel.getByRole("button", { name: `Actions for: ${item}`, exact: true }).tap();
+      const open = page.getByRole("menu", { name: `Actions for: ${item}`, exact: true });
+      await expect(open).toBeVisible();
+      await open.getByRole("menuitem", { name: entry, exact: true }).tap();
+      await expect(open).toHaveCount(0);
+    };
+    await tapEntry(long, "Move up");
+    await expect(panel.locator(".checklist-text")).toHaveText([long, "Publish"]);
+    await expect(more).toBeFocused();
+    await waitForStoredChanges(page);
+    await tapEntry(long, "Edit");
+    await expect(panel.locator(".checklist-edit-input")).toBeFocused();
+    await panel.locator(".checklist-edit-cancel").tap();
+    await expect(panel.locator(".checklist-edit-input")).toHaveCount(0);
+    await expect(more).toBeFocused();
+    await panel.locator(".checklist-add-input").fill("Not needed");
+    await panel.locator(".checklist-add-input").press("Enter");
+    await expect(panel.locator(".checklist-text")).toHaveText([long, "Publish", "Not needed"]);
+    await waitForStoredChanges(page);
+    await tapEntry("Not needed", "Delete");
+    await expect(panel.locator(".checklist-text")).toHaveText([long, "Publish"]);
+    await waitForStoredChanges(page);
+    // The sheet is as wide as the screen, and its Close button is a 44 px target.
+    const sheet = await boxOf(panel);
+    expect([Math.round(sheet.x), Math.round(sheet.width)]).toEqual([0, 360]);
+    const close = await boxOf(panel.locator(".card-panel-close"));
+    expect(close.width).toBeGreaterThanOrEqual(44);
+    expect(close.height).toBeGreaterThanOrEqual(44);
+    // Priority and Start date share a row; Due date starts the next one. Move to…, Archive and
+    // Delete card stay at the lower edge of the screen, in one row, inside it.
+    const [prio, start, due] = await Promise.all(["#card-priority", "#card-start-date", "#card-due-date"].map((sel) => boxOf(panel.locator(sel))));
+    expect(Math.abs((prio?.y ?? 0) - (start?.y ?? -9))).toBeLessThan(2);
+    expect(due?.y ?? 0).toBeGreaterThan((start?.y ?? 0) + (start?.height ?? 0));
+    expect(Math.round(prio?.width ?? 0)).toBe(Math.round(start?.width ?? -1));
+    const foot = await boxOf(panel.locator(".card-panel-footer"));
+    expect(Math.round(foot.y + foot.height)).toBe(740);
+    const tops = await panel.locator(".card-panel-footer button").evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top)));
+    expect(tops).toHaveLength(3);
+    expect(new Set(tops).size).toBe(1);
+    const del = await boxOf(panel.locator(".card-panel-delete"));
+    expect(del.x + del.width).toBeLessThanOrEqual(360);
+
+    // Every tap target of the sheet: buttons, tick boxes, the result rows of "Find a card", the
+    // links of the Links section, and the fields.
+    const small = await page.evaluate(() => {
+      const out: string[] = [];
+      const sel = "button, input.checklist-toggle, .dep-option, a.link-anchor, summary, input:not([type='checkbox']):not([type='radio']), select, textarea";
+      for (const el of Array.from(document.querySelectorAll<HTMLElement>(".card-panel")).flatMap((r) => Array.from(r.querySelectorAll<HTMLElement>(sel)))) {
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0) continue;
+        const narrow = el.matches("button, input.checklist-toggle") && r.width < 44;
+        if (r.height < 44 || narrow) out.push(`${el.classList[0] ?? el.tagName}: ${Math.round(r.width)}x${Math.round(r.height)}`);
+      }
+      return out;
+    });
+    expect(small).toEqual([]);
+    // A tap at the lower edge of a tick box's 44 px area ticks that box and nothing else (the
+    // next item's box is right under it). Then a tap at the right edge, beside the text, takes
+    // the tick away again.
+    const tick = panel.locator(".checklist-toggle").first();
+    // In the middle of the sheet, clear of the sticky title bar. The taps are at screen points:
+    // a locator's own tap measures from inside the box's see-through border.
+    await tick.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    const area = await boxOf(tick);
+    expect([Math.round(area.width), Math.round(area.height)]).toEqual([44, 44]);
+    await page.touchscreen.tap(area.x + 22, area.y + 42);
+    await expect(tick).toBeChecked();
+    await expect(panel.locator(".checklist-edit-input")).toHaveCount(0);
+    await waitForStoredChanges(page); // the server's answer rebuilds the panel: tap after it
+    await tick.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    const again = await boxOf(tick);
+    await page.touchscreen.tap(again.x + 42, again.y + 22);
+    await expect(tick).not.toBeChecked();
+    // The drawn box is 20 px in the middle of the area, at the left edge of the section.
+    const drawn = await tick.evaluate((el) => {
+      const cs = getComputedStyle(el);
+      const r = el.getBoundingClientRect();
+      const section = el.closest("section")!.getBoundingClientRect();
+      return { box: r.width - 2 * parseFloat(cs.borderLeftWidth), left: Math.round(r.left + parseFloat(cs.borderLeftWidth) - section.left) };
+    });
+    expect(drawn).toEqual({ box: 20, left: 0 });
+    await waitForStoredChanges(page);
+  });
+
+  test("no field of the Move dialog is wider than the dialog with long titles and a long column name", async ({ page }) => {
+    await createRoom(page);
+    await renameColumn(page, 1, LONG_COLUMN);
+    await page.locator(".column-tab").first().click();
+    const first = `${LONG_CARD} ${mark()}`;
+    await addCard(page, "To do", first);
+    await addCard(page, "To do", `${LONG_CARD} second ${mark()}`);
+    await page.locator(".card", { hasText: first }).first().click();
+    await page.locator(".card-panel .card-panel-move").click();
+    await expect(page.locator(".dialog")).toBeVisible();
+    expect(await outsideDialog(page)).toEqual([]);
+    // The two fields are as wide as each other.
+    const [column, position] = await Promise.all([boxOf(page.locator(".dialog select").nth(0)), boxOf(page.locator(".dialog select").nth(1))]);
+    expect(Math.round(column.width)).toBe(Math.round(position.width));
+    // With the long column chosen too.
+    await page.locator(".dialog select").nth(0).selectOption({ label: LONG_COLUMN });
+    expect(await outsideDialog(page)).toEqual([]);
+    expect(await smallText(page)).toEqual([]);
+    await page.click(".dialog-cancel");
+    await waitForStoredChanges(page);
+  });
+
+  test("every field uses 16 px text, and the filter search is one line high", async ({ page }) => {
+    // The start page.
+    await page.goto(`${baseUrl()}/`);
+    await expect(page.locator("#room-name")).toBeVisible();
+    expect(await smallText(page)).toEqual([]);
+
+    await createRoom(page);
+    const title = `Text ${mark()}`;
+    await addCard(page, "To do", title); // the add-card box stays open
+    await expect(page.locator(".add-card-input")).toBeVisible();
+    expect(await smallText(page)).toEqual([]);
+
+    // The filter sheet: the search field is a normal field, not a tall box.
+    await roomMenu(page, "filters");
+    const search = page.locator(".filter-sheet .filter-search");
+    await expect(search).toBeVisible();
+    expect(await smallText(page)).toEqual([]);
+    const searchBox = await boxOf(search);
+    expect(searchBox.height).toBeGreaterThanOrEqual(44);
+    expect(searchBox.height).toBeLessThanOrEqual(56);
+    await page.click(".filter-sheet-done");
+
+    // The card sheet with its editors and pickers open.
+    await page.locator(".card", { hasText: title }).first().click();
+    await expect(page.locator(".card-panel")).toBeVisible();
+    await page.click(".card-panel-add-desc");
+    await page.click(".dep-add");
+    await expect(page.locator(".card-panel .dep-filter")).toBeVisible();
+    expect(await smallText(page)).toEqual([]);
+    await page.click(".card-panel-cancel");
+    await page.click(".card-panel-close");
+    await expect(page.locator(".card-panel")).toHaveCount(0);
+
+    // The Labels panel with a label row (its Colour button) and the new-label field.
+    await roomMenu(page, "labels");
+    await page.fill(".labels-panel .label-name-input", `Legal ${mark()}`);
+    await page.click(".labels-panel .label-create");
+    await expect(page.locator(".labels-panel .label-recolour")).toBeVisible();
+    expect(await smallText(page)).toEqual([]);
+    await page.click(".labels-close");
+    await expect(page.locator(".labels-panel")).toHaveCount(0);
+
+    // The Share dialog with its two link fields.
+    await page.click(".share-button");
+    await expect(page.locator(".dialog .share-link")).toHaveCount(2);
+    expect(await smallText(page)).toEqual([]);
+    expect(await outsideDialog(page)).toEqual([]);
+    await waitForStoredChanges(page);
+  });
+
+  test("a long column name never makes a column tab wider than the screen", async ({ page }) => {
+    await createRoom(page);
+    await renameColumn(page, 1, LONG_COLUMN);
+    const tab = page.locator(".column-tab").nth(1);
+    // The whole name is the tab's text and its accessible name; only the picture of it is cut.
+    await expect(tab).toHaveText(`${LONG_COLUMN} (0)`);
+    await expect(page.getByRole("button", { name: `${LONG_COLUMN} (0)` })).toBeVisible();
+    const box = await boxOf(tab);
+    expect(box.width).toBeLessThanOrEqual(360 * 0.7 + 0.5);
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    const parts = await tab.evaluate((el) => {
+      const name = el.querySelector<HTMLElement>(".column-tab-name")!;
+      const count = el.querySelector<HTMLElement>(".column-tab-count")!.getBoundingClientRect();
+      const self = el.getBoundingClientRect();
+      return {
+        cut: name.scrollWidth > name.clientWidth,
+        ellipsis: getComputedStyle(name).textOverflow,
+        countInside: count.width > 0 && count.left >= self.left && count.right <= self.right,
+        gap: Math.round(count.left - name.getBoundingClientRect().right),
+      };
+    });
+    expect(parts.cut).toBe(true);
+    expect(parts.ellipsis).toBe("ellipsis");
+    expect(parts.countInside).toBe(true);
+    expect(parts.gap).toBeGreaterThanOrEqual(3); // the space before "(0)"
+    // The next tab still shows a part of itself, and a short name is not cut.
+    const next = await boxOf(page.locator(".column-tab").nth(2));
+    expect(next.x).toBeLessThan(360);
+    const short = await page.locator(".column-tab").first().evaluate((el) => {
+      const name = el.querySelector<HTMLElement>(".column-tab-name")!;
+      return name.scrollWidth > name.clientWidth;
+    });
+    expect(short).toBe(false);
+    // The page itself has no horizontal scroll.
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await waitForStoredChanges(page);
+  });
+});
+
+test.describe("panels and lists on a phone (P2-FIX-36)", () => {
+  const fits = async (page: Page): Promise<void> => {
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+  };
+
+  test("an Activity line with a card's name is as high as one without, and the name is still a 44 px target", async ({ page }) => {
+    // Short names, so that both sentences fit on one line of text at 360 px.
+    await createRoom(page, { displayName: "Ana" });
+    const title = "Ab";
+    await addCard(page, "To do", title);
+    await waitForStoredChanges(page);
+    await roomMenu(page, "activity");
+    const lines = page.locator(".activity-panel .activity-line");
+    const withCard = lines.filter({ hasText: `created “${title}” in “To do”` });
+    const without = lines.filter({ hasText: "joined the room" });
+    await expect(withCard).toHaveCount(1);
+    await expect(without).toHaveCount(1);
+    // Both sentences fit on one line of text, so the two entries have the same height: the card's
+    // name does not make its line taller.
+    expect((await boxOf(withCard)).height).toBe((await boxOf(without)).height);
+    const name = await boxOf(withCard.locator(".activity-card"));
+    expect(name.height).toBeGreaterThanOrEqual(44);
+    // The time and the via note: one piece, one line of text, under the sentence.
+    const when = withCard.locator(".activity-when");
+    await expect(when).toHaveText(/via owner link$/);
+    const lineHeight = await when.evaluate((el) => parseFloat(getComputedStyle(el).lineHeight));
+    expect((await boxOf(when)).height).toBeLessThan(lineHeight * 1.5);
+    // The gaps between the entries are all the same.
+    const gaps = await lines.evaluateAll((els) => {
+      const boxes = els.map((el) => el.getBoundingClientRect());
+      return boxes.slice(1).map((b, i) => Math.round(b.top - boxes[i]!.bottom));
+    });
+    expect(new Set(gaps).size).toBe(1);
+    await fits(page);
+    // The name opens the card.
+    await withCard.locator(".activity-card").click();
+    await expect(page.locator(".card-panel .card-panel-title")).toHaveText(title);
+  });
+
+  test("Archived rows keep one layout at 360 px, with 44 px buttons in the same place", async ({ page }) => {
+    await createRoom(page);
+    const short = `A ${mark()}`.slice(0, 10);
+    const long = `A much longer card title that needs two lines here ${mark()}`;
+    for (const title of [short, long]) {
+      await addCard(page, "To do", title);
+      await page.locator(".card", { hasText: title }).first().click();
+      await page.click(".card-panel-archive");
+      await expect(page.locator(".card-panel")).toHaveCount(0);
+    }
+    await roomMenu(page, "archived");
+    const rows = page.locator(".archived-panel .archived-row");
+    await expect(rows).toHaveCount(2);
+    const xs: number[][] = [];
+    for (const row of [rows.nth(0), rows.nth(1)]) {
+      const title = await boxOf(row.locator(".archived-card"));
+      const restore = await boxOf(row.locator(".archived-restore"));
+      const del = await boxOf(row.locator(".archived-delete"));
+      expect(title.y + title.height).toBeLessThanOrEqual(restore.y + 1); // the title has its own line
+      expect(restore.y).toBe(del.y);
+      for (const b of [title, restore, del]) expect(b.height).toBeGreaterThanOrEqual(44);
+      expect(del.x + del.width).toBeLessThanOrEqual(360);
+      xs.push([restore.x, del.x]);
+    }
+    expect(xs[0]).toEqual(xs[1]);
+    await fits(page);
+    await waitForStoredChanges(page);
+  });
+
+  test("the colour dots of a label row are 44 px targets and stay inside the panel", async ({ page }) => {
+    await createRoom(page);
+    await roomMenu(page, "labels");
+    const panel = page.locator(".labels-panel");
+    await panel.locator(".label-name-input").fill(`Bug ${mark()}`);
+    await panel.locator(".label-create").click();
+    await panel.locator(".label-recolour").click();
+    const dots = panel.locator(".label-row-colours .label-swatch");
+    await expect(dots).toHaveCount(9);
+    const boxes = await dots.evaluateAll((els) => els.map((el) => el.getBoundingClientRect()).map((r) => ({ w: r.width, h: r.height, right: r.right })));
+    for (const b of boxes) {
+      expect(b.w).toBeGreaterThanOrEqual(44);
+      expect(b.h).toBeGreaterThanOrEqual(44);
+      expect(b.right).toBeLessThanOrEqual(360);
+    }
+    await panel.locator(".label-row-colours .swatch-blue").click();
+    await expect(panel.locator(".label-row .label-chip")).toHaveAttribute("data-color", "blue");
+    await expect(panel.locator(".label-row-colours .label-colour-name")).toHaveText("Blue");
+    await fits(page);
+    await waitForStoredChanges(page);
+  });
+});
+
+test.describe("the start page, Share and the error pages on a phone (P2-FIX-37)", () => {
+  const fits = async (page: Page): Promise<void> => {
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+  };
+
+  test("an error page fits at 360 px and its actions are 44 px targets", async ({ page }) => {
+    const { owner } = await createRoom(page);
+    await waitForStoredChanges(page);
+    const url = new URL(owner);
+    const frag = new URLSearchParams(url.hash.replace(/^#/, ""));
+    const k = frag.get("k") ?? "";
+    const badK = (k[0] === "A" ? "B" : "A") + k.slice(1);
+
+    // A failure that stays: one action.
+    await page.goto(`${url.origin}${url.pathname}#k=${badK}&t=${frag.get("t") ?? ""}`);
+    const box = page.locator(".problem-page");
+    await expect(box.locator("h2")).toHaveText("This link's key does not match this room");
+    await expect(box.locator(".problem-brand h1")).toHaveText("Kanished");
+    await expect(box.locator(".problem-actions button")).toHaveText(["Back to start"]);
+    const one = await boxOf(box);
+    expect(one.x).toBeGreaterThanOrEqual(0);
+    expect(one.x + one.width).toBeLessThanOrEqual(360);
+    expect((await boxOf(box.locator(".problem-back"))).height).toBeGreaterThanOrEqual(44);
+    await fits(page);
+
+    // A failure that can pass: two actions, both inside the card.
+    await page.route("**/api/v1/**", (route) => route.abort());
+    await page.goto(`${baseUrl()}/`);
+    await page.goto(owner);
+    await expect(box.locator("h2")).toHaveText("The room could not be opened");
+    const buttons = box.locator(".problem-actions button");
+    await expect(buttons).toHaveText(["Try again", "Back to start"]);
+    const two = await boxOf(box);
+    for (let i = 0; i < 2; i++) {
+      const b = await boxOf(buttons.nth(i));
+      expect(b.height).toBeGreaterThanOrEqual(44);
+      expect(b.x).toBeGreaterThanOrEqual(two.x);
+      expect(b.x + b.width).toBeLessThanOrEqual(two.x + two.width);
+    }
+    // The card stands where the first one stood.
+    expect(Math.round(two.x)).toBe(Math.round(one.x));
+    expect(Math.round(two.width)).toBe(Math.round(one.width));
+    await fits(page);
+    await page.unroute("**/api/v1/**");
+    await buttons.first().click();
+    await expect(page.locator("main.board")).toBeVisible();
+  });
+
+  test("the start page starts in Room name and still fits", async ({ page }) => {
+    await page.goto(`${baseUrl()}/`);
+    await expect(page.locator("#room-name")).toBeFocused();
+    await fits(page);
+  });
+
+  test("Share at 360 px: Reset link is a 44 px danger button clear of Copy, and the Scan line stays with the code", async ({ page }) => {
+    await createRoom(page);
+    await waitForStoredChanges(page);
+    await page.click(".share-button");
+    const dialog = page.locator(".share-dialog");
+    await expect(dialog.locator(".share-row")).toHaveCount(2);
+    await expect(page.getByRole("textbox", { name: "Join link", exact: true })).toBeVisible();
+    await expect(page.getByRole("textbox", { name: "View link", exact: true })).toBeVisible();
+    const danger = await tokenColour(page, "--danger");
+    for (const role of ["edit", "view"]) {
+      const row = dialog.locator(`.share-row[data-role="${role}"]`);
+      const reset = row.locator(".share-reset");
+      expect(await reset.evaluate((el) => getComputedStyle(el).color), role).toBe(danger);
+      const resetBox = await boxOf(reset);
+      const rowBox = await boxOf(row);
+      expect(resetBox.height, role).toBeGreaterThanOrEqual(44);
+      expect(resetBox.x + resetBox.width, role).toBeLessThanOrEqual(rowBox.x + rowBox.width);
+      // Clear of every button above it.
+      for (const above of [".share-copy", ".share-qr-toggle"]) {
+        const a = await boxOf(row.locator(above));
+        expect(resetBox.y - (a.y + a.height), `${role} ${above}`).toBeGreaterThanOrEqual(16);
+      }
+    }
+    await fits(page);
+
+    await dialog.locator(".owner-key-button").click();
+    const key = page.locator(".owner-key-dialog");
+    const line = key.getByText("Scan to open this room as owner on your phone");
+    await expect(line).toHaveCount(0);
+    await key.locator(".owner-key-qr-toggle").click();
+    await expect(line).toBeVisible();
+    const code = await boxOf(key.locator(".share-qr svg"));
+    const lineBox = await boxOf(line);
+    expect(lineBox.y).toBeGreaterThanOrEqual(code.y + code.height);
+    expect(lineBox.x + lineBox.width).toBeLessThanOrEqual(360);
+    await fits(page);
+    await key.locator(".owner-key-qr-toggle").click();
+    await expect(line).toBeHidden();
+  });
+});
+
+test.describe("connecting an AI agent on a phone (P3-FIX-03)", () => {
+  test("“AI agents” is in the menu, and the tokens page, its question and a wrapped JSON line fit at 360 px", async ({ page }) => {
+    await createRoom(page, { roomName: `Phone agent ${mark()}` });
+    const fits = async (): Promise<void> => {
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+    };
+    const inside = async (loc: Locator): Promise<{ x: number; y: number; width: number; height: number }> => {
+      const b = await boxOf(loc);
+      expect(b.x).toBeGreaterThanOrEqual(0);
+      expect(b.x + b.width).toBeLessThanOrEqual(360.5);
+      return b;
+    };
+
+    // The way to the page is "AI agents" in the menu (P2-FIX-39): the board has no row of its
+    // own for it any more, so the cards start higher. The item is as wide as the sheet and a
+    // touch target.
+    await expect(page.locator(".connect-agent")).toHaveCount(0);
+    const sheet = await openRoomMenu(page);
+    const connect = sheet.locator(".menu-tokens");
+    await expect(connect.locator(".menu-label")).toHaveText("AI agents");
+    const button = await inside(connect);
+    expect(button.height).toBeGreaterThanOrEqual(44);
+    expect(button.width).toBeGreaterThanOrEqual(300);
+    await fits();
+
+    await connect.tap();
+    await expect(page).toHaveURL(/\/r\/[A-Za-z0-9_-]{22}\/tokens$/);
+    await expect(page.locator(".tokens-title")).toHaveText("API tokens");
+    await inside(page.locator(".tokens-recommended"));
+    await fits();
+
+    // A local token: two setup blocks, each inside the screen.
+    await page.fill(".token-name-input", `Phone agent ${mark()}`);
+    await page.locator(".token-create").tap();
+    await expect(page.locator(".token-once-title")).toHaveText("Copy your token now");
+    const token = await page.locator(".token-value").inputValue();
+    await expect(page.locator(".token-snippet")).toHaveCount(2);
+    for (const box of await page.locator(".token-snippet-text").all()) await inside(box);
+    await fits();
+    // The token's line of the JSON config wraps under its own start, not at the edge of the box.
+    const line = await page.evaluate((value) => {
+      const lines = Array.from(document.querySelectorAll<HTMLElement>(".token-snippet-line"));
+      const el = lines.filter((l) => (l.textContent ?? "").trim() === `"${value}"`).pop();
+      if (el === undefined) throw new Error("no line with the token alone");
+      const text = el.firstChild as Text;
+      const range = document.createRange();
+      range.setStart(text, text.data.length - text.data.trimStart().length);
+      range.setEnd(text, text.data.trimEnd().length);
+      const rows = new Map<number, number>();
+      for (const r of Array.from(range.getClientRects())) {
+        if (r.width === 0) continue;
+        const y = Math.round(r.top);
+        rows.set(y, Math.min(rows.get(y) ?? Infinity, r.left));
+      }
+      return { box: el.getBoundingClientRect().left, rows: Array.from(rows.values()) };
+    }, token);
+    expect(line.rows.length).toBeGreaterThanOrEqual(3);
+    const first = line.rows[0] ?? 0;
+    expect(first - line.box).toBeGreaterThan(30);
+    for (const left of line.rows) expect(Math.abs(left - first)).toBeLessThan(1.5);
+
+    // Back to board asks; the question and its two buttons fit, and both are touch targets.
+    await page.locator(".tokens-back").tap();
+    const dialog = page.locator(".dialog", { hasText: "Did you copy the token?" });
+    await expect(dialog.locator(".dialog-body p")).toHaveText("It is not shown again.");
+    await inside(dialog);
+    for (const b of await dialog.locator(".dialog-actions button").all()) {
+      const box = await inside(b);
+      expect(box.height).toBeGreaterThanOrEqual(44);
+    }
+    await expect(dialog.locator(".dialog-actions button")).toHaveText(["Go back to the token", "Leave"]);
+    await fits();
+    await dialog.locator(".dialog-cancel").tap();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator(".token-value")).toHaveValue(token);
+
+    // The phone's Back button asks too; Leave returns to the board and the menu's button.
+    await page.goBack();
+    await expect(dialog).toBeVisible();
+    await expect(page).toHaveURL(/\/tokens$/);
+    await dialog.locator(".dialog-confirm").tap();
+    await expect(page.locator("main.board")).toBeVisible();
+    await expect(page).toHaveURL(/\/r\/[A-Za-z0-9_-]{22}$/);
+    await expect(page.locator(".header-menu-button")).toBeFocused();
+    await fits();
+  });
+});
+
+// The phone bar (P2-FIX-39): Filters and Sort live in the menu, and the menu of the column in
+// view stands at the end of the tab row.
+test.describe("the phone bar (P2-FIX-39)", () => {
+  test("Sort is a sheet of the menu, and the menu says which order and how many filters are on", async ({ page }) => {
+    await createRoom(page);
+    const low = `Low ${mark()}`;
+    const urgent = `Urgent ${mark()}`;
+    await addCard(page, "To do", low);
+    await addCard(page, "To do", urgent);
+    await page.locator(".card", { hasText: urgent }).first().click();
+    await page.selectOption(".priority-select", "urgent");
+    await page.click(".card-panel-close");
+    await expect(page.locator(".card-panel")).toHaveCount(0);
+    await waitForStoredChanges(page);
+    const titles = page.locator("section.column").first().locator(".card .card-title");
+    await expect(titles).toHaveText([low, urgent]);
+
+    // The menu names the order in use and says that no filter is on.
+    let sheet = await openRoomMenu(page);
+    await expect(sheet.locator(".menu-sort .menu-meta")).toHaveText("Manual order");
+    await expect(sheet.locator(".menu-filters .menu-meta")).toHaveText("None");
+
+    // Sort opens a sheet with the three orders; the one in use is ticked.
+    await sheet.locator(".menu-sort").click();
+    const sort = page.getByRole("menu", { name: "Sort cards" });
+    await expect(sort).toBeVisible();
+    const orders = sort.getByRole("menuitemradio");
+    await expect(orders).toHaveText(["Manual order", "Priority", "Due date"]);
+    await expect(orders.nth(0)).toHaveAttribute("aria-checked", "true");
+    await expect(orders.nth(1)).toHaveAttribute("aria-checked", "false");
+    for (const box of await orders.evaluateAll((els) => els.map((el) => el.getBoundingClientRect().height))) {
+      expect(box).toBeGreaterThanOrEqual(44);
+    }
+    await orders.nth(1).click();
+    await expect(sort).toHaveCount(0);
+    await expect(page.locator(".header-menu-button")).toBeFocused();
+    await expect(titles).toHaveText([urgent, low]);
+
+    // A filter: the sheet opens from the menu, the board says how many cards it shows, and the
+    // menu counts the filter.
+    await roomMenu(page, "filters");
+    await page.fill(".filter-sheet .filter-search", "Urgent");
+    await page.click(".filter-sheet-done");
+    await expect(page.locator(".filter-sheet")).toBeHidden();
+    await expect(titles).toHaveText([urgent]);
+    await expect(page.locator(".filter-bar .filter-status")).toBeVisible();
+    await expect(page.locator(".filter-bar .filter-status")).toContainText("1 of 2");
+    sheet = await openRoomMenu(page);
+    await expect(sheet.locator(".menu-sort .menu-meta")).toHaveText("Priority");
+    await expect(sheet.locator(".menu-filters .menu-meta")).toHaveText("1 on");
+    await page.keyboard.press("Escape");
+    await expect(sheet).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+  });
+
+  test("the menu is a sheet at the bottom that a tap beside it closes; the column menu follows the column in view", async ({ page }) => {
+    await createRoom(page);
+    const button = page.locator(".header-menu-button");
+    await expect(button).toHaveAttribute("aria-haspopup", "menu");
+    await expect(button).toHaveAttribute("aria-expanded", "false");
+    const sheet = await openRoomMenu(page);
+    await expect(button).toHaveAttribute("aria-expanded", "true");
+    await expect(sheet).toHaveAttribute("role", "menu");
+    const box = await boxOf(sheet);
+    expect(Math.round(box.x)).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(360.5);
+    expect(box.y + box.height).toBeGreaterThan(740 - 24); // it stands at the bottom of the screen
+    // The first item has the focus; the arrow keys move through the items.
+    await expect(sheet.locator(".menu-people")).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(sheet.locator(".menu-labels")).toBeFocused();
+    // A tap on the dimmed page above the sheet closes it and presses nothing under it.
+    await page.touchscreen.tap(180, Math.max(4, box.y / 2));
+    await expect(sheet).toHaveCount(0);
+    await expect(button).toHaveAttribute("aria-expanded", "false");
+    await expect(page.locator("main.board")).toBeVisible();
+    await expect(page.locator(".side-panel, .dialog, .card-panel")).toHaveCount(0);
+
+    // The button at the end of the tab row opens the menu of the column in view.
+    const tabMenu = page.locator(".column-tabs-menu");
+    await expect(tabMenu).toHaveAttribute("aria-label", "Column actions for To do");
+    await page.locator(".column-tab", { hasText: "Doing" }).click();
+    await expect(page.locator(".column-tab", { hasText: "Doing" })).toHaveAttribute("aria-current", "true");
+    await expect(tabMenu).toHaveAttribute("aria-label", "Column actions for Doing");
+    const tabBox = await boxOf(tabMenu);
+    expect(tabBox.width).toBeGreaterThanOrEqual(44);
+    expect(tabBox.height).toBeGreaterThanOrEqual(44);
+    expect(tabBox.x + tabBox.width).toBeLessThanOrEqual(360.5);
+    await tabMenu.click();
+    await expect(page.locator(".menu .menu-item", { hasText: "Rename" }).first()).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".menu")).toHaveCount(0);
+    await expect(tabMenu).toBeFocused();
+  });
+});

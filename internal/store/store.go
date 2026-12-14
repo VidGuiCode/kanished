@@ -1,0 +1,313 @@
+// Package store keeps each room in its own SQLite file under <dataDir>/rooms/<roomId>.db (WAL
+// mode, pure Go driver): room metadata, the append-only encrypted event log with server-assigned
+// seq, the newest snapshot and the access-secret hashes. The store never sees plaintext, room
+// keys or secrets — only their hashes and opaque blobs.
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	_ "modernc.org/sqlite" // registers the driver name "sqlite"
+
+	"github.com/VidGuiCode/kanished/internal/crypto"
+)
+
+// Sentinel errors of this package. Messages never include hashes, blobs or secrets.
+var (
+	// ErrRoomNotFound is returned for unknown, malformed or burned rooms.
+	ErrRoomNotFound = errors.New("room not found")
+	// ErrRoomExists is returned by CreateRoom when the room file already exists.
+	ErrRoomExists = errors.New("room already exists")
+	// ErrUnauthorized is returned when no credential matches the secret hash.
+	ErrUnauthorized = errors.New("unauthorized")
+	// ErrConflict is returned e.g. for a snapshot upToSeq beyond lastSeq or older than stored.
+	ErrConflict = errors.New("conflict")
+	// ErrNoSnapshot is returned by Snapshot when the room has none.
+	ErrNoSnapshot = errors.New("no snapshot")
+	// ErrBadInput is returned for invalid arguments (ids, hashes, limits).
+	ErrBadInput = errors.New("invalid input")
+	// ErrRoomFull means a new event would exceed the room size limit.
+	ErrRoomFull = errors.New("room full")
+	// ErrClosed is returned by every method after Close.
+	ErrClosed = errors.New("store closed")
+)
+
+// Role is a credential's role (PROTOCOL.md §6.2).
+type Role string
+
+const (
+	RoleView  Role = "view"
+	RoleEdit  Role = "edit"
+	RoleOwner Role = "owner"
+)
+
+// Allows reports whether the role includes the needed role (owner ⊇ edit ⊇ view).
+func (r Role) Allows(need Role) bool {
+	switch r {
+	case RoleOwner:
+		return true
+	case RoleEdit:
+		return need == RoleEdit || need == RoleView
+	case RoleView:
+		return need == RoleView
+	}
+	return false
+}
+
+// Credential is one access credential. ID is the envelope actor ("link:view", …, "token:<id>").
+// Kind is "" for a link and "local" or "web" for an API token; LinkVersion is the row's
+// link_version (tokens 0). Burn is always false: tokens have no burn right (OQ-10).
+type Credential struct {
+	ID          string
+	Role        Role
+	TokenID     string
+	Rights      string
+	Burn        bool
+	Kind        string
+	LinkVersion int
+}
+
+// RoomMeta is the room row plus its used page and WAL bytes (PROTOCOL.md §6.1).
+type RoomMeta struct {
+	ID                 string
+	CreatedAt          int64
+	LastActivityAt     int64
+	InactivityDays     int
+	LastSeq            int64
+	SizeBytes          int64
+	WebConnectorActive bool         // the room has a non-revoked web connector token (P3-01)
+	WebConnectorSince  int64        // time of the room's first web connector token, 0 = never; never cleared (OQ-09)
+	LinkVersions       LinkVersions // link versions of the view/edit credentials (owner-only in the API)
+}
+
+// LinkVersions are the link versions stored on the view and edit credentials (PROTOCOL.md §2:
+// 0 = random Phase 1 secret, 1 = derived from the owner secret).
+type LinkVersions struct {
+	View int
+	Edit int
+}
+
+// Store keeps the open rooms in a cache; idle rooms are closed by the janitor. One *sql.DB per
+// room with one connection, plus a per-room writer lock, so appends are ordered and there is no
+// SQLITE_BUSY between our own connections.
+type Store struct {
+	maxRoomSize atomic.Int64
+	dataDir     string
+	log         *slog.Logger
+
+	mu     sync.Mutex
+	rooms  map[string]*roomDB
+	closed bool
+
+	stop chan struct{}
+	wg   sync.WaitGroup
+}
+
+// roomDB is one open room file.
+type roomDB struct {
+	db        *sql.DB
+	mu        sync.Mutex // writer lock: serialises event appends and snapshot writes
+	sizeBytes int64      // used pages plus WAL, guarded by mu; zero means refresh before use
+	refs      int
+	lastUsed  time.Time
+	memAct    atomic.Int64 // newest activity time seen while open; written to disk at most once a minute
+}
+
+// Open creates the rooms directory and starts the janitor (every minute, closes rooms idle for
+// 5 minutes with no operation in progress).
+func Open(dataDir string, log *slog.Logger) (*Store, error) {
+	abs, err := filepath.Abs(dataDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve data dir: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Join(abs, "rooms"), 0o700); err != nil {
+		return nil, fmt.Errorf("create rooms dir: %w", err)
+	}
+	st := &Store{
+		dataDir: abs,
+		log:     log,
+		rooms:   map[string]*roomDB{},
+		stop:    make(chan struct{}),
+	}
+	st.wg.Add(1)
+	go st.janitor()
+	return st, nil
+}
+
+// Close stops the janitor, closes every open room and marks the store closed. Later calls return
+// ErrClosed; calling Close twice is safe.
+func (st *Store) Close() error {
+	st.mu.Lock()
+	if st.closed {
+		st.mu.Unlock()
+		return ErrClosed
+	}
+	st.closed = true
+	rooms := st.rooms
+	st.rooms = map[string]*roomDB{}
+	st.mu.Unlock()
+
+	close(st.stop)
+	st.wg.Wait()
+
+	var firstErr error
+	for id, r := range rooms {
+		r.mu.Lock()
+		// In-memory activity of up to a minute is not on disk yet; write it before closing, so the
+		// room does not expire early (P2-FIX-07).
+		flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := r.flushActivity(flushCtx); err != nil {
+			st.log.Warn("flush activity", "room", id, "err", err)
+		}
+		cancel()
+		if err := r.db.Close(); err != nil && firstErr == nil {
+			firstErr = fmt.Errorf("close room %s: %w", id, err)
+		}
+		r.mu.Unlock()
+	}
+	return firstErr
+}
+
+// janitor closes idle rooms every minute.
+func (st *Store) janitor() {
+	defer st.wg.Done()
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-st.stop:
+			return
+		case now := <-ticker.C:
+			st.closeIdle(now, 5*time.Minute)
+		}
+	}
+}
+
+// closeIdle closes cached rooms that have no operation in progress and have been idle for
+// maxIdle. Callers (janitor, tests) pass now explicitly.
+func (st *Store) closeIdle(now time.Time, maxIdle time.Duration) {
+	type entry struct {
+		id string
+		r  *roomDB
+	}
+	st.mu.Lock()
+	var idle []entry
+	for id, r := range st.rooms {
+		if r.refs == 0 && now.Sub(r.lastUsed) >= maxIdle {
+			idle = append(idle, entry{id, r})
+			delete(st.rooms, id)
+		}
+	}
+	st.mu.Unlock()
+
+	for _, e := range idle {
+		e.r.mu.Lock()
+		if e.r.refs == 0 {
+			// Write the activity that Touch kept only in memory before the file is closed, so the
+			// room does not expire early (P2-FIX-07).
+			flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			if err := e.r.flushActivity(flushCtx); err != nil {
+				st.log.Warn("flush activity", "room", e.id, "err", err)
+			}
+			cancel()
+			if err := e.r.db.Close(); err != nil {
+				st.log.Warn("close idle room", "room", e.id, "err", err)
+			}
+		}
+		e.r.mu.Unlock()
+	}
+}
+
+// acquire validates the room id (before building any path — this blocks path traversal), opens
+// the room file if needed and takes a reference. release drops it. Opening and the schema check
+// run under st.mu: two concurrent first opens of an old room would otherwise both migrate it, and
+// the second ALTER TABLE / CREATE TABLE would fail on the already migrated file.
+func (st *Store) acquire(ctx context.Context, roomID string) (*roomDB, error) {
+	if !crypto.ValidRoomID(roomID) {
+		return nil, ErrRoomNotFound
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.closed {
+		return nil, ErrClosed
+	}
+	if r, ok := st.rooms[roomID]; ok {
+		r.refs++
+		r.lastUsed = time.Now()
+		return r, nil
+	}
+	// Holding st.mu across the open costs other rooms only a short wait (a room is opened once and
+	// a migration is rare) and nothing called here takes the lock itself.
+	path := st.roomPath(roomID)
+	if _, err := os.Stat(path); err != nil {
+		return nil, ErrRoomNotFound
+	}
+	db, err := sql.Open("sqlite", dsn(path, false))
+	if err != nil {
+		return nil, fmt.Errorf("open room: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	if err := checkSchema(ctx, db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	r := &roomDB{db: db, refs: 1, lastUsed: time.Now()}
+	if err := st.loadSize(ctx, r, roomID, db); err != nil {
+		return nil, errors.Join(err, db.Close())
+	}
+	st.rooms[roomID] = r
+	return r, nil
+}
+
+// release drops a reference taken by acquire.
+func (st *Store) release(r *roomDB) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if r.refs > 0 {
+		r.refs--
+	}
+	r.lastUsed = time.Now()
+}
+
+// roomPath is the room's database file. roomID is validated before this is called.
+func (st *Store) roomPath(roomID string) string {
+	return filepath.Join(st.dataDir, "rooms", roomID+".db")
+}
+
+// dsn builds the SQLite DSN: busy timeout 5 s, synchronous FULL (an acknowledged event survives
+// power loss). mode=rw never creates a file; mode=rwc is used only when creating. WAL journal is
+// set in the DSN for existing rooms; a NEW room must not open in WAL yet: PRAGMA auto_vacuum is a
+// silent no-op in WAL mode, and createSchema sets it before switching the fresh file to WAL (P1-12).
+func dsn(path string, create bool) string {
+	mode := "rw"
+	if create {
+		mode = "rwc"
+	}
+	d := "file:" + filepath.ToSlash(path) +
+		"?mode=" + mode +
+		"&_pragma=busy_timeout(5000)" +
+		"&_pragma=synchronous(FULL)"
+	if !create {
+		d += "&_pragma=journal_mode(WAL)"
+	}
+	return d
+}
+
+// removeRoomFiles removes the room's .db, -wal and -shm; missing files are fine (PROTOCOL.md §8).
+func (st *Store) removeRoomFiles(roomID string) {
+	base := st.roomPath(roomID)
+	for _, p := range []string{base, base + "-wal", base + "-shm"} {
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			st.log.Warn("remove room file", "room", roomID, "err", err)
+		}
+	}
+}

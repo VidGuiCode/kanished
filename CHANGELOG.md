@@ -1,0 +1,249 @@
+# Changelog
+
+All notable changes to Kanished are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+### Added
+- The app and AI agents refuse to create more cards or columns than the server allows, with a clear message (P4-07).
+- Rate limits per link and room, per address, for presence and per API token (P4-06).
+- Sliding 24-hour room creation quotas per network and per-room storage limits. Full rooms remain readable and accept snapshots (P4-05).
+- Live updates over Server-Sent Events with catch-up and keep-alive, and an encrypted presence relay (P2-01)
+- Boards update live for everyone; your changes show at once, are retried until stored, and an offline banner appears while reconnecting (P2-02)
+- "Rooms on this device" on the start page: rooms this browser remembers open with one click and can be removed after a confirm (P2-03)
+- Share button with join/view links and QR codes at any time, owner key backup with a reminder, board header and room rename (P2-04)
+- Join a board with a link and a display name; view links open the board read-only (P2-05)
+- Card checklists with Markdown items: add, tick, edit, reorder, delete (P2-06)
+- Comments on cards with Markdown, author and time; edit and delete your own (P2-07)
+- People panel, change your own name, and card assignees including “Any agent” (@ai) (P2-08)
+- Room labels with nine colours, applied to cards (P2-09)
+- Card priority, start and due dates, and an overdue marker (P2-10)
+- Links on cards (http and https only) (P2-11)
+- Card dependencies ("blocked by") with cycle check and a Blocked marker; any column can be a Done column (P2-12)
+- Archive and restore cards, an Archived list, and column card limits with a full warning (P2-13)
+- Filter bar (text, assignee, label, priority, due date, blocked) and sorting by priority or due date (P2-14)
+- Card history and a room activity log for the owner (P2-15)
+- Move cards with the keyboard (Space, arrows, Space) or the “Move to…” dialog; move columns from their menu (P2-16)
+- See who is online on a board; presence is encrypted and never stored (P2-17)
+- The owner can reset the join or view link in Share; the old link stops at once (P2-18)
+- Derived link secrets: the join and view secrets are HKDF-derived from the owner secret (link version 1, shared Go/TS vectors); the server stores the link version per link credential (schema v2 with migration) and reports `linkVersions` to the owner (P2-03)
+- Multi-user browser tests for realtime, offline, view-only, presence and link replacement (P2-20)
+- Design decisions: Go stack, always-on end-to-end encryption, API tokens for AI agents,
+  inactivity timer, limits and anti-spam.
+- Go module and the `kanished` binary with `serve` (HTTP server with a `/healthz` endpoint that
+  checks the data volume), `healthcheck` and `version` subcommands; all settings from environment
+  variables with the documented defaults; JSON logs with automatic redaction of tokens, secrets
+  and link fragments (P0-01)
+- Quality checks in `scripts/check.sh` (gofmt, `go vet`, staticcheck, `go test`, govulncheck at
+  pinned versions), now run by `scripts/verify.sh` and the `pre-merge` hook (P0-01)
+- Web app shell: a vanilla TypeScript placeholder start page (light/dark theme) bundled with
+  esbuild and embedded in the binary with `go:embed`, served at `/` with strict security headers;
+  `scripts/verify.sh` now also type-checks, lints, tests and builds the web app (P0-02)
+- Docker image (multi-stage, final stage `scratch`, non-root, read-only root filesystem, no shell)
+  with a `kanished healthcheck`-based health check, plus `docker-compose.yml` with one service, one
+  port bound to localhost and one data volume; `.dockerignore` keeps private files out of the build
+  context (P0-03)
+- GitHub Actions workflow `ci` (same checks as `scripts/verify.sh` plus `go test -race` and a Docker
+  build with a 20 MB size limit), all actions pinned to commit SHAs; `scripts/check.sh` now also
+  enforces a coverage gate (Go ≥ 80% excluding `cmd/kanished`, web ≥ 80% lines) and runs actionlint
+  (P0-04)
+- Go crypto package `internal/crypto`: base64url without padding, random keys/secrets/ids,
+  SHA-256 secret hashes, AES-256-GCM blobs with the per-room/per-purpose AAD, room link and API
+  token string parsing/formatting; shared test vectors in `testdata/vectors/crypto.json`,
+  generated and verified by a Go test (P1-01)
+- Web app crypto module `web/src/crypto/` (WebCrypto, no runtime dependencies) implementing the
+  same PROTOCOL.md §1–3 and §9 formats; a Vitest suite runs every case of
+  `testdata/vectors/crypto.json` against it, so browser and Go provably produce the same blobs,
+  links and tokens (P1-02)
+- Go event model `internal/events`: envelope and payload, payload validation with the PROTOCOL.md
+  §4.3 text limits, AES-256-GCM payload encryption, the board state of §5 and the pure reducer
+  for the 15 Phase 1 event types; shared event vectors in `testdata/vectors/events/` (7 files),
+  generated and verified by a Go test (P1-03)
+- Web app board model `web/src/model/`: the §4/§5 types, payload validation, the pure
+  copy-on-write reducer for the 15 Phase 1 event types, derived flags and payload
+  encryption; a Vitest runner applies every case of all 7 `testdata/vectors/events/` files with
+  deep-frozen inputs, so the TypeScript reducer provably matches the Go one (P1-04)
+- Room store `internal/store`: one SQLite file per room (`modernc.org/sqlite`, pure Go, WAL,
+  `synchronous=FULL`) with the room row, the append-only encrypted event log with
+  server-assigned `seq` and idempotent event ids, the newest snapshot and the access-secret
+  hashes; rooms are opened on demand, closed when idle, and deleted by removing the file (P1-05)
+- HTTP API under `/api/v1` (`internal/server`): `POST /rooms`, `GET /rooms/{id}`,
+  `POST|GET /rooms/{id}/events` and `GET|PUT /rooms/{id}/snapshot`, bearer authentication with
+  the role of the access secret (view/edit/owner), strict JSON decoding (content type, size
+  limit, unknown fields, trailing data), JSON errors for every failure including unknown API
+  paths, and activity tracking on the mutating endpoints; secrets, hashes and blobs never
+  reach a log line or an error message (P1-06)
+- Web app skeleton (P1-07): client-side router (`/` and `/r/<roomId>#k=…&t=…`, fragment never
+  sent to the server), typed `ApiClient` for the Phase 1 endpoints with `ApiError` codes,
+  plain-words `messageFor` texts, the safe `h()` DOM builder, loading/error/empty/offline states,
+  accessible confirm/prompt dialogs with a focus trap, and `RoomSession` which opens a room from
+  a link, decrypts and applies its event log and sends serialised, idempotent events
+- Safe Markdown renderer `web/src/markdown/render.ts` (P1-08): DOM-only subset (paragraphs,
+  h1–h3, fenced code, blockquotes, lists, rules; inline escapes, code spans, autolinks, links,
+  bare URLs, emphasis) with an element/attribute allowlist, text nodes only, and http/https/
+  mailto links only; the spec is `testdata/vectors/markdown.json` with 71 cases including XSS
+  vectors, plus an allowlist walker over 500 random hostile inputs and performance tests
+- Create-room flow (P1-09): start page with room-name/display-name form and inline validation,
+  resumable `RoomCreator` (key + three secrets + ids generated once, idempotent event sends), the
+  key card with owner/join/view links, copy buttons, QR codes (`qrcode-generator` 2.0.4, D-013,
+  SVG built with createElementNS only) and the `room-key.json` download, plus per-device member
+  ids in `device/identity.ts` (localStorage with memory fallback, member id only)
+- Board view (P1-10): columns side by side with add / rename / move / delete (menu), cards with
+  add form, the card panel (title, Markdown description with live-safe rendering, delete), save
+  status with retry on the same event id, the "your name" prompt when the device has no member
+  id, role-based read-only view, focus restore across re-renders, phone layout, and the
+  accessible `ui/menu.ts` / `ui/text.ts` helpers
+- Drag and drop for cards and columns (P1-11) with Pointer Events (mouse, pen, touch via a
+  300 ms long press so scrolling keeps working): ghost + placeholder, auto-scroll, one
+  `card.moved` / `column.moved` event per drop, no event on a no-op drop, click suppressed after
+  a drag; pure position maths in `ui/drop-position.ts`
+- Fuzz and property tests (P1-14): Go native fuzz targets `FuzzOpen`, `FuzzParseLink`,
+  `FuzzParseToken` (internal/crypto) and `FuzzDecodePayload`, `FuzzApply` (internal/events), seeded
+  from the shared vectors, asserting no panic, exact error sentinels, round-trip stability and the
+  board invariants after every `Apply` (`checkInvariants`, also unit-tested on broken states); CI
+  fuzzes each target for 30 s and uploads crashers. TypeScript side: seeded property tests
+  (`mulberry32`, 2 000 inputs) for `parseLink`/`parseToken`/`fromB64u` and 2 000 random payloads
+  through the reducer with the ported invariants (`web/src/model/invariants.ts`)
+- Browser end-to-end tests (P1-13): Playwright (`@playwright/test` 1.65.1, dev dependency, D-014)
+  drives a real Chromium against a real `kanished serve` on a random port with a temp data dir —
+  `web/e2e/`: create-room (key card, links, QR, room-key.json), board (columns, cards, safe Markdown
+  panel, confirms, reload), drag and drop, security (no key/secret/plaintext in any request URL or
+  body, plain-words errors, no page errors) and a phone-viewport spec; the teardown stops the server
+  and fails the run if the unique marker or any key/secret value appears in the data dir or the
+  server log. `scripts/check.sh` runs the e2e step (Chromium install is a no-op once present), CI
+  installs the browser with `--with-deps`, and `internal/server/noplaintext_test.go` proves in Go
+  that no plaintext reaches disk or logs
+- Snapshots (P1-12): a client with edit rights writes an encrypted snapshot of the board state
+  every 500 events; opening a room loads the newest snapshot plus only the events after it; the
+  server keeps the newest snapshot and compacts events older than `upToSeq - 1000` in the same
+  transaction, then frees the pages with `PRAGMA incremental_vacuum` (new room files get
+  `auto_vacuum=INCREMENTAL` — set before the WAL switch because the pragma is a no-op in WAL
+  mode); a broken snapshot is ignored and the board falls back to the events with a "History
+  before #N is not available." note when events were compacted; `web/src/model/snapshot.ts`
+  validates the full state shape on load
+- Optional room creation password: with `KANISHED_CREATE_PASSWORD` set, the start page asks for it
+  (any letters, sent as `createPassword` in the request body); joining stays link-only and the
+  password is never logged or stored (P3-14)
+- Server-wide caps: no new room beyond `KANISHED_MAX_ROOMS` (403 `room_limit_reached`), no new
+  room or change once the data folder holds `KANISHED_MAX_TOTAL_STORAGE` (507 `storage_full`;
+  snapshots and retries of stored changes still go through), and a full disk answers 507 instead of
+  500; the start page and the board say so in plain words (P3-15)
+- API tokens: create, list and revoke tokens with read or edit rights; only the owner creates web connector tokens (P3-01)
+- API tokens page: create local or web connector tokens with setup lines for Claude Code, claude.ai and other MCP clients; revoke tokens; "AI connector active" badge and the lasting "AI connector was used" note; the reset dialog lists the tokens of the old link (P3-02)
+- Go event model parity check and helpers for the AI tools (P3-03)
+- MCP tools core with list_boards, get_board and get_card (P3-04)
+- MCP write tools (create, move, update, priority, dates, assign, labels, checklist, comments, dependencies, archive; delete archives) and next_task (P3-05)
+- AI agents write encrypted snapshots like the browser, so agent-only rooms load fast (P3-11)
+- MCP bridge: kanished mcp --token runs the board tools locally over stdio; the server never sees the room key (P3-06)
+
+### Changed
+- Reduced the local Docker image below 20 MB while keeping the server and MCP bridge in one static binary (P2-FIX-46).
+- Cards keep a randomly chosen decoration across redraws. Completed notes get a gold seal and a local move into Done gives a short burst unless reduced motion is enabled (P2-FIX-45).
+- Guard repeated submissions, resume interrupted room creation, show rejected writes and avoid tight retries or repeated full rate-limit scans (P2-FIX-45).
+- Board pinboard styling with dot paper, marker headings, patterned tape and pushpins. Note text and drag targets stay straight (P2-FIX-44).
+- Board cards look like sticky notes with coloured paper by column, a glued edge and a folded corner in both themes (P2-FIX-43).
+- P2-FIX-42: Warm paper surfaces, serif headings and forest green actions across the start page, boards, menus and drawers, with a matching dark theme.
+- Consistent Kanished visual identity across the start page, board and mobile layouts: three-column brand mark, local SVG favicon, Warm Stone & Verdigris light and warm obsidian dark palettes, framed start form, clear surface and action hierarchy, phone Menu properly hiding inline actions, and unclipped non-overlapping card titles and badges (P2-FIX-17)
+- The board fills the desktop screen: the three default columns are fully visible at 1280 px without scrolling, Share is the one primary header action, and the owner-key notice and the filter row sit closer above the columns; the phone layout is unchanged (P2-FIX-16)
+- People, Labels, Archived and Activity share one side-panel frame; nothing visible changes (P2-FIX-13)
+- Docs: README, DESIGN and the milestone checklists match the product as built (P2-FIX-10)
+- Docs: the Phase 2 checklist expects "via …" in the room Activity list, not in a card's history (P2-FIX-10)
+- The start page and design guide describe the features available in Phase 2 (P2-FIX-15)
+- Phone layout with a column switcher and full-screen card view, larger touch targets (P2-19b)
+- Out-of-date tabs no longer write snapshots and ask the user to reload (P2-FIX-09b)
+- The server keeps the 3 newest snapshots and 7 days of events, and refuses snapshots from out-of-date pages (P2-FIX-09a)
+- A lowered card or column limit no longer hides existing cards or columns; only new ones are refused (P2-FIX-11)
+- Accessibility fixes on the board, panels and dialogs (P2-16)
+- Creating a room opens the board at once; the room is remembered on this device; join and view links are derived from the owner key (P2-03)
+- Deleting a column archives its cards and says so in its dialog (P2-13)
+- KANISHED_RATE_LIMIT (default 60/min) is now a strict per-address budget for room creation, OAuth and failed authentication only; page files are not counted (P3-12)
+- People, Labels, Archived, Activity and the card panel are modal drawers: while one is open, the rest of the app (the header too) is dimmed and blurred behind it and cannot be clicked, reached with Tab or read by a screen reader, and a click or tap outside the drawer closes it, like Escape and Close do (unsaved text is treated the same, and the focus returns to what opened the drawer). Tab stays inside the drawer. A card opened from Archived lies on Archived with a dim step of its own, and a click outside closes only the card. Dialogs still open on top of a drawer. A browser without backdrop blur gets a stronger dim, and "reduce motion" turns the fade off (P2-FIX-30)
+- A new look, "soft clay and glass", in light and dark: buttons, card tiles and list boxes are raised clay that lifts under the pointer and sinks when pressed; columns, fields and tick boxes are recessed wells; the board header, menus, dialogs, the card and side panels and toasts are frosted glass that floats over the board, on a canvas with a soft teal and ember glow. Status badges, label chips, counts and avatars have one shape each (an agent's avatar is a rounded square), a priority shows three bars next to its name, and the checklist bar is a thin teal line. The page behind an open panel is dimmed but no longer blurred. With "reduce motion" nothing moves, and a browser without background blur shows every glass layer solid. No layout or wording changes (P2-FIX-38)
+- A new top bar on the board, in one bar of glass that stays at the top of the window: Rooms, the room name, your role, a "Key not saved" chip, the save status, the AI connector state, the people of the room as stacked avatars, Share and a "Room" menu. The chip replaces the full-width owner-key reminder: a click opens the owner key, its × hides it on this device, and "Save owner key" in the menu says "Not saved" until the key is saved. The avatars carry a dot for who is online and name everyone who is online under the pointer, under the keyboard focus and to a screen reader; a click opens People, which now marks who is online and lists a visitor with a view-only link. The Room menu says who you are and holds People, Labels, Archived, Activity, AI agents (the API tokens page; the board's "Connect an AI agent" button moved here), Rename room and Save owner key; the arrow keys, Home, End and Escape work it. On a phone the bar is one row (back, the room name with the save status under it, Share and the menu) with the column tabs as its second row and the menu of the column in view at their end; the menu also holds Filters and Sort, and the first card starts near the top of the screen. The faint mark at the top left above the bar (the shadow of the hidden skip link) is gone (P2-FIX-39)
+- The card drawer: a checklist item is its tick box, its text and one `⋯` button; Edit, Move up, Move down and Delete are in that button's menu (Move up is off on the first item, Move down on the last), by mouse, touch and keyboard, and the focus is back on the button when the menu closes. A done item is struck through, and "Checklist" has its count and its bar on its own line. Priority, Start date and Due date share one row with the label above each field (two fields a row on a phone). Move to…, Archive and Delete card stay at the lower edge of the drawer while the card scrolls. A menu that has no room under its button opens above it (P2-FIX-40).
+
+### Fixed
+- The first click or keyboard activation after dragging a card or column now works even if the browser skipped the drop click (P2-FIX-47).
+- The web unit tests no longer fail on a busy machine: they wait for the result they check or drive the code's timers with a fake clock instead of waiting a fixed time, the room session tests seal and decrypt hundreds of identical events once, and the browser tests wait until a layer or layout check holds instead of reading it once (P2-FIX-26)
+- Phone: the column tabs bar no longer shows through or takes taps from the card sheet, the side panels or dialogs (P2-FIX-18)
+- Phone: a long-pressed card reaches another column — hold it near the left or right screen edge to scroll one column at a time, or drop it on a column tab to put it at the end of that column (P2-FIX-19)
+- No dialog is taller than the screen: a long dialog (Share with both QR codes open) scrolls inside, so its title and Close button stay reachable on desktop and phone (P2-FIX-20)
+- An error message under a field ("A label with this name already exists.", "Links must start with http:// or https://.", the checklist, comment, date, title and column forms) stays until you edit that field or the action succeeds; a change by another person no longer removes it (P2-FIX-21)
+- The Owner key dialog names only what the owner can do today; a full column asks "Move this card anyway?" when you move a card; the reset-link question says in plain words what people keep (P2-FIX-22)
+- Calmer buttons in the card panel, Labels and People: only the button that submits a form (Add, Add link, Comment, Create, Save) is filled; buttons that open something are plain, label Delete is marked as a danger, "Move to…", "Archive" and "Delete card" have room between them, and the comment box looks like the other fields (P2-FIX-23)
+- Layout polish: Labels rows stay on one line on a wide screen and wrap as chip and count, then Rename, colour and Delete on a phone; your name with "(you)" no longer breaks mid-name in People; on a phone every text field and select is at least 44 px high and the header fits in two rows with the role badge next to the room name; the skip link is fully hidden until it has the focus; a column with one card is announced as "1 card"; the label colour dots are clearly different from each other in the dark theme; the header says "Offline" instead of a count while the connection is down; a phone column tab shows "n / limit" when the column has a card limit; the checklist item editor keeps its text box full width with Save and Cancel below; an error message that is still showing is not read out again when someone else changes the board (P2-FIX-24)
+- Card History and the Activity panel say who and what changed: an assignment names the person or agent ("Ana assigned Bo"), an edit names the fields ("Bo changed the title and the due date"), a name change of a person, the board, a column or a label shows the old and the new name, and a column change says whether it became a done column or which card limit it got. Changes older than the board's last saved snapshot keep the shorter line (P2-FIX-25)
+- Consistency leftovers: the "Label name" field in Labels looks like every other field; the colour dots of the new-label form are clearly different from each other in the light theme too; field labels in dialogs (Rename, Move to…) look like the field labels in the panels; "Restore" on an archived card is a plain button; the People panel covers the whole screen on a phone; an error line in a card section or at the top of a panel is read out once by a screen reader, not again each time the board changes (P2-FIX-27)
+- The same rules in every place: every side panel (People, Labels, Archived, Activity) covers the whole screen on a phone; only a button that submits a form is filled — "Restore" and "Delete" in Archived, "Owner key…" in Share, "Retry now", "Try again" and "Back to start" are plain or red buttons now; "Create" in Labels sits at the left like "Add link" and "Comment", and the error line of the link form is above its button; every text field and select uses the app's font ("Move to…", dates, priority, links, the card and archive search); the sentence in the archived-card banner has the warning colour; the message bar, save errors, the offline and sync banners, the notes in the header and "No cards match these filters." are read out once by a screen reader, not again each time the board changes (P2-FIX-28)
+- Dark theme: readable buttons, offline banner and danger buttons; every colour has a dark value (P2-19a)
+- Small fixes: no nested links in Markdown labels, blocker errors are shown, panels opened from Archived, Activity or a blocker report a deleted card, a second finger no longer disturbs a drag, keyboard pick-up is paused while a filter is active (P2-FIX-06)
+- Dialogs and panels always show on top of what opened them, also on phones; leaving a room stops its connection and closes its panels (P2-FIX-05)
+- Renaming a column or typing a new card is no longer committed early or lost when others change the board; dialogs and menus return the focus to their button (P2-FIX-04b)
+- Typing in the card panel is no longer lost, committed early or moved when others change the board (P2-FIX-04a)
+- The session test "detects a history gap from compacted events" has the 60 s time limit of the other 500-event tests, so a busy full test run no longer times it out (P2-FIX-14)
+- The board end-to-end test waits for "Saved" before it reloads, so the leave-page warning for unsent changes can no longer hang the reload (P2-FIX-14)
+- Event vectors: checklist, comments, assignees, labels and priority-dates vectors checked against the rules (P2-FIX-08b)
+- Event vectors: `-update` no longer rewrites existing cases; Go checks that its events equal the file; links, dependencies and archive vectors checked against the rules; new dependency and archive cases (P2-FIX-08a)
+- The board shows a retry banner when loading fails, room creation can be retried, closing a tab with unsent changes asks first, and old presence is ignored (P2-FIX-03b)
+- Live sync applies events strictly in order, clears your own changes after a reload, and keeps the board and retries when loading fails (P2-FIX-03a)
+- The id "constructor" works like any other id, an unreadable event keeps the room limits, and a snapshot with invalid content is refused (P2-FIX-02)
+- The drag end-to-end test waits for its elements and for the board's save status before measuring, so a redraw can no longer fail it at random (P2-FIX-12)
+- A live-update connection that stops reading is closed; recent room activity is kept when a room is closed; presence and config checks are stricter; logs can never show keys or byte data (P2-FIX-07)
+- `scripts/verify.sh` keeps the committed file modes when it records the tested tree, so the pre-merge check no longer rebuilds every merge on Windows checkouts
+- The Go reducer reads event payloads exactly like the browser (key case, duplicate keys, number forms); new raw-text decode vectors (P2-FIX-01)
+- Escape no longer closes the whole card panel when a section (an open checklist or comment edit,
+  the assignee picker) or a dialog handled it first — found by the P2-08 keyboard tests
+- An open add-card or add-column form no longer pulls the focus back into its field when the board
+  re-renders while you work elsewhere (typing in the card panel, moving a checklist item with the
+  keyboard) — found by the P2-06 e2e tests
+- Web API client: the default `fetchFn` was captured unbound and then called as `this.fetchFn(...)`,
+  so the browser's fetch threw "Illegal invocation" and every request failed with "Cannot reach the
+  server" in a real browser (jsdom/Node tests never hit it because they inject `fetchFn`); it is now
+  bound through `globalThis.fetch` — found by the P1-13 e2e tests
+- Web build: `web/src/crypto/secrets.ts` and its test were silently ignored by the `secrets.*`
+  gitignore rule and missing from the commit; the rule now excludes them and the files are
+  committed (P1-02)
+- Config: size values that overflow `int64` (e.g. `21474836480GB`) are now rejected with an error
+  naming the variable instead of wrapping to a wrong value (P0-REVIEW)
+- CI: `go test -race` runs on the same package list as `scripts/check.sh`, so it no longer picks
+  up Go packages inside `web/node_modules` after `npm ci` (P0-REVIEW)
+- Logging: error and Stringer attributes now pass through the redaction helper too (only string
+  attributes were redacted before), and a recovered panic is logged as a fixed text plus its type,
+  never the panic value; the request-log `ResponseWriter` wrapper now implements `Unwrap()` and
+  `Flush()` so SSE can work through it (P1-REVIEW)
+- Store: room activity inside the one-minute write throttle is now kept in memory and reported by
+  `GET /rooms/{id}` instead of being dropped (P1-REVIEW)
+- Web: `validDate` accepts years 0000–9999 like Go's `time.Parse` (browser/bridge parity); the
+  event-vector runner also checks `expectedDerived` (overdue/blocked) like the Go runner; a
+  decryptable snapshot with corrupt events now shows "Some data could not be read" instead of the
+  key-mismatch page; `createRoom` validates the 64-hex hash shape before sending; plain-words texts
+  exist for `no_member` and `invalid_event`; ESLint `no-console` now covers all of `web/src`
+  (P1-REVIEW)
+- Static assets are served `Cache-Control: no-cache` because their filenames are not
+  content-hashed, so a redeploy cannot leave browsers on a stale bundle (P1-REVIEW)
+- End-to-end tests wait for the server to confirm a change before they reload, and their live checks
+  use a window a busy machine can meet, so the board, keyboard, drag, Share, security, start-page and
+  checklist specs no longer fail on a slow machine (P2-FIX-14)
+- The "Offline — reconnecting…" banner stays until the board is connected again: it no longer
+  disappears for two seconds at every reconnect attempt while the server is still away, so the page
+  never looks online when it is not, and the server-restart browser test no longer fails on a busy
+  machine (P3-FIX-01)
+- The browser tests that check "a change appears for the others within 1 s" now time the app's own
+  delivery inside the pages, from the server's answer to the sender until the other page shows the
+  change, against the same 1 s limit; they no longer fail on a busy machine because of test-tool
+  delays (P3-FIX-02)
+- Only one side panel is open at a time: opening People, Labels, Archived or Activity closes the side panel that is already open, on the board and on the API tokens page, on desktop and phone. Before, a second panel opened over the first and the wider one showed beside it. A card opened from Archived still sits on top of the Archived panel (P2-FIX-29)
+- Text typed into a card and not saved is never thrown away: closing the card (Escape, ×, a click beside it) keeps the description, the comment, the new checklist item, the link fields, the title and an item or comment being edited, and the text is back in its field when the card opens again, with the line "Your unsaved text is back." and a Discard button where an editor reopened. The text is kept in memory only, for this visit to the room: it is never written to the browser's storage or sent anywhere. Escape inside an open editor (title, description, checklist item, comment) only leaves that editor and keeps the card open; before, Escape in the description closed the whole card. After Escape, Cancel or Save the focus is on the button that opened the editor, not on the page. Cancel still drops the text (P2-FIX-31)
+- Dialogs take the focus and start safe. A question opened from a card ("Delete card?" while the Assign or Labels picker is open) now has the focus, and Escape closes the question before the card; before, Escape closed the card and left "Delete card?" standing alone over the board. A question also closes when its card or side panel closes. Share opens with the focus on its first Copy button, and Escape closes any dialog at once, wherever the focus is. Every question about something that cannot be undone (delete column, delete card, delete label, delete comment, delete an archived card for good, remove a room from this device, reset a link, revoke a token) starts with the focus on Cancel, so Enter right after it opened changes nothing (P2-FIX-32)
+- On a phone the card sheet and the fields fit: a checklist item's text has the whole width and its buttons are a row below it (at every width), so a text no longer breaks inside its words; a tick box, a result of "Find a card" and a link of the Links section are 44 px tap targets, like the buttons; every field uses 16 px text (the filter search, the add-card box, the label colour, the share links, Sort, the start page), and the filter search is one line high. No field of the "Move to…" dialog, or of any dialog, is wider than the dialog, at any width; a long card title is cut in the position list. A long column name no longer makes its phone tab wider than the screen: the name is cut with "…" and the count stays in view (P2-FIX-33).
+- The board is clearer: a chosen option in a filter menu and "Done column" in the column menu show a tick; a tile's checklist, comment, link and blocked counts have a small icon each, and no text on the board is smaller than 12 px; after Archive a line "Card archived" with "Undo" shows for a few seconds (from the tile menu and from the card); "Saved" has its own place in the header, so nothing next to it moves, and a number that changes in the header moves nothing either; on a phone the owner-key reminder is one line ("Key not saved" with its two buttons) and the "AI connector active" badge shares the row of the online count, so the first card sits higher; a field left empty says what is missing ("Enter a card title.", "Enter a column title."); a filter without a match shows one "Clear filters"; and "No cards yet" hides while the add-card box is open (P2-FIX-34)
+- The card panel is consistent: a card opened from Archived shows "This card is archived." with Restore first and says "Was in …"; a click on the card title or on a column name starts the edit (the buttons stay for the keyboard); every small remove action (Clear, Remove, Delete in a row) has one quiet look; every section heading has one size and a Markdown heading is smaller; lists look the same in a description and in a comment; "Edit labels" in a room without labels says "No labels yet." and offers "Create a label"; a refused date stays in its field with the message under that field, Clear shows only for a field with a date, and relative dates are lower case ("due yesterday"); a link without a title shows its address once; the words Priority, Start date and Due date focus their fields; a card over Archived has one dim, also in the dark theme; a tick in a long checklist no longer jumps the card to its top; and the error of a column rename has its own line (P2-FIX-35)
+- Panels and lists: an agent whose API token was revoked is shown as "(revoked)" in People, on cards, in the history and in the filter menu, and Assign no longer offers it (edit and owner links; a view link cannot see the token list); every Archived row has the same two lines (the title, then where it was with Restore and Delete) and a line between rows; a label's colour is chosen with the same dots when it is made and when it is changed, each dot has the two colours of its label and the chosen colour's name stands after the dots; Activity entries have even spacing with the time and "via …" together on their own line; History and Activity name the checklist item, the link and the label ("added the checklist item “Check PR”", "added the link example.com", "created the label “bug”") (P2-FIX-36).
+- Share, owner key, start and error pages: every page that cannot open what was asked for (a link without its key, an incomplete link, a key that does not fit, a room that does not exist, a link that is not valid, an address that is no page) has the layout of "This link was replaced" — the Kanished name, a heading, one plain sentence and "Back to start", with "Try again" only where a retry can help; the start page puts the cursor in "Room name"; "Scan to open this room…" shows only while the owner key's QR code shows; "Reset link" has the danger style and a gap from Copy; the Share link fields are named "Join link" and "View link" for screen readers; what acts on the whole room says "room" ("Rename room", "Unnamed room", "created the room") (P2-FIX-37)
+- Connecting an AI agent: the board has a "Connect an AI agent" button for the owner and join links (also on an empty board) that opens the API tokens page; the page names one recommended way first (Claude Code with the local bridge) and says where the `kanished` program comes from; it has its own address in the room (`/r/<roomId>/tokens`; the key stays after `#`), so the browser's Back button returns to the board and a reload stays on the page; leaving while a new token is on screen ("Back to board", Esc, the browser's Back button, "All rooms") asks "Did you copy the token? It is not shown again."; the Docker setup block is hidden until the image exists; a wrapped line of the JSON config keeps its indent; "Create token" says "Creating…" while it works; the revoke question names the token once; the claude.ai block lists its steps and its Copy button takes only the connector address (P3-FIX-03)
+### Security
+- Exclude duplicate room key downloads, SQLite side files, local properties and secret files from Git and Docker builds (P3-FIX-04).
+- A change that claims to come from an API token counts only when that token sent it (P3-13)
+- Kanished is built with Go 1.27.5 (was 1.27.4): it fixes four known flaws of the Go standard library in `net/http`, its HTTP/2 code and `encoding/json` (GO-2026-7052, GO-2026-7051, GO-2026-7049, GO-2026-7038). The Docker image builds with `golang:1.27.5-alpine3.24` (P2-FIX-41)

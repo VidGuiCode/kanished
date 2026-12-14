@@ -1,0 +1,999 @@
+// RoomSession is the open room in the browser: it holds the link (key + secret in memory only),
+// decrypts the event log into a BoardState and sends new events. Phase 2 adds the live layer:
+// an SSE stream (sync/stream.ts) feeds confirmed events, a pending queue (sync/queue.ts) sends own
+// events with idempotent retry, and the displayed state is confirmed + pending re-applied, so own
+// changes show at once and remote changes arrive within a second (FR-SYNC-01/02/03).
+import { importKey, open as aeadOpen, seal } from "../crypto/aead";
+import { CryptoError } from "../crypto/errors";
+import { getRoom, updateRoom } from "../device/rooms";
+import type { Link } from "../crypto/link";
+import { newId } from "../crypto/secrets";
+import { ApiClient, ApiError } from "../api/client";
+import type { RoomInfo, SnapshotBody } from "../api/client";
+import { messageFor } from "../api/messages";
+import { checkCanCreate } from "../model/limits";
+import type { BoardLimits } from "../model/limits";
+import { advanceSeq, apply, DEFAULT_LIMITS, initialState } from "../model/reducer";
+import { decryptEnvelope, encryptPayload, isFutureEvent, validatePayload } from "../model/codec";
+import { FORMAT_VERSION } from "../model/format";
+import { entryDetail } from "../model/activity";
+import type { EntryDetail } from "../model/activity";
+import { parseSnapshotState, serializeState } from "../model/snapshot";
+import { T_CARD_CREATED, T_COLUMN_CREATED, T_MEMBER_JOINED } from "../model/types";
+import type { BoardState, Envelope, Payload } from "../model/types";
+import { TOKEN_MEMBER_ID_RE } from "../model/validate";
+import { EventStream } from "../sync/stream";
+import type { EventStreamOptions, RoomMessage, StreamStatus } from "../sync/stream";
+import { PendingQueue } from "../sync/queue";
+import type { QueueOutcome } from "../sync/queue";
+import { backoffDelay } from "../sync/backoff";
+import { decodePresence, encodePresence, PresenceSender } from "../sync/presence";
+import type { PresenceDoc, PresencePayload } from "../sync/presence";
+
+// snapshotWriteThreshold is how far the log must run ahead of the last written snapshot before a
+// client with edit rights writes a new one (PROTOCOL.md §6.3).
+export const SNAPSHOT_WRITE_THRESHOLD = 500;
+
+// MAX_SNAPSHOT_BLOB is the skip guard for the write: the server accepts bodies up to 8 MiB (§6.1),
+// so a bigger blob can never be stored (P4-05 will report full rooms).
+export const MAX_SNAPSHOT_BLOB = 8 * 1024 * 1024 - 1024;
+
+// confirmTimeoutMs: after a stored outcome, if the event is not confirmed on the stream within
+// this time, the session catches up (the stream may be down or slow).
+const confirmTimeoutMs = 3000;
+
+// An API token's member id is "tok_" + the token id (PROTOCOL.md §1).
+const TOKEN_MEMBER_PREFIX_LENGTH = "tok_".length;
+
+// SessionError is a room-level failure with a stable code (see api/messages.ts).
+export class SessionError extends Error {
+  readonly code: "key_mismatch" | "read_only" | "no_member" | "invalid_event" | "storage_full" | "room_full";
+
+  constructor(code: SessionError["code"], reason?: string) {
+    super(reason === undefined ? code : `${code}: ${reason}`);
+    this.name = "SessionError";
+    this.code = code;
+  }
+}
+
+// SendResult is what send resolves with: ok with the new event id, or a refusal with a stable
+// code and a plain-words message.
+export type SendResult = { ok: true; id: string } | { ok: false; code: string; message: string };
+
+// FetchResult is the outcome of one event fetch, built in local variables so that a failure leaves
+// the session unchanged.
+type FetchResult = {
+  state: BoardState;
+  cursor: number;
+  fetched: number;
+  decryptFails: number;
+  unreadable: number;
+  gapFrom: number | null;
+  details: Map<number, EntryDetail>;
+};
+
+// applyRecording applies one event like apply and, when the reducer applied it, records what the
+// event says beyond its stored entry (the assignee, the changed fields, old and new name, the
+// column setting) under its seq in details (P2-FIX-25). Returns the new state.
+function applyRecording(
+  state: BoardState,
+  env: Envelope,
+  payload: unknown,
+  details: Map<number, EntryDetail>,
+): BoardState {
+  const r = apply(state, env, payload);
+  if (r.applied) {
+    const d = entryDetail(state, r.state, payload);
+    if (d !== null) details.set(env.seq, d);
+  }
+  return r.state;
+}
+
+// canEdit reports whether the session's role may change the board (edit or owner). A view link is
+// read-only everywhere in the UI (P2-05, FR-LINK-01); every edit control uses this.
+export function canEdit(session: RoomSession): boolean {
+  return session.role !== "view";
+}
+
+// SessionEvent is one session-level notification for subscribers.
+export type SessionEvent =
+  | { kind: "state"; rollback?: boolean }
+  | { kind: "status"; status: StreamStatus }
+  | { kind: "presence"; actor: string; blob: string }
+  | { kind: "rejected"; message: string; code?: string }
+  | { kind: "sync" } // Catch-up error or pending-save countdown changed.
+  | { kind: "outdated" } // this page is older than the server's format version
+  | { kind: "room" } // info changed: the room's timer or its web connector state (P3-02)
+  | { kind: "fatal"; code: string };
+
+// RoomStream is the part of EventStream the session drives (a fake in tests).
+export interface RoomStream {
+  start(): void;
+  stop(): void;
+}
+
+export type SessionDeps = {
+  api?: ApiClient;
+  now?: () => number;
+  stream?: (o: EventStreamOptions) => RoomStream; // testing seam
+  doc?: PresenceDoc; // the document the presence sender watches (a fake in tests)
+};
+
+// RoomSession is one opened room. Create it with RoomSession.open, then start() the live stream.
+export class RoomSession {
+  readonly link: Link;
+  readonly roomId: string;
+  private readonly key: CryptoKey;
+  private readonly api: ApiClient;
+  private readonly now: () => number;
+  private _info: RoomInfo;
+  private _confirmed: BoardState; // events applied from the server, in seq order
+  private _displayed: BoardState; // confirmed + pending re-applied (what the UI shows)
+  // The EntryDetail of each applied event, by seq (P2-FIX-25): confirmed events and the pending
+  // own events of the displayed state. Memory only; events loaded from a snapshot have none.
+  private readonly confirmedDetails = new Map<number, EntryDetail>();
+  private pendingDetails = new Map<number, EntryDetail>();
+  // The agent members whose API token is gone from the room's token list (P2-FIX-36). No event
+  // says that a token was revoked (PROTOCOL.md §9), so the session asks the server (checkTokens).
+  // A revoked token never comes back: the set only grows. Memory only.
+  private readonly revoked = new Set<string>();
+  private tokenCheck: Promise<void> | null = null;
+  private _status: StreamStatus = "online";
+  private _memberId: string | null = null;
+  private _unreadable = 0;
+  private cursor = 0;
+  private fetchedTotal = 0;
+  private decryptFailsTotal = 0;
+  private snapshotSeq = 0;
+  private snapshotWrite: Promise<void> | null = null;
+  private _historyGapFrom: number | null = null;
+  private _snapshotFailed = false;
+  private snapshotDecryptFailed = false;
+  private snapshotDecrypted = false;
+  private readonly listeners = new Set<(e: SessionEvent) => void>();
+  private sendChain: Promise<unknown> = Promise.resolve();
+  // applyChain runs every event apply in one serial chain (see enqueue).
+  private applyChain: Promise<void> = Promise.resolve();
+  private _syncError: string | null = null;
+  private _rateLimitMessage: string | null = null;
+  // _outdated is set when the server's format version is newer than this page's: no snapshot is
+  // written any more and the board asks the user to reload (PROTOCOL.md §4.6).
+  private _outdated = false;
+  // formatCheck is the running GET room info that decides whether an unknown event came from a
+  // newer format version, or null.
+  private formatCheck: Promise<void> | null = null;
+  // futureSeen is set by an event that decrypted but has an unknown type or version; while it is
+  // set, no snapshot is written (PROTOCOL.md §4.6).
+  private futureSeen = false;
+  // snapshotSeen is set when the server answered with a snapshot at all, readable or not. open
+  // uses it to tell a wrong key from an empty room.
+  private snapshotSeen = false;
+  private syncAttempts = 0;
+  private syncTimer: ReturnType<typeof setTimeout> | null = null;
+  private stopped = false;
+  private readonly queue: PendingQueue;
+  private stream: RoomStream | null = null;
+  private presenceSender: PresenceSender | null = null;
+  private readonly streamFactory: ((o: EventStreamOptions) => RoomStream) | null;
+  private readonly presenceDoc: PresenceDoc | undefined;
+  private readonly confirmTimers: Record<string, ReturnType<typeof setTimeout>> = {};
+
+  private constructor(link: Link, key: CryptoKey, api: ApiClient, now: () => number, info: RoomInfo, deps: SessionDeps) {
+    this.link = link;
+    this.roomId = link.roomId;
+    this.key = key;
+    this.api = api;
+    this.now = now;
+    this._info = info;
+    this.streamFactory = deps.stream ?? null;
+    this.presenceDoc = deps.doc;
+    this._confirmed = initialState(info.limits);
+    this._displayed = this._confirmed;
+    this.queue = new PendingQueue({
+      post: async (id, blob) => {
+        const res = await this.api.postEvent(this.roomId, { id, blob });
+        return { seq: res.seq };
+      },
+      onOutcome: (o) => this.onQueueOutcome(o),
+      onRateLimit: (message) => {
+        this._rateLimitMessage = message;
+        if (!this.stopped) this.emit({ kind: "sync" });
+      },
+      onNetworkError: () => {
+        // The stream owns the connection status; the queue just retries in the background.
+      },
+    });
+  }
+
+  // open imports the room key, fetches the room info, loads the newest snapshot when there is one
+  // and then the events after it (PROTOCOL.md §6.3), and loads the rest of the log. A broken
+  // snapshot is ignored (snapshotFailed) and the board loads from the events; when the newest one
+  // cannot be read, the one behind it is tried. A server of a newer format version makes the
+  // session outdated. When the snapshot and every fetched event fail to decrypt with this key, the
+  // link's key is wrong for the room and open throws SessionError("key_mismatch").
+  static async open(link: Link, deps: SessionDeps = {}): Promise<RoomSession> {
+    const key = await importKey(link.key);
+    const api = deps.api ?? new ApiClient({ secret: link.secret });
+    const now = deps.now ?? (() => Date.now());
+    const info = await api.getRoom(link.roomId);
+    const session = new RoomSession(link, key, api, now, info, deps);
+    // A member id stored on this device (rooms on this device, P2-03) is picked up here.
+    session._memberId = getRoom(link.roomId)?.memberId ?? null;
+    // A server of a newer format version than this page: the board still loads, but this tab
+    // writes no snapshot and asks the user to reload (PROTOCOL.md §4.6).
+    if ((info.formatVersion ?? 1) > FORMAT_VERSION) session.markOutdated();
+    // Newest snapshot first; null = none, the room loads from the first event.
+    const restored = await session.loadSnapshot();
+    if (restored !== null) {
+      session._confirmed = restored.state;
+      session.cursor = restored.upToSeq;
+      session.snapshotSeq = restored.upToSeq;
+    }
+    await session.loadNow();
+    // key_mismatch only when nothing at all could be decrypted with this key: a snapshot or a
+    // single event that decrypted proves the key is right, and the rest is corruption, shown as
+    // unreadable (PROTOCOL.md §3, FR-E2E-05).
+    const noEventDecrypted = session.decryptFailsTotal === session.fetchedTotal;
+    const hadData = session.fetchedTotal > 0 || session.snapshotSeen;
+    if (hadData && noEventDecrypted && !session.snapshotDecrypted) {
+      throw new SessionError("key_mismatch");
+    }
+    return session;
+  }
+
+  get info(): RoomInfo {
+    return this._info;
+  }
+
+  // Use the latest room info, including a refresh after an unknown event.
+  get limits(): BoardLimits {
+    const { maxCardsPerRoom, maxColumnsPerBoard } = this._info.limits ?? DEFAULT_LIMITS;
+    return { maxCardsPerRoom, maxColumnsPerBoard };
+  }
+
+  get role(): RoomInfo["role"] {
+    return this._info.role;
+  }
+
+  // state is the displayed state: confirmed events plus pending own events re-applied on top.
+  get state(): BoardState {
+    return this._displayed;
+  }
+
+  // confirmedState is the state built only from server events.
+  get confirmedState(): BoardState {
+    return this._confirmed;
+  }
+
+  // lastSeq is the confirmed last applied seq (the stream resumes with after=lastSeq).
+  get lastSeq(): number {
+    return this._confirmed.lastSeq;
+  }
+
+  // status is the connection status of the room stream.
+  get status(): StreamStatus {
+    return this._status;
+  }
+
+  // pendingCount is the number of own events queued or awaiting confirmation.
+  get pendingCount(): number {
+    return this.queue.items().length;
+  }
+
+  // unsentCount is the number of own events the server has no answer for yet (queued or in a retry
+  // wait). P2-FIX-03b warns before the tab closes while one is unsent.
+  get unsentCount(): number {
+    return this.queue.unsentCount;
+  }
+
+  // rateLimitMessage is the queue's countdown while the server asks us to pause.
+  get rateLimitMessage(): string | null {
+    return this._rateLimitMessage;
+  }
+
+  // syncError is the stable code (see api/messages.ts) of the last failed catch-up or reload, or
+  // null while syncing works. The session retries by itself; P2-FIX-03b shows it on the board.
+  get syncError(): string | null {
+    return this._syncError;
+  }
+
+  // outdated reports that the server has a newer format version than this page (PROTOCOL.md
+  // §4.6). The board then asks the user to reload and this page writes no snapshot.
+  get outdated(): boolean {
+    return this._outdated;
+  }
+
+  // actor is the envelope actor of this link ("link:view" | "link:edit" | "link:owner").
+  get actor(): string {
+    return `link:${this._info.role}`;
+  }
+
+  get memberId(): string | null {
+    return this._memberId;
+  }
+
+  setMemberId(id: string): void {
+    this._memberId = id;
+    // The member id arrived after start() (a fresh room joins later): show this tab at once.
+    this.presenceSender?.postNow();
+  }
+
+  // unreadable is the number of events that failed to decrypt or validate.
+  get unreadable(): number {
+    return this._unreadable;
+  }
+
+  // historyGapFrom is the first seq that is missing because older events were compacted on the
+  // server and no usable snapshot covers them (PROTOCOL.md §6.3), or null when the history is
+  // complete.
+  get historyGapFrom(): number | null {
+    return this._historyGapFrom;
+  }
+
+  // snapshotFailed reports that the server had a snapshot but it could not be decrypted or parsed;
+  // the board then loaded from the events.
+  get snapshotFailed(): boolean {
+    return this._snapshotFailed;
+  }
+
+  // pendingSnapshot is the background snapshot write started by the last load, or null. load()
+  // never awaits it; tests await it to observe the write.
+  get pendingSnapshot(): Promise<void> | null {
+    return this.snapshotWrite;
+  }
+
+  // start opens the live stream (PROTOCOL.md §7): events arrive via receive, the connection status
+  // via the status events, presence via handlePresence. It also starts this tab's own encrypted
+  // presence (P2-17). Idempotent.
+  async start(): Promise<void> {
+    if (this.stream !== null) return;
+    const makeStream = this.streamFactory ?? ((o: EventStreamOptions) => new EventStream(o));
+    this.stream = makeStream({
+      api: this.api,
+      roomId: this.roomId,
+      after: () => this.lastSeq,
+      onEvent: (env) => {
+        this.receive(env).catch((err: unknown) => this.onSyncFailure(err));
+      },
+      onPresence: (msg) => this.handlePresence(msg),
+      onRoom: (msg) => this.handleRoom(msg),
+      onStatus: (s) => {
+        this._status = s;
+        this.emit({ kind: "status", status: s });
+      },
+      onFatal: (code) => this.fatal(code),
+    });
+    this.stream.start();
+    this.startPresence();
+    void this.checkTokens();
+  }
+
+  // handlePresence forwards one stream presence message to the subscribers; the view decodes it with
+  // the room key (the session never parses presence content, P2-17).
+  handlePresence(msg: { actor: string; blob: string }): void {
+    this.emit({ kind: "presence", actor: msg.actor, blob: msg.blob });
+  }
+
+  // handleRoom takes one "room" stream message (PROTOCOL.md §7): the room info follows the server
+  // and the subscribers are told, so the header's AI connector badge changes at once (P3-02).
+  handleRoom(msg: RoomMessage): void {
+    this._info = {
+      ...this._info,
+      expiresAt: msg.expiresAt,
+      inactivityDays: msg.inactivityDays,
+      webConnectorActive: msg.webConnectorActive,
+      webConnectorSince: msg.webConnectorSince,
+    };
+    this.emit({ kind: "room" });
+    void this.checkTokens(); // a web connector token that came or went changes the token list
+  }
+
+  // isRevoked says whether the member is an agent whose API token was revoked (P2-FIX-36), as far
+  // as this session knows (checkTokens). An arrow property: views hand it on as a lookup.
+  readonly isRevoked = (memberId: string): boolean => this.revoked.has(memberId);
+
+  // checkTokens asks the server for the room's active API tokens and marks every agent member
+  // whose token is not among them as revoked. Subscribers get a "state" event when a mark was
+  // added, so every open view shows it. It runs when the stream starts, on a "room" message and
+  // when a view that shows or offers agents opens (People, Assign, Activity, the tokens page).
+  // No request is made in a room without agent members, and none with a view link: the server
+  // gives the list to edit and owner links only, so a view link never shows the mark. A failed
+  // request leaves the names as they are — the mark is extra information, not a state the page
+  // depends on — and the next check asks again. Calls that overlap share one request.
+  checkTokens(): Promise<void> {
+    if (this.tokenCheck !== null) return this.tokenCheck;
+    if (this.stopped || this._info.role === "view") return Promise.resolve();
+    // Only agents that are members now are judged: a token is registered before its member joins,
+    // so a member that joins while the list is on its way is never taken for revoked.
+    const agents = Object.keys(this._displayed.members).filter((id) => TOKEN_MEMBER_ID_RE.test(id) && !this.revoked.has(id));
+    if (agents.length === 0) return Promise.resolve();
+    this.tokenCheck = Promise.resolve()
+      .then(() => this.api.listTokens(this.roomId))
+      .then((tokens) => {
+        const active = new Set(tokens.map((t) => t.tokenId));
+        let added = false;
+        for (const id of agents) {
+          if (active.has(id.slice(TOKEN_MEMBER_PREFIX_LENGTH))) continue;
+          this.revoked.add(id);
+          added = true;
+        }
+        if (added && !this.stopped) this.emit({ kind: "state" });
+      })
+      .catch(() => {
+        // offline or refused: see above
+      })
+      .finally(() => {
+        this.tokenCheck = null;
+      });
+    return this.tokenCheck;
+  }
+
+  // startPresence posts one "I am here" blob now and every 20 s while the tab is visible. Presence
+  // is best effort: it never queues, retries or reports an error (PROTOCOL.md §7).
+  private startPresence(): void {
+    if (this.presenceSender !== null) return;
+    this.presenceSender = new PresenceSender({
+      post: async (blob) => {
+        // A post cannot succeed while the stream is offline: skip it, the next tick tries again.
+        if (this._status === "offline") return;
+        await this.api.postPresence(this.roomId, blob);
+      },
+      build: () => this.buildPresence(),
+      doc: this.presenceDoc,
+    });
+    this.presenceSender.start();
+  }
+
+  // buildPresence seals this member's presence payload: the member id, the device's display name
+  // ("" for a view link, shown as "Viewer") and this page's clock.
+  private buildPresence(): Promise<string> {
+    const memberId = this._memberId;
+    if (memberId === null) return Promise.reject(new Error("no member id yet"));
+    const name = getRoom(this.roomId)?.memberName ?? "";
+    return encodePresence(this.key, this.roomId, { v: 1, memberId, name, at: this.now() });
+  }
+
+  // readPresence decodes one presence blob with the room key. The session owns the key, so the view
+  // gets the parsed payload and never touches crypto itself (P2-17).
+  readPresence(blob: string): Promise<PresencePayload | null> {
+    return decodePresence(this.key, this.roomId, blob);
+  }
+
+  // flush resolves when every queued event got a server answer, or with false after timeoutMs
+  // (persistent network failure). Used by the room creator, which must not finish before the
+  // first two events are stored.
+  async flush(timeoutMs = 15_000): Promise<boolean> {
+    const drained = this.queue.drained();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), timeoutMs);
+    });
+    try {
+      return await Promise.race([drained.then(() => true as const), timeout]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer); // a drain must not leave the 15 s timer armed
+    }
+  }
+
+  // stop ends the stream, own presence and the queue (router navigation away from the board).
+  stop(): void {
+    this.stopped = true;
+    this.stream?.stop();
+    this.stream = null;
+    this.presenceSender?.stop();
+    this.presenceSender = null;
+    this.queue.stop();
+    if (this.syncTimer !== null) {
+      clearTimeout(this.syncTimer);
+      this.syncTimer = null;
+    }
+    for (const id of Object.keys(this.confirmTimers)) {
+      clearTimeout(this.confirmTimers[id]);
+      delete this.confirmTimers[id];
+    }
+  }
+
+  // enqueue runs task after every earlier task on the apply chain. A failure rejects the returned
+  // promise but never blocks later tasks. Every event apply goes through here, so no two applies
+  // overlap and lastSeq never goes back (P2-FIX-03a).
+  private enqueue(task: () => Promise<void>): Promise<void> {
+    const run = this.applyChain.then(task);
+    this.applyChain = run.catch(() => undefined);
+    return run;
+  }
+
+  // load fetches every event after the cursor and applies them in seq order, then notifies the
+  // subscribers once. A network error rejects and leaves the session unchanged.
+  load(): Promise<void> {
+    return this.enqueue(() => this.loadNow());
+  }
+
+  // fetchEvents loads every event after cursor onto base, without touching the session; a network
+  // error rejects and leaves the session unchanged. An event that fails to decrypt counts as
+  // unreadable and still moves lastSeq on, so one bad event never blocks the rest (FR-E2E-05).
+  // When the first stored event is beyond cursor + 1 the older events were compacted: gapFrom is
+  // set (PROTOCOL.md §6.3).
+  private async fetchEvents(base: BoardState, cursor: number, gapFrom: number | null): Promise<FetchResult> {
+    let state = base;
+    let cur = cursor;
+    let gap = gapFrom;
+    let fetched = 0;
+    let decryptFails = 0;
+    let unreadable = 0;
+    const details = new Map<number, EntryDetail>();
+    for (;;) {
+      const page = await this.api.getEvents(this.roomId, cur, 500);
+      for (const env of page.events) {
+        if (env.seq <= cur) continue;
+        if (env.seq > cur + 1 && gap === null) gap = env.seq;
+        cur = env.seq;
+        fetched += 1;
+        try {
+          const payload = await decryptEnvelope(this.key, this.roomId, env);
+          state = applyRecording(state, env, payload, details);
+        } catch (err) {
+          if (err instanceof CryptoError && err.code === "decrypt") decryptFails += 1;
+          unreadable += 1;
+          state = advanceSeq(state, env.seq);
+          this.onUnreadable(err);
+        }
+      }
+      if (page.events.length === 0 || cur >= page.lastSeq) break;
+    }
+    return { state, cursor: cur, fetched, decryptFails, unreadable, gapFrom: gap, details };
+  }
+
+  // loadNow is load inside the apply chain: applies the fetched events, confirms the own events
+  // they cover, rebuilds the displayed state and triggers the background snapshot write.
+  private async loadNow(): Promise<void> {
+    const r = await this.fetchEvents(this._confirmed, this.cursor, this._historyGapFrom);
+    this._confirmed = r.state;
+    this.keepDetails(r.details);
+    this.cursor = r.cursor;
+    this._historyGapFrom = r.gapFrom;
+    this.fetchedTotal += r.fetched;
+    this.decryptFailsTotal += r.decryptFails;
+    this._unreadable += r.unreadable;
+    this.confirmApplied();
+    this.recompute();
+    this.emit({ kind: "state" });
+    this.maybeWriteSnapshot();
+  }
+
+  // receive applies one envelope coming from the stream (or a catch-up page). Duplicates are
+  // ignored; a gap triggers a catch-up first. Exported for tests; it joins the apply chain like the
+  // stream callback does.
+  receive(env: Envelope): Promise<void> {
+    return this.enqueue(() => this.receiveNow(env));
+  }
+
+  // receiveNow is receive inside the apply chain: no other apply runs while it awaits its decrypt,
+  // so an event is never applied twice and lastSeq never goes back (P2-FIX-03a).
+  private async receiveNow(env: Envelope): Promise<void> {
+    if (!Number.isInteger(env.seq) || env.seq <= this.lastSeq) return;
+    if (env.seq > this.lastSeq + 1) await this.catchUpNow();
+    if (env.seq <= this.lastSeq) return; // the catch-up applied it already
+    try {
+      const payload = await decryptEnvelope(this.key, this.roomId, env);
+      if (env.seq <= this.lastSeq) return; // a reload moved past it while decrypting
+      this._confirmed = applyRecording(this._confirmed, env, payload, this.confirmedDetails);
+    } catch (err) {
+      if (env.seq <= this.lastSeq) return;
+      // Undecryptable: count it, show "Some data could not be read", still advance lastSeq.
+      this._unreadable += 1;
+      this._confirmed = advanceSeq(this._confirmed, env.seq);
+      this.onUnreadable(err);
+    }
+    this.cursor = Math.max(this.cursor, env.seq);
+    this.queue.confirm(env.id);
+    this.confirmApplied();
+    this.recompute();
+    this.emit({ kind: "state" });
+    this.maybeWriteSnapshot();
+  }
+
+  // catchUpNow fetches the missed events after lastSeq and applies them through the same rules as
+  // receiveNow. When the first stored event is beyond lastSeq + 1 the older events were compacted:
+  // reload from the snapshot exactly like the first load, then re-apply pending. Runs only inside
+  // the apply chain.
+  private async catchUpNow(): Promise<void> {
+    for (;;) {
+      const page = await this.api.getEvents(this.roomId, this.lastSeq, 500);
+      if (page.events.length > 0 && page.events[0]!.seq > this.lastSeq + 1) {
+        await this.reloadFromSnapshot();
+        return;
+      }
+      for (const env of page.events) {
+        if (env.seq <= this.lastSeq) continue;
+        try {
+          const payload = await decryptEnvelope(this.key, this.roomId, env);
+          this._confirmed = applyRecording(this._confirmed, env, payload, this.confirmedDetails);
+        } catch (err) {
+          this._unreadable += 1;
+          this._confirmed = advanceSeq(this._confirmed, env.seq);
+          this.onUnreadable(err);
+        }
+        this.cursor = Math.max(this.cursor, env.seq);
+        this.queue.confirm(env.id);
+        this.clearConfirmTimer(env.id);
+      }
+      this.confirmApplied();
+      this.recompute();
+      this.emit({ kind: "state" });
+      if (page.events.length === 0 || this.lastSeq >= page.lastSeq) break;
+    }
+    this.maybeWriteSnapshot();
+  }
+
+  // reloadFromSnapshot rebuilds the confirmed state from the snapshot and the events after it like
+  // open() does (PROTOCOL.md §6.3), then re-applies pending on top. Everything is built in local
+  // variables and assigned at once, so a failed call leaves the old board on screen. Runs only
+  // inside the apply chain.
+  private async reloadFromSnapshot(): Promise<void> {
+    // The same loader as the first load: the newest snapshot, else the one behind it, else the
+    // events (PROTOCOL.md §6.3).
+    const restored = await this.loadSnapshot();
+    const base = restored?.state ?? initialState(this._info.limits);
+    const cursor = restored?.upToSeq ?? 0;
+    const snapSeq = restored?.upToSeq ?? this.snapshotSeq;
+    const r = await this.fetchEvents(base, cursor, null);
+    this._confirmed = r.state;
+    this.keepDetails(r.details);
+    this.cursor = r.cursor;
+    this.snapshotSeq = snapSeq;
+    this._historyGapFrom = r.gapFrom;
+    this._unreadable = r.unreadable; // the count of the reloaded range
+    this.fetchedTotal += r.fetched;
+    this.decryptFailsTotal += r.decryptFails;
+    this.confirmApplied();
+    this.recompute();
+    this.emit({ kind: "state" });
+    this.maybeWriteSnapshot();
+  }
+
+  // loadSnapshot reads the newest snapshot of the room and returns the state it holds, or null
+  // when there is none or none can be read (PROTOCOL.md §6.3). It assigns no board state: the
+  // callers do that once their own steps succeeded. It records the flags the board shows and marks
+  // the session outdated when a snapshot comes from a newer format version. When the newest
+  // snapshot does not decrypt or parse, the snapshot behind it is tried once.
+  private async loadSnapshot(): Promise<{ state: BoardState; upToSeq: number } | null> {
+    const snap = await this.api.getSnapshot(this.roomId);
+    if (snap === null) return null;
+    this.snapshotSeen = true;
+    if (snap.formatVersion > FORMAT_VERSION) {
+      // A newer app wrote it: this page cannot read it and an older snapshot would not be better.
+      this._snapshotFailed = true;
+      this.markOutdated();
+      return null;
+    }
+    const newest = await this.readSnapshot(snap);
+    if (newest !== null) return newest;
+    // Unreadable newest snapshot: try the one behind it, once.
+    const older = await this.api.getSnapshot(this.roomId, snap.upToSeq);
+    if (older === null) return null;
+    this.snapshotSeen = true;
+    if (older.formatVersion > FORMAT_VERSION) {
+      this.markOutdated();
+      return null;
+    }
+    return this.readSnapshot(older);
+  }
+
+  // readSnapshot decrypts and parses one snapshot body into a board state, or null when it does
+  // not decrypt, does not parse or does not cover its own position. A successful decrypt proves
+  // the key matches the room, so it is recorded even when parsing then fails.
+  private async readSnapshot(snap: SnapshotBody): Promise<{ state: BoardState; upToSeq: number } | null> {
+    try {
+      const plaintext = await aeadOpen(this.key, this.roomId, "snapshot", snap.blob);
+      this.snapshotDecrypted = true;
+      const parsed = parseSnapshotState(new TextDecoder().decode(plaintext), this.limits);
+      if (parsed !== null && parsed.lastSeq === snap.upToSeq) return { state: parsed, upToSeq: snap.upToSeq };
+      this._snapshotFailed = true;
+      return null;
+    } catch (err) {
+      this._snapshotFailed = true;
+      if (err instanceof CryptoError && err.code === "decrypt") this.snapshotDecryptFailed = true;
+      return null;
+    }
+  }
+
+  // onUnreadable records one event this client could not decrypt or validate. It changes neither
+  // the counting nor the lastSeq advance of the caller. A payload that decrypted but has an
+  // unknown type or version may come from a newer format version: snapshots wait until the
+  // server's version is known (PROTOCOL.md §4.6).
+  private onUnreadable(err: unknown): void {
+    if (!isFutureEvent(err)) return;
+    this.futureSeen = true;
+    void this.checkFormat();
+  }
+
+  // checkFormat asks the server for its format version, one request at a time, after an event of
+  // an unknown kind (PROTOCOL.md §4.6). A newer version makes this page outdated; the same version
+  // means the event was junk and snapshots resume. A failed request keeps them stopped until the
+  // next unknown event tries again.
+  private checkFormat(): Promise<void> {
+    if (this.formatCheck !== null) return this.formatCheck;
+    const run = (async () => {
+      try {
+        const info = await this.api.getRoom(this.roomId);
+        this._info = info;
+        if ((info.formatVersion ?? 1) > FORMAT_VERSION) this.markOutdated();
+        else this.futureSeen = false;
+      } catch {
+        // Unreachable server: futureSeen stays set, so no snapshot is written meanwhile.
+      } finally {
+        this.formatCheck = null;
+      }
+    })();
+    this.formatCheck = run;
+    return run;
+  }
+
+  // markOutdated records once that this page is older than the server's format version and tells
+  // the board, which shows the reload note.
+  private markOutdated(): void {
+    if (this._outdated) return;
+    this._outdated = true;
+    this.emit({ kind: "outdated" });
+  }
+
+  // pendingEnvelope builds the display-only envelope of a pending event (seq = confirmed lastSeq
+  // + position, never stored, blob empty).
+  private pendingEnvelope(id: string, payload: Payload, index: number): Envelope {
+    return { seq: this._confirmed.lastSeq + index + 1, id, actor: this.actor, ts: payload.at, blob: "" };
+  }
+
+  // recompute rebuilds the displayed state: confirmed + pending re-applied in queue order.
+  private recompute(): void {
+    let s = this._confirmed;
+    const pending = new Map<number, EntryDetail>();
+    this.queue.items().forEach((item, i) => {
+      s = applyRecording(s, this.pendingEnvelope(item.id, item.payload, i), item.payload, pending);
+    });
+    this._displayed = s;
+    this.pendingDetails = pending;
+  }
+
+  // keepDetails adds the details of fetched events to the confirmed ones. A seq names one event
+  // for ever, so a detail never goes stale and a reload only adds.
+  private keepDetails(details: Map<number, EntryDetail>): void {
+    for (const [seq, d] of details) this.confirmedDetails.set(seq, d);
+  }
+
+  // entryDetail returns what the event with that seq said beyond its stored history or audit
+  // entry, or undefined when this page did not apply it from the event (older than the snapshot
+  // the board loaded from). A seq above the confirmed lastSeq is a pending own event.
+  entryDetail(seq: number): EntryDetail | undefined {
+    return seq > this._confirmed.lastSeq ? this.pendingDetails.get(seq) : this.confirmedDetails.get(seq);
+  }
+
+  // emit calls every listener synchronously in subscription order; a throwing listener is caught
+  // and does not stop the others.
+  private emit(e: SessionEvent): void {
+    for (const listener of this.listeners) {
+      try {
+        listener(e);
+      } catch {
+        // A broken listener must not break the others.
+      }
+    }
+  }
+
+  private clearConfirmTimer(id: string): void {
+    const t = this.confirmTimers[id];
+    if (t !== undefined) {
+      clearTimeout(t);
+      delete this.confirmTimers[id];
+    }
+  }
+
+  // confirmApplied removes every queued item whose event is now in the confirmed state, by server
+  // seq, and clears its confirm timer. A load or reload covers own events that the stream never
+  // sent back, so a pending item never survives its own event (P2-FIX-03a).
+  private confirmApplied(): void {
+    for (const id of this.queue.confirmUpTo(this.lastSeq)) this.clearConfirmTimer(id);
+  }
+
+  // onSyncFailure records a failed catch-up or reload and retries it by itself with the reconnect
+  // backoff. A missing or forbidden credential is permanent: the stream and the queue stop and the
+  // board shows the failure (hard rule 4). The error code is never content (FR-E2E-05).
+  private onSyncFailure(err: unknown): void {
+    if (this.stopped) return;
+    if (err instanceof ApiError) {
+      if (err.status === 401) {
+        this.fatal("unauthorized");
+        return;
+      }
+      if (err.status === 404) {
+        this.fatal("room_not_found");
+        return;
+      }
+      if (err.status === 403) {
+        this.fatal("forbidden");
+        return;
+      }
+    }
+    this._syncError = err instanceof ApiError ? err.code : "network";
+    this.emit({ kind: "sync" });
+    if (this.syncTimer === null) {
+      this.syncTimer = setTimeout(() => {
+        this.syncTimer = null;
+        void this.retrySync();
+      }, backoffDelay(this.syncAttempts++));
+    }
+  }
+
+  // retrySync catches up at once and clears the sync error when it works. It never rejects: a
+  // failure goes back through onSyncFailure. The board's retry control uses it (P2-FIX-03b).
+  retrySync(): Promise<void> {
+    if (this.syncTimer !== null) {
+      clearTimeout(this.syncTimer);
+      this.syncTimer = null;
+    }
+    if (this.stopped) return Promise.resolve();
+    return this.enqueue(() => this.catchUpNow()).then(
+      () => {
+        if (this._syncError !== null) {
+          this._syncError = null;
+          this.syncAttempts = 0;
+          this.emit({ kind: "sync" });
+        }
+      },
+      (err: unknown) => this.onSyncFailure(err),
+    );
+  }
+
+  // retryPending sends the queued events at once instead of waiting out the backoff. P2-FIX-03b
+  // calls it when the connection returns.
+  retryPending(): void {
+    this.queue.retryNow();
+  }
+
+  private onQueueOutcome(o: QueueOutcome): void {
+    if (o.kind === "stored") {
+      // Still shown optimistically until the event arrives on the stream; if it does not within
+      // confirmTimeoutMs, catch up (the stream may be down or slow).
+      this.clearConfirmTimer(o.id);
+      this.confirmTimers[o.id] = setTimeout(() => {
+        delete this.confirmTimers[o.id];
+        if (this.queue.items().some((x) => x.id === o.id)) {
+          this.enqueue(() => this.catchUpNow()).catch((err: unknown) => this.onSyncFailure(err));
+        }
+      }, confirmTimeoutMs);
+      return;
+    }
+    if (o.kind === "rejected") {
+      this.clearConfirmTimer(o.id);
+      this.recompute();
+      this.emit({ kind: "state", rollback: true });
+      this.emit({ kind: "rejected", message: o.message, code: o.code });
+      return;
+    }
+    this.fatal(o.code);
+  }
+
+  // fatal stops the live layer and reports a permanent failure (the board shows the error page).
+  private fatal(code: string): void {
+    this.stopped = true;
+    this.stream?.stop();
+    this.stream = null;
+    this.presenceSender?.stop();
+    this.presenceSender = null;
+    this.queue.stop();
+    if (this.syncTimer !== null) {
+      clearTimeout(this.syncTimer);
+      this.syncTimer = null;
+    }
+    for (const id of Object.keys(this.confirmTimers)) {
+      clearTimeout(this.confirmTimers[id]);
+      delete this.confirmTimers[id];
+    }
+    this.emit({ kind: "fatal", code });
+  }
+
+  // maybeWriteSnapshot starts a background snapshot write when this client may write one: role is
+  // not view, no write is running, the log ran SNAPSHOT_WRITE_THRESHOLD ahead of the last written
+  // snapshot and the history has no gap (never snapshot an incomplete state). Errors never reach
+  // the UI and are never logged with content; they are retried after the next load (PROTOCOL.md
+  // §6.3).
+  private maybeWriteSnapshot(): void {
+    if (this._info.role === "view") return;
+    if (this.snapshotWrite !== null) return;
+    if (this._historyGapFrom !== null) return;
+    // This page is out of date, or an event of an unknown kind is not resolved yet: the snapshot
+    // could lack a change this page skipped (PROTOCOL.md §4.6).
+    if (this._outdated || this.futureSeen || this.formatCheck !== null) return;
+    if (this._confirmed.lastSeq - this.snapshotSeq < SNAPSHOT_WRITE_THRESHOLD) return;
+    const state = this._confirmed;
+    const upToSeq = state.lastSeq;
+    const run = (async () => {
+      try {
+        const blob = await seal(this.key, this.roomId, "snapshot", new TextEncoder().encode(serializeState(state)));
+        if (blob.length > MAX_SNAPSHOT_BLOB) return; // too big to ever store; P4-05 reports full rooms
+        await this.api.putSnapshot(this.roomId, { upToSeq, blob, formatVersion: FORMAT_VERSION });
+        this.snapshotSeq = upToSeq;
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 409) {
+          // This page is older than the server's format version and must not write snapshots any
+          // more (PROTOCOL.md §4.6). Otherwise another client wrote a newer snapshot (or ours was
+          // ahead); either way this one is not retried.
+          if (err.code === "outdated_client") this.markOutdated();
+          this.snapshotSeq = upToSeq;
+        }
+        // Any other error keeps snapshotSeq unchanged and is retried after the next load.
+      } finally {
+        this.snapshotWrite = null;
+      }
+    })();
+    this.snapshotWrite = run;
+  }
+
+  // send applies one own change optimistically, then queues it for sending (serialised, so the
+  // server order is the order of the calls). The result tells the caller whether the change was
+  // accepted into the pending queue; server rejections arrive as a "rejected" session event.
+  send(type: string, data: Record<string, unknown>, eventId?: string): Promise<SendResult> {
+    const run = this.sendChain.then(() => this.doSend(type, data, eventId));
+    this.sendChain = run.catch(() => undefined);
+    return run;
+  }
+
+  private async doSend(type: string, data: Record<string, unknown>, eventId?: string): Promise<SendResult> {
+    if (this._info.role === "view") return { ok: false, code: "forbidden", message: "This link is view-only." };
+    if (this._status === "offline") {
+      return { ok: false, code: "offline", message: "You are offline. Changes are paused until the connection returns." };
+    }
+    let by = this._memberId;
+    if (by === null) {
+      // member.joined may be the first event of a fresh device: it carries its own member id.
+      if (type === T_MEMBER_JOINED && typeof data.memberId === "string") by = data.memberId;
+      else return { ok: false, code: "no_member", message: messageFor("no_member") };
+    }
+    const payload: Payload = { v: 1, type, by, at: this.now(), data };
+    const v = validatePayload(payload);
+    if (!v.ok) return { ok: false, code: "bad_request", message: "This change is not valid." };
+    const id = eventId ?? newId(16);
+    // Optimistic check: would the reducer apply it on the displayed state?
+    const env = this.pendingEnvelope(id, payload, this.queue.items().length);
+    if (!apply(this._displayed, env, payload).applied) {
+      return { ok: false, code: "ignored", message: "This change is not possible right now." };
+    }
+    let blob: string;
+    try {
+      blob = await encryptPayload(this.key, this.roomId, v.payload);
+    } catch {
+      this.emit({ kind: "rejected", message: "Some data could not be encrypted." });
+      return { ok: false, code: "encrypt", message: "Some data could not be encrypted." };
+    }
+    // Another submission or an incoming event may have taken the last slot since the UI
+    // checked. Include pending changes and leave no await between this check and enqueue.
+    if (type === T_CARD_CREATED || type === T_COLUMN_CREATED) {
+      const kind = type === T_CARD_CREATED ? "card" : "column";
+      const message = checkCanCreate(this._displayed, this.limits, kind);
+      if (message !== null) return { ok: false, code: `${kind}_limit`, message };
+    }
+    this.queue.enqueue({ id, payload: v.payload, blob, attempts: 0, sentSeq: null });
+    this.recompute();
+    this.emit({ kind: "state" });
+    return { ok: true, id };
+  }
+
+  // join creates a fresh member id, sends member.joined and stores the id (session + the device
+  // record, when there is one) on success. On failure the session keeps memberId = null.
+  async join(name: string, kind: "human" | "agent" = "human"): Promise<void> {
+    const memberId = newId(8);
+    const res = await this.send(T_MEMBER_JOINED, { memberId, name, kind });
+    if (!res.ok) {
+      throw new SessionError(res.code === "forbidden" ? "read_only" : "invalid_event", res.message);
+    }
+    this._memberId = memberId;
+    updateRoom(this.roomId, { memberId, memberName: name, joined: true });
+  }
+
+  // subscribe registers a listener for session events and returns an unsubscribe function.
+  subscribe(listener: (e: SessionEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+}

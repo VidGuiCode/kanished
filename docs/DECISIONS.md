@@ -1,0 +1,205 @@
+# Decision log
+
+Every lasting technical decision is recorded here with its reason. Add an entry **before** adding
+a dependency or changing an approach described here. Never delete an entry; mark it
+`superseded by D-NNN` instead. Product and security design: [DESIGN.md](DESIGN.md).
+
+```
+### D-NNN Short title
+- **Date:** YYYY-MM-DD · **Task:** Px-yy (or "prep") · **Status:** accepted | superseded by D-MMM
+- **Decision:** what was decided.
+- **Reason:** why (constraints, alternatives rejected).
+- **Consequences:** what changes for later work (optional).
+```
+
+---
+
+## Approved dependencies and baseline versions
+
+| Dependency | Version | Purpose | Decision |
+|---|---|---|---|
+| Go | installed stable (see `go.mod`) | language, toolchain | D-001 |
+| `modernc.org/sqlite` | v1.63.0 | SQLite without CGO | D-002 |
+| `github.com/modelcontextprotocol/go-sdk` | v1.9.1 | MCP server (stdio + HTTP) | D-003, D-015 |
+| `github.com/google/jsonschema-go` | v0.4.3 (comes with the MCP SDK) | hand-tuned MCP tool input schemas | D-015 |
+| staticcheck | v0.8.2 (pinned in `scripts/check.sh`) | dev tool, not in the binary | D-005 |
+| govulncheck | v1.10.0 (pinned in `scripts/check.sh`) | dev tool, not in the binary | D-005 |
+| typescript 6.0.3, esbuild 0.28.2, vitest 5.1.2, @vitest/coverage-v8 5.1.2, eslint 10.15.0, typescript-eslint 8.74.0, @eslint/js 10.0.1, jsdom 29.0.0 | pinned in `web/package.json` | web dev tools, not shipped | D-004, D-007 |
+| actionlint | v1.7.12 (pinned in `scripts/check.sh`) | dev tool, not in the binary | D-005 |
+| `qrcode-generator` | 2.0.4 (pinned in `web/package.json`) | QR codes on the key card, bundled in the web app | D-013 |
+| `@playwright/test` | 1.65.1 (pinned in `web/package.json`) | browser end-to-end tests (P1-13), dev tool, not shipped | D-014 |
+
+## Stack and build
+
+### D-001 Go for server and bridge
+- **Date:** 2026-11-27 · **Task:** prep · **Status:** accepted
+- **Decision:** one Go binary `kanished` with subcommands `serve` and `mcp`; standard library HTTP.
+- **Reason:** small static image (target < 20 MB), low idle RAM, cheap concurrency for many AI
+  requests, one binary for server and bridge, small attack surface. Node rejected: larger image and
+  RAM, larger dependency tree.
+
+### D-002 SQLite per room, pure Go driver
+- **Date:** 2026-11-27 · **Task:** prep · **Status:** accepted
+- **Decision:** one SQLite file per room (WAL) via `modernc.org/sqlite`; `CGO_ENABLED=0`.
+  Pinned to v1.63.0 in P1-05; one `*sql.DB` per room with a single connection, `synchronous=FULL`.
+- **Reason:** burn = delete a file; no database server; static binary.
+
+### D-003 Official MCP Go SDK
+- **Date:** 2026-11-27 · **Task:** prep · **Status:** accepted
+- **Decision:** `github.com/modelcontextprotocol/go-sdk` for both the stdio bridge and `/mcp`.
+- **Reason:** maintained with the spec; one tool definition serves both transports.
+
+### D-004 Vanilla TypeScript web app, embedded
+- **Date:** 2026-11-27 · **Task:** prep · **Status:** accepted
+- **Decision:** no framework, no runtime dependencies; esbuild bundle embedded with `go:embed`.
+- **Reason:** small bundle (< 150 KB gzipped), strict CSP, no supply-chain surface in the browser
+  where the room key lives.
+
+### D-005 Quality checks run with `go run` at pinned versions
+- **Date:** 2026-11-27 · **Task:** prep · **Status:** accepted
+- **Decision:** staticcheck, govulncheck and actionlint run as `go run <pkg>@<version>` inside
+  `scripts/check.sh`; they are not added to `go.mod`.
+- **Reason:** no global installs, same versions locally and in CI, nothing in the binary.
+
+### D-006 Always-on end-to-end encryption
+- **Date:** 2026-11-27 · **Task:** prep · **Status:** accepted
+- **Decision:** AES-256-GCM with a per-room key carried only in the link fragment; the server
+  stores ciphertext. Exception: web connector tokens decrypt in memory (DESIGN.md).
+- **Reason:** the operator must not be able to read boards.
+
+### D-007 Web dev-tool versions pinned below their newest releases
+- **Date:** 2026-11-27 · **Task:** P0-02 · **Status:** accepted
+- **Decision:** `web/package.json` pins typescript 6.0.3 (not 7.x: typescript-eslint 8.74.0 peers
+  `typescript >=4.8.4 <6.1.0`) and jsdom 29.0.0 (jsdom 30+ needs Node >= 22.22.2, the dev machines
+  run Node 22.19); esbuild, vitest, eslint, typescript-eslint and @eslint/js are at their latest
+  stable.
+- **Reason:** the lockfile must install and run on the owner's machines without engine warnings;
+  the pinned pair is the newest combination the installed Node and the lint toolchain both support.
+
+### D-008 CI actions pinned to full commit SHAs; coverage gate at 80%
+- **Date:** 2026-11-27 · **Task:** P0-04 · **Status:** accepted
+- **Decision:** `.github/workflows/ci.yml` pins `actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1`,
+  `actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0`,
+  `actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0`,
+  `actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2` (fuzz crasher upload, P1-14); CI runs
+  `bash scripts/check.sh` (which includes actionlint v1.7.12 and the coverage gate) plus
+  `go test -race ./...`, then builds the image and fails at ≥ 20 MB. The gate is Go total coverage
+  ≥ 80% excluding `cmd/kanished`, web lines/functions/statements ≥ 80% and branches ≥ 75%.
+- **Reason:** reproducible CI and a test floor, since nobody reviews the code before merge.
+
+
+### D-013 QR codes with qrcode-generator
+- **Date:** 2026-11-28 · **Task:** P1-09 · **Status:** accepted
+- **Decision:** the key card draws QR codes with `qrcode-generator` 2.0.4 (MIT, no dependencies,
+  pinned in `web/package.json`), using only the module matrix (`addData`, `make`,
+  `getModuleCount`, `isDark`); the SVG is built with `createElementNS`. Its `createImgTag` /
+  `createSvgTag` / `createTableTag` (HTML strings) are never used.
+- **Reason:** a correct QR encoder is several hundred lines; this library is small, old and
+  stable, with no transitive dependencies. Alternative rejected: hand-writing an encoder.
+
+### D-014 Playwright for browser end-to-end tests
+- **Date:** 2026-11-29 · **Task:** P1-13 · **Status:** accepted
+- **Decision:** `@playwright/test` 1.65.1 (pinned in `web/package.json`) drives a real Chromium
+  against a real `kanished serve` (random port, temp data dir) in `web/e2e/`; the specs live
+  outside `web/src/` so Vitest, its coverage and the app bundle ignore them. Chromium only —
+  Firefox/WebKit would slow the check down for no extra coverage in Phase 1.
+- **Reason:** Phase 1 needs a proof that the whole flow works in a real browser (create room, key
+  card, board, drag and drop, security properties) and that no plaintext reaches disk or logs;
+  jsdom unit tests cannot show that. Dev dependency only — nothing ships to the browser or the
+  Docker image.
+
+### D-015 MCP Go SDK v1.9.1 and its modules
+- **Date:** 2026-12-09 · **Task:** P3-04 · **Status:** accepted
+- **Decision:** `github.com/modelcontextprotocol/go-sdk` v1.9.1 (the newest stable v1.x on
+  2026-12-09), imported as `mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"` because our
+  package is also `mcp`. `github.com/google/jsonschema-go` v0.4.3 is imported directly for
+  hand-tuned tool input schemas (it comes with the SDK). New modules in `go.sum` and their
+  licences (each `LICENSE` read): go-sdk v1.9.1 Apache-2.0 / MIT (the project moves from MIT to
+  Apache-2.0; code not yet relicensed stays MIT); jsonschema-go v0.4.3 MIT; segmentio/encoding
+  v0.5.4 MIT; segmentio/asm v1.1.3 MIT (Go assembly, no CGO); yosida95/uritemplate/v3 v3.0.2
+  BSD-3-Clause; golang.org/x/oauth2 v0.35.0 BSD-3-Clause; golang.org/x/time v0.15.0 BSD-3-Clause;
+  golang-jwt/jwt/v5 v5.3.1 MIT and google/go-cmp v0.7.0 BSD-3-Clause (in `go.sum` only, not
+  built into Kanished's packages).
+- **Reason:** D-003 chose the official SDK; one tool definition serves the stdio bridge and
+  `/mcp`. v1.9.1 matches every signature P3-04 planned with (`NewServer`, `ServerOptions`
+  `Instructions`/`Logger`/`SchemaCache`, `AddTool` + `ToolHandlerFor`, `NewInMemoryTransports`).
+- **Consequences:** the binary does not grow until a command imports `internal/mcp` (P3-06
+  bridge, P3-07 `/mcp`); those tasks measure the size against the 20 MB image gate (D-008).
+
+### D-018 Rooms-per-IP counters in memory
+
+Accepted 2026-12-11 for P4-05. Each successful room creation uses one slot in a sliding
+24-hour window. IPv6 addresses share a /64. The counter keeps at most 100,000 network keys
+in memory and resets on restart so client addresses never need to be written to disk.
+
+### D-019 Snapshots are not refused for room size
+
+Accepted 2026-12-11 for P4-05. A full room still accepts snapshots because they allow
+compaction to delete old events and reclaim space. New events must fit the room budget.
+
+### D-020 Own token-bucket limiter, rightmost-untrusted X-Forwarded-For, decided by route
+- **Date:** 2026-12-09 · **Task:** P3-12 · **Status:** accepted
+- **Decision:** `internal/limits` has its own token bucket per key (about 40 lines, bounded key
+  map, fail closed when full) instead of `golang.org/x/time/rate`. The client address is the peer,
+  or, only when the peer is in `KANISHED_TRUSTED_PROXIES`, the rightmost `X-Forwarded-For` entry
+  that is not a trusted proxy; IPv6 is keyed by /64. The server decides by route whether a request
+  is charged (`POST /api/v1/rooms`, `/oauth/*`, `/.well-known/*`, and every failed
+  authentication), never by a request header.
+- **Reason:** no new dependency for a few lines of code; the rightmost-untrusted rule is the
+  standard safe way to read a header that a client can forge; a header must not decide whether a
+  request is limited (any client could send it to skip the limit).
+- **Consequences:** counters live in memory and reset on restart. P4-05 and P4-06 add their
+  budgets to `internal/limits`.
+
+### D-021 Route-based rate-limit budgets
+- **Date:** 2026-12-12 · **Task:** P4-06 · **Status:** accepted
+- **Decision:** Charge creation, OAuth, metadata and failed authentication per address.
+  After authentication charge the API token, or the link in its room plus a loose address
+  budget. Link presence is separate. Static files and health checks are free.
+- **Reason:** A shared network can support a classroom. A fabricated authorization header
+  cannot change the route's budget.
+
+### D-026 Event data decoded with encoding/json/v2
+- **Date:** 2026-12-03 · **Task:** P2-FIX-01 · **Status:** accepted
+- **Decision:** Go decodes event payload data with the standard library `encoding/json/v2`
+  (exact key names, `AllowDuplicateNames`, `AllowInvalidUTF8`) through `decodeData`, and the
+  top-level payload through a map in `DecodePayload`; v1 `json.Unmarshal` into a struct is never
+  used for payload text.
+- **Reason:** v1 matches struct keys without case, TypeScript does not; the two reducers must read
+  the same text the same way (FR-E2E-04). Standard library only: no new module in `go.mod`.
+
+### D-027 Edit-safe full re-render for the card panel
+- **Date:** 2026-12-04 · **Task:** P2-FIX-04a · **Status:** accepted
+- **Decision:** views keep the full rebuild; a rebuild runs inside `rebuilding()` and the view
+  restores the focused field, its caret and its scroll with `captureFocus`/`restoreFocus`
+  (`ui/focus-keep.ts`). An editor is focused only on the render that opened it, and a draft is
+  cleared only after `send` returned `ok`. The panel's own controls carry `data-focus-key`, and
+  the sections register with one panel host (`views/card/panel-host.ts`) instead of one setter
+  each. Views ask for the focus with a focus request (`requestFocus` / `consumeFocusRequest`); a
+  render without a request never moves the focus (P2-FIX-04b).
+- **Reason:** the rebuild is what keeps the renderer small (no diffing), but Chromium fires
+  `blur` when a rebuild removes the focused node, so the title input saved half-typed text, an
+  input was re-focused and re-selected after every remote change, and the caret jumped to the end.
+  A diffing renderer would be far more code for the same result (P2-FIX-04b reuses the helper).
+
+## Workflow
+
+### D-010 One worktree per task, autonomous merge
+- **Date:** 2026-11-27 · **Task:** prep · **Status:** accepted
+- **Decision:** each task runs in its own worktree with one commit. The agent reviews its own diff,
+  merges when `scripts/verify.sh` passes and all acceptance criteria are met, ticks PROGRESS, and
+  continues with the next task until the phase's owner test.
+- **Reason:** the owner wants the agent to work without hand-offs. `verify.sh`, the `pre-merge`
+  hook and the owner's milestone test keep `main` safe.
+
+### D-011 Planning and agent files are private
+- **Date:** 2026-11-27 · **Task:** prep · **Status:** accepted
+- **Decision:** `planning/` is its own private git repo inside the main checkout; agent files
+  (`AGENTS.md`, `CLAUDE.md`, `.agents/`, `.vibe/`) are gitignored copies of originals kept there.
+- **Reason:** the public repo shows only the product: code, docs, README, changelog.
+
+### D-012 No AI attribution
+- **Date:** 2026-11-27 · **Task:** prep · **Status:** accepted
+- **Decision:** the owner is the only author of every commit, tag and release; the `commit-msg`
+  hook refuses attribution lines; Mistral Vibe runs with `include_commit_signature = false`.
+- **Reason:** owner's rule.

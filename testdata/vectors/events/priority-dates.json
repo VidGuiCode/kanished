@@ -1,0 +1,2180 @@
+{
+  "name": "priority-dates",
+  "cases": [
+    {
+      "name": "priority each value",
+      "events": [
+        {
+          "seq": 1,
+          "id": "evt0000000000000000001",
+          "actor": "link:owner",
+          "ts": 1795770001000,
+          "payload": {
+            "v": 1,
+            "type": "room.created",
+            "by": "memberAna01",
+            "at": 1795770000000,
+            "data": {
+              "name": "Priority dates room",
+              "columns": [
+                {
+                  "columnId": "colTodo0001",
+                  "title": "To do",
+                  "done": false
+                },
+                {
+                  "columnId": "colDone0001",
+                  "title": "Done",
+                  "done": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "seq": 2,
+          "id": "evt0000000000000000002",
+          "actor": "link:owner",
+          "ts": 1795770002000,
+          "payload": {
+            "v": 1,
+            "type": "member.joined",
+            "by": "memberAna01",
+            "at": 1795770001000,
+            "data": {
+              "memberId": "memberAna01",
+              "name": "Ana",
+              "kind": "human"
+            }
+          }
+        },
+        {
+          "seq": 3,
+          "id": "evt0000000000000000003",
+          "actor": "link:owner",
+          "ts": 1795770003000,
+          "payload": {
+            "v": 1,
+            "type": "card.created",
+            "by": "memberAna01",
+            "at": 1795770002000,
+            "data": {
+              "cardId": "card0000001",
+              "columnId": "colTodo0001",
+              "title": "card0000001",
+              "after": null
+            }
+          }
+        },
+        {
+          "seq": 4,
+          "id": "evt0000000000000000004",
+          "actor": "link:owner",
+          "ts": 1795770004000,
+          "payload": {
+            "v": 1,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "at": 1795770003000,
+            "data": {
+              "cardId": "card0000001",
+              "priority": "low"
+            }
+          }
+        },
+        {
+          "seq": 5,
+          "id": "evt0000000000000000005",
+          "actor": "link:owner",
+          "ts": 1795770005000,
+          "payload": {
+            "v": 1,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "at": 1795770004000,
+            "data": {
+              "cardId": "card0000001",
+              "priority": "medium"
+            }
+          }
+        },
+        {
+          "seq": 6,
+          "id": "evt0000000000000000006",
+          "actor": "link:owner",
+          "ts": 1795770006000,
+          "payload": {
+            "v": 1,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "at": 1795770005000,
+            "data": {
+              "cardId": "card0000001",
+              "priority": "high"
+            }
+          }
+        },
+        {
+          "seq": 7,
+          "id": "evt0000000000000000007",
+          "actor": "link:owner",
+          "ts": 1795770007000,
+          "payload": {
+            "v": 1,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "at": 1795770006000,
+            "data": {
+              "cardId": "card0000001",
+              "priority": "urgent"
+            }
+          }
+        },
+        {
+          "seq": 8,
+          "id": "evt0000000000000000008",
+          "actor": "link:owner",
+          "ts": 1795770008000,
+          "payload": {
+            "v": 1,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "at": 1795770007000,
+            "data": {
+              "cardId": "card0000001",
+              "priority": "none"
+            }
+          }
+        }
+      ],
+      "expectedState": {
+        "name": "Priority dates room",
+        "members": {
+          "memberAna01": {
+            "name": "Ana",
+            "kind": "human"
+          }
+        },
+        "columns": [
+          {
+            "columnId": "colTodo0001",
+            "title": "To do",
+            "done": false,
+            "limit": null,
+            "cards": [
+              "card0000001"
+            ]
+          },
+          {
+            "columnId": "colDone0001",
+            "title": "Done",
+            "done": true,
+            "limit": null,
+            "cards": []
+          }
+        ],
+        "cards": {
+          "card0000001": {
+            "title": "card0000001",
+            "description": "",
+            "columnId": "colTodo0001",
+            "archived": false,
+            "priority": "none",
+            "startDate": null,
+            "dueDate": null,
+            "assignees": [],
+            "labels": [],
+            "checklist": [],
+            "comments": [],
+            "links": [],
+            "blockedBy": [],
+            "createdBy": "memberAna01",
+            "createdAt": 1795770003000,
+            "history": [
+              {
+                "seq": 3,
+                "type": "card.created",
+                "by": "memberAna01",
+                "at": 1795770003000,
+                "cardId": "card0000001",
+                "columnId": "colTodo0001"
+              },
+              {
+                "seq": 4,
+                "type": "card.updated",
+                "by": "memberAna01",
+                "at": 1795770004000,
+                "cardId": "card0000001"
+              },
+              {
+                "seq": 5,
+                "type": "card.updated",
+                "by": "memberAna01",
+                "at": 1795770005000,
+                "cardId": "card0000001"
+              },
+              {
+                "seq": 6,
+                "type": "card.updated",
+                "by": "memberAna01",
+                "at": 1795770006000,
+                "cardId": "card0000001"
+              },
+              {
+                "seq": 7,
+                "type": "card.updated",
+                "by": "memberAna01",
+                "at": 1795770007000,
+                "cardId": "card0000001"
+              },
+              {
+                "seq": 8,
+                "type": "card.updated",
+                "by": "memberAna01",
+                "at": 1795770008000,
+                "cardId": "card0000001"
+              }
+            ]
+          }
+        },
+        "labels": {},
+        "audit": [
+          {
+            "seq": 1,
+            "type": "room.created",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770001000
+          },
+          {
+            "seq": 2,
+            "type": "member.joined",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770002000
+          },
+          {
+            "seq": 3,
+            "type": "card.created",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770003000,
+            "cardId": "card0000001",
+            "columnId": "colTodo0001"
+          },
+          {
+            "seq": 4,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770004000,
+            "cardId": "card0000001"
+          },
+          {
+            "seq": 5,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770005000,
+            "cardId": "card0000001"
+          },
+          {
+            "seq": 6,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770006000,
+            "cardId": "card0000001"
+          },
+          {
+            "seq": 7,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770007000,
+            "cardId": "card0000001"
+          },
+          {
+            "seq": 8,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770008000,
+            "cardId": "card0000001"
+          }
+        ],
+        "lastSeq": 8,
+        "ignored": 0
+      }
+    },
+    {
+      "name": "dates set and clear",
+      "events": [
+        {
+          "seq": 1,
+          "id": "evt0000000000000000001",
+          "actor": "link:owner",
+          "ts": 1795770001000,
+          "payload": {
+            "v": 1,
+            "type": "room.created",
+            "by": "memberAna01",
+            "at": 1795770000000,
+            "data": {
+              "name": "Priority dates room",
+              "columns": [
+                {
+                  "columnId": "colTodo0001",
+                  "title": "To do",
+                  "done": false
+                },
+                {
+                  "columnId": "colDone0001",
+                  "title": "Done",
+                  "done": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "seq": 2,
+          "id": "evt0000000000000000002",
+          "actor": "link:owner",
+          "ts": 1795770002000,
+          "payload": {
+            "v": 1,
+            "type": "member.joined",
+            "by": "memberAna01",
+            "at": 1795770001000,
+            "data": {
+              "memberId": "memberAna01",
+              "name": "Ana",
+              "kind": "human"
+            }
+          }
+        },
+        {
+          "seq": 3,
+          "id": "evt0000000000000000003",
+          "actor": "link:owner",
+          "ts": 1795770003000,
+          "payload": {
+            "v": 1,
+            "type": "card.created",
+            "by": "memberAna01",
+            "at": 1795770002000,
+            "data": {
+              "cardId": "card0000001",
+              "columnId": "colTodo0001",
+              "title": "card0000001",
+              "after": null
+            }
+          }
+        },
+        {
+          "seq": 4,
+          "id": "evt0000000000000000004",
+          "actor": "link:owner",
+          "ts": 1795770004000,
+          "payload": {
+            "v": 1,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "at": 1795770003000,
+            "data": {
+              "cardId": "card0000001",
+              "startDate": "2026-12-01",
+              "dueDate": "2026-12-10"
+            }
+          }
+        },
+        {
+          "seq": 5,
+          "id": "evt0000000000000000005",
+          "actor": "link:owner",
+          "ts": 1795770005000,
+          "payload": {
+            "v": 1,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "at": 1795770004000,
+            "data": {
+              "cardId": "card0000001",
+              "dueDate": null
+            }
+          }
+        }
+      ],
+      "expectedState": {
+        "name": "Priority dates room",
+        "members": {
+          "memberAna01": {
+            "name": "Ana",
+            "kind": "human"
+          }
+        },
+        "columns": [
+          {
+            "columnId": "colTodo0001",
+            "title": "To do",
+            "done": false,
+            "limit": null,
+            "cards": [
+              "card0000001"
+            ]
+          },
+          {
+            "columnId": "colDone0001",
+            "title": "Done",
+            "done": true,
+            "limit": null,
+            "cards": []
+          }
+        ],
+        "cards": {
+          "card0000001": {
+            "title": "card0000001",
+            "description": "",
+            "columnId": "colTodo0001",
+            "archived": false,
+            "priority": "none",
+            "startDate": "2026-12-01",
+            "dueDate": null,
+            "assignees": [],
+            "labels": [],
+            "checklist": [],
+            "comments": [],
+            "links": [],
+            "blockedBy": [],
+            "createdBy": "memberAna01",
+            "createdAt": 1795770003000,
+            "history": [
+              {
+                "seq": 3,
+                "type": "card.created",
+                "by": "memberAna01",
+                "at": 1795770003000,
+                "cardId": "card0000001",
+                "columnId": "colTodo0001"
+              },
+              {
+                "seq": 4,
+                "type": "card.updated",
+                "by": "memberAna01",
+                "at": 1795770004000,
+                "cardId": "card0000001"
+              },
+              {
+                "seq": 5,
+                "type": "card.updated",
+                "by": "memberAna01",
+                "at": 1795770005000,
+                "cardId": "card0000001"
+              }
+            ]
+          }
+        },
+        "labels": {},
+        "audit": [
+          {
+            "seq": 1,
+            "type": "room.created",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770001000
+          },
+          {
+            "seq": 2,
+            "type": "member.joined",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770002000
+          },
+          {
+            "seq": 3,
+            "type": "card.created",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770003000,
+            "cardId": "card0000001",
+            "columnId": "colTodo0001"
+          },
+          {
+            "seq": 4,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770004000,
+            "cardId": "card0000001"
+          },
+          {
+            "seq": 5,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770005000,
+            "cardId": "card0000001"
+          }
+        ],
+        "lastSeq": 5,
+        "ignored": 0
+      }
+    },
+    {
+      "name": "start after due refused",
+      "events": [
+        {
+          "seq": 1,
+          "id": "evt0000000000000000001",
+          "actor": "link:owner",
+          "ts": 1795770001000,
+          "payload": {
+            "v": 1,
+            "type": "room.created",
+            "by": "memberAna01",
+            "at": 1795770000000,
+            "data": {
+              "name": "Priority dates room",
+              "columns": [
+                {
+                  "columnId": "colTodo0001",
+                  "title": "To do",
+                  "done": false
+                },
+                {
+                  "columnId": "colDone0001",
+                  "title": "Done",
+                  "done": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "seq": 2,
+          "id": "evt0000000000000000002",
+          "actor": "link:owner",
+          "ts": 1795770002000,
+          "payload": {
+            "v": 1,
+            "type": "member.joined",
+            "by": "memberAna01",
+            "at": 1795770001000,
+            "data": {
+              "memberId": "memberAna01",
+              "name": "Ana",
+              "kind": "human"
+            }
+          }
+        },
+        {
+          "seq": 3,
+          "id": "evt0000000000000000003",
+          "actor": "link:owner",
+          "ts": 1795770003000,
+          "payload": {
+            "v": 1,
+            "type": "card.created",
+            "by": "memberAna01",
+            "at": 1795770002000,
+            "data": {
+              "cardId": "card0000001",
+              "columnId": "colTodo0001",
+              "title": "card0000001",
+              "after": null
+            }
+          }
+        },
+        {
+          "seq": 4,
+          "id": "evt0000000000000000004",
+          "actor": "link:owner",
+          "ts": 1795770004000,
+          "payload": {
+            "v": 1,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "at": 1795770003000,
+            "data": {
+              "cardId": "card0000001",
+              "dueDate": "2026-12-01"
+            }
+          }
+        },
+        {
+          "seq": 5,
+          "id": "evt0000000000000000005",
+          "actor": "link:owner",
+          "ts": 1795770005000,
+          "payload": {
+            "v": 1,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "at": 1795770004000,
+            "data": {
+              "cardId": "card0000001",
+              "startDate": "2026-12-10"
+            }
+          }
+        },
+        {
+          "seq": 6,
+          "id": "evt0000000000000000006",
+          "actor": "link:owner",
+          "ts": 1795770006000,
+          "payload": {
+            "v": 1,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "at": 1795770005000,
+            "data": {
+              "cardId": "card0000001",
+              "title": "New title",
+              "startDate": "2027-01-01"
+            }
+          }
+        }
+      ],
+      "expectedState": {
+        "name": "Priority dates room",
+        "members": {
+          "memberAna01": {
+            "name": "Ana",
+            "kind": "human"
+          }
+        },
+        "columns": [
+          {
+            "columnId": "colTodo0001",
+            "title": "To do",
+            "done": false,
+            "limit": null,
+            "cards": [
+              "card0000001"
+            ]
+          },
+          {
+            "columnId": "colDone0001",
+            "title": "Done",
+            "done": true,
+            "limit": null,
+            "cards": []
+          }
+        ],
+        "cards": {
+          "card0000001": {
+            "title": "card0000001",
+            "description": "",
+            "columnId": "colTodo0001",
+            "archived": false,
+            "priority": "none",
+            "startDate": null,
+            "dueDate": "2026-12-01",
+            "assignees": [],
+            "labels": [],
+            "checklist": [],
+            "comments": [],
+            "links": [],
+            "blockedBy": [],
+            "createdBy": "memberAna01",
+            "createdAt": 1795770003000,
+            "history": [
+              {
+                "seq": 3,
+                "type": "card.created",
+                "by": "memberAna01",
+                "at": 1795770003000,
+                "cardId": "card0000001",
+                "columnId": "colTodo0001"
+              },
+              {
+                "seq": 4,
+                "type": "card.updated",
+                "by": "memberAna01",
+                "at": 1795770004000,
+                "cardId": "card0000001"
+              }
+            ]
+          }
+        },
+        "labels": {},
+        "audit": [
+          {
+            "seq": 1,
+            "type": "room.created",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770001000
+          },
+          {
+            "seq": 2,
+            "type": "member.joined",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770002000
+          },
+          {
+            "seq": 3,
+            "type": "card.created",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770003000,
+            "cardId": "card0000001",
+            "columnId": "colTodo0001"
+          },
+          {
+            "seq": 4,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770004000,
+            "cardId": "card0000001"
+          }
+        ],
+        "lastSeq": 6,
+        "ignored": 2
+      }
+    },
+    {
+      "name": "start equals due accepted",
+      "events": [
+        {
+          "seq": 1,
+          "id": "evt0000000000000000001",
+          "actor": "link:owner",
+          "ts": 1795770001000,
+          "payload": {
+            "v": 1,
+            "type": "room.created",
+            "by": "memberAna01",
+            "at": 1795770000000,
+            "data": {
+              "name": "Priority dates room",
+              "columns": [
+                {
+                  "columnId": "colTodo0001",
+                  "title": "To do",
+                  "done": false
+                },
+                {
+                  "columnId": "colDone0001",
+                  "title": "Done",
+                  "done": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "seq": 2,
+          "id": "evt0000000000000000002",
+          "actor": "link:owner",
+          "ts": 1795770002000,
+          "payload": {
+            "v": 1,
+            "type": "member.joined",
+            "by": "memberAna01",
+            "at": 1795770001000,
+            "data": {
+              "memberId": "memberAna01",
+              "name": "Ana",
+              "kind": "human"
+            }
+          }
+        },
+        {
+          "seq": 3,
+          "id": "evt0000000000000000003",
+          "actor": "link:owner",
+          "ts": 1795770003000,
+          "payload": {
+            "v": 1,
+            "type": "card.created",
+            "by": "memberAna01",
+            "at": 1795770002000,
+            "data": {
+              "cardId": "card0000001",
+              "columnId": "colTodo0001",
+              "title": "card0000001",
+              "after": null
+            }
+          }
+        },
+        {
+          "seq": 4,
+          "id": "evt0000000000000000004",
+          "actor": "link:owner",
+          "ts": 1795770004000,
+          "payload": {
+            "v": 1,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "at": 1795770003000,
+            "data": {
+              "cardId": "card0000001",
+              "startDate": "2026-12-05",
+              "dueDate": "2026-12-05"
+            }
+          }
+        }
+      ],
+      "expectedState": {
+        "name": "Priority dates room",
+        "members": {
+          "memberAna01": {
+            "name": "Ana",
+            "kind": "human"
+          }
+        },
+        "columns": [
+          {
+            "columnId": "colTodo0001",
+            "title": "To do",
+            "done": false,
+            "limit": null,
+            "cards": [
+              "card0000001"
+            ]
+          },
+          {
+            "columnId": "colDone0001",
+            "title": "Done",
+            "done": true,
+            "limit": null,
+            "cards": []
+          }
+        ],
+        "cards": {
+          "card0000001": {
+            "title": "card0000001",
+            "description": "",
+            "columnId": "colTodo0001",
+            "archived": false,
+            "priority": "none",
+            "startDate": "2026-12-05",
+            "dueDate": "2026-12-05",
+            "assignees": [],
+            "labels": [],
+            "checklist": [],
+            "comments": [],
+            "links": [],
+            "blockedBy": [],
+            "createdBy": "memberAna01",
+            "createdAt": 1795770003000,
+            "history": [
+              {
+                "seq": 3,
+                "type": "card.created",
+                "by": "memberAna01",
+                "at": 1795770003000,
+                "cardId": "card0000001",
+                "columnId": "colTodo0001"
+              },
+              {
+                "seq": 4,
+                "type": "card.updated",
+                "by": "memberAna01",
+                "at": 1795770004000,
+                "cardId": "card0000001"
+              }
+            ]
+          }
+        },
+        "labels": {},
+        "audit": [
+          {
+            "seq": 1,
+            "type": "room.created",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770001000
+          },
+          {
+            "seq": 2,
+            "type": "member.joined",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770002000
+          },
+          {
+            "seq": 3,
+            "type": "card.created",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770003000,
+            "cardId": "card0000001",
+            "columnId": "colTodo0001"
+          },
+          {
+            "seq": 4,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770004000,
+            "cardId": "card0000001"
+          }
+        ],
+        "lastSeq": 4,
+        "ignored": 0
+      }
+    },
+    {
+      "name": "due earlier than existing start refused",
+      "events": [
+        {
+          "seq": 1,
+          "id": "evt0000000000000000001",
+          "actor": "link:owner",
+          "ts": 1795770001000,
+          "payload": {
+            "v": 1,
+            "type": "room.created",
+            "by": "memberAna01",
+            "at": 1795770000000,
+            "data": {
+              "name": "Priority dates room",
+              "columns": [
+                {
+                  "columnId": "colTodo0001",
+                  "title": "To do",
+                  "done": false
+                },
+                {
+                  "columnId": "colDone0001",
+                  "title": "Done",
+                  "done": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "seq": 2,
+          "id": "evt0000000000000000002",
+          "actor": "link:owner",
+          "ts": 1795770002000,
+          "payload": {
+            "v": 1,
+            "type": "member.joined",
+            "by": "memberAna01",
+            "at": 1795770001000,
+            "data": {
+              "memberId": "memberAna01",
+              "name": "Ana",
+              "kind": "human"
+            }
+          }
+        },
+        {
+          "seq": 3,
+          "id": "evt0000000000000000003",
+          "actor": "link:owner",
+          "ts": 1795770003000,
+          "payload": {
+            "v": 1,
+            "type": "card.created",
+            "by": "memberAna01",
+            "at": 1795770002000,
+            "data": {
+              "cardId": "card0000001",
+              "columnId": "colTodo0001",
+              "title": "card0000001",
+              "after": null
+            }
+          }
+        },
+        {
+          "seq": 4,
+          "id": "evt0000000000000000004",
+          "actor": "link:owner",
+          "ts": 1795770004000,
+          "payload": {
+            "v": 1,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "at": 1795770003000,
+            "data": {
+              "cardId": "card0000001",
+              "startDate": "2026-12-10",
+              "dueDate": "2026-12-20"
+            }
+          }
+        },
+        {
+          "seq": 5,
+          "id": "evt0000000000000000005",
+          "actor": "link:owner",
+          "ts": 1795770005000,
+          "payload": {
+            "v": 1,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "at": 1795770004000,
+            "data": {
+              "cardId": "card0000001",
+              "dueDate": "2026-12-01"
+            }
+          }
+        }
+      ],
+      "expectedState": {
+        "name": "Priority dates room",
+        "members": {
+          "memberAna01": {
+            "name": "Ana",
+            "kind": "human"
+          }
+        },
+        "columns": [
+          {
+            "columnId": "colTodo0001",
+            "title": "To do",
+            "done": false,
+            "limit": null,
+            "cards": [
+              "card0000001"
+            ]
+          },
+          {
+            "columnId": "colDone0001",
+            "title": "Done",
+            "done": true,
+            "limit": null,
+            "cards": []
+          }
+        ],
+        "cards": {
+          "card0000001": {
+            "title": "card0000001",
+            "description": "",
+            "columnId": "colTodo0001",
+            "archived": false,
+            "priority": "none",
+            "startDate": "2026-12-10",
+            "dueDate": "2026-12-20",
+            "assignees": [],
+            "labels": [],
+            "checklist": [],
+            "comments": [],
+            "links": [],
+            "blockedBy": [],
+            "createdBy": "memberAna01",
+            "createdAt": 1795770003000,
+            "history": [
+              {
+                "seq": 3,
+                "type": "card.created",
+                "by": "memberAna01",
+                "at": 1795770003000,
+                "cardId": "card0000001",
+                "columnId": "colTodo0001"
+              },
+              {
+                "seq": 4,
+                "type": "card.updated",
+                "by": "memberAna01",
+                "at": 1795770004000,
+                "cardId": "card0000001"
+              }
+            ]
+          }
+        },
+        "labels": {},
+        "audit": [
+          {
+            "seq": 1,
+            "type": "room.created",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770001000
+          },
+          {
+            "seq": 2,
+            "type": "member.joined",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770002000
+          },
+          {
+            "seq": 3,
+            "type": "card.created",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770003000,
+            "cardId": "card0000001",
+            "columnId": "colTodo0001"
+          },
+          {
+            "seq": 4,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770004000,
+            "cardId": "card0000001"
+          }
+        ],
+        "lastSeq": 5,
+        "ignored": 1
+      }
+    },
+    {
+      "name": "invalid dates",
+      "events": [
+        {
+          "seq": 1,
+          "id": "evt0000000000000000001",
+          "actor": "link:owner",
+          "ts": 1795770001000,
+          "payload": {
+            "v": 1,
+            "type": "room.created",
+            "by": "memberAna01",
+            "at": 1795770000000,
+            "data": {
+              "name": "Priority dates room",
+              "columns": [
+                {
+                  "columnId": "colTodo0001",
+                  "title": "To do",
+                  "done": false
+                },
+                {
+                  "columnId": "colDone0001",
+                  "title": "Done",
+                  "done": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "seq": 2,
+          "id": "evt0000000000000000002",
+          "actor": "link:owner",
+          "ts": 1795770002000,
+          "payload": {
+            "v": 1,
+            "type": "member.joined",
+            "by": "memberAna01",
+            "at": 1795770001000,
+            "data": {
+              "memberId": "memberAna01",
+              "name": "Ana",
+              "kind": "human"
+            }
+          }
+        },
+        {
+          "seq": 3,
+          "id": "evt0000000000000000003",
+          "actor": "link:owner",
+          "ts": 1795770003000,
+          "payload": {
+            "v": 1,
+            "type": "card.created",
+            "by": "memberAna01",
+            "at": 1795770002000,
+            "data": {
+              "cardId": "card0000001",
+              "columnId": "colTodo0001",
+              "title": "card0000001",
+              "after": null
+            }
+          }
+        },
+        {
+          "seq": 4,
+          "id": "evt0000000000000000004",
+          "actor": "link:owner",
+          "ts": 1795770004000,
+          "payload": {
+            "v": 1,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "at": 1795770003000,
+            "data": {
+              "cardId": "card0000001",
+              "dueDate": "2026-02-29"
+            }
+          }
+        },
+        {
+          "seq": 5,
+          "id": "evt0000000000000000005",
+          "actor": "link:owner",
+          "ts": 1795770005000,
+          "payload": {
+            "v": 1,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "at": 1795770004000,
+            "data": {
+              "cardId": "card0000001",
+              "dueDate": "2028-02-29"
+            }
+          }
+        },
+        {
+          "seq": 6,
+          "id": "evt0000000000000000006",
+          "actor": "link:owner",
+          "ts": 1795770006000,
+          "payload": {
+            "v": 1,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "at": 1795770005000,
+            "data": {
+              "cardId": "card0000001",
+              "dueDate": "2026-13-01"
+            }
+          }
+        },
+        {
+          "seq": 7,
+          "id": "evt0000000000000000007",
+          "actor": "link:owner",
+          "ts": 1795770007000,
+          "payload": {
+            "v": 1,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "at": 1795770006000,
+            "data": {
+              "cardId": "card0000001",
+              "dueDate": "2026-1-5"
+            }
+          }
+        },
+        {
+          "seq": 8,
+          "id": "evt0000000000000000008",
+          "actor": "link:owner",
+          "ts": 1795770008000,
+          "payload": {
+            "v": 1,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "at": 1795770007000,
+            "data": {
+              "cardId": "card0000001",
+              "dueDate": "26-01-05"
+            }
+          }
+        },
+        {
+          "seq": 9,
+          "id": "evt0000000000000000009",
+          "actor": "link:owner",
+          "ts": 1795770009000,
+          "payload": {
+            "v": 1,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "at": 1795770008000,
+            "data": {
+              "cardId": "card0000001",
+              "dueDate": ""
+            }
+          }
+        },
+        {
+          "seq": 10,
+          "id": "evt0000000000000000010",
+          "actor": "link:owner",
+          "ts": 1795770010000,
+          "payload": {
+            "v": 1,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "at": 1795770009000,
+            "data": {
+              "cardId": "card0000001",
+              "dueDate": "0000-01-01"
+            }
+          }
+        },
+        {
+          "seq": 11,
+          "id": "evt0000000000000000011",
+          "actor": "link:owner",
+          "ts": 1795770011000,
+          "payload": {
+            "v": 1,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "at": 1795770010000,
+            "data": {
+              "cardId": "card0000001",
+              "dueDate": 20260101
+            }
+          }
+        }
+      ],
+      "expectedState": {
+        "name": "Priority dates room",
+        "members": {
+          "memberAna01": {
+            "name": "Ana",
+            "kind": "human"
+          }
+        },
+        "columns": [
+          {
+            "columnId": "colTodo0001",
+            "title": "To do",
+            "done": false,
+            "limit": null,
+            "cards": [
+              "card0000001"
+            ]
+          },
+          {
+            "columnId": "colDone0001",
+            "title": "Done",
+            "done": true,
+            "limit": null,
+            "cards": []
+          }
+        ],
+        "cards": {
+          "card0000001": {
+            "title": "card0000001",
+            "description": "",
+            "columnId": "colTodo0001",
+            "archived": false,
+            "priority": "none",
+            "startDate": null,
+            "dueDate": "2028-02-29",
+            "assignees": [],
+            "labels": [],
+            "checklist": [],
+            "comments": [],
+            "links": [],
+            "blockedBy": [],
+            "createdBy": "memberAna01",
+            "createdAt": 1795770003000,
+            "history": [
+              {
+                "seq": 3,
+                "type": "card.created",
+                "by": "memberAna01",
+                "at": 1795770003000,
+                "cardId": "card0000001",
+                "columnId": "colTodo0001"
+              },
+              {
+                "seq": 5,
+                "type": "card.updated",
+                "by": "memberAna01",
+                "at": 1795770005000,
+                "cardId": "card0000001"
+              }
+            ]
+          }
+        },
+        "labels": {},
+        "audit": [
+          {
+            "seq": 1,
+            "type": "room.created",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770001000
+          },
+          {
+            "seq": 2,
+            "type": "member.joined",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770002000
+          },
+          {
+            "seq": 3,
+            "type": "card.created",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770003000,
+            "cardId": "card0000001",
+            "columnId": "colTodo0001"
+          },
+          {
+            "seq": 5,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770005000,
+            "cardId": "card0000001"
+          }
+        ],
+        "lastSeq": 11,
+        "ignored": 7
+      }
+    },
+    {
+      "name": "invalid priority",
+      "events": [
+        {
+          "seq": 1,
+          "id": "evt0000000000000000001",
+          "actor": "link:owner",
+          "ts": 1795770001000,
+          "payload": {
+            "v": 1,
+            "type": "room.created",
+            "by": "memberAna01",
+            "at": 1795770000000,
+            "data": {
+              "name": "Priority dates room",
+              "columns": [
+                {
+                  "columnId": "colTodo0001",
+                  "title": "To do",
+                  "done": false
+                },
+                {
+                  "columnId": "colDone0001",
+                  "title": "Done",
+                  "done": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "seq": 2,
+          "id": "evt0000000000000000002",
+          "actor": "link:owner",
+          "ts": 1795770002000,
+          "payload": {
+            "v": 1,
+            "type": "member.joined",
+            "by": "memberAna01",
+            "at": 1795770001000,
+            "data": {
+              "memberId": "memberAna01",
+              "name": "Ana",
+              "kind": "human"
+            }
+          }
+        },
+        {
+          "seq": 3,
+          "id": "evt0000000000000000003",
+          "actor": "link:owner",
+          "ts": 1795770003000,
+          "payload": {
+            "v": 1,
+            "type": "card.created",
+            "by": "memberAna01",
+            "at": 1795770002000,
+            "data": {
+              "cardId": "card0000001",
+              "columnId": "colTodo0001",
+              "title": "card0000001",
+              "after": null
+            }
+          }
+        },
+        {
+          "seq": 4,
+          "id": "evt0000000000000000004",
+          "actor": "link:owner",
+          "ts": 1795770004000,
+          "payload": {
+            "v": 1,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "at": 1795770003000,
+            "data": {
+              "cardId": "card0000001",
+              "priority": "critical"
+            }
+          }
+        },
+        {
+          "seq": 5,
+          "id": "evt0000000000000000005",
+          "actor": "link:owner",
+          "ts": 1795770005000,
+          "payload": {
+            "v": 1,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "at": 1795770004000,
+            "data": {
+              "cardId": "card0000001",
+              "priority": ""
+            }
+          }
+        },
+        {
+          "seq": 6,
+          "id": "evt0000000000000000006",
+          "actor": "link:owner",
+          "ts": 1795770006000,
+          "payload": {
+            "v": 1,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "at": 1795770005000,
+            "data": {
+              "cardId": "card0000001",
+              "priority": null
+            }
+          }
+        }
+      ],
+      "expectedState": {
+        "name": "Priority dates room",
+        "members": {
+          "memberAna01": {
+            "name": "Ana",
+            "kind": "human"
+          }
+        },
+        "columns": [
+          {
+            "columnId": "colTodo0001",
+            "title": "To do",
+            "done": false,
+            "limit": null,
+            "cards": [
+              "card0000001"
+            ]
+          },
+          {
+            "columnId": "colDone0001",
+            "title": "Done",
+            "done": true,
+            "limit": null,
+            "cards": []
+          }
+        ],
+        "cards": {
+          "card0000001": {
+            "title": "card0000001",
+            "description": "",
+            "columnId": "colTodo0001",
+            "archived": false,
+            "priority": "none",
+            "startDate": null,
+            "dueDate": null,
+            "assignees": [],
+            "labels": [],
+            "checklist": [],
+            "comments": [],
+            "links": [],
+            "blockedBy": [],
+            "createdBy": "memberAna01",
+            "createdAt": 1795770003000,
+            "history": [
+              {
+                "seq": 3,
+                "type": "card.created",
+                "by": "memberAna01",
+                "at": 1795770003000,
+                "cardId": "card0000001",
+                "columnId": "colTodo0001"
+              }
+            ]
+          }
+        },
+        "labels": {},
+        "audit": [
+          {
+            "seq": 1,
+            "type": "room.created",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770001000
+          },
+          {
+            "seq": 2,
+            "type": "member.joined",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770002000
+          },
+          {
+            "seq": 3,
+            "type": "card.created",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770003000,
+            "cardId": "card0000001",
+            "columnId": "colTodo0001"
+          }
+        ],
+        "lastSeq": 6,
+        "ignored": 3
+      }
+    },
+    {
+      "name": "overdue derived",
+      "events": [
+        {
+          "seq": 1,
+          "id": "evt0000000000000000001",
+          "actor": "link:owner",
+          "ts": 1795770001000,
+          "payload": {
+            "v": 1,
+            "type": "room.created",
+            "by": "memberAna01",
+            "at": 1795770000000,
+            "data": {
+              "name": "Priority dates room",
+              "columns": [
+                {
+                  "columnId": "colTodo0001",
+                  "title": "To do",
+                  "done": false
+                },
+                {
+                  "columnId": "colDone0001",
+                  "title": "Done",
+                  "done": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "seq": 2,
+          "id": "evt0000000000000000002",
+          "actor": "link:owner",
+          "ts": 1795770002000,
+          "payload": {
+            "v": 1,
+            "type": "member.joined",
+            "by": "memberAna01",
+            "at": 1795770001000,
+            "data": {
+              "memberId": "memberAna01",
+              "name": "Ana",
+              "kind": "human"
+            }
+          }
+        },
+        {
+          "seq": 3,
+          "id": "evt0000000000000000003",
+          "actor": "link:owner",
+          "ts": 1795770003000,
+          "payload": {
+            "v": 1,
+            "type": "card.created",
+            "by": "memberAna01",
+            "at": 1795770002000,
+            "data": {
+              "cardId": "card0000001",
+              "columnId": "colTodo0001",
+              "title": "card0000001",
+              "after": null
+            }
+          }
+        },
+        {
+          "seq": 4,
+          "id": "evt0000000000000000004",
+          "actor": "link:owner",
+          "ts": 1795770004000,
+          "payload": {
+            "v": 1,
+            "type": "card.created",
+            "by": "memberAna01",
+            "at": 1795770003000,
+            "data": {
+              "cardId": "card0000002",
+              "columnId": "colTodo0001",
+              "title": "card0000002",
+              "after": null
+            }
+          }
+        },
+        {
+          "seq": 5,
+          "id": "evt0000000000000000005",
+          "actor": "link:owner",
+          "ts": 1795770005000,
+          "payload": {
+            "v": 1,
+            "type": "card.created",
+            "by": "memberAna01",
+            "at": 1795770004000,
+            "data": {
+              "cardId": "card0000003",
+              "columnId": "colTodo0001",
+              "title": "card0000003",
+              "after": null
+            }
+          }
+        },
+        {
+          "seq": 6,
+          "id": "evt0000000000000000006",
+          "actor": "link:owner",
+          "ts": 1795770006000,
+          "payload": {
+            "v": 1,
+            "type": "card.created",
+            "by": "memberAna01",
+            "at": 1795770005000,
+            "data": {
+              "cardId": "card0000004",
+              "columnId": "colTodo0001",
+              "title": "card0000004",
+              "after": null
+            }
+          }
+        },
+        {
+          "seq": 7,
+          "id": "evt0000000000000000007",
+          "actor": "link:owner",
+          "ts": 1795770007000,
+          "payload": {
+            "v": 1,
+            "type": "card.created",
+            "by": "memberAna01",
+            "at": 1795770006000,
+            "data": {
+              "cardId": "card0000005",
+              "columnId": "colTodo0001",
+              "title": "card0000005",
+              "after": null
+            }
+          }
+        },
+        {
+          "seq": 8,
+          "id": "evt0000000000000000008",
+          "actor": "link:owner",
+          "ts": 1795770008000,
+          "payload": {
+            "v": 1,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "at": 1795770007000,
+            "data": {
+              "cardId": "card0000001",
+              "dueDate": "2026-11-30"
+            }
+          }
+        },
+        {
+          "seq": 9,
+          "id": "evt0000000000000000009",
+          "actor": "link:owner",
+          "ts": 1795770009000,
+          "payload": {
+            "v": 1,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "at": 1795770008000,
+            "data": {
+              "cardId": "card0000002",
+              "dueDate": "2026-12-01"
+            }
+          }
+        },
+        {
+          "seq": 10,
+          "id": "evt0000000000000000010",
+          "actor": "link:owner",
+          "ts": 1795770010000,
+          "payload": {
+            "v": 1,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "at": 1795770009000,
+            "data": {
+              "cardId": "card0000003",
+              "dueDate": "2026-11-30"
+            }
+          }
+        },
+        {
+          "seq": 11,
+          "id": "evt0000000000000000011",
+          "actor": "link:owner",
+          "ts": 1795770011000,
+          "payload": {
+            "v": 1,
+            "type": "card.moved",
+            "by": "memberAna01",
+            "at": 1795770010000,
+            "data": {
+              "cardId": "card0000003",
+              "columnId": "colDone0001",
+              "after": null
+            }
+          }
+        },
+        {
+          "seq": 12,
+          "id": "evt0000000000000000012",
+          "actor": "link:owner",
+          "ts": 1795770012000,
+          "payload": {
+            "v": 1,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "at": 1795770011000,
+            "data": {
+              "cardId": "card0000004",
+              "dueDate": "2026-11-01"
+            }
+          }
+        },
+        {
+          "seq": 13,
+          "id": "evt0000000000000000013",
+          "actor": "link:owner",
+          "ts": 1795770013000,
+          "payload": {
+            "v": 1,
+            "type": "card.archived",
+            "by": "memberAna01",
+            "at": 1795770012000,
+            "data": {
+              "cardId": "card0000004"
+            }
+          }
+        }
+      ],
+      "expectedState": {
+        "name": "Priority dates room",
+        "members": {
+          "memberAna01": {
+            "name": "Ana",
+            "kind": "human"
+          }
+        },
+        "columns": [
+          {
+            "columnId": "colTodo0001",
+            "title": "To do",
+            "done": false,
+            "limit": null,
+            "cards": [
+              "card0000005",
+              "card0000002",
+              "card0000001"
+            ]
+          },
+          {
+            "columnId": "colDone0001",
+            "title": "Done",
+            "done": true,
+            "limit": null,
+            "cards": [
+              "card0000003"
+            ]
+          }
+        ],
+        "cards": {
+          "card0000001": {
+            "title": "card0000001",
+            "description": "",
+            "columnId": "colTodo0001",
+            "archived": false,
+            "priority": "none",
+            "startDate": null,
+            "dueDate": "2026-11-30",
+            "assignees": [],
+            "labels": [],
+            "checklist": [],
+            "comments": [],
+            "links": [],
+            "blockedBy": [],
+            "createdBy": "memberAna01",
+            "createdAt": 1795770003000,
+            "history": [
+              {
+                "seq": 3,
+                "type": "card.created",
+                "by": "memberAna01",
+                "at": 1795770003000,
+                "cardId": "card0000001",
+                "columnId": "colTodo0001"
+              },
+              {
+                "seq": 8,
+                "type": "card.updated",
+                "by": "memberAna01",
+                "at": 1795770008000,
+                "cardId": "card0000001"
+              }
+            ]
+          },
+          "card0000002": {
+            "title": "card0000002",
+            "description": "",
+            "columnId": "colTodo0001",
+            "archived": false,
+            "priority": "none",
+            "startDate": null,
+            "dueDate": "2026-12-01",
+            "assignees": [],
+            "labels": [],
+            "checklist": [],
+            "comments": [],
+            "links": [],
+            "blockedBy": [],
+            "createdBy": "memberAna01",
+            "createdAt": 1795770004000,
+            "history": [
+              {
+                "seq": 4,
+                "type": "card.created",
+                "by": "memberAna01",
+                "at": 1795770004000,
+                "cardId": "card0000002",
+                "columnId": "colTodo0001"
+              },
+              {
+                "seq": 9,
+                "type": "card.updated",
+                "by": "memberAna01",
+                "at": 1795770009000,
+                "cardId": "card0000002"
+              }
+            ]
+          },
+          "card0000003": {
+            "title": "card0000003",
+            "description": "",
+            "columnId": "colDone0001",
+            "archived": false,
+            "priority": "none",
+            "startDate": null,
+            "dueDate": "2026-11-30",
+            "assignees": [],
+            "labels": [],
+            "checklist": [],
+            "comments": [],
+            "links": [],
+            "blockedBy": [],
+            "createdBy": "memberAna01",
+            "createdAt": 1795770005000,
+            "history": [
+              {
+                "seq": 5,
+                "type": "card.created",
+                "by": "memberAna01",
+                "at": 1795770005000,
+                "cardId": "card0000003",
+                "columnId": "colTodo0001"
+              },
+              {
+                "seq": 10,
+                "type": "card.updated",
+                "by": "memberAna01",
+                "at": 1795770010000,
+                "cardId": "card0000003"
+              },
+              {
+                "seq": 11,
+                "type": "card.moved",
+                "by": "memberAna01",
+                "at": 1795770011000,
+                "cardId": "card0000003",
+                "columnId": "colDone0001"
+              }
+            ]
+          },
+          "card0000004": {
+            "title": "card0000004",
+            "description": "",
+            "columnId": "colTodo0001",
+            "archived": true,
+            "priority": "none",
+            "startDate": null,
+            "dueDate": "2026-11-01",
+            "assignees": [],
+            "labels": [],
+            "checklist": [],
+            "comments": [],
+            "links": [],
+            "blockedBy": [],
+            "createdBy": "memberAna01",
+            "createdAt": 1795770006000,
+            "history": [
+              {
+                "seq": 6,
+                "type": "card.created",
+                "by": "memberAna01",
+                "at": 1795770006000,
+                "cardId": "card0000004",
+                "columnId": "colTodo0001"
+              },
+              {
+                "seq": 12,
+                "type": "card.updated",
+                "by": "memberAna01",
+                "at": 1795770012000,
+                "cardId": "card0000004"
+              },
+              {
+                "seq": 13,
+                "type": "card.archived",
+                "by": "memberAna01",
+                "at": 1795770013000,
+                "cardId": "card0000004"
+              }
+            ]
+          },
+          "card0000005": {
+            "title": "card0000005",
+            "description": "",
+            "columnId": "colTodo0001",
+            "archived": false,
+            "priority": "none",
+            "startDate": null,
+            "dueDate": null,
+            "assignees": [],
+            "labels": [],
+            "checklist": [],
+            "comments": [],
+            "links": [],
+            "blockedBy": [],
+            "createdBy": "memberAna01",
+            "createdAt": 1795770007000,
+            "history": [
+              {
+                "seq": 7,
+                "type": "card.created",
+                "by": "memberAna01",
+                "at": 1795770007000,
+                "cardId": "card0000005",
+                "columnId": "colTodo0001"
+              }
+            ]
+          }
+        },
+        "labels": {},
+        "audit": [
+          {
+            "seq": 1,
+            "type": "room.created",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770001000
+          },
+          {
+            "seq": 2,
+            "type": "member.joined",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770002000
+          },
+          {
+            "seq": 3,
+            "type": "card.created",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770003000,
+            "cardId": "card0000001",
+            "columnId": "colTodo0001"
+          },
+          {
+            "seq": 4,
+            "type": "card.created",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770004000,
+            "cardId": "card0000002",
+            "columnId": "colTodo0001"
+          },
+          {
+            "seq": 5,
+            "type": "card.created",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770005000,
+            "cardId": "card0000003",
+            "columnId": "colTodo0001"
+          },
+          {
+            "seq": 6,
+            "type": "card.created",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770006000,
+            "cardId": "card0000004",
+            "columnId": "colTodo0001"
+          },
+          {
+            "seq": 7,
+            "type": "card.created",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770007000,
+            "cardId": "card0000005",
+            "columnId": "colTodo0001"
+          },
+          {
+            "seq": 8,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770008000,
+            "cardId": "card0000001"
+          },
+          {
+            "seq": 9,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770009000,
+            "cardId": "card0000002"
+          },
+          {
+            "seq": 10,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770010000,
+            "cardId": "card0000003"
+          },
+          {
+            "seq": 11,
+            "type": "card.moved",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770011000,
+            "cardId": "card0000003",
+            "columnId": "colDone0001"
+          },
+          {
+            "seq": 12,
+            "type": "card.updated",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770012000,
+            "cardId": "card0000004"
+          },
+          {
+            "seq": 13,
+            "type": "card.archived",
+            "by": "memberAna01",
+            "actor": "link:owner",
+            "at": 1795770013000,
+            "cardId": "card0000004"
+          }
+        ],
+        "lastSeq": 13,
+        "ignored": 0
+      },
+      "expectedDerived": {
+        "today": "2026-12-01",
+        "overdue": [
+          "card0000001"
+        ]
+      }
+    }
+  ]
+}

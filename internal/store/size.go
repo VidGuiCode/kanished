@@ -1,0 +1,146 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"syscall"
+
+	"modernc.org/sqlite"
+)
+
+// ErrStorageFull is returned when the disk (or SQLite) has no space left for a write. The room
+// stays readable: the failed transaction is rolled back (FR-LIMIT-01).
+var ErrStorageFull = errors.New("storage full")
+
+// sqliteFull is the primary result code SQLITE_FULL.
+const sqliteFull = 13
+
+// roomFileRe matches a room database file name: a 22-character room id plus ".db".
+var roomFileRe = regexp.MustCompile(`^[A-Za-z0-9_-]{22}\.db$`)
+
+// mapDiskFull turns a disk-full error into ErrStorageFull: a SQLite error with the result code
+// SQLITE_FULL (also as the primary part of an extended code) or the message "database or disk is
+// full", and ENOSPC from a file operation. Every other error is returned unchanged.
+func mapDiskFull(err error) error {
+	if err == nil {
+		return nil
+	}
+	var se *sqlite.Error
+	if errors.As(err, &se) && se.Code()&0xff == sqliteFull {
+		return fmt.Errorf("%w: %w", ErrStorageFull, err)
+	}
+	if errors.Is(err, syscall.ENOSPC) || strings.Contains(err.Error(), "database or disk is full") {
+		return fmt.Errorf("%w: %w", ErrStorageFull, err)
+	}
+	return err
+}
+
+// SetLimits sets the maximum room usage for new events in bytes. A nonpositive
+// value leaves the store uncapped. The server supplies its configured limit at startup.
+func (st *Store) SetLimits(maxRoomSize int64) {
+	st.maxRoomSize.Store(maxRoomSize)
+}
+
+// sizeReader can be the room database or the append transaction, which holds
+// the room's only connection until it commits or rolls back.
+type sizeReader interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+// loadSize measures live pages (including those visible only in WAL mode) and
+// the WAL file itself. Unlike TotalSize this excludes free pages and the shared
+// memory index. The caller holds r.mu or has not yet published the room.
+func (st *Store) loadSize(ctx context.Context, r *roomDB, roomID string, db sizeReader) error {
+	var size int64
+	const q = `SELECT (page_count - freelist_count) * page_size
+		FROM pragma_page_count, pragma_freelist_count, pragma_page_size`
+	if err := db.QueryRowContext(ctx, q).Scan(&size); err != nil {
+		return fmt.Errorf("read used room pages: %w", err)
+	}
+	info, err := os.Stat(st.roomPath(roomID) + "-wal")
+	if err == nil {
+		size += info.Size()
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("stat room WAL: %w", err)
+	}
+	r.sizeBytes = size
+	return nil
+}
+
+// refreshSize runs after a committed write under r.mu. A failed measurement
+// must not turn a successful write into an error. Invalidate the cache so the
+// next metadata read or capped append must remeasure before proceeding.
+func (st *Store) refreshSize(ctx context.Context, r *roomDB, roomID string) {
+	if err := st.loadSize(ctx, r, roomID, r.db); err != nil {
+		r.sizeBytes = 0
+		st.log.Warn("refresh room size", "room", roomID, "err", err)
+	}
+}
+
+// TotalSize returns the bytes used by Kanished's data: every *.db, *.db-wal and *.db-shm file in
+// <dataDir>/rooms plus <dataDir>/instance.db* when present. It opens no database. A file removed
+// while the folder is read (a burn) is skipped.
+func (st *Store) TotalSize(ctx context.Context) (int64, error) {
+	var total int64
+	add := func(dir string, match func(name string) bool) error {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return fmt.Errorf("read %s: %w", filepath.Base(dir), err)
+		}
+		for _, e := range entries {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if e.IsDir() || !match(e.Name()) {
+				continue
+			}
+			info, err := e.Info()
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return fmt.Errorf("stat data file: %w", err)
+			}
+			total += info.Size()
+		}
+		return nil
+	}
+	isDBFile := func(name string) bool {
+		return strings.HasSuffix(name, ".db") || strings.HasSuffix(name, ".db-wal") || strings.HasSuffix(name, ".db-shm")
+	}
+	if err := add(filepath.Join(st.dataDir, "rooms"), isDBFile); err != nil {
+		return 0, err
+	}
+	isInstance := func(name string) bool {
+		return name == "instance.db" || name == "instance.db-wal" || name == "instance.db-shm"
+	}
+	if err := add(st.dataDir, isInstance); err != nil {
+		return 0, err
+	}
+	return total, nil
+}
+
+// CountRooms returns the number of room files (<roomId>.db) in <dataDir>/rooms. Other files
+// (-wal, -shm, foreign names) are not counted.
+func (st *Store) CountRooms(ctx context.Context) (int, error) {
+	entries, err := os.ReadDir(filepath.Join(st.dataDir, "rooms"))
+	if err != nil {
+		return 0, fmt.Errorf("read rooms: %w", err)
+	}
+	n := 0
+	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		if !e.IsDir() && roomFileRe.MatchString(e.Name()) {
+			n++
+		}
+	}
+	return n, nil
+}

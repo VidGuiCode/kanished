@@ -1,0 +1,702 @@
+# Protocol
+
+The wire format shared by the web app (TypeScript), the bridge and `/mcp` (Go) and the server:
+encodings, secrets, encryption, events, board state, snapshots, HTTP API, Server-Sent Events, API
+tokens, MCP and OAuth. **Browser and Go implement exactly this document.** Shared test vectors in
+`testdata/vectors/` prove both sides match (AGENTS.md rule 11). A change here changes the vectors,
+the Go code and the TypeScript code in the same commit.
+
+Protocol version: **1**. Format version: **1** (§4.6). All JSON is UTF-8. Field names are
+camelCase.
+
+---
+
+## 1. Encodings and identifiers
+
+| Thing | Format |
+|---|---|
+| `b64u(x)` | base64url **without padding** (RFC 4648 §5) |
+| Room id | 16 random bytes → `b64u` (22 chars). Created by the **server**. |
+| Member id | 8 random bytes → `b64u` (11 chars), created by the client. Special ids: `ai` (= "any agent"), `tok_<tokenId>` (an API token's member). |
+| Column / card / label / checklist item / comment / link id | 8 random bytes → `b64u`, created by the client. |
+| Token id | 8 random bytes → `b64u`, created by the **server**. |
+| Event id | 16 random bytes → `b64u`, created by the client (idempotency key). |
+| Time | integer milliseconds since Unix epoch (UTC). |
+| Date | string `YYYY-MM-DD` (calendar date, no time zone). |
+
+Random bytes come from `crypto.getRandomValues` (browser) or `crypto/rand` (Go). Never `Math.random`.
+
+Ids are opaque strings. Implementations look them up as **own keys only** (TypeScript: records
+without a prototype; `constructor` is a valid id, `__proto__` is not).
+
+## 2. Secrets and links
+
+- **Room key** `K`: 32 random bytes, created in the browser at room creation. Never sent to the
+  server (exception: web connector tokens, §9).
+- **Access secret** `S`: 32 random bytes, one per credential (view link, edit link, owner link, each
+  API token). Created by the client.
+- The server stores only `hash(S) = hex(SHA-256(S))` (lowercase, 64 chars) and compares in
+  constant time. Secrets have 256 bits of entropy, so a fast hash is enough.
+- **Link:** `https://<host>/r/<roomId>#k=<b64u(K)>&t=<b64u(S)>`. Three links per room, one per role
+  (`view`, `edit`, `owner`), same `K`, different `S`.
+- Requests authenticate with `Authorization: Bearer <b64u(S)>`. The server finds the credential by
+  hash; the credential's role decides what is allowed (§6.2).
+- **Derived link secrets** (link version 1, since P2-03): the `edit` and `view` secrets of a new
+  room are not random but derived from the owner secret, so the owner link alone can rebuild every
+  link:
+  `S_role,v = HKDF-SHA256(IKM = S_owner, salt = UTF-8 "kanished link secret v1", info = UTF-8 "<role>/<v>", L = 32)`
+  with `role` ∈ {`edit`, `view`} and `v` an integer 1 … 1 000 000 written in decimal without leading
+  zeros. The owner secret itself stays 32 random bytes. **Version 0** means "random secret, not
+  derivable" (Phase 1 rooms): such rooms keep working, they just cannot be rebuilt from the owner
+  secret. The server never sees a secret, derived or not — only its hash — but it stores the link
+  version of each link credential (`link_version`, schema v2) and tells it to the owner
+  (`linkVersions`, §6.1), so the client knows whether a link can be re-derived. A **reset** (P2-18) stores `v+1` for that link, so the old secret stops authenticating at once and only the owner key can rebuild the link.
+- `room-key.json` (v2, downloaded from the board's **Owner key** dialog, P2-04) holds only the
+  owner link — the join and view links are re-derived from it (§2 above):
+  ```json
+  {"kanished":2,"host":"https://board.example.com","roomId":"…","owner":"https://…#k=…&t=…"}
+  ```
+  v1 files (Phase 1 key card, `{"kanished":1,…,"links":{view,edit,owner}}`) are history only:
+  nothing reads them.
+
+## 3. Encryption
+
+- **Cipher:** AES-256-GCM, key `K`, 12-byte random nonce per message, 16-byte tag.
+- **Additional data (AAD):** the ASCII string `kanished/1/<roomId>/<purpose>`, where `purpose` is
+  one of `event`, `snapshot`, `token-name`, `presence`. A blob from one room or purpose never
+  decrypts in another.
+- **Blob:** `b64u( 0x01 || nonce(12) || ciphertext+tag )`. The first byte is the format version.
+  Any other version byte → error `unsupported_blob_version`.
+- Plaintext inside a blob is UTF-8 JSON.
+- Decryption failure (wrong key, damaged data, wrong AAD) is an error value, never a crash
+  (FR-E2E-05). The client shows "This link's key does not match this room" or "Some data could not
+  be read" and keeps everything else working.
+
+## 4. Events
+
+### 4.1 Envelope (what the server sees and stores)
+
+```json
+{"seq": 42, "id": "<eventId>", "actor": "<credentialId>", "ts": 1795770000000, "blob": "<b64u>"}
+```
+
+- `seq`: assigned by the server, starts at 1, strictly increasing per room, no gaps.
+- `id`: client-chosen; posting the same `id` twice returns the existing `seq` (idempotent retry).
+- `actor`: assigned by the server: `link:view` / `link:edit` / `link:owner` or `token:<tokenId>`.
+- `ts`: server time when stored.
+- `blob`: encrypted payload (§4.2), max **64 KiB** encoded.
+
+### 4.2 Payload (inside the blob)
+
+```json
+{"v": 1, "type": "card.created", "by": "<memberId>", "at": 1795770000000, "data": { … }}
+```
+
+`by` = the member who did it; `at` = client time (informational only; ordering is always `seq`).
+
+**Decoding the payload** (Go and TypeScript identical, P2-FIX-01). The plaintext is one JSON
+value and must be an object; anything else makes the event invalid.
+- Key names are compared exactly, with case. A key that differs only in case (`Type`,
+  `CARDID`) is an unknown key and is ignored. This holds at every level.
+- A key that occurs twice in one object: the **last** occurrence counts (as `JSON.parse`).
+  This holds at every level.
+- Unknown keys are ignored at every level.
+- `v`: a JSON number equal to 1 (`1`, `1.0`, `1e0` are the same). Anything else, also a
+  missing `v`, makes the event invalid.
+- `at`: required; a JSON number with an integer value 0 … 2^53 − 1 (`1000`, `1000.0`, `1e3`
+  are the same). Missing, `null`, a string, a fraction or a value out of range makes the
+  event invalid.
+- `type` and `by`: JSON strings (`null` is invalid). `data`: a JSON object.
+
+An invalid event is counted in `ignored` (§4.5 rule 2). `testdata/vectors/decode.json` (§13)
+proves the rule on raw text.
+
+**Times in the board state** (`createdAt`, history and audit `at`, comment `at`) are always the
+envelope's server `ts`, never the payload `at` (a client clock may be wrong or forged).
+
+### 4.3 Event types
+
+Text limits (Unicode code points, after trimming; empty is refused where marked *):
+room name* 100 · member name* 40 · column title* 60 · card title* 200 · description 20 000 ·
+checklist item* 500 · comment* 5 000 · label name* 40 · link URL* 2 000 (rule below) ·
+link title 200.
+
+**Null:** a typed field never accepts JSON `null` — `null` is not a value, and an absent field is
+not the same as one set to `null`. The only exception is a field this document marks as nullable
+(`after`, `limit`, `priority`-free dates). Both reducers refuse an event that carries a `null`
+where a string, a bool or a number is typed; the refusal is `ignored`, like any other invalid
+payload.
+
+**Trimming:** only ASCII whitespace (space, `\t`, `\n`, `\v`, `\f`, `\r`) is removed, on both
+sides. Go uses `strings.Trim(s, " \t\n\v\f\r")` (not `strings.TrimSpace`); TypeScript uses an
+equivalent regex (not `String.prototype.trim`, which also removes U+0085, U+00A0, U+FEFF and
+others). Length limits are checked after trimming. Titles, names (room, member, label), label
+names, checklist items, link URLs and link titles are **stored trimmed**; card descriptions and
+comments are **stored unchanged** (limits and the non-empty check of comments still use the
+trimmed length).
+
+**Label names** are unique per room, compared after trimming with ASCII-only case folding
+(`A–Z` → `a–z`, every other character compared exactly; Go `LabelKey(name)`, TS equivalent). A
+`label.created` or `label.updated` that would duplicate a name is ignored.
+
+**Link URL rule** (no URL parser, so Go and TypeScript agree): after trimming, the URL (a) is
+1–2 000 code points, (b) starts with `http://` or `https://` compared with ASCII-only case folding,
+(c) contains no character with code point ≤ U+0020 or U+007F, (d) has a non-empty host part: at
+least one character between `://` and the first `/`, `?`, `#` or the end. Nothing else is checked.
+(Go `IsLinkURL`, TS equivalent.)
+
+| Type | `data` | Notes |
+|---|---|---|
+| `room.created` | `{name, columns:[{columnId,title,done}]}` | Must be `seq` 1. Default columns: To do, Doing, Done (`done:true`). |
+| `room.renamed` | `{name}` | Applied only if the envelope `actor` is `link:owner`. |
+| `member.joined` | `{memberId, name, kind}` | `kind`: `human` or `agent`. Re-join with same id = rename. |
+| `member.renamed` | `{memberId, name}` | |
+| `column.created` | `{columnId, title, after}` | `after`: columnId or `null` (= first). |
+| `column.renamed` | `{columnId, title}` | |
+| `column.moved` | `{columnId, after}` | |
+| `column.updated` | `{columnId, done?, limit?}` | `done`: bool. `limit`: int 1–999 or `null` (no limit). At least one of the two fields is required. |
+| `column.deleted` | `{columnId}` | Its cards become archived (keep their column id for restore → restored to first column if gone). |
+| `card.created` | `{cardId, columnId, title, after}` | `after`: cardId in that column or `null` (= top). |
+| `card.moved` | `{cardId, columnId, after}` | |
+| `card.updated` | `{cardId, title?, description?, priority?, startDate?, dueDate?}` | At least one of the five fields is required. Only present fields change. `priority`: `none`·`low`·`medium`·`high`·`urgent`. Dates: Date or `null`. Refused if resulting start > due. An invalid present field makes the whole event invalid. |
+| `card.archived` / `card.restored` / `card.deleted` | `{cardId}` | `deleted` removes the card and everything attached; dependencies on it disappear. |
+| `card.assigned` / `card.unassigned` | `{cardId, memberId}` | `memberId` may be `ai`. |
+| `label.created` | `{labelId, name, color}` | `color`: `gray`·`red`·`orange`·`yellow`·`green`·`teal`·`blue`·`purple`·`pink`. |
+| `label.updated` | `{labelId, name?, color?}` | At least one of the two fields is required. |
+| `label.deleted` | `{labelId}` | Removed from all cards. |
+| `card.labeled` / `card.unlabeled` | `{cardId, labelId}` | |
+| `checklist.added` | `{cardId, itemId, text, after}` | |
+| `checklist.updated` | `{cardId, itemId, text?, done?}` | At least one of `text`, `done` is required. |
+| `checklist.moved` | `{cardId, itemId, after}` | |
+| `checklist.deleted` | `{cardId, itemId}` | |
+| `comment.added` | `{cardId, commentId, text}` | |
+| `comment.edited` | `{cardId, commentId, text}` | Only by the comment's author (`by` equal); otherwise ignored. |
+| `comment.deleted` | `{cardId, commentId}` | Author or owner-role actor. |
+| `link.added` | `{cardId, linkId, url, title}` | |
+| `link.deleted` | `{cardId, linkId}` | |
+| `dependency.added` | `{cardId, blockedBy}` | Refused if it creates a cycle, or `cardId == blockedBy`. |
+| `dependency.removed` | `{cardId, blockedBy}` | |
+
+### 4.4 Applying events (the reducer)
+
+- Events are applied **in `seq` order** to the board state (§5). The reducer is a pure function
+  `apply(state, envelope, payload) → state`, identical in Go and TypeScript.
+- An event that is invalid at its position (unknown card, text too long, cycle, wrong author for
+  `comment.edited`) is **ignored** and counted in `state.ignored`; it never throws.
+- Ordering by `after`: insert directly after the referenced item; if the reference is missing,
+  insert at the end. Concurrent inserts after the same item: later `seq` goes directly after it
+  (so it appears first).
+- Every applied event also adds an entry to the audit list (§5) and, if it concerns a card, to that
+  card's `history` (keep the last 100 per card, the last 2 000 in the room). Details in §4.5.
+- Client limits (FR-LIMIT-03): the **sending** client refuses to create more than
+  `maxCardsPerRoom` cards (archived count) or `maxColumnsPerBoard` columns. Limits come from
+  `GET /api/v1/rooms/{id}` (§6.1). The reducer never ignores an event because of these two limits
+  (OQ-21): a lowered limit never removes cards or columns. Only the sending app refuses to
+  create a new one. The room size limit (§10 `room_full`) is the hard stop. A **column card
+  limit** (`column.limit`) never makes the reducer ignore an event: it is a
+  UI rule (the client asks for confirmation, FR-BOARD-08).
+
+### 4.5 Reducer rules
+
+Binding for both reducers (Go `internal/events`, TypeScript `web/src/model`). The vectors in
+`testdata/vectors/events/` prove them.
+
+1. **Duplicates:** an envelope with `seq ≤ state.lastSeq` is skipped: nothing changes, not even
+   `ignored` (catch-up overlaps are safe).
+2. Otherwise `lastSeq = seq` first. If the payload fails validation (§4.3 — an `*.updated`
+   payload without a single field is such a failure) or a state rule below fails, `ignored += 1`
+   and nothing else changes. Gaps in `seq` are allowed.
+3. **Times:** every time stored in the state is the envelope `ts` (§4.2).
+4. **Stored text:** trimmed or unchanged as stated in §4.3 "Trimming".
+5. **Ordering** (`after`): `null` → insert at index 0; reference found → insert directly after it;
+   reference missing (or in another column) → append at the end. A move whose `after` equals the
+   moved id is invalid. Moving: remove from the old position first, then insert. The same rule
+   applies to columns, cards in a column and checklist items.
+6. **Audit and history:** every applied event appends an audit entry (§5), newest `2000` kept.
+   Every applied event whose `data` has a `cardId` (`card.*`, `checklist.*`, `comment.*`,
+   `link.*`, `dependency.*` — for dependencies the card in `cardId` only) appends a history entry
+   to that card, newest `100` kept; `card.deleted` removes the card, so it has no history entry.
+   `label.created` / `label.updated` / `label.deleted` add an audit entry but no card history.
+   `column.deleted` appends a `column.deleted` history entry to **each card it archives**.
+   Entry fields: see §5 (`cardId` and `columnId` are optional and set as stated there).
+7. **Rooms and members:** `room.created` only at `seq` 1 on a state with no columns, with ≥ 1
+   columns with unique ids; columns get `limit: null`, `cards: []`.
+   `room.renamed` only if the envelope `actor` is `link:owner`. `member.joined` upserts
+   `{name, kind}` (re-join = rename and kind update). `member.renamed`: the member must exist.
+8. **Columns:** `column.created` needs an unused id
+   (`done: false`, `limit: null`). `column.renamed` / `column.updated`: the column exists; only
+   present keys change. `column.moved`: the column exists. `column.deleted`: the column exists and
+   is **not the last remaining column** (deleting the last column is ignored); its cards (in list
+   order) become `archived: true`, keep their `columnId`, and the column is removed.
+9. **Cards:** `card.created` needs an existing column and an unused card id (archived cards count);
+   new card: description `""`, priority
+   `none`, dates `null`, all lists empty, `createdBy = by`, `createdAt = ts`. `card.moved`: card
+   exists and is not archived (restore first); target column exists. `card.updated`: card exists
+   (archived allowed); if the resulting start and due are both non-null and start > due, the whole
+   event is ignored. `card.archived`: card exists and is not archived. `card.deleted`: card exists;
+   removed from its column list, from `cards`, and from every other card's `blockedBy`.
+   `card.assigned`: card exists, `memberId` is `ai` or a known member, and it is not an assignee
+   already. `card.unassigned`: card exists and `memberId` is an assignee of the card (only `ai` or
+   a known member can be one).
+10. **Archive and restore:** an archived card is in **no** `column.cards` list and keeps
+    `columnId`. `card.restored` (card exists and is archived) puts it at the **end** of its column;
+    if that column is gone, at the end of the first column (`columns[0]`) and `columnId` changes;
+    with no column at all the event is ignored. Edits to an archived card (title, fields,
+    checklist, comments, labels, links, assignees, dependencies) are applied.
+11. **Checklist:** events on an archived card are applied; `checklist.added` needs a card and an
+    `itemId` that is unused in it; `checklist.moved` with `after` equal to the item itself is
+    ignored; `checklist.updated` needs at least one of `text`, `done`.
+12. **Comments:** `comment.added` needs a card and a `commentId` that is unused in it;
+    `comment.edited` only when the payload `by` equals the comment's `by` (sets `edited: true`, `at`
+    unchanged); `comment.deleted` when the payload `by` equals the comment's `by` or the envelope
+    actor is `link:owner`. The author check relies on the client-set `by`: every edit credential is
+    trusted not to forge it (DESIGN.md threat model).
+13. **Labels:** names unique per room (§4.3); `label.deleted` removes the label from all cards.
+14. **Dependencies:** `dependency.added` is ignored when `cardId == blockedBy`, either card is
+    missing, the pair exists already, or `cardId` is reachable from `blockedBy` along `blockedBy`
+    edges (cycle check; archived cards included). `dependency.removed`: the pair must exist.
+15. **Column card limit:** never a reason to ignore an event (§4.4).
+16. Never throw or panic: every lookup is checked; a failed check means "ignored".
+17. **Links:** `link.added` needs an existing card and a `linkId` that is unused on it (the same
+    URL may appear twice, with different ids); `link.deleted` needs a `linkId` that is on the card.
+    Both are applied on an archived card too.
+18. **Token authorship** (OQ-20, checked right after validation, before any other rule). Let
+    `tokenOfBy` be the 11 characters after `tok_` when `by` is a token member id (§1), else empty,
+    and `tokenOfActor` the 11 characters after `token:` when the envelope actor is `token:` + 11
+    base64url characters, else empty.
+    - **B1:** `tokenOfBy` is not empty and differs from `tokenOfActor` → ignored, **except** when
+      all of these hold: the type is `member.joined`, its `data.memberId` equals `by`, and the
+      actor is `link:edit` or `link:owner` (the creator's browser announcing the new token).
+    - **B2:** `tokenOfActor` is not empty and `by` is not `tok_` + `tokenOfActor` → ignored.
+    - A person's member id (11 characters) never counts as a token id, also when it starts with
+      `tok_`. Names and member ids of people stay self-declared (rule 12).
+
+### 4.6 Format version
+
+The **format version** (now `1`) names one package of rules that only make sense together:
+
+- the set of event types and their `data` (§4.3),
+- the validation and reducer rules (§4.2, §4.4, §4.5),
+- the board state shape (§5).
+
+Any change to one of them raises the format version by one, in the same commit as the vectors that
+describe it (`testdata/vectors/format.json` lists the version and every type sorted). A raise that
+changes the state shape also adds, in Go and TypeScript, the reading of snapshots of every older
+format: a reader that knows the older shape can still load the old snapshot and replay the events
+behind it.
+
+The server is the only part that always runs the newest code, so it is the one place that can
+refuse an older writer:
+
+- The room info (§6.1) and `GET snapshot` show the server's format version.
+- `PUT snapshot` with an older format version is refused with `409 outdated_client` (§6.1, §10).
+  A client whose format version is older than the server's writes no snapshot and asks the user to
+  reload.
+- A client writes no snapshot after it skipped an event whose blob decrypted but whose payload has
+  an unknown `type` or a `v` other than 1, until a fresh room info shows that the server has the
+  same format version as the client (then the event is junk, not a newer format).
+- An event that does not decrypt does not stop snapshots: every client fails on it in the same
+  way.
+
+## 5. Board state
+
+The canonical JSON shape (vectors compare it exactly; arrays keep board order; object keys sorted
+when serialised for comparison):
+
+```json
+{
+  "name": "My project",
+  "members": {"<memberId>": {"name": "Ana", "kind": "human"}},
+  "columns": [{"columnId": "…", "title": "To do", "done": false, "limit": null, "cards": ["<cardId>", "…"]}],
+  "cards": {"<cardId>": {
+     "title": "…", "description": "", "columnId": "…", "archived": false,
+     "priority": "none", "startDate": null, "dueDate": null,
+     "assignees": ["<memberId>"], "labels": ["<labelId>"],
+     "checklist": [{"itemId": "…", "text": "…", "done": false}],
+     "comments": [{"commentId": "…", "by": "<memberId>", "at": 0, "text": "…", "edited": false}],
+     "links": [{"linkId": "…", "url": "…", "title": ""}],
+     "blockedBy": ["<cardId>"],
+     "createdBy": "<memberId>", "createdAt": 0,
+     "history": [{"seq": 1, "type": "card.created", "by": "<memberId>", "at": 0, "cardId": "<cardId>", "columnId": "<columnId>"}]
+  }},
+  "labels": {"<labelId>": {"name": "bug", "color": "red"}},
+  "audit": [{"seq": 1, "type": "room.created", "by": "<memberId>", "actor": "link:owner", "at": 0}],
+  "lastSeq": 1,
+  "ignored": 0
+}
+```
+
+Times (`createdAt`, comment `at`, history and audit `at`) are the envelope `ts` (§4.2).
+
+**History and audit entries** have the fields `seq`, `type`, `by`, `at` (audit also `actor`) and
+two **optional** context fields, omitted from the JSON when not set (never `null`):
+
+| Field | Set on |
+|---|---|
+| `cardId` | every entry whose event concerns a card (`data.cardId` of `card.*`, `checklist.*`, `comment.*`, `link.*`, `dependency.*`); the archived card for the `column.deleted` history entries |
+| `columnId` | `card.created` and `card.moved`: the target column; `column.*` events: that column; `column.deleted` history entries on archived cards: the deleted column |
+
+So a client can write "Ana moved 'Fix login' to Doing" from an entry alone (the column title is
+looked up in the current state; a column that is gone is shown as "a deleted column").
+
+Derived (computed, not stored): a card is **blocked** if any `blockedBy` card exists, is not
+archived and is not in a `done` column. A card is **overdue** if `dueDate` < today (client local
+date), it is not archived and it is not in a `done` column. A card whose column no longer exists is
+not in a `done` column; an unknown card is neither blocked nor overdue.
+
+## 6. HTTP API
+
+Base path `/api/v1`. JSON in and out. Every `/api/v1` request with a body must send
+`Content-Type: application/json`: parameters such as `; charset=utf-8` are allowed, any other type
+and a missing header are `400 bad_request` "Content-Type must be application/json". Errors:
+`{"error":{"code","message"}}` (§10). Request body limit 128 KiB unless stated.
+
+**Room activity (inactivity timer, §8).** Only these reset a room's last-activity time:
+`POST /rooms/{id}/events`, `POST /rooms/{id}/events/batch`, `PUT /rooms/{id}/snapshot`,
+`GET /rooms/{id}` (the web app calls it once per page open), token create and revoke
+(`POST`/`DELETE /rooms/{id}/tokens…`), and every MCP tool call (bridge or `/mcp`). **Not** the
+stream, presence, `GET events`, `GET snapshot` or a link reset (`POST /rooms/{id}/links/{role}`) —
+so an idle open tab does not keep a room alive, and a reset changes a hash, not the board.
+The server writes the activity time to disk at most once per minute per room (newer activity is
+kept in memory in between).
+
+### 6.1 Endpoints
+
+| Method + path | Role | Body → Response |
+|---|---|---|
+| `POST /rooms` | none (open) | `{secretHashes:{view,edit,owner}, linkVersion?, createPassword?}` → `201 {roomId}`; `linkVersion` omitted → 0, `1` → 1, anything else → `400 bad_request` "linkVersion must be 0 or 1". `linkVersion` is stored on the `view` and `edit` credentials (the owner row keeps 0). `createPassword`: any string, compared byte for byte (no normalization), at most 256 bytes; required when the server has a create password, else ignored. Missing or wrong → `403 create_password_required` ("This server needs a password to create rooms. Ask the server's operator for it." / "The room creation password is not correct."), checked before every other field |
+| `GET /rooms/{id}` | view | → `{roomId, role, createdAt, lastActivityAt, expiresAt, inactivityDays, webConnectorActive, webConnectorSince, limits:{maxCardsPerRoom,maxColumnsPerBoard,maxRoomSize}, sizeBytes, formatVersion}` (`formatVersion` is the server's format version, §4.6, for every role; `webConnectorSince` is ms or `null`: the time of the room's first web connector token, never cleared); **only when the caller's role is owner** the response additionally has `linkVersions:{view, edit}` (the stored link versions; other roles never see the field); `rights` (`read` or `edit`) is present only when the caller is an API token |
+| `PATCH /rooms/{id}` | owner | `{inactivityDays}` (7, 30, 90, 180) → `200` room info |
+| `DELETE /rooms/{id}` | owner | → `204` (burn, §8) |
+| `POST /rooms/{id}/events` | edit | `{id, blob}` → `201 {seq, ts}` (or `200` same if `id` exists) |
+| `POST /rooms/{id}/events/batch` | edit | `{events:[{id, blob}]}` (1–500 events, body limit 4 MiB) → `201 {results:[{seq, ts}]}` (one result per event, in order) |
+| `GET /rooms/{id}/events?after=<seq>&limit=<n>` | view | → `{events:[envelope…], lastSeq}` (`limit` 1–1000, default 500) |
+| `GET /rooms/{id}/snapshot?before=<seq>` | view | optional `before` (integer ≥ 1, else `400 bad_request` "before must be a positive integer") → `200 {upToSeq, blob, formatVersion}`: without `before` the newest snapshot, with `before` the newest one whose `upToSeq` is below it; when none exists `200 {"upToSeq":0,"blob":null,"formatVersion":0}` |
+| `PUT /rooms/{id}/snapshot` | edit | `{upToSeq, blob, formatVersion?}` (body limit 8 MiB; `formatVersion` missing = 1, below 1 → `400`, newer than the server → `400`, older than the server → `409 outdated_client`) → `204`; an `upToSeq` that is stored already keeps the stored snapshot and answers `204`; below the newest stored one or above `lastSeq` → `409 conflict` |
+| `GET /rooms/{id}/stream?after=<seq>` | view | Server-Sent Events (§7) |
+| `POST /rooms/{id}/presence` | view | `{blob}` (purpose `presence`, ≤ 1 KiB) → `204`; relayed, never stored |
+| `POST /rooms/{id}/links/{role}` | owner | `{secretHash, version}` → `204`: a reset. `{role}` is `view` or `edit` (anything else, `owner` included, → `400 bad_request` "only the view or join link can be reset"); `secretHash` 64 lowercase hex chars, `version` 1 … 1 000 000 (`400` otherwise). `version` must be the stored version + 1 → else `409 conflict` "This link was reset on another device. Reload and try again."; a hash another credential already uses → `409`. On success the stored hash and version are replaced in one transaction and every stream of that link role is closed (§7) |
+| `GET /rooms/{id}/tokens` | edit link or owner link (never a token) | → `{tokens:[{tokenId, kind, rights, nameBlob, createdAt, lastUsedAt}]}`, active tokens only, ordered by `createdAt`; `lastUsedAt` ms or `null` (never used; written at most once a minute). **Only for the owner link** each item also has `createdBy:{role:"edit"\|"owner", linkVersion}`: the link that created the token (OQ-19) |
+| `POST /rooms/{id}/tokens` | edit link or owner link (never a token) | `{secretHash, kind, rights, nameBlob}` (body ≤ 8 KiB; `nameBlob` 1–1 024 base64url characters; any other field, `burn` included, → `400`) → `201 {tokenId}` (11 base64url characters). `kind: web` needs the owner link → else `403 forbidden` "Only the owner can create a web connector token."; `403 token_limit_reached` at `KANISHED_MAX_TOKENS_PER_ROOM` active tokens; a `secretHash` any credential already uses (also a revoked token) → `409 conflict` |
+| `DELETE /rooms/{id}/tokens/{tokenId}` | edit link or owner link (never a token) | → `204`; any kind. The token stops working at once (`401`) and its open streams end; unknown → `404 not_found` |
+| `GET /healthz` | none | → `{status:"ok"}` |
+
+`kind`: `local` or `web`. `rights`: `read` or `edit`. `nameBlob` is encrypted (purpose
+`token-name`); its plaintext is the UTF-8 JSON `{"name":"<1–40 code points, trimmed>"}` (§9).
+
+**Batch events** (`POST /rooms/{id}/events/batch`, used by the import): the events are applied
+**atomically in order** (all stored or none), each one idempotent by its `id` exactly like the
+single endpoint (an `id` that exists already returns its existing `seq` and `ts` in `results`;
+the response is still `201`). Each blob follows the single-event rules (max 64 KiB). The whole
+batch counts as **one** request for rate limits and one activity. Errors: `400 bad_request`
+(0 or more than 500 events, a malformed entry — the message names its index, or a duplicate `id`
+inside the batch), `413 payload_too_large`, `507 room_full` / `storage_full` (nothing stored).
+
+### 6.2 Roles
+
+| Credential | May |
+|---|---|
+| view link, `read` token | all `GET` except the token list; plus the stream and presence of §7 |
+| `edit` token | + post events (single and batch), put snapshot |
+| edit link | + list, create (local only) and revoke tokens |
+| owner link | + create web connector tokens, change inactivity, rotate links, burn; only `room.renamed` events from `link:owner` are applied |
+
+API tokens never manage tokens (`GET`/`POST`/`DELETE …/tokens` with a token → `403 forbidden`):
+an agent cannot create or revoke tokens.
+
+### 6.3 Snapshots
+
+- A client with edit role writes a snapshot when `lastSeq - upToSeq ≥ 500`: the full board state
+  (§5) encrypted with purpose `snapshot`, `upToSeq` = the last applied `seq`.
+- The server keeps the **3 newest** snapshots (by `upToSeq`), so one wrong snapshot cannot
+  destroy the one behind it. It then deletes an event only when **both** hold: its `seq` is at or
+  below `oldestKept - 1000` (the oldest kept snapshot minus the 1 000-event overlap for clients
+  that are catching up) **and** it is older than 7 days. A new snapshot at an `upToSeq` that is
+  stored already is not written: the stored snapshot stays.
+- Loading a room: `GET snapshot` (`blob: null` = none) → `GET events?after=upToSeq` until
+  `lastSeq` → apply.
+- A snapshot that fails to decrypt or parse is ignored; the client then loads
+  `GET snapshot?before=<its upToSeq>` once (the snapshot behind it) and falls back to the oldest
+  available event, reporting "history before #<seq> is not available".
+- A snapshot is accepted only when its content follows the reducer rules (§4.3, §4.5). Any edit
+  credential may store one, so a reader refuses a snapshot it could not have produced:
+  - every record key is an id of §1 (`validMemberId` for members, `validShortId` for labels, cards
+    and column ids); `createdBy`, `by` and `assignees` follow the same rule, `ai` included;
+  - text the reducer stores trimmed is trimmed, non-empty where it is required, and within its
+    §4.3 limit: room, member, label, column and card names, checklist items, card links (URL and
+    title); a comment has 1 … 5 000 code points after trimming, a card description at most 20 000;
+  - a label colour is one of the nine, and no two labels share a `labelKey`;
+  - a card's `columnId`, every label on it, every `blockedBy` (never the card itself) and every
+    assignee point at an entry of this state; no list repeats an id; checklist item ids, comment
+    ids and link ids are unique in their card; a link URL passes the link rule;
+  - `startDate` and `dueDate` are calendar dates, and `startDate <= dueDate` when both are set;
+  - a card has at most 100 history entries, the room at most 2 000 audit entries.
+  Card and column counts are **not** checked: the limits may be lowered later and existing cards
+  always stay (OQ-21). Go `LoadState` must apply the same rules before it uses a snapshot (P3-11).
+
+## 7. Server-Sent Events
+
+`GET /rooms/{id}/stream?after=<seq>`, header `Authorization` (the web app uses `fetch` with a
+streaming body, not `EventSource`, so it can send the header).
+
+```
+event: event
+data: {"seq":43,"id":"…","actor":"link:edit","ts":…,"blob":"…"}
+
+event: presence
+data: {"actor":"link:edit","blob":"…"}
+
+event: room
+data: {"expiresAt":…,"inactivityDays":30,"webConnectorActive":false,"webConnectorSince":null}
+
+event: burned
+data: {}
+
+: keep-alive
+```
+
+- First the server sends every stored event with `seq > after`, then live ones.
+- `after` missing = 0; an invalid `after` returns `400 bad_request`.
+- A client that cannot keep up (more than 256 queued messages) is disconnected; it reconnects
+  with `after=lastSeq` and loses nothing.
+- **Presence** (`event: presence`): the blob is encrypted with purpose `presence` and holds
+  `{"v":1,"memberId","name","at"}` (`memberId` 11 b64u characters; `name` 0–40 code points after
+  trimming, empty for viewers, who are shown as "Viewer"; `at` a number; extra keys ignored).
+  Clients send it on open, every 20 s while the page is visible, and when it becomes visible
+  again; receivers list a member as online until 60 s after the last message (receipt time, not
+  `at`), and forget the entry then. Receivers ignore a message whose `at` is more than 10 minutes
+  before their own clock (a replay, or a clock far behind). Browser only; the server relays and
+  never stores it. `POST presence` body ≤ 2 KiB, blob ≤ 1 024 characters.
+- Presence posts count against their own budget per link and room. Token requests count
+  against the token budget. Each stream connection counts once when opened.
+- Keep-alive comment every 25 s. Headers: `Content-Type: text/event-stream`, `Cache-Control:
+  no-cache`, `X-Accel-Buffering: no`; flush after each message.
+- On `burned` or `404`, the client stops reconnecting and shows the burned/expired page.
+- A link reset (§6.1) closes every stream of that link role; its client reconnects, gets `401`,
+  stops and shows "This link was replaced". Every other role's streams stay open.
+- Reconnect: exponential backoff 1 s → 30 s with jitter, resume with `after=lastSeq`.
+
+## 8. Timer and burn
+
+- `expiresAt = lastActivityAt + inactivityDays` (default 30; allowed 7, 30, 90, 180).
+  `lastActivityAt` changes only on the activities listed in §6 ("Room activity"), written at most
+  once per minute per room.
+- **Unused room:** a room counts as unused while `lastSeq ≤ SetupEventCount` — the number of
+  events the web app posts when it creates a room (`room.created` and the creator's
+  `member.joined`; Go constant `room.SetupEventCount`). An unused room expires
+  `KANISHED_UNUSED_ROOM_TTL` after its last activity instead of after `inactivityDays`.
+- Burn and expiry use one path: close the room, delete its file (and `-wal`, `-shm`), drop all
+  credentials, send `burned` to open streams. Afterwards every request for the room returns
+  `404 room_not_found`.
+
+## 9. API tokens
+
+String format (shown once, copied by the user):
+
+```
+kan_local_<b64u(JSON)>      JSON = {"u":"https://host","r":"<roomId>","t":"<tokenId>","s":"<b64u(S)>","k":"<b64u(K)>"}
+kan_web_<b64u(JSON)>        same JSON
+```
+
+- **Local token** → bridge: `kanished mcp --token kan_local_…`. The bridge calls the HTTP API with
+  `Authorization: Bearer <b64u(S)>` and decrypts with `K` locally.
+- **Web token** → `POST https://host/mcp` with `Authorization: Bearer kan_web_…`. The server parses
+  it, checks `hash(S)` against token `t` of room `r` and that `kind == web`, decrypts in memory for
+  this request, and forgets `K` when the request ends. `K` and the token are never logged, stored
+  or put in errors.
+- The token's member id is `tok_<tokenId>`; creating a token also posts `member.joined`
+  `{memberId:"tok_<tokenId>", name:<token name>, kind:"agent"}`.
+- A change with `by = tok_<tokenId>` counts only when the server-assigned actor is
+  `token:<tokenId>` (§4.5 rule 18), except the creator's `member.joined` for the token.
+- Only the owner link creates `web` tokens (OQ-08). Tokens have no burn right (OQ-10).
+- `webConnectorActive` is `true` while the room has at least one non-revoked `web` token.
+- `webConnectorSince` stays set after the last web token is revoked (OQ-09). Creating or revoking a
+  `web` token sends a `room` message (§7) to the room's open streams.
+- **Token name:** `nameBlob` is encrypted with purpose `token-name`; plaintext
+  `{"name":"<1–40 code points, trimmed>"}`. The web app limits the name to 40 code points,
+  because the same name is posted as the token's member name (member name limit, §4.3).
+
+## 10. Error codes
+
+| HTTP | `code` | When |
+|---|---|---|
+| 400 | `bad_request` | malformed JSON, missing or invalid field (message names the field) |
+| 401 | `unauthorized` | no or unknown credential |
+| 403 | `forbidden` | credential's role is not allowed |
+| 403 | `create_password_required` | room creation needs the password |
+| 403 | `room_limit_reached` | `KANISHED_MAX_ROOMS` reached |
+| 403 | `token_limit_reached` | `KANISHED_MAX_TOKENS_PER_ROOM` reached |
+| 404 | `room_not_found` | unknown, burned or expired room |
+| 404 | `not_found` | other resources (`no_snapshot` is not used: a missing snapshot is `200` with `blob: null`, §6.1) |
+| 409 | `conflict` | e.g. snapshot `upToSeq` greater than `lastSeq` or below the newest stored snapshot, or a link reset whose `version` is not the stored one + 1 |
+| 409 | `outdated_client` | a snapshot from an older format version (§4.6); message "This page is out of date. Reload to continue." |
+| 413 | `payload_too_large` | body or blob over its limit |
+| 415 | `unsupported_media_type` | `POST /oauth/consent` without `Content-Type: application/json` |
+| 429 | `rate_limited` | any rate or daily creation limit in DESIGN.md §Limits. `Retry-After` gives the seconds to wait |
+| 507 | `room_full` / `storage_full` | room size or total storage limit |
+| 500 | `internal` | anything else (message never contains details) |
+| 503 | `storage_unavailable` / `web_not_built` | |
+
+## 11. MCP tools
+
+Same tools on both transports (bridge stdio, `/mcp` streamable HTTP). Inputs use ids or exact
+titles where stated; outputs are short text or Markdown. Every tool that changes something posts
+events with `by = tok_<tokenId>`. Other `by` values from a token are ignored (§4.5 rule 18).
+
+| Tool | Input | Output / effect | Rights |
+|---|---|---|---|
+| `list_boards` | — | the one board: name, columns with card counts | read |
+| `get_board` | `includeArchived?` | Markdown: columns → cards (id, title, priority, due, assignees, labels, blocked) | read |
+| `get_card` | `cardId` | Markdown document (FR-MCP-02) | read |
+| `next_task` | — | `get_card` of the card chosen by FR-MCP-09, or "No unblocked task for you." | read |
+| `create_card` | `title, column (id or title), description?, priority?, assignees?, labels?, startDate?, dueDate?` | `cardId` | edit |
+| `move_card` | `cardId, column, position? (top|bottom|after:<cardId>)` | ok | edit |
+| `update_card` | `cardId, title?, description?` | ok | edit |
+| `set_priority` | `cardId, priority` | ok | edit |
+| `set_dates` | `cardId, startDate?, dueDate?` (`null` clears) | ok | edit |
+| `assign_card` | `cardId, add?:[memberId|"ai"|"me"], remove?:[…]` | ok | edit |
+| `set_labels` | `cardId, labels:[name]` (creates missing labels in `gray`) | ok | edit |
+| `update_checklist` | `cardId, add?:[text], check?:[itemId], uncheck?:[itemId], remove?:[itemId]` | ok | edit |
+| `add_comment` | `cardId, text` | `commentId` | edit |
+| `add_dependency` / `remove_dependency` | `cardId, blockedBy` | ok or "would create a cycle" | edit |
+| `archive_card` | `cardId, restore?` | ok | edit |
+| `delete_card` | `cardId` | archives the card (`card.archived`); restorable | edit |
+
+`me` = the calling token's member. Tool errors are plain sentences: "Card abc not found.",
+"Column limit reached (5/5) in Doing.", "This token is read-only."
+
+## 12. OAuth for `/mcp` (FR-MCP-10)
+
+Minimal OAuth 2.1 so claude.ai can connect without request headers. `<origin>` is
+`KANISHED_PUBLIC_URL` when set, else derived from the request (scheme + host). All clients are
+public (PKCE, no client secret). OAuth endpoints answer errors in the RFC 6749 format
+`{"error":"<code>","error_description":"<sentence>"}`; the two consent endpoints (our own) use §10.
+
+- **Metadata** (`Cache-Control: max-age=300`):
+  - `GET /.well-known/oauth-protected-resource` and `GET /.well-known/oauth-protected-resource/mcp` →
+    `{"resource":"<origin>/mcp","authorization_servers":["<origin>"],"bearer_methods_supported":["header"],"resource_name":"Kanished"}`
+  - `GET /.well-known/oauth-authorization-server` →
+    `{"issuer":"<origin>","authorization_endpoint":"<origin>/oauth/authorize","token_endpoint":"<origin>/oauth/token","registration_endpoint":"<origin>/oauth/register","response_types_supported":["code"],"grant_types_supported":["authorization_code"],"code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"]}`
+- **`POST /oauth/register`** (RFC 7591, JSON, body ≤ 16 KiB): `redirect_uris` required, 1–5
+  strings, each ≤ 2 000 chars, no fragment, and one of: `https` with a host; `http` with host
+  `localhost`, `127.0.0.1` or `[::1]` (any port); a private-use scheme containing a `.`. Else
+  `400 invalid_redirect_uri`; bad JSON or missing field → `400 invalid_client_metadata`.
+  `client_name` optional (trimmed, cut to 100 code points); `token_endpoint_auth_method`,
+  `grant_types`, `response_types` accepted and ignored. → `201 {"client_id","client_id_issued_at"
+  (seconds),"client_name","redirect_uris","token_endpoint_auth_method":"none",
+  "grant_types":["authorization_code"],"response_types":["code"]}`. Clients are kept in memory and
+  in `/data/instance.db` (client id, name, redirect URIs, creation time only; at most 5 000, the
+  oldest dropped first).
+- **`GET /oauth/authorize`** — consent page served by the web app (SPA route). Its query is
+  validated in this order: unknown `client_id` → **fatal** (no redirect); `redirect_uri` absent
+  with exactly one registered URI → that one, else it must equal a registered URI byte for byte →
+  else **fatal**. Then errors are **redirected** to `redirect_uri` with `error`,
+  `error_description`, `state` (if given) and `iss=<origin>` (RFC 9207):
+  `response_type != code` → `unsupported_response_type`; `code_challenge` not 43 chars of
+  `[A-Za-z0-9_-]` → `invalid_request`; `code_challenge_method != S256` → `invalid_request`;
+  `resource` present and not `<origin>/mcp` (trailing `/` accepted) → `invalid_target`; `state`
+  longer than 2 000 → `invalid_request`.
+- **Consent endpoints** (used only by the consent page):
+  - `GET /oauth/authorize/info?<the same query as /oauth/authorize>` → fatal: `400 bad_request`
+    with the sentence; redirect error: `200 {"redirectTo":"…"}`; valid:
+    `200 {"clientName":"<name or ''>","redirectHost":"<host of redirect_uri>"}`.
+  - `POST /oauth/consent` — JSON body ≤ 16 KiB, `Content-Type: application/json` required (else
+    `415 unsupported_media_type`), cross-site browser POSTs refused (`Sec-Fetch-Site`/`Origin`).
+    Body `{"query":"<location.search without ?>","decision":"allow"|"deny","token":"kan_web_…"}`.
+    The query is validated as above (fatal → `400`; redirect error → `200 {redirectTo}`).
+    `deny` → `200 {"redirectTo":"<redirect_uri>?error=access_denied&state=…&iss=…"}`. `allow`: the
+    token must parse (§9), be a `web` token, match token `t` of room `r` and not be revoked; else
+    `400 bad_request` with a plain sentence. OK → `200 {"redirectTo":"<redirect_uri>?code=<code>&state=…&iss=<origin>"}`.
+    Too many pending codes (10 000) → `503 storage_unavailable`.
+- **`POST /oauth/token`** (`application/x-www-form-urlencoded`, body ≤ 16 KiB):
+  `grant_type=authorization_code` (else `unsupported_grant_type`), `code` (single use: removed even
+  if a later check fails; unknown or expired → `invalid_grant`), `client_id` and `redirect_uri`
+  equal to the code's (else `invalid_grant`), `code_verifier` 43–128 chars of `[A-Za-z0-9-._~]`
+  (else `invalid_request`) with `b64u(SHA-256(verifier)) == code_challenge` (else
+  `invalid_grant`), `resource` checked as above. Success `200`, headers `Cache-Control: no-store`,
+  `Pragma: no-cache`: `{"access_token":"<kan_web_…>","token_type":"Bearer"}` — the access token
+  **is the web connector token itself**; no `refresh_token`, no `expires_in`, no `scope`.
+- The authorization code (32 random bytes, `b64u`) maps to the pasted token **in memory only**,
+  expires after 60 s, single use; its bytes are zeroed when it is taken or expires.
+- `/mcp` without a valid credential returns `401` with
+  `WWW-Authenticate: Bearer resource_metadata="<origin>/.well-known/oauth-protected-resource"`.
+- The server never stores the token or the key; revoking the web token in the room ends access.
+
+## 13. Test vectors (`testdata/vectors/`)
+
+| File | Contains | Used by |
+|---|---|---|
+| `crypto.json` | fixed key, nonce, AAD, plaintext → blob; hash(S); link and token encode/parse cases; derived link secrets (§2); bad blobs that must fail | Go `internal/crypto`, TS `web/src/crypto` |
+| `events/*.json` | one file per area (room, columns, cards, ordering, archive, limits, invalid, checklist, comments, assignees, labels, priority-dates, links, dependencies, actors, …), each with one or more cases (format below) | Go `internal/events`, TS `web/src/model` |
+| `format.json` | the format version and the sorted list of every event type of it (§4.6) | Go `internal/events`, TS `web/src/model` |
+| `decode.json` | raw payload **text** (not parsed JSON): case-variant keys, duplicate keys, number forms of `v` and `at`, missing fields, non-objects; expected results written by hand (§4.2 "Decoding the payload") | Go `internal/events`, TS `web/src/model` |
+| `markdown.json` | Markdown input → expected HTML-equivalent tree, including XSS cases | TS `web/src/markdown` (and Go `get_card` text cases) |
+
+**`crypto.json` layout** (camelCase; every byte value base64url unless the field is named `hex`;
+`plaintext` is a UTF-8 string; `error` is one of `bad_b64u`, `bad_key`, `bad_purpose`,
+`bad_room_id`, `bad_blob`, `unsupported_blob_version`, `decrypt`, `bad_link`, `bad_token`):
+
+```json
+{
+  "version": 1,
+  "b64u":       [{"name": "", "hex": "", "b64u": ""}],
+  "b64uErrors": [{"name": "", "input": ""}],
+  "hash":       [{"name": "", "secret": "", "hash": ""}],
+  "seal":       [{"name": "", "key": "", "nonce": "", "roomId": "", "purpose": "", "aad": "", "plaintext": "", "blob": ""}],
+  "openErrors": [{"name": "", "key": "", "roomId": "", "purpose": "", "blob": "", "error": ""}],
+  "links":      [{"name": "", "input": "", "host": "", "roomId": "", "key": "", "secret": "", "formatted": ""}],
+  "linkErrors": [{"name": "", "input": ""}],
+  "tokens":     [{"name": "", "input": "", "kind": "", "url": "", "roomId": "", "tokenId": "", "secret": "", "key": "", "formatted": ""}],
+  "tokenErrors":[{"name": "", "input": ""}],
+  "linkSecrets":     [{"name": "", "owner": "", "role": "edit|view", "version": 1, "secret": "", "hash": ""}],
+  "linkSecretErrors":[{"name": "", "owner": "", "role": "", "version": 0}]
+}
+```
+
+`linkSecrets` are the derived link secrets of §2 (HKDF-SHA256, fixed owner secret; `hash` is
+`hex(SHA-256(secret))`); `linkSecretErrors` are derivation inputs that must fail (version 0,
+version 1 000 001, role `owner`, owner secret of 31 bytes). The `note` field records the
+independent tool that cross-checked the values.
+
+**Event vector file format** (`events/<area>.json`):
+
+```json
+{
+  "name": "columns",
+  "cases": [
+    {
+      "name": "column created after null",
+      "limits": {"maxCardsPerRoom": 1000, "maxColumnsPerBoard": 20},
+      "events": [
+        {"seq": 1, "id": "evt0000000000000000001", "actor": "link:owner", "ts": 1795770001000,
+         "payload": {"v": 1, "type": "room.created", "by": "memberAna01", "at": 1795770000900, "data": {}}}
+      ],
+      "expectedState": {},
+      "expectedDerived": {"today": "2026-12-01", "overdue": ["card0000001"], "blocked": []}
+    }
+  ]
+}
+```
+
+- Each case starts from an empty state with its `limits` (optional; missing = the defaults
+  1000 / 20), applies its `events` in order (the payload is given as plain JSON; there is no
+  blob) and compares the result with `expectedState` (parsed values, keys sorted). Room limits of
+  the case: since OQ-21 they never change the reducer's result; the field stays so cases can show
+  that.
+- `expectedDerived` is optional. When present, the runner computes the derived flag for **every**
+  card of the final state and compares the sorted list of ids where it is true: `overdue` (needs
+  `today`, a case with `overdue` but no `today` is a malformed vector and fails), `blocked`.
+- Both runners read **every** `*.json` file in `events/` (glob, no file list), one sub-test per
+  `<file>/<case name>`. A file with no case, a case with no event, or an event `type` not in
+  §4.3 fails the run — except in `invalid.json`, whose purpose is unknown types.
+- Every event type is applied by both reducers from the task that introduces it (Phase 1: core
+  types; each Phase 2 event task: its types in Go **and** TypeScript), so every vector file
+  passes in both languages at every point in time.
+
+`decode.json` has its own format (see the file's `note`); `-update` never writes it.
+
+`go test ./internal/events -run TestVectors` checks the vectors. With `-update` it only fills
+`expectedState` of a case that is not yet on disk; it never changes an existing case. The fact table
+in `internal/events/vector_facts_test.go` checks `expectedState` against these rules. The vectors are
+read by Vitest. A vector is never edited to make a failing implementation pass; fix the
+implementation.

@@ -1,0 +1,574 @@
+{
+  "version": 1,
+  "note": "Raw payload text, decoded by both runners (PROTOCOL.md §4.2 'Decoding the payload'). Event i (1-based) has seq i, id \"evt\" + i as 19 digits, actor link:owner, ts 1795770000000 + i*1000. 'expect' lists only the checked fields. Hand-written; -update never writes this file.",
+  "cases": [
+    {
+      "name": "case-variant data key is ignored",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"A\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000002\",\"columnId\":\"colTodo0001\",\"title\":\"B\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.deleted\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"CARDID\":\"card0000002\"}}"
+      ],
+      "expect": {
+        "lastSeq": 4,
+        "ignored": 0,
+        "cards": {
+          "card0000002": {"title": "B", "archived": false}
+        }
+      }
+    },
+    {
+      "name": "case-variant data key alone is a missing key",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"A\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000002\",\"columnId\":\"colTodo0001\",\"title\":\"B\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.deleted\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"CARDID\":\"card0000001\"}}"
+      ],
+      "expect": {
+        "lastSeq": 4,
+        "ignored": 1,
+        "cards": {
+          "card0000001": {"title": "A", "archived": false},
+          "card0000002": {"title": "B", "archived": false}
+        }
+      }
+    },
+    {
+      "name": "case-variant top-level key is ignored",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"A\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000002\",\"columnId\":\"colTodo0001\",\"title\":\"B\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.deleted\",\"TYPE\":\"card.archived\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\"}}"
+      ],
+      "expect": {
+        "lastSeq": 4,
+        "ignored": 0,
+        "cards": {
+          "card0000002": {"title": "B", "archived": false}
+        }
+      }
+    },
+    {
+      "name": "case-variant type alone is a missing type",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"A\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000002\",\"columnId\":\"colTodo0001\",\"title\":\"B\",\"after\":null}}",
+        "{\"v\":1,\"TYPE\":\"card.archived\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\"}}"
+      ],
+      "expect": {
+        "lastSeq": 4,
+        "ignored": 1,
+        "cards": {
+          "card0000001": {"title": "A", "archived": false},
+          "card0000002": {"title": "B", "archived": false}
+        }
+      }
+    },
+    {
+      "name": "duplicate data key: the last wins",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"A\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000002\",\"columnId\":\"colTodo0001\",\"title\":\"B\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.deleted\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000002\",\"cardId\":\"card0000001\"}}"
+      ],
+      "expect": {
+        "lastSeq": 4,
+        "ignored": 0,
+        "cards": {
+          "card0000002": {"title": "B", "archived": false}
+        }
+      }
+    },
+    {
+      "name": "duplicate top-level key: the last wins",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"A\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000002\",\"columnId\":\"colTodo0001\",\"title\":\"B\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.archived\",\"type\":\"card.deleted\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\"}}"
+      ],
+      "expect": {
+        "lastSeq": 4,
+        "ignored": 0,
+        "cards": {
+          "card0000002": {"title": "B", "archived": false}
+        }
+      }
+    },
+    {
+      "name": "case-variant title is not stored",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"A\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000002\",\"columnId\":\"colTodo0001\",\"title\":\"B\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000003\",\"columnId\":\"colTodo0001\",\"title\":\"Real\",\"TITLE\":\"Fake\",\"after\":null}}"
+      ],
+      "expect": {
+        "lastSeq": 4,
+        "ignored": 0,
+        "cards": {
+          "card0000001": {"title": "A", "archived": false},
+          "card0000002": {"title": "B", "archived": false},
+          "card0000003": {"title": "Real", "archived": false}
+        }
+      }
+    },
+    {
+      "name": "case-variant title cannot pass the length limit",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"A\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000002\",\"columnId\":\"colTodo0001\",\"title\":\"B\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000003\",\"columnId\":\"colTodo0001\",\"title\":\"ok\",\"TITLE\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"after\":null}}"
+      ],
+      "expect": {
+        "lastSeq": 4,
+        "ignored": 0,
+        "cards": {
+          "card0000001": {"title": "A", "archived": false},
+          "card0000002": {"title": "B", "archived": false},
+          "card0000003": {"title": "ok", "archived": false}
+        }
+      }
+    },
+    {
+      "name": "nested case-variant column id is ignored",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"COLUMNID\":\"colDone0001\",\"title\":\"To do\",\"done\":false}]}}"
+      ],
+      "expect": {
+        "lastSeq": 1,
+        "ignored": 0,
+        "name": "R",
+        "columns": ["colTodo0001"]
+      }
+    },
+    {
+      "name": "case-variant member name is ignored",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"member.joined\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"memberId\":\"memberAna01\",\"name\":\"Ana\",\"NAME\":\"Bob\",\"kind\":\"human\"}}"
+      ],
+      "expect": {
+        "lastSeq": 2,
+        "ignored": 0,
+        "members": {
+          "memberAna01": {"name": "Ana"}
+        }
+      }
+    },
+    {
+      "name": "v 1.0",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"A\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000002\",\"columnId\":\"colTodo0001\",\"title\":\"B\",\"after\":null}}",
+        "{\"v\":1.0,\"type\":\"card.archived\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\"}}"
+      ],
+      "expect": {
+        "lastSeq": 4,
+        "ignored": 0,
+        "cards": {
+          "card0000001": {"title": "A", "archived": true},
+          "card0000002": {"title": "B", "archived": false}
+        }
+      }
+    },
+    {
+      "name": "v 1e0",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"A\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000002\",\"columnId\":\"colTodo0001\",\"title\":\"B\",\"after\":null}}",
+        "{\"v\":1e0,\"type\":\"card.archived\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\"}}"
+      ],
+      "expect": {
+        "lastSeq": 4,
+        "ignored": 0,
+        "cards": {
+          "card0000001": {"title": "A", "archived": true},
+          "card0000002": {"title": "B", "archived": false}
+        }
+      }
+    },
+    {
+      "name": "v \"1\" is invalid",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"A\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000002\",\"columnId\":\"colTodo0001\",\"title\":\"B\",\"after\":null}}",
+        "{\"v\":\"1\",\"type\":\"card.archived\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\"}}"
+      ],
+      "expect": {
+        "lastSeq": 4,
+        "ignored": 1,
+        "cards": {
+          "card0000001": {"title": "A", "archived": false},
+          "card0000002": {"title": "B", "archived": false}
+        }
+      }
+    },
+    {
+      "name": "v 2 is invalid",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"A\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000002\",\"columnId\":\"colTodo0001\",\"title\":\"B\",\"after\":null}}",
+        "{\"v\":2,\"type\":\"card.archived\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\"}}"
+      ],
+      "expect": {
+        "lastSeq": 4,
+        "ignored": 1,
+        "cards": {
+          "card0000001": {"title": "A", "archived": false},
+          "card0000002": {"title": "B", "archived": false}
+        }
+      }
+    },
+    {
+      "name": "v true is invalid",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"A\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000002\",\"columnId\":\"colTodo0001\",\"title\":\"B\",\"after\":null}}",
+        "{\"v\":true,\"type\":\"card.archived\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\"}}"
+      ],
+      "expect": {
+        "lastSeq": 4,
+        "ignored": 1,
+        "cards": {
+          "card0000001": {"title": "A", "archived": false},
+          "card0000002": {"title": "B", "archived": false}
+        }
+      }
+    },
+    {
+      "name": "v null is invalid",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"A\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000002\",\"columnId\":\"colTodo0001\",\"title\":\"B\",\"after\":null}}",
+        "{\"v\":null,\"type\":\"card.archived\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\"}}"
+      ],
+      "expect": {
+        "lastSeq": 4,
+        "ignored": 1,
+        "cards": {
+          "card0000001": {"title": "A", "archived": false},
+          "card0000002": {"title": "B", "archived": false}
+        }
+      }
+    },
+    {
+      "name": "v missing is invalid",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"A\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000002\",\"columnId\":\"colTodo0001\",\"title\":\"B\",\"after\":null}}",
+        "{\"type\":\"card.archived\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\"}}"
+      ],
+      "expect": {
+        "lastSeq": 4,
+        "ignored": 1,
+        "cards": {
+          "card0000001": {"title": "A", "archived": false},
+          "card0000002": {"title": "B", "archived": false}
+        }
+      }
+    },
+    {
+      "name": "at 1e3",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"A\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000002\",\"columnId\":\"colTodo0001\",\"title\":\"B\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.archived\",\"by\":\"memberAna01\",\"at\":1e3,\"data\":{\"cardId\":\"card0000001\"}}"
+      ],
+      "expect": {
+        "lastSeq": 4,
+        "ignored": 0,
+        "cards": {
+          "card0000001": {"title": "A", "archived": true},
+          "card0000002": {"title": "B", "archived": false}
+        }
+      }
+    },
+    {
+      "name": "at 1000.0",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"A\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000002\",\"columnId\":\"colTodo0001\",\"title\":\"B\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.archived\",\"by\":\"memberAna01\",\"at\":1000.0,\"data\":{\"cardId\":\"card0000001\"}}"
+      ],
+      "expect": {
+        "lastSeq": 4,
+        "ignored": 0,
+        "cards": {
+          "card0000001": {"title": "A", "archived": true},
+          "card0000002": {"title": "B", "archived": false}
+        }
+      }
+    },
+    {
+      "name": "at 0",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"A\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000002\",\"columnId\":\"colTodo0001\",\"title\":\"B\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.archived\",\"by\":\"memberAna01\",\"at\":0,\"data\":{\"cardId\":\"card0000001\"}}"
+      ],
+      "expect": {
+        "lastSeq": 4,
+        "ignored": 0,
+        "cards": {
+          "card0000001": {"title": "A", "archived": true},
+          "card0000002": {"title": "B", "archived": false}
+        }
+      }
+    },
+    {
+      "name": "at 2^53-1",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"A\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000002\",\"columnId\":\"colTodo0001\",\"title\":\"B\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.archived\",\"by\":\"memberAna01\",\"at\":9007199254740991,\"data\":{\"cardId\":\"card0000001\"}}"
+      ],
+      "expect": {
+        "lastSeq": 4,
+        "ignored": 0,
+        "cards": {
+          "card0000001": {"title": "A", "archived": true},
+          "card0000002": {"title": "B", "archived": false}
+        }
+      }
+    },
+    {
+      "name": "at 2^53 is invalid",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"A\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000002\",\"columnId\":\"colTodo0001\",\"title\":\"B\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.archived\",\"by\":\"memberAna01\",\"at\":9007199254740992,\"data\":{\"cardId\":\"card0000001\"}}"
+      ],
+      "expect": {
+        "lastSeq": 4,
+        "ignored": 1,
+        "cards": {
+          "card0000001": {"title": "A", "archived": false},
+          "card0000002": {"title": "B", "archived": false}
+        }
+      }
+    },
+    {
+      "name": "at 1.5 is invalid",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"A\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000002\",\"columnId\":\"colTodo0001\",\"title\":\"B\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.archived\",\"by\":\"memberAna01\",\"at\":1.5,\"data\":{\"cardId\":\"card0000001\"}}"
+      ],
+      "expect": {
+        "lastSeq": 4,
+        "ignored": 1,
+        "cards": {
+          "card0000001": {"title": "A", "archived": false},
+          "card0000002": {"title": "B", "archived": false}
+        }
+      }
+    },
+    {
+      "name": "at -1 is invalid",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"A\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000002\",\"columnId\":\"colTodo0001\",\"title\":\"B\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.archived\",\"by\":\"memberAna01\",\"at\":-1,\"data\":{\"cardId\":\"card0000001\"}}"
+      ],
+      "expect": {
+        "lastSeq": 4,
+        "ignored": 1,
+        "cards": {
+          "card0000001": {"title": "A", "archived": false},
+          "card0000002": {"title": "B", "archived": false}
+        }
+      }
+    },
+    {
+      "name": "at \"5\" is invalid",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"A\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000002\",\"columnId\":\"colTodo0001\",\"title\":\"B\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.archived\",\"by\":\"memberAna01\",\"at\":\"5\",\"data\":{\"cardId\":\"card0000001\"}}"
+      ],
+      "expect": {
+        "lastSeq": 4,
+        "ignored": 1,
+        "cards": {
+          "card0000001": {"title": "A", "archived": false},
+          "card0000002": {"title": "B", "archived": false}
+        }
+      }
+    },
+    {
+      "name": "at null is invalid",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"A\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000002\",\"columnId\":\"colTodo0001\",\"title\":\"B\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.archived\",\"by\":\"memberAna01\",\"at\":null,\"data\":{\"cardId\":\"card0000001\"}}"
+      ],
+      "expect": {
+        "lastSeq": 4,
+        "ignored": 1,
+        "cards": {
+          "card0000001": {"title": "A", "archived": false},
+          "card0000002": {"title": "B", "archived": false}
+        }
+      }
+    },
+    {
+      "name": "at missing is invalid",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"A\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000002\",\"columnId\":\"colTodo0001\",\"title\":\"B\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.archived\",\"by\":\"memberAna01\",\"data\":{\"cardId\":\"card0000001\"}}"
+      ],
+      "expect": {
+        "lastSeq": 4,
+        "ignored": 1,
+        "cards": {
+          "card0000001": {"title": "A", "archived": false},
+          "card0000002": {"title": "B", "archived": false}
+        }
+      }
+    },
+    {
+      "name": "by null is invalid",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"A\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000002\",\"columnId\":\"colTodo0001\",\"title\":\"B\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.archived\",\"by\":null,\"at\":1,\"data\":{\"cardId\":\"card0000001\"}}"
+      ],
+      "expect": {
+        "lastSeq": 4,
+        "ignored": 1,
+        "cards": {
+          "card0000001": {"title": "A", "archived": false},
+          "card0000002": {"title": "B", "archived": false}
+        }
+      }
+    },
+    {
+      "name": "type null is invalid",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"A\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000002\",\"columnId\":\"colTodo0001\",\"title\":\"B\",\"after\":null}}",
+        "{\"v\":1,\"type\":null,\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\"}}"
+      ],
+      "expect": {
+        "lastSeq": 4,
+        "ignored": 1,
+        "cards": {
+          "card0000001": {"title": "A", "archived": false},
+          "card0000002": {"title": "B", "archived": false}
+        }
+      }
+    },
+    {
+      "name": "text that is not JSON",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"A\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000002\",\"columnId\":\"colTodo0001\",\"title\":\"B\",\"after\":null}}",
+        "{\"v\":1,"
+      ],
+      "expect": {
+        "lastSeq": 4,
+        "ignored": 1,
+        "cards": {
+          "card0000001": {"title": "A", "archived": false},
+          "card0000002": {"title": "B", "archived": false}
+        }
+      }
+    },
+    {
+      "name": "JSON null",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"A\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000002\",\"columnId\":\"colTodo0001\",\"title\":\"B\",\"after\":null}}",
+        "null"
+      ],
+      "expect": {
+        "lastSeq": 4,
+        "ignored": 1,
+        "cards": {
+          "card0000001": {"title": "A", "archived": false},
+          "card0000002": {"title": "B", "archived": false}
+        }
+      }
+    },
+    {
+      "name": "JSON array",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"A\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000002\",\"columnId\":\"colTodo0001\",\"title\":\"B\",\"after\":null}}",
+        "[]"
+      ],
+      "expect": {
+        "lastSeq": 4,
+        "ignored": 1,
+        "cards": {
+          "card0000001": {"title": "A", "archived": false},
+          "card0000002": {"title": "B", "archived": false}
+        }
+      }
+    },
+    {
+      "name": "JSON string",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"A\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000002\",\"columnId\":\"colTodo0001\",\"title\":\"B\",\"after\":null}}",
+        "\"x\""
+      ],
+      "expect": {
+        "lastSeq": 4,
+        "ignored": 1,
+        "cards": {
+          "card0000001": {"title": "A", "archived": false},
+          "card0000002": {"title": "B", "archived": false}
+        }
+      }
+    },
+    {
+      "name": "unknown keys are ignored",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"A\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000002\",\"columnId\":\"colTodo0001\",\"title\":\"B\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.archived\",\"by\":\"memberAna01\",\"at\":1,\"extra\":1,\"data\":{\"cardId\":\"card0000001\",\"foo\":\"bar\"}}"
+      ],
+      "expect": {
+        "lastSeq": 4,
+        "ignored": 0,
+        "cards": {
+          "card0000001": {"title": "A", "archived": true},
+          "card0000002": {"title": "B", "archived": false}
+        }
+      }
+    }
+  ]
+}

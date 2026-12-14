@@ -1,0 +1,735 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { RoomInfo } from "../api/client";
+import { b64u } from "../crypto/b64u";
+import { parseLink } from "../crypto/link";
+import { deriveLinkSecret } from "../crypto/secrets";
+import type { DeviceRoom } from "../device/rooms";
+import { makeState, TEST_ROOM } from "../testutil/fakes";
+import { waitUntil } from "../testutil/wait";
+import type { RoomSession } from "../room/session";
+import { ApiClient } from "../api/client";
+import { hashSecret } from "../crypto/secrets";
+import { importKey, seal } from "../crypto/aead";
+import { oldTokensLine, openShareDialog, shareLinks, TOKENS_NOT_CHECKED } from "./share";
+
+const HOST = "http://localhost:8080";
+const KEY = new Uint8Array(32).fill(1);
+const OWNER = new Uint8Array(32).fill(2);
+
+// checkTokens of every fake session: asked after the old link's tokens were revoked (P2-FIX-36).
+const checkTokens = vi.fn(async () => {});
+
+function fakeSession(role: "owner" | "edit" | "view", secret: Uint8Array = OWNER): RoomSession {
+  const state = makeState();
+  return {
+    roomId: TEST_ROOM,
+    role,
+    state,
+    link: { host: HOST, roomId: TEST_ROOM, key: KEY, secret },
+    info: { role } as never,
+    send: vi.fn(async () => ({ ok: true as const, id: "x" })),
+    checkTokens,
+  } as unknown as RoomSession;
+}
+
+// The dialog derives its links with WebCrypto, which Node runs off the main thread: every test
+// waits for the element it checks (waitUntil), never for a fixed number of ticks (P2-FIX-26).
+const rowsShown = (): boolean => document.querySelector(".share-row") !== null;
+const errorShown = (): boolean => document.querySelector(".dialog .state-error") !== null;
+
+describe("shareLinks", () => {
+  it("owner with versions 1/1: both links parse, share the key and carry the derived secrets", async () => {
+    const links = await shareLinks({
+      roomId: TEST_ROOM,
+      host: HOST,
+      key: KEY,
+      role: "owner",
+      secret: OWNER,
+      linkVersions: { view: 1, edit: 1 },
+    });
+    expect(links).toHaveLength(2);
+    expect(links.map((l) => l.role)).toEqual(["edit", "view"]);
+    for (const l of links) {
+      expect(l.link).not.toBeNull();
+      const parsed = parseLink(l.link as string);
+      expect(parsed.roomId).toBe(TEST_ROOM);
+      expect(parsed.host).toBe(HOST);
+      expect(b64u(parsed.key)).toBe(b64u(KEY));
+      expect(b64u(parsed.secret)).toBe(b64u(await deriveLinkSecret(OWNER, l.role, 1)));
+    }
+  });
+
+  it("owner with versions 2/3 derives at those versions", async () => {
+    const links = await shareLinks({
+      roomId: TEST_ROOM,
+      host: HOST,
+      key: KEY,
+      role: "owner",
+      secret: OWNER,
+      linkVersions: { view: 3, edit: 2 },
+    });
+    const edit = parseLink(links[0]?.link as string);
+    const view = parseLink(links[1]?.link as string);
+    expect(b64u(edit.secret)).toBe(b64u(await deriveLinkSecret(OWNER, "edit", 2)));
+    expect(b64u(view.secret)).toBe(b64u(await deriveLinkSecret(OWNER, "view", 3)));
+  });
+
+  it("owner with link version 0 gets legacy entries (link null)", async () => {
+    const links = await shareLinks({
+      roomId: TEST_ROOM,
+      host: HOST,
+      key: KEY,
+      role: "owner",
+      secret: OWNER,
+      linkVersions: { view: 0, edit: 0 },
+    });
+    expect(links).toEqual([
+      { role: "edit", link: null, reason: "legacy" },
+      { role: "view", link: null, reason: "legacy" },
+    ]);
+  });
+
+  it("owner without linkVersions → error (the dialog shows the error state)", async () => {
+    await expect(
+      shareLinks({ roomId: TEST_ROOM, host: HOST, key: KEY, role: "owner", secret: OWNER }),
+    ).rejects.toThrowError("linkVersions missing for the owner");
+  });
+
+  it("member (edit) gets exactly one entry: its own join link; viewer its own view link", async () => {
+    const editSecret = new Uint8Array(32).fill(4);
+    const member = await shareLinks({ roomId: TEST_ROOM, host: HOST, key: KEY, role: "edit", secret: editSecret });
+    expect(member).toHaveLength(1);
+    expect(member[0]?.role).toBe("edit");
+    expect(parseLink(member[0]?.link as string).secret).toEqual(editSecret);
+    const viewer = await shareLinks({ roomId: TEST_ROOM, host: HOST, key: KEY, role: "view", secret: editSecret });
+    expect(viewer).toHaveLength(1);
+    expect(viewer[0]?.role).toBe("view");
+  });
+});
+
+describe("openShareDialog", () => {
+  afterEach(() => {
+    (document.querySelector(".dialog-cancel") as HTMLElement | null)?.click();
+    vi.unstubAllGlobals();
+    document.body.replaceChildren();
+  });
+
+  function device(role: "owner" | "edit" | "view"): DeviceRoom {
+    return {
+      roomId: TEST_ROOM,
+      host: HOST,
+      link: `${HOST}/r/${TEST_ROOM}#k=${b64u(KEY)}&t=${b64u(OWNER)}`,
+      role,
+      name: "Uni project",
+      memberId: "BBBBBBBBBBB",
+      memberName: "Ana",
+      joined: true,
+      ownerKeySaved: false,
+      ownerKeyReminderOff: false,
+      addedAt: 1,
+      lastOpenedAt: 2,
+    };
+  }
+
+  it("owner: two rows with the derived links, Copy success text, QR toggle, 'Owner key…' button", async () => {
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: vi.fn().mockResolvedValue(undefined) } });
+    const session = fakeSession("owner");
+    const roomInfo = { role: "owner", linkVersions: { view: 1, edit: 1 } } as unknown as RoomInfo;
+    void openShareDialog(session, { device: device("owner"), roomInfo });
+    await waitUntil(() => document.querySelectorAll(".share-row").length === 2, "the two share rows");
+    expect(document.querySelector(".dialog h2")?.textContent).toBe("Share “Uni project”");
+    const rows = Array.from(document.querySelectorAll(".share-row"));
+    expect(rows.map((r) => r.getAttribute("data-role"))).toEqual(["edit", "view"]);
+    expect(rows[0]?.querySelector("h3")?.textContent).toBe("Join link — can edit");
+    expect(rows[1]?.querySelector("h3")?.textContent).toBe("View link — view only");
+    // The heading is no label: each field has its own name for a screen reader (P2-FIX-37).
+    expect(rows.map((r) => r.querySelector(".share-link")?.getAttribute("aria-label"))).toEqual(["Join link", "View link"]);
+    expect(document.querySelector(".share-dialog")?.textContent).toContain("Anyone with a link can open this room.");
+    const link0 = (rows[0]?.querySelector(".share-link") as HTMLInputElement).value;
+    expect(b64u(parseLink(link0).secret)).toBe(b64u(await deriveLinkSecret(OWNER, "edit", 1)));
+
+    (rows[0]?.querySelector(".share-copy") as HTMLElement).click();
+    await waitUntil(() => rows[0]?.querySelector(".share-copy")?.textContent === "Copied.", "the Copied. text");
+    expect(rows[0]?.querySelector(".share-copy")?.textContent).toBe("Copied.");
+    expect((navigator.clipboard.writeText as ReturnType<typeof vi.fn>)).toHaveBeenCalledWith(link0);
+
+    (rows[0]?.querySelector(".share-qr-toggle") as HTMLElement).click();
+    expect(rows[0]?.querySelector(".share-qr svg")).not.toBeNull();
+    (rows[0]?.querySelector(".share-qr-toggle") as HTMLElement).click();
+    expect(rows[0]?.querySelector(".share-qr")?.getAttribute("style")).toContain("none");
+
+    expect(document.querySelector(".owner-key-button")?.textContent).toBe("Owner key…");
+    // It opens a dialog: secondary, so the Share dialog has no filled button (P2-FIX-28).
+    expect(document.querySelector(".owner-key-button")?.classList.contains("secondary-button")).toBe(true);
+  });
+
+  it("the focus is on the first Copy button once the links are shown (P2-FIX-32)", async () => {
+    const session = fakeSession("owner");
+    const roomInfo = { role: "owner", linkVersions: { view: 1, edit: 1 } } as unknown as RoomInfo;
+    void openShareDialog(session, { device: device("owner"), roomInfo });
+    // While the links are being prepared the only control is Close.
+    expect(document.activeElement?.classList.contains("share-close")).toBe(true);
+    // A browser takes the focus from a button that a rebuild removes; jsdom does not.
+    (document.activeElement as HTMLElement).blur();
+    await waitUntil(() => document.querySelectorAll(".share-row").length === 2, "the two share rows");
+    await waitUntil(() => document.activeElement?.classList.contains("share-copy") === true, "the focus on Copy");
+    expect(document.activeElement).toBe(document.querySelector('.share-row[data-role="edit"] .share-copy'));
+  });
+
+  it("copy failure selects the text and shows 'Press Ctrl+C to copy.'", async () => {
+    vi.stubGlobal("navigator", {
+      ...navigator,
+      clipboard: { writeText: vi.fn().mockRejectedValue(new Error("denied")) },
+    });
+    const session = fakeSession("owner");
+    void openShareDialog(session, {
+      device: device("owner"),
+      roomInfo: { role: "owner", linkVersions: { view: 1, edit: 1 } } as unknown as RoomInfo,
+    });
+    await waitUntil(rowsShown, "the share rows");
+    const row = document.querySelector(".share-row") as HTMLElement;
+    (row.querySelector(".share-copy") as HTMLElement).click();
+    await waitUntil(() => row.querySelector(".share-copy-note")?.textContent !== "", "the copy note");
+    expect(row.querySelector(".share-copy-note")?.textContent).toBe("Press Ctrl+C to copy.");
+    expect(document.activeElement?.classList.contains("share-link")).toBe(true);
+  });
+
+  it("member: one join row plus the 'Only the owner…' line and no 'Owner key…' button", async () => {
+    const editSecret = new Uint8Array(32).fill(4);
+    const session = fakeSession("edit", editSecret);
+    void openShareDialog(session, { device: device("edit"), roomInfo: { role: "edit" } as unknown as RoomInfo });
+    await waitUntil(rowsShown, "the share rows");
+    const rows = Array.from(document.querySelectorAll(".share-row"));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.getAttribute("data-role")).toBe("edit");
+    expect((rows[0]?.querySelector(".share-link") as HTMLInputElement).value).toContain(`t=${b64u(editSecret)}`);
+    expect(document.querySelector(".share-dialog")?.textContent).toContain("Only the owner can share a view-only link.");
+    expect(document.querySelector(".owner-key-button")).toBeNull();
+  });
+
+  it("viewer: one view row, no member line, no owner-key button", async () => {
+    const session = fakeSession("view", new Uint8Array(32).fill(5));
+    void openShareDialog(session, { device: device("view"), roomInfo: { role: "view" } as unknown as RoomInfo });
+    await waitUntil(rowsShown, "the share rows");
+    const rows = Array.from(document.querySelectorAll(".share-row"));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.getAttribute("data-role")).toBe("view");
+    expect(document.querySelector(".share-dialog")?.textContent).not.toContain("Only the owner");
+    expect(document.querySelector(".owner-key-button")).toBeNull();
+  });
+
+  it("legacy room (version 0): the legacy text instead of a link input", async () => {
+    const session = fakeSession("owner");
+    void openShareDialog(session, {
+      device: device("owner"),
+      roomInfo: { role: "owner", linkVersions: { view: 0, edit: 0 } } as unknown as RoomInfo,
+    });
+    await waitUntil(rowsShown, "the share rows");
+    expect(document.querySelectorAll(".share-link")).toHaveLength(0);
+    expect(document.querySelectorAll(".share-legacy")).toHaveLength(2);
+    expect(document.querySelector(".share-dialog")?.textContent).toContain("This room was made before Kanished could show links again.");
+  });
+
+  it("owner without linkVersions → error state with a Try again button", async () => {
+    const session = fakeSession("owner");
+    void openShareDialog(session, { device: device("owner"), roomInfo: { role: "owner" } as unknown as RoomInfo });
+    await waitUntil(errorShown, "the error state");
+    const err = document.querySelector(".dialog .state-error");
+    expect(err).not.toBeNull();
+    expect(err?.querySelector("button")?.textContent).toBe("Try again");
+  });
+
+  it("the error keeps Close, and Try again closes this dialog and opens a new one (P2-FIX-05)", async () => {
+    const session = fakeSession("owner");
+    const info = { role: "owner" } as unknown as RoomInfo;
+    void openShareDialog(session, { device: device("owner"), roomInfo: info });
+    await waitUntil(errorShown, "the error state");
+    // Close is still there next to the error.
+    expect(document.querySelector(".dialog-actions .share-close")?.textContent).toBe("Close");
+
+    // The second attempt works (the room info now has link versions): the old dialog is gone and
+    // exactly one is open, with the links.
+    (info as unknown as { linkVersions: unknown }).linkVersions = { view: 1, edit: 1 };
+    const retry = document.querySelector(".dialog .state-error button") as HTMLElement;
+    retry.click();
+    await waitUntil(() => document.querySelectorAll(".share-link").length === 2, "the links of the new dialog");
+    expect(document.querySelectorAll(".dialog-backdrop").length).toBe(1);
+    expect(document.querySelectorAll(".share-link").length).toBe(2);
+  });
+});
+
+// fakeApiClient builds an ApiClient whose fetch is the given handler and records every call.
+function fakeApiClient(handler: (call: { url: string; init: RequestInit }) => Response | Promise<Response>) {
+  const calls: { url: string; init: RequestInit }[] = [];
+  const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const call = { url: String(input), init: init ?? {} };
+    calls.push(call);
+    return handler(call);
+  });
+  return { calls, api: new ApiClient({ secret: OWNER, fetchFn: fetchFn as unknown as typeof fetch }) };
+}
+
+function jsonResponse(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+}
+
+// roomInfoBody is what GET /rooms/{id} answers in these tests.
+function roomInfoBody(linkVersions: { view: number; edit: number }) {
+  return {
+    roomId: TEST_ROOM,
+    role: "owner",
+    createdAt: 1,
+    lastActivityAt: 1,
+    expiresAt: 2,
+    inactivityDays: 30,
+    webConnectorActive: false,
+    limits: { maxCardsPerRoom: 1000, maxColumnsPerBoard: 20, maxRoomSize: 52428800 },
+    sizeBytes: 0,
+    formatVersion: 1,
+    linkVersions,
+  };
+}
+
+describe("openShareDialog reset link (P2-18)", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    document.body.replaceChildren();
+    localStorage.clear();
+  });
+
+  function device(role: "owner" | "edit" | "view"): DeviceRoom {
+    return {
+      roomId: TEST_ROOM,
+      host: HOST,
+      link: `${HOST}/r/${TEST_ROOM}#k=${b64u(KEY)}&t=${b64u(OWNER)}`,
+      role,
+      name: "Uni project",
+      memberId: "BBBBBBBBBBB",
+      memberName: "Ana",
+      joined: true,
+      ownerKeySaved: false,
+      ownerKeyReminderOff: false,
+      addedAt: 1,
+      lastOpenedAt: 2,
+    };
+  }
+
+  // openOwnerShare opens the dialog with a fake API, waits for its rows and returns the row of a
+  // role from this (the newest) Share dialog.
+  async function openOwnerShare(
+    api: ApiClient,
+    linkVersions: { view: number; edit: number },
+    role: "edit" | "view" = "edit",
+  ): Promise<HTMLElement> {
+    void openShareDialog(fakeSession("owner"), {
+      device: device("owner"),
+      roomInfo: { role: "owner", linkVersions } as unknown as RoomInfo,
+      api,
+    });
+    // openDialog runs before the first await, so the newest .share-dialog is this one.
+    const shares = document.querySelectorAll(".share-dialog");
+    const share = shares[shares.length - 1] as HTMLElement;
+    await waitUntil(() => share.querySelector(".share-row") !== null, "the share rows");
+    return share.querySelector(`.share-row[data-role="${role}"]`) as HTMLElement;
+  }
+
+  // confirmOpen clicks Reset on the row and returns the text of the confirm dialog.
+  async function confirmOpen(row: HTMLElement): Promise<string> {
+    const before = document.querySelectorAll(".dialog").length;
+    (row.querySelector(".share-reset") as HTMLElement).click();
+    await waitUntil(() => document.querySelectorAll(".dialog").length > before, "the confirm dialog");
+    const dialogs = document.querySelectorAll(".dialog");
+    const dialog = dialogs[dialogs.length - 1] as HTMLElement;
+    return dialog.textContent ?? "";
+  }
+
+  // resetDone waits until the rows were rebuilt with the "New link" note of a finished reset.
+  const resetDone = (): Promise<void> =>
+    waitUntil(() => document.querySelector(".share-reset-note") !== null, "the rebuilt rows");
+  // retryShown waits until the row's reset status offers its Try again or Reload button.
+  const retryShown = (row: HTMLElement): Promise<void> =>
+    waitUntil(() => row.querySelector(".share-reset-status .retry-button") !== null, "the retry button");
+
+  it("the confirm text carries the OQ-19 sentence for both rows", async () => {
+    const { api } = fakeApiClient(() => jsonResponse(200, roomInfoBody({ view: 1, edit: 1 })));
+    for (const role of ["edit", "view"] as const) {
+      const row = await openOwnerShare(api, { view: 1, edit: 1 }, role);
+      const text = await confirmOpen(row);
+      expect(text).toContain(role === "edit" ? "Reset the join link?" : "Reset the view link?");
+      expect(text).toContain("The old link stops working at once.");
+      expect(text).toContain("People who already opened the board can still read what their browser already shows.");
+    }
+  });
+
+  it("Reset link has the danger look in both rows; Copy and QR code do not (P2-FIX-37)", async () => {
+    const { api } = fakeApiClient(() => jsonResponse(200, roomInfoBody({ view: 1, edit: 1 })));
+    for (const role of ["edit", "view"] as const) {
+      const row = await openOwnerShare(api, { view: 1, edit: 1 }, role);
+      const reset = row.querySelector(".share-reset") as HTMLElement;
+      expect(reset.textContent).toBe("Reset link");
+      expect(reset.classList.contains("danger-button")).toBe(true);
+      expect(row.querySelectorAll(".danger-button").length).toBe(1);
+    }
+  });
+
+  it("the question starts on Cancel, with and without tokens to revoke (P2-FIX-32)", async () => {
+    const { api } = fakeApiClient(() => jsonResponse(200, roomInfoBody({ view: 1, edit: 1 })));
+    const row = await openOwnerShare(api, { view: 1, edit: 1 });
+    await confirmOpen(row);
+    const dialogs = document.querySelectorAll(".dialog");
+    const question = dialogs[dialogs.length - 1] as HTMLElement;
+    expect(document.activeElement).toBe(question.querySelector(".dialog-cancel"));
+  });
+
+  it("cancel sends nothing", async () => {
+    const { calls, api } = fakeApiClient(() => jsonResponse(200, roomInfoBody({ view: 1, edit: 1 })));
+    const row = await openOwnerShare(api, { view: 1, edit: 1 });
+    await confirmOpen(row);
+    const confirmBox = document.querySelector(".dialog-confirm")?.closest(".dialog") as HTMLElement;
+    (confirmBox.querySelector(".dialog-cancel") as HTMLElement).click();
+    await waitUntil(() => document.querySelector(".dialog-confirm") === null, "the confirm dialog to close");
+    // The declined confirm returns from resetRow in a few microtasks; no real work is left.
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    // A started reset turns the button into "Resetting…" before any WebCrypto work: it never did.
+    expect(row.querySelector(".share-reset")?.textContent).toBe("Reset link");
+    expect(calls.filter((c) => c.url.includes("/links/"))).toHaveLength(0);
+    expect(row.querySelector(".share-reset-note")).toBeNull();
+  });
+
+  it("confirm sends the hash of the next derived secret with version + 1 and shows the new link", async () => {
+    const { calls, api } = fakeApiClient((call) =>
+      call.init.method === "POST" ? new Response(null, { status: 204 }) : jsonResponse(200, roomInfoBody({ view: 1, edit: 2 })),
+    );
+    const row = await openOwnerShare(api, { view: 1, edit: 1 });
+    await confirmOpen(row);
+    (document.querySelector(".dialog-confirm") as HTMLElement).click();
+    await resetDone();
+
+    const post = calls.find((c) => c.url.includes("/links/"));
+    expect(post?.url).toBe(`/api/v1/rooms/${TEST_ROOM}/links/edit`);
+    expect(post?.init.method).toBe("POST");
+    const body = JSON.parse(String(post?.init.body)) as { secretHash: string; version: number };
+    expect(body.version).toBe(2);
+    expect(body.secretHash).toBe(await hashSecret(await deriveLinkSecret(OWNER, "edit", 2)));
+    // The secret itself never leaves the browser.
+    expect(String(post?.init.body)).not.toContain(b64u(await deriveLinkSecret(OWNER, "edit", 2)));
+
+    // The rows were rebuilt from the refreshed room info.
+    const rebuilt = document.querySelector('.share-row[data-role="edit"]') as HTMLElement;
+    expect(rebuilt.querySelector(".share-reset-note")?.textContent).toBe("New link — the old one no longer works.");
+    const link = (rebuilt.querySelector(".share-link") as HTMLInputElement).value;
+    expect(b64u(parseLink(link).secret)).toBe(b64u(await deriveLinkSecret(OWNER, "edit", 2)));
+    expect(calls.some((c) => c.url.endsWith(`/rooms/${TEST_ROOM}`) && (c.init.method ?? "GET") === "GET")).toBe(true);
+  });
+
+  it("a failed reset keeps the same version for Try again", async () => {
+    let fail = true;
+    const { calls, api } = fakeApiClient((call) => {
+      if (call.init.method === "POST" && fail) return jsonResponse(502, { error: { code: "internal", message: "x" } });
+      if (call.init.method === "POST") return new Response(null, { status: 204 });
+      return jsonResponse(200, roomInfoBody({ view: 1, edit: 2 }));
+    });
+    const row = await openOwnerShare(api, { view: 1, edit: 1 });
+    await confirmOpen(row);
+    (document.querySelector(".dialog-confirm") as HTMLElement).click();
+    await retryShown(row);
+    expect(row.querySelector(".share-reset-status")?.textContent).toContain("Something went wrong on the server.");
+    expect(row.querySelector(".share-reset-status .retry-button")?.textContent).toBe("Try again");
+
+    fail = false;
+    (row.querySelector(".share-reset-status .retry-button") as HTMLElement).click();
+    await resetDone();
+    const posts = calls.filter((c) => c.url.includes("/links/"));
+    expect(posts).toHaveLength(2);
+    const bodies = posts.map((p) => JSON.parse(String(p.init.body)) as { version: number });
+    expect(bodies.map((b) => b.version)).toEqual([2, 2]);
+  });
+
+  it("a 409 offers Reload, which re-reads the room info and rebuilds the rows", async () => {
+    const { calls, api } = fakeApiClient((call) => {
+      if (call.init.method === "POST") {
+        return jsonResponse(409, { error: { code: "conflict", message: "This link was reset on another device. Reload and try again." } });
+      }
+      return jsonResponse(200, roomInfoBody({ view: 1, edit: 3 }));
+    });
+    const row = await openOwnerShare(api, { view: 1, edit: 1 });
+    await confirmOpen(row);
+    (document.querySelector(".dialog-confirm") as HTMLElement).click();
+    await retryShown(row);
+    const status = row.querySelector(".share-reset-status") as HTMLElement;
+    expect(status.textContent).toContain("Someone else changed this at the same time. Try again.");
+    const reload = status.querySelector(".retry-button") as HTMLElement;
+    expect(reload.textContent).toBe("Reload");
+
+    reload.click();
+    await waitUntil(() => !row.isConnected, "the rebuilt rows");
+    // The rebuilt row shows the version the server really has.
+    const rebuilt = document.querySelector('.share-row[data-role="edit"]') as HTMLElement;
+    const link = (rebuilt.querySelector(".share-link") as HTMLInputElement).value;
+    expect(b64u(parseLink(link).secret)).toBe(b64u(await deriveLinkSecret(OWNER, "edit", 3)));
+    expect(calls.filter((c) => c.url.includes("/links/"))).toHaveLength(1); // Reload sends no reset
+  });
+
+  it("a legacy row resets to version 1 and shows its link", async () => {
+    // The server gains link version 1 for the view link as soon as the reset went through.
+    let versions = { view: 0, edit: 0 };
+    const { calls, api } = fakeApiClient((call) => {
+      if (call.init.method === "POST") {
+        versions = { view: 1, edit: 0 };
+        return new Response(null, { status: 204 });
+      }
+      return jsonResponse(200, roomInfoBody(versions));
+    });
+    const row = await openOwnerShare(api, { view: 0, edit: 0 }, "view");
+    expect(row.querySelector(".share-link")).toBeNull();
+    await confirmOpen(row);
+    (document.querySelector(".dialog-confirm") as HTMLElement).click();
+    await resetDone();
+    const post = calls.find((c) => c.url.includes("/links/"));
+    expect(post?.url).toBe(`/api/v1/rooms/${TEST_ROOM}/links/view`);
+    const body = JSON.parse(String(post?.init.body)) as { secretHash: string; version: number };
+    expect(body.version).toBe(1);
+    expect(body.secretHash).toBe(await hashSecret(await deriveLinkSecret(OWNER, "view", 1)));
+    const rebuilt = document.querySelector('.share-row[data-role="view"]') as HTMLElement;
+    expect(rebuilt.querySelector(".share-link")).not.toBeNull();
+    expect(rebuilt.querySelector(".share-reset-note")).not.toBeNull();
+  });
+
+  // ---- The API tokens of the old link (P3-02, OQ-19) ----
+
+  async function tokenRow(tokenId: string, name: string, createdBy?: { role: "edit" | "owner"; linkVersion: number }, keyBytes = KEY) {
+    const nameBlob = await seal(await importKey(keyBytes), TEST_ROOM, "token-name", new TextEncoder().encode(JSON.stringify({ name })));
+    return { tokenId, kind: "local", rights: "edit", nameBlob, createdAt: 1, lastUsedAt: null, ...(createdBy ? { createdBy } : {}) };
+  }
+
+  // tokenApi answers the token list, a revoke, a reset and the room info. onRevoke may answer a
+  // DELETE itself (a failure); linkVersions is what the room info says after the reset.
+  function tokenApi(
+    tokens: unknown[] | "fail",
+    o: { onRevoke?: (tokenId: string, nth: number) => Response | null; linkVersions?: { view: number; edit: number } } = {},
+  ) {
+    let revokes = 0;
+    return fakeApiClient((call) => {
+      const method = call.init.method ?? "GET";
+      if (call.url.endsWith("/tokens") && method === "GET") {
+        return tokens === "fail" ? jsonResponse(500, { error: { code: "internal", message: "x" } }) : jsonResponse(200, { tokens });
+      }
+      if (call.url.includes("/tokens/") && method === "DELETE") {
+        revokes += 1;
+        return o.onRevoke?.(call.url.slice(call.url.lastIndexOf("/") + 1), revokes) ?? new Response(null, { status: 204 });
+      }
+      if (method === "POST") return new Response(null, { status: 204 });
+      return jsonResponse(200, roomInfoBody(o.linkVersions ?? { view: 1, edit: 2 }));
+    });
+  }
+
+  type Call = { url: string; init: RequestInit };
+  const resets = (calls: Call[]): Call[] => calls.filter((c) => c.url.includes("/links/"));
+  const revoked = (calls: Call[]): string[] =>
+    calls.filter((c) => c.init.method === "DELETE").map((c) => c.url.slice(c.url.lastIndexOf("/") + 1));
+  // The reset dialog is the newest dialog; its buttons, in their order.
+  const resetDialog = (): HTMLElement => {
+    const dialogs = document.querySelectorAll(".dialog");
+    return dialogs[dialogs.length - 1] as HTMLElement;
+  };
+  const resetButtons = (): (string | null)[] =>
+    Array.from(resetDialog().querySelectorAll(".share-reset-actions button")).map((b) => b.textContent);
+  const revokeStatus = (): HTMLElement => document.querySelector(".share-revoke-status") as HTMLElement;
+
+  it("oldTokensLine counts one token and several", () => {
+    expect(oldTokensLine(["Agent A"])).toBe("1 API token was created with the old link: Agent A.");
+    expect(oldTokensLine(["Agent A", "Agent B"])).toBe("2 API tokens were created with the old link: Agent A, Agent B.");
+  });
+
+  it("the join row lists exactly the tokens created with the current join link", async () => {
+    const { api } = tokenApi([
+      await tokenRow("tokenid0001", "Agent A", { role: "edit", linkVersion: 1 }),
+      await tokenRow("tokenid0002", "Owner made", { role: "owner", linkVersion: 1 }),
+      await tokenRow("tokenid0003", "Older link", { role: "edit", linkVersion: 0 }),
+      await tokenRow("tokenid0004", "Newer link", { role: "edit", linkVersion: 2 }),
+      await tokenRow("tokenid0005", "No creator"),
+      await tokenRow("tokenid0006", "Agent B", { role: "edit", linkVersion: 1 }),
+    ]);
+    const row = await openOwnerShare(api, { view: 1, edit: 1 });
+    const text = await confirmOpen(row);
+    expect(resetDialog().querySelector(".share-reset-tokens")?.textContent).toBe(
+      "2 API tokens were created with the old link: Agent A, Agent B.",
+    );
+    expect(text).toContain("The old link stops working at once.");
+    expect(resetButtons()).toEqual(["Cancel", "Reset only", "Reset and revoke these"]);
+    // One destructive button; "Reset only" is the secondary one.
+    expect(resetDialog().querySelector(".share-reset-only")?.classList.contains("secondary-button")).toBe(true);
+    expect(resetDialog().querySelector(".dialog-confirm")?.textContent).toBe("Reset and revoke these");
+    for (const other of ["Owner made", "Older link", "Newer link", "No creator"]) expect(text).not.toContain(other);
+  });
+
+  it("a name that cannot be read is listed with the fallback text", async () => {
+    const { api } = tokenApi([await tokenRow("tokenid0001", "Agent A", { role: "edit", linkVersion: 1 }, new Uint8Array(32).fill(9))]);
+    const row = await openOwnerShare(api, { view: 1, edit: 1 });
+    await confirmOpen(row);
+    expect(resetDialog().querySelector(".share-reset-tokens")?.textContent).toBe(
+      "1 API token was created with the old link: (name could not be read).",
+    );
+  });
+
+  it("no token of the old link: the plain two-button question; the view row never lists a join-link token", async () => {
+    const { api } = tokenApi([
+      await tokenRow("tokenid0001", "Agent A", { role: "edit", linkVersion: 1 }),
+      await tokenRow("tokenid0002", "Owner made", { role: "owner", linkVersion: 1 }),
+    ]);
+    const row = await openOwnerShare(api, { view: 1, edit: 1 }, "view");
+    const text = await confirmOpen(row);
+    expect(text).toContain("Reset the view link?");
+    expect(resetButtons()).toEqual(["Cancel", "Reset"]);
+    expect(resetDialog().querySelector(".share-reset-tokens")).toBeNull();
+    expect(resetDialog().querySelector(".share-reset-unchecked")).toBeNull();
+    expect(text).not.toContain("Agent A");
+  });
+
+  it("the token list cannot be read: the dialog says so and the reset still works", async () => {
+    const { calls, api } = tokenApi("fail");
+    const row = await openOwnerShare(api, { view: 1, edit: 1 });
+    await confirmOpen(row);
+    expect(resetDialog().querySelector(".share-reset-unchecked")?.textContent).toBe("The API tokens could not be checked.");
+    expect(TOKENS_NOT_CHECKED).toBe("The API tokens could not be checked.");
+    expect(resetButtons()).toEqual(["Cancel", "Reset"]);
+    (resetDialog().querySelector(".dialog-confirm") as HTMLElement).click();
+    await resetDone();
+    expect(resets(calls)).toHaveLength(1);
+    expect(revoked(calls)).toEqual([]);
+    expect(revokeStatus().textContent).toBe("");
+  });
+
+  it("Reset and revoke these: one reset, then one revoke per listed token and no other", async () => {
+    checkTokens.mockClear();
+    const { calls, api } = tokenApi([
+      await tokenRow("tokenid0001", "Agent A", { role: "edit", linkVersion: 1 }),
+      await tokenRow("tokenid0002", "Owner made", { role: "owner", linkVersion: 1 }),
+      await tokenRow("tokenid0003", "Agent B", { role: "edit", linkVersion: 1 }),
+    ]);
+    const row = await openOwnerShare(api, { view: 1, edit: 1 });
+    await confirmOpen(row);
+    (resetDialog().querySelector(".dialog-confirm") as HTMLElement).click();
+    await waitUntil(() => document.querySelector(".share-revoke-done") !== null, "the revoke result");
+    expect(resets(calls)).toHaveLength(1);
+    expect(resets(calls)[0]?.url).toBe(`/api/v1/rooms/${TEST_ROOM}/links/edit`);
+    expect(revoked(calls)).toEqual(["tokenid0001", "tokenid0003"]);
+    // Their agents are marked as revoked from now on: the session is told (P2-FIX-36).
+    expect(checkTokens).toHaveBeenCalled();
+    // The link is reset first; the tokens go after it.
+    const resetAt = calls.findIndex((c) => c.url.includes("/links/"));
+    const firstRevokeAt = calls.findIndex((c) => c.init.method === "DELETE");
+    expect(resetAt).toBeLessThan(firstRevokeAt);
+    expect(revokeStatus().textContent).toBe("The API tokens of the old link were revoked.");
+    // The rows show the new link, and the result line stays below them.
+    expect(document.querySelector(".share-reset-note")).not.toBeNull();
+    expect(revokeStatus().isConnected).toBe(true);
+  });
+
+  it("Reset only: the reset is sent and no token is revoked", async () => {
+    const { calls, api } = tokenApi([await tokenRow("tokenid0001", "Agent A", { role: "edit", linkVersion: 1 })]);
+    const row = await openOwnerShare(api, { view: 1, edit: 1 });
+    await confirmOpen(row);
+    (resetDialog().querySelector(".share-reset-only") as HTMLElement).click();
+    await resetDone();
+    expect(resets(calls)).toHaveLength(1);
+    expect(revoked(calls)).toEqual([]);
+    expect(revokeStatus().textContent).toBe("");
+  });
+
+  it("Cancel with listed tokens: nothing is reset and nothing is revoked", async () => {
+    const { calls, api } = tokenApi([await tokenRow("tokenid0001", "Agent A", { role: "edit", linkVersion: 1 })]);
+    const row = await openOwnerShare(api, { view: 1, edit: 1 });
+    await confirmOpen(row);
+    (resetDialog().querySelector(".dialog-cancel") as HTMLElement).click();
+    await waitUntil(() => document.querySelector(".share-reset-only") === null, "the reset dialog to close");
+    await waitUntil(() => !(row.querySelector(".share-reset") as HTMLButtonElement).disabled, "the Reset button to return");
+    expect(row.querySelector(".share-reset")?.textContent).toBe("Reset link");
+    expect(resets(calls)).toHaveLength(0);
+    expect(revoked(calls)).toEqual([]);
+  });
+
+  it("a failed revoke names the token and Try again revokes only what is left, never the link again", async () => {
+    let failB = true;
+    const { calls, api } = tokenApi(
+      [
+        await tokenRow("tokenid0001", "Agent A", { role: "edit", linkVersion: 1 }),
+        await tokenRow("tokenid0002", "Agent B", { role: "edit", linkVersion: 1 }),
+        await tokenRow("tokenid0003", "Agent C", { role: "edit", linkVersion: 1 }),
+      ],
+      {
+        onRevoke: (tokenId) =>
+          tokenId === "tokenid0002" && failB ? jsonResponse(500, { error: { code: "internal", message: "x" } }) : null,
+      },
+    );
+    const row = await openOwnerShare(api, { view: 1, edit: 1 });
+    await confirmOpen(row);
+    (resetDialog().querySelector(".dialog-confirm") as HTMLElement).click();
+    await waitUntil(() => revokeStatus().querySelector(".retry-button") !== null, "the revoke retry");
+    expect(revokeStatus().querySelector(".state-error-inline")?.textContent).toBe("Could not revoke Agent B.");
+    expect(revokeStatus().querySelector(".retry-button")?.textContent).toBe("Try again");
+    expect(revoked(calls)).toEqual(["tokenid0001", "tokenid0002"]);
+    // The link was reset all the same: the new link shows.
+    expect(document.querySelector(".share-reset-note")).not.toBeNull();
+
+    failB = false;
+    (revokeStatus().querySelector(".retry-button") as HTMLElement).click();
+    await waitUntil(() => document.querySelector(".share-revoke-done") !== null, "the revoke result");
+    expect(revoked(calls)).toEqual(["tokenid0001", "tokenid0002", "tokenid0002", "tokenid0003"]);
+    expect(resets(calls)).toHaveLength(1);
+    expect(revokeStatus().querySelector(".retry-button")).toBeNull();
+  });
+
+  it("a listed token that is already gone counts as revoked", async () => {
+    const { calls, api } = tokenApi(
+      [
+        await tokenRow("tokenid0001", "Agent A", { role: "edit", linkVersion: 1 }),
+        await tokenRow("tokenid0002", "Agent B", { role: "edit", linkVersion: 1 }),
+      ],
+      { onRevoke: (tokenId) => (tokenId === "tokenid0001" ? jsonResponse(404, { error: { code: "not_found", message: "x" } }) : null) },
+    );
+    const row = await openOwnerShare(api, { view: 1, edit: 1 });
+    await confirmOpen(row);
+    (resetDialog().querySelector(".dialog-confirm") as HTMLElement).click();
+    await waitUntil(() => document.querySelector(".share-revoke-done") !== null, "the revoke result");
+    expect(revoked(calls)).toEqual(["tokenid0001", "tokenid0002"]);
+  });
+
+  it("a failed reset keeps the chosen tokens for Try again and revokes them after it worked", async () => {
+    let fail = true;
+    const tokens = [await tokenRow("tokenid0001", "Agent A", { role: "edit", linkVersion: 1 })];
+    const { calls, api } = fakeApiClient((call) => {
+      const method = call.init.method ?? "GET";
+      if (call.url.endsWith("/tokens")) return jsonResponse(200, { tokens });
+      if (method === "DELETE") return new Response(null, { status: 204 });
+      if (method === "POST" && fail) return jsonResponse(502, { error: { code: "internal", message: "x" } });
+      if (method === "POST") return new Response(null, { status: 204 });
+      return jsonResponse(200, roomInfoBody({ view: 1, edit: 2 }));
+    });
+    const row = await openOwnerShare(api, { view: 1, edit: 1 });
+    await confirmOpen(row);
+    (resetDialog().querySelector(".dialog-confirm") as HTMLElement).click();
+    await retryShown(row);
+    // Nothing is revoked while the link still works.
+    expect(revoked(calls)).toEqual([]);
+    fail = false;
+    (row.querySelector(".share-reset-status .retry-button") as HTMLElement).click();
+    await waitUntil(() => document.querySelector(".share-revoke-done") !== null, "the revoke result");
+    expect(resets(calls)).toHaveLength(2);
+    expect(revoked(calls)).toEqual(["tokenid0001"]);
+    // The retry asked nothing again and read the list only once.
+    expect(calls.filter((c) => c.url.endsWith("/tokens"))).toHaveLength(1);
+  });
+
+  it("a member gets no Reset button", async () => {
+    const { api } = fakeApiClient(() => jsonResponse(200, roomInfoBody({ view: 1, edit: 1 })));
+    void openShareDialog(fakeSession("edit", new Uint8Array(32).fill(4)), {
+      device: device("edit"),
+      roomInfo: { role: "edit" } as unknown as RoomInfo,
+      api,
+    });
+    await waitUntil(rowsShown, "the share rows");
+    expect(document.querySelector(".share-row")).not.toBeNull();
+    expect(document.querySelector(".share-reset")).toBeNull();
+  });
+});

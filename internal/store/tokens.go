@@ -1,0 +1,236 @@
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/VidGuiCode/kanished/internal/crypto"
+)
+
+// API tokens are rows of the credentials table (PROTOCOL.md §6.1, §9): id "token:<tokenId>",
+// hash = secretHash, role view (rights read) or edit (rights edit), link_version 0, kind, rights,
+// burn always 0 (tokens have no burn right, OQ-10), name_blob, created_at, last_used_at, revoked,
+// and the creating link's role and link version (OQ-19).
+
+// TokenMeta is one API token row as the API lists it. It never holds the secret hash.
+type TokenMeta struct {
+	ID                   string // tokenId
+	Kind                 string // "local" | "web"
+	Rights               string // "read" | "edit"
+	NameBlob             string
+	CreatedAt            int64
+	LastUsedAt           int64  // 0 = never
+	CreatedByRole        string // "edit" | "owner"
+	CreatedByLinkVersion int    // link_version of the creating link
+}
+
+// NewToken is the input of CreateToken.
+type NewToken struct {
+	SecretHash, Kind, Rights, NameBlob string
+	CreatedByRole                      string // role of the creating credential
+	CreatedByLinkVersion               int    // its link_version
+}
+
+var (
+	// ErrTokenNotFound is returned by RevokeToken for an unknown or already revoked token.
+	ErrTokenNotFound = errors.New("token not found")
+	// ErrTokenLimit is returned by CreateToken when the room holds maxTokens active tokens.
+	ErrTokenLimit = errors.New("token limit reached")
+)
+
+// tokenRoles maps a token's rights to the role stored on its row.
+var tokenRoles = map[string]Role{"read": RoleView, "edit": RoleEdit}
+
+// touchTokenEvery is the shortest time between two last_used_at writes of one token.
+const touchTokenEvery = 60_000
+
+// validToken reports whether t has a valid hash, kind, rights, name blob and creator role.
+func validToken(t NewToken) bool {
+	if !validHash(t.SecretHash) || (t.Kind != "local" && t.Kind != "web") || tokenRoles[t.Rights] == "" {
+		return false
+	}
+	if t.NameBlob == "" || (t.CreatedByRole != string(RoleEdit) && t.CreatedByRole != string(RoleOwner)) {
+		return false
+	}
+	return true
+}
+
+// newTokenID returns 8 random bytes in base64url (11 characters).
+func newTokenID() (string, error) {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("token id: %w", err)
+	}
+	return crypto.B64U(b), nil
+}
+
+// CreateToken stores a new API token in one transaction and returns its id. It counts the
+// active tokens first: maxTokens or more → ErrTokenLimit. A web token also sets the room's
+// web_connector_since when it is not set yet (the first web token; never cleared, OQ-09). A hash
+// already used by any credential, also a revoked one → ErrConflict. A full disk → ErrStorageFull.
+func (st *Store) CreateToken(ctx context.Context, roomID string, t NewToken, maxTokens int, now int64) (tokenID string, err error) {
+	defer func() { err = mapDiskFull(err) }()
+	if !validToken(t) {
+		return "", ErrBadInput
+	}
+	r, err := st.acquire(ctx, roomID)
+	if err != nil {
+		return "", err
+	}
+	defer st.release(r)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	for attempt := 0; ; attempt++ {
+		tokenID, err = st.insertToken(ctx, r, t, maxTokens, now)
+		if errors.Is(err, errTokenIDTaken) && attempt == 0 {
+			continue // a random id clash: one more try with a fresh id
+		}
+		if err == nil {
+			st.refreshSize(ctx, r, roomID)
+		}
+		return tokenID, err
+	}
+}
+
+// errTokenIDTaken is the internal "id already exists" result of insertToken.
+var errTokenIDTaken = errors.New("token id taken")
+
+// insertToken runs one CreateToken transaction with a fresh id. The caller holds r.mu.
+func (st *Store) insertToken(ctx context.Context, r *roomDB, t NewToken, maxTokens int, now int64) (string, error) {
+	id, err := newTokenID()
+	if err != nil {
+		return "", err
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", fmt.Errorf("begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var active int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM credentials WHERE token_id IS NOT NULL AND revoked = 0`).Scan(&active); err != nil {
+		return "", fmt.Errorf("count tokens: %w", err)
+	}
+	if active >= maxTokens {
+		return "", ErrTokenLimit
+	}
+	_, err = tx.ExecContext(ctx,
+		`INSERT INTO credentials (id, hash, role, link_version, token_id, kind, rights, burn, name_blob, created_at,
+		  last_used_at, revoked, created_by_role, created_by_link_version)
+		 VALUES (?, ?, ?, 0, ?, ?, ?, 0, ?, ?, NULL, 0, ?, ?)`,
+		"token:"+id, t.SecretHash, string(tokenRoles[t.Rights]), id, t.Kind, t.Rights, t.NameBlob, now,
+		t.CreatedByRole, t.CreatedByLinkVersion)
+	if err != nil {
+		// The messages name the column, never the value.
+		switch {
+		case strings.Contains(err.Error(), "credentials.hash"):
+			return "", ErrConflict
+		case strings.Contains(err.Error(), "credentials.id"), strings.Contains(err.Error(), "credentials.token_id"):
+			return "", errTokenIDTaken
+		}
+		return "", fmt.Errorf("insert token: %w", err)
+	}
+	if t.Kind == "web" {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE room SET web_connector_since = ? WHERE id = 1 AND web_connector_since IS NULL`, now); err != nil {
+			return "", fmt.Errorf("set web_connector_since: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return "", fmt.Errorf("commit: %w", err)
+	}
+	return id, nil
+}
+
+// Tokens lists the room's active (non-revoked) tokens ordered by created_at, then token id. No
+// token → an empty, non-nil slice.
+func (st *Store) Tokens(ctx context.Context, roomID string) ([]TokenMeta, error) {
+	r, err := st.acquire(ctx, roomID)
+	if err != nil {
+		return nil, err
+	}
+	defer st.release(r)
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT token_id, kind, rights, name_blob, created_at, last_used_at, created_by_role, created_by_link_version
+		 FROM credentials WHERE token_id IS NOT NULL AND revoked = 0 ORDER BY created_at, token_id`)
+	if err != nil {
+		return nil, fmt.Errorf("read tokens: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := []TokenMeta{}
+	for rows.Next() {
+		var m TokenMeta
+		var lastUsed, byLinkVersion sql.NullInt64
+		var byRole sql.NullString
+		if err := rows.Scan(&m.ID, &m.Kind, &m.Rights, &m.NameBlob, &m.CreatedAt, &lastUsed, &byRole, &byLinkVersion); err != nil {
+			return nil, fmt.Errorf("scan token: %w", err)
+		}
+		m.LastUsedAt = lastUsed.Int64
+		m.CreatedByRole = byRole.String
+		m.CreatedByLinkVersion = int(byLinkVersion.Int64)
+		out = append(out, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate tokens: %w", err)
+	}
+	return out, nil
+}
+
+// RevokeToken marks the token revoked; its row stays (the hash can never be reused) and
+// web_connector_since is not changed (OQ-09). An unknown or already revoked token →
+// ErrTokenNotFound.
+func (st *Store) RevokeToken(ctx context.Context, roomID, tokenID string, _ int64) error {
+	r, err := st.acquire(ctx, roomID)
+	if err != nil {
+		return err
+	}
+	defer st.release(r)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	res, err := r.db.ExecContext(ctx, `UPDATE credentials SET revoked = 1 WHERE token_id = ? AND revoked = 0`, tokenID)
+	if err != nil {
+		return fmt.Errorf("revoke token: %w", mapDiskFull(err))
+	}
+	st.refreshSize(ctx, r, roomID)
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("revoke token: %w", err)
+	}
+	if n == 0 {
+		return ErrTokenNotFound
+	}
+	return nil
+}
+
+// TouchToken records that the token was used at now. It writes at most once per minute per token
+// (the row is changed only when last_used_at is NULL or at least 60 s older). A revoked token is
+// not touched.
+func (st *Store) TouchToken(ctx context.Context, roomID, tokenID string, now int64) error {
+	r, err := st.acquire(ctx, roomID)
+	if err != nil {
+		return err
+	}
+	defer st.release(r)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE credentials SET last_used_at = ? WHERE token_id = ? AND revoked = 0 AND (last_used_at IS NULL OR last_used_at <= ?)`,
+		now, tokenID, now-touchTokenEvery)
+	if err != nil {
+		return fmt.Errorf("touch token: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		st.refreshSize(ctx, r, roomID)
+		return fmt.Errorf("touch token rows: %w", err)
+	}
+	if n > 0 {
+		st.refreshSize(ctx, r, roomID)
+	}
+	return nil
+}

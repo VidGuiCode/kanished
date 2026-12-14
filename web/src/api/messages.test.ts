@@ -1,0 +1,80 @@
+import { describe, expect, it } from "vitest";
+import { CryptoError } from "../crypto/errors";
+import { SessionError } from "../room/session";
+import { ApiError } from "./client";
+import { errorCode, messageFor, rateLimitText } from "./messages";
+
+const table: Record<string, string> = {
+  bad_request: "The server did not accept this request.",
+  unauthorized: "This link is not valid for this room.",
+  forbidden: "This link does not allow this action.",
+  create_password_required: "This server needs a password to create rooms.",
+  room_limit_reached: "This server cannot take more rooms right now. Try again later.",
+  token_limit_reached: "This room already has the maximum number of API tokens. Revoke one first.",
+  room_not_found: "This room does not exist. It may have been burned or it expired.",
+  not_found: "This item was not found.",
+  conflict: "Someone else changed this at the same time. Try again.",
+  payload_too_large: "This is too large to save.",
+  rate_limited: "Too many requests. Please wait a moment and try again.",
+  room_full: "This room is full. No more changes can be saved.",
+  storage_full: "The server's storage is full. Your change was not saved.",
+  internal: "Something went wrong on the server.",
+  storage_unavailable: "The server cannot save data right now.",
+  web_not_built: "The server was built without the web app.",
+  network: "Cannot reach the server. Check your connection.",
+  timeout: "The server took too long to answer.",
+  bad_response: "The server sent an answer the app cannot read.",
+  key_mismatch: "This link's key does not match this room.",
+  unreadable_data: "Some data could not be read.",
+  bad_link: "This link is not complete. Open the full link you were given.",
+  read_only: "This link can only view the board.",
+  no_member: "Set your name in this room first.",
+  invalid_event: "This change is not valid and was not saved.",
+};
+
+describe("messageFor", () => {
+  it("returns the exact text of every code in the table", () => {
+    for (const [code, text] of Object.entries(table)) {
+      expect(messageFor(code)).toBe(text);
+    }
+  });
+
+  it("falls back for unknown codes", () => {
+    expect(messageFor("something_else")).toBe("Something went wrong.");
+    expect(messageFor("")).toBe("Something went wrong.");
+  });
+});
+
+describe("rateLimitText", () => {
+  it("shows a wait or its fallback only for the protocol's 429", () => {
+    expect(rateLimitText(new ApiError(429, "rate_limited", "Wait 3 s."))).toBe("Wait 3 s.");
+    expect(rateLimitText(new ApiError(429, "rate_limited", ""))).toBe(messageFor("rate_limited"));
+    expect(rateLimitText(new ApiError(429, "bad_response", "detail"))).toBeNull();
+    expect(rateLimitText(new ApiError(500, "rate_limited", "detail"))).toBeNull();
+    expect(rateLimitText(new Error("detail"))).toBeNull();
+  });
+});
+
+describe("errorCode", () => {
+  it("maps ApiError to its code", () => {
+    expect(errorCode(new ApiError(404, "room_not_found", "x"))).toBe("room_not_found");
+  });
+
+  it("maps CryptoError: decrypt → key_mismatch, bad_link → bad_link, others → unreadable_data", () => {
+    expect(errorCode(new CryptoError("decrypt"))).toBe("key_mismatch");
+    expect(errorCode(new CryptoError("bad_link"))).toBe("bad_link");
+    expect(errorCode(new CryptoError("bad_blob"))).toBe("unreadable_data");
+    expect(errorCode(new CryptoError("bad_key"))).toBe("unreadable_data");
+  });
+
+  it("maps SessionError to its code", () => {
+    expect(errorCode(new SessionError("read_only"))).toBe("read_only");
+    expect(errorCode(new SessionError("no_member"))).toBe("no_member");
+  });
+
+  it("maps anything else to unknown", () => {
+    expect(errorCode(new Error("boom"))).toBe("unknown");
+    expect(errorCode("nope")).toBe("unknown");
+    expect(errorCode(null)).toBe("unknown");
+  });
+});

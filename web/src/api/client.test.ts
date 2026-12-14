@@ -1,0 +1,503 @@
+import { describe, expect, it, vi } from "vitest";
+import { b64u } from "../crypto/b64u";
+import { ApiClient, ApiError } from "./client";
+
+const ROOM = "AAAAAAAAAAAAAAAAAAAAAA"; // 22 b64u chars, valid room id
+const SECRET = new Uint8Array(32).fill(7);
+
+function jsonResponse(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+}
+
+function errorResponse(status: number, code: string, message = "m"): Response {
+  return jsonResponse(status, { error: { code, message } });
+}
+
+function roomInfo(over: Record<string, unknown> = {}) {
+  return {
+    roomId: ROOM,
+    role: "edit",
+    createdAt: 1,
+    lastActivityAt: 2,
+    expiresAt: 3,
+    inactivityDays: 30,
+    webConnectorActive: false,
+    limits: { maxCardsPerRoom: 1000, maxColumnsPerBoard: 20, maxRoomSize: 52428800 },
+    sizeBytes: 100,
+    ...over,
+  };
+}
+
+function envelope(seq: number) {
+  return { seq, id: "AAAAAAAAAAAAAAAAAAAAAA", actor: "link:edit", ts: 5, blob: "AQxx" };
+}
+
+type Call = { url: string; init: RequestInit };
+
+function fakeFetch(handler: (call: Call) => Response | Promise<Response>) {
+  const calls: Call[] = [];
+  const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const call = { url: String(input), init: init ?? {} };
+    calls.push(call);
+    return handler(call);
+  });
+  return { calls, fetchFn: fetchFn as unknown as typeof fetch };
+}
+
+describe("ApiClient request building", () => {
+  it("sends the bearer secret, JSON content type and the safe fetch options", async () => {
+    const { calls, fetchFn } = fakeFetch(() => jsonResponse(200, roomInfo()));
+    const api = new ApiClient({ secret: SECRET, fetchFn });
+    await api.getRoom(ROOM);
+    const init = calls[0]?.init ?? {};
+    expect(calls[0]?.url).toBe(`/api/v1/rooms/${ROOM}`);
+    expect(init.method).toBe("GET");
+    expect((init.headers as Record<string, string>).Authorization).toBe(`Bearer ${b64u(SECRET)}`);
+    expect(init.credentials).toBe("omit");
+    expect(init.cache).toBe("no-store");
+    expect(init.referrerPolicy).toBe("no-referrer");
+    expect(init.redirect).toBe("error");
+    expect(typeof init.signal).toBe("object");
+  });
+
+  it("omits Authorization without a secret and sets Content-Type with a body", async () => {
+    const { calls, fetchFn } = fakeFetch(() => jsonResponse(201, { roomId: ROOM }));
+    const api = new ApiClient({ fetchFn });
+    await api.createRoom({ view: "a".repeat(64), edit: "b".repeat(64), owner: "c".repeat(64) });
+    const init = calls[0]?.init ?? {};
+    expect((init.headers as Record<string, string>).Authorization).toBeUndefined();
+    expect((init.headers as Record<string, string>)["Content-Type"]).toBe("application/json");
+    expect(JSON.parse(String(init.body))).toEqual({ secretHashes: { view: "a".repeat(64), edit: "b".repeat(64), owner: "c".repeat(64) } });
+    expect(calls[0]?.url).toBe("/api/v1/rooms");
+  });
+
+  it("uses baseUrl when given", async () => {
+    const { calls, fetchFn } = fakeFetch(() => jsonResponse(200, roomInfo()));
+    const api = new ApiClient({ secret: SECRET, fetchFn, baseUrl: "https://example.com/api/v1" });
+    await api.getRoom(ROOM);
+    expect(calls[0]?.url).toBe(`https://example.com/api/v1/rooms/${ROOM}`);
+  });
+
+  it("sends only after and limit as query parameters", async () => {
+    const { calls, fetchFn } = fakeFetch(() => jsonResponse(200, { events: [], lastSeq: 0 }));
+    const api = new ApiClient({ secret: SECRET, fetchFn });
+    await api.getEvents(ROOM, 7, 50);
+    expect(calls[0]?.url).toBe(`/api/v1/rooms/${ROOM}/events?after=7&limit=50`);
+  });
+
+  it("throws before fetching on an invalid room id", async () => {
+    const { calls, fetchFn } = fakeFetch(() => jsonResponse(200, roomInfo()));
+    const api = new ApiClient({ secret: SECRET, fetchFn });
+    await expect(api.getRoom("short")).rejects.toMatchObject({ code: "bad_request", status: 0 });
+    await expect(api.getEvents("nope!!", 0)).rejects.toBeInstanceOf(ApiError);
+    expect(calls.length).toBe(0);
+  });
+});
+
+describe("ApiClient methods", () => {
+  it("createRoom returns the roomId of a 201", async () => {
+    const { fetchFn } = fakeFetch(() => jsonResponse(201, { roomId: ROOM }));
+    const api = new ApiClient({ fetchFn });
+    const hashes = { view: "a".repeat(64), edit: "b".repeat(64), owner: "c".repeat(64) };
+    await expect(api.createRoom(hashes)).resolves.toBe(ROOM);
+  });
+
+  it("createRoom rejects a malformed hash before any request", async () => {
+    const { calls, fetchFn } = fakeFetch(() => jsonResponse(201, { roomId: ROOM }));
+    const api = new ApiClient({ fetchFn });
+    await expect(
+      api.createRoom({ view: "v", edit: "b".repeat(64), owner: "c".repeat(64) }),
+    ).rejects.toMatchObject({ status: 0, code: "bad_request" });
+    await expect(
+      api.createRoom({ view: "A".repeat(64), edit: "b".repeat(64), owner: "c".repeat(64) }),
+    ).rejects.toMatchObject({ status: 0, code: "bad_request" });
+    expect(calls.length).toBe(0);
+  });
+
+  it("createRoom sends linkVersion only when given, and rejects values outside 0/1", async () => {
+    const { calls, fetchFn } = fakeFetch(() => jsonResponse(201, { roomId: ROOM }));
+    const api = new ApiClient({ fetchFn });
+    const hashes = { view: "a".repeat(64), edit: "b".repeat(64), owner: "c".repeat(64) };
+    await api.createRoom(hashes);
+    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({ secretHashes: hashes }); // omitted → no field
+    await api.createRoom(hashes, 0);
+    expect(JSON.parse(String(calls[1]?.init?.body)).linkVersion).toBe(0);
+    await api.createRoom(hashes, 1);
+    expect(JSON.parse(String(calls[2]?.init?.body)).linkVersion).toBe(1);
+    await expect(api.createRoom(hashes, 2)).rejects.toMatchObject({ status: 0, code: "bad_request" });
+    await expect(api.createRoom(hashes, -1)).rejects.toMatchObject({ status: 0, code: "bad_request" });
+    await expect(api.createRoom(hashes, 1.5)).rejects.toMatchObject({ status: 0, code: "bad_request" });
+    expect(calls.length).toBe(3); // the invalid calls never reached the network
+  });
+
+  it("createRoom sends createPassword only when non-empty, unchanged (P3-14)", async () => {
+    const { calls, fetchFn } = fakeFetch(() => jsonResponse(201, { roomId: ROOM }));
+    const api = new ApiClient({ fetchFn });
+    const hashes = { view: "a".repeat(64), edit: "b".repeat(64), owner: "c".repeat(64) };
+    await api.createRoom(hashes, 1);
+    expect("createPassword" in JSON.parse(String(calls[0]?.init?.body))).toBe(false);
+    await api.createRoom(hashes, 1, "");
+    expect("createPassword" in JSON.parse(String(calls[1]?.init?.body))).toBe(false);
+    await api.createRoom(hashes, 1, " пароль-🔑 ");
+    expect(JSON.parse(String(calls[2]?.init?.body))).toEqual({ secretHashes: hashes, linkVersion: 1, createPassword: " пароль-🔑 " });
+    // The password goes in the body only: never in the URL or a header.
+    expect(calls[2]?.url).toBe("/api/v1/rooms");
+    expect(JSON.stringify(calls[2]?.init?.headers)).not.toContain("пароль");
+  });
+
+  it("createRoom maps 403 create_password_required to an ApiError with the server's message", async () => {
+    const { fetchFn } = fakeFetch(() => errorResponse(403, "create_password_required", "The room creation password is not correct."));
+    const api = new ApiClient({ fetchFn });
+    const hashes = { view: "a".repeat(64), edit: "b".repeat(64), owner: "c".repeat(64) };
+    await expect(api.createRoom(hashes, 1, "wrong")).rejects.toMatchObject({
+      status: 403,
+      code: "create_password_required",
+      message: "The room creation password is not correct.",
+    });
+  });
+
+  it("getRoom accepts a room info with and without linkVersions", async () => {
+    const { fetchFn } = fakeFetch(() => jsonResponse(200, roomInfo({ linkVersions: { view: 1, edit: 1 } })));
+    const api = new ApiClient({ secret: SECRET, fetchFn });
+    const info = await api.getRoom(ROOM);
+    expect(info.linkVersions).toEqual({ view: 1, edit: 1 });
+    const { fetchFn: f2 } = fakeFetch(() => jsonResponse(200, roomInfo()));
+    const api2 = new ApiClient({ secret: SECRET, fetchFn: f2 });
+    expect((await api2.getRoom(ROOM)).linkVersions).toBeUndefined();
+  });
+
+  it("getRoom accepts an omitted limits field from older servers but rejects malformed limits", async () => {
+    const legacy = fakeFetch(() => jsonResponse(200, roomInfo({ limits: undefined })));
+    expect((await new ApiClient({ fetchFn: legacy.fetchFn }).getRoom(ROOM)).limits).toBeUndefined();
+    const malformed = fakeFetch(() => jsonResponse(200, roomInfo({ limits: { ...roomInfo().limits, maxCardsPerRoom: "3" } })));
+    await expect(new ApiClient({ fetchFn: malformed.fetchFn }).getRoom(ROOM)).rejects.toMatchObject({ code: "bad_response" });
+  });
+
+  it("getRoom validates the room info shape", async () => {
+    const { fetchFn } = fakeFetch(() => jsonResponse(200, { roomId: ROOM, role: "edit" }));
+    const api = new ApiClient({ secret: SECRET, fetchFn });
+    await expect(api.getRoom(ROOM)).rejects.toMatchObject({ code: "bad_response", status: 200 });
+  });
+
+  it("getRoom parses formatVersion: missing means 1, 0 and \"1\" are refused", async () => {
+    const { fetchFn } = fakeFetch(() => jsonResponse(200, roomInfo({ formatVersion: 2 })));
+    const api = new ApiClient({ secret: SECRET, fetchFn });
+    expect((await api.getRoom(ROOM)).formatVersion).toBe(2);
+    for (const bad of [0, -1, 1.5, "1", null]) {
+      const { fetchFn: f } = fakeFetch(() => jsonResponse(200, roomInfo({ formatVersion: bad })));
+      const a = new ApiClient({ secret: SECRET, fetchFn: f });
+      await expect(a.getRoom(ROOM), String(bad)).rejects.toMatchObject({ code: "bad_response" });
+    }
+  });
+
+  it("postEvent maps 201 to existed:false and 200 to existed:true", async () => {
+    const { calls, fetchFn } = fakeFetch((c) =>
+      c.init.method === "POST" && calls.length === 1 ? jsonResponse(201, { seq: 1, ts: 9 }) : jsonResponse(200, { seq: 1, ts: 9 }),
+    );
+    const api = new ApiClient({ secret: SECRET, fetchFn });
+    const first = await api.postEvent(ROOM, { id: "AAAAAAAAAAAAAAAAAAAAAA", blob: "AQxx" });
+    expect(first).toEqual({ seq: 1, ts: 9, existed: false });
+    const retry = await api.postEvent(ROOM, { id: "AAAAAAAAAAAAAAAAAAAAAA", blob: "AQxx" });
+    expect(retry.existed).toBe(true);
+  });
+
+  it("getEvents validates envelopes and lastSeq", async () => {
+    const { fetchFn } = fakeFetch(() => jsonResponse(200, { events: [envelope(1), { seq: "x" }], lastSeq: 1 }));
+    const api = new ApiClient({ secret: SECRET, fetchFn });
+    await expect(api.getEvents(ROOM, 0)).rejects.toMatchObject({ code: "bad_response" });
+  });
+
+  it("getEvents returns a validated page", async () => {
+    const { fetchFn } = fakeFetch(() => jsonResponse(200, { events: [envelope(1), envelope(2)], lastSeq: 2 }));
+    const api = new ApiClient({ secret: SECRET, fetchFn });
+    const page = await api.getEvents(ROOM, 0, 500);
+    expect(page.events.length).toBe(2);
+    expect(page.lastSeq).toBe(2);
+  });
+
+  it("replaceLink posts the hash and version and accepts 204", async () => {
+    const { calls, fetchFn } = fakeFetch(() => new Response(null, { status: 204 }));
+    const api = new ApiClient({ secret: SECRET, fetchFn });
+    await api.replaceLink(ROOM, "edit", "a".repeat(64), 2);
+    expect(calls[0]?.init.method).toBe("POST");
+    expect(calls[0]?.url).toBe(`/api/v1/rooms/${ROOM}/links/edit`);
+    expect(JSON.parse(String(calls[0]?.init.body))).toEqual({ secretHash: "a".repeat(64), version: 2 });
+    // The address bar and the body never carry a secret.
+    expect(calls[0]?.url).not.toContain("t=");
+
+    await expect(api.replaceLink(ROOM, "owner" as "view", "a".repeat(64), 2)).rejects.toMatchObject({ status: 0, code: "bad_request" });
+    await expect(api.replaceLink(ROOM, "view", "abc", 2)).rejects.toMatchObject({ status: 0, code: "bad_request" });
+    await expect(api.replaceLink(ROOM, "view", "A".repeat(64), 2)).rejects.toMatchObject({ status: 0, code: "bad_request" });
+    await expect(api.replaceLink(ROOM, "view", "a".repeat(64), 0)).rejects.toMatchObject({ status: 0, code: "bad_request" });
+    await expect(api.replaceLink(ROOM, "view", "a".repeat(64), 1_000_001)).rejects.toMatchObject({ status: 0, code: "bad_request" });
+    expect(calls.length).toBe(1); // the invalid calls never reached the network
+  });
+
+  it("getSnapshot returns null when blob is null", async () => {
+    const { fetchFn } = fakeFetch(() => jsonResponse(200, { upToSeq: 0, blob: null }));
+    const api = new ApiClient({ secret: SECRET, fetchFn });
+    await expect(api.getSnapshot(ROOM)).resolves.toBeNull();
+  });
+
+  it("getSnapshot returns the snapshot and its formatVersion (missing means 1)", async () => {
+    const { fetchFn } = fakeFetch(() => jsonResponse(200, { upToSeq: 4, blob: "AQxx", formatVersion: 1 }));
+    const api = new ApiClient({ secret: SECRET, fetchFn });
+    await expect(api.getSnapshot(ROOM)).resolves.toEqual({ upToSeq: 4, blob: "AQxx", formatVersion: 1 });
+    const { fetchFn: f2 } = fakeFetch(() => jsonResponse(200, { upToSeq: 4, blob: "AQxx" }));
+    const api2 = new ApiClient({ secret: SECRET, fetchFn: f2 });
+    await expect(api2.getSnapshot(ROOM)).resolves.toEqual({ upToSeq: 4, blob: "AQxx", formatVersion: 1 });
+    const { fetchFn: f3 } = fakeFetch(() => jsonResponse(200, { upToSeq: 4, blob: "AQxx", formatVersion: 0 }));
+    const api3 = new ApiClient({ secret: SECRET, fetchFn: f3 });
+    await expect(api3.getSnapshot(ROOM)).rejects.toMatchObject({ code: "bad_response" });
+  });
+
+  it("getSnapshot with before asks for the snapshot behind that position", async () => {
+    const { calls, fetchFn } = fakeFetch(() => jsonResponse(200, { upToSeq: 4, blob: null }));
+    const api = new ApiClient({ secret: SECRET, fetchFn });
+    await api.getSnapshot(ROOM, 7);
+    expect(calls[0]?.url).toBe(`/api/v1/rooms/${ROOM}/snapshot?before=7`);
+    await expect(api.getSnapshot(ROOM, 0)).rejects.toMatchObject({ status: 0, code: "bad_request" });
+    expect(calls.length).toBe(1); // the invalid call never reached the network
+  });
+
+  it("putSnapshot sends PUT with all three fields and accepts 204", async () => {
+    const { calls, fetchFn } = fakeFetch(() => new Response(null, { status: 204 }));
+    const api = new ApiClient({ secret: SECRET, fetchFn });
+    await api.putSnapshot(ROOM, { upToSeq: 1, blob: "AQxx", formatVersion: 1 });
+    expect(calls[0]?.init.method).toBe("PUT");
+    expect(calls[0]?.url).toBe(`/api/v1/rooms/${ROOM}/snapshot`);
+    expect(JSON.parse(String(calls[0]?.init.body))).toEqual({ upToSeq: 1, blob: "AQxx", formatVersion: 1 });
+    await expect(
+      api.putSnapshot(ROOM, { upToSeq: 1, blob: "AQxx" } as unknown as { upToSeq: number; blob: string; formatVersion: number }),
+    ).rejects.toMatchObject({ status: 0, code: "bad_request" });
+  });
+});
+
+describe("ApiClient API tokens (P3-02)", () => {
+  const TOKEN_ID = "tokenid0001"; // 11 base64url characters
+  const row = (over: Record<string, unknown> = {}) => ({
+    tokenId: TOKEN_ID,
+    kind: "local",
+    rights: "edit",
+    nameBlob: "AQxx",
+    createdAt: 10,
+    lastUsedAt: null,
+    ...over,
+  });
+
+  it("getRoom reads webConnectorSince: a number, null, or absent on an older server", async () => {
+    for (const since of [1765238400000, null]) {
+      const { fetchFn } = fakeFetch(() => jsonResponse(200, roomInfo({ webConnectorActive: since !== null, webConnectorSince: since })));
+      const info = await new ApiClient({ secret: SECRET, fetchFn }).getRoom(ROOM);
+      expect(info.webConnectorSince).toBe(since);
+    }
+    const { fetchFn } = fakeFetch(() => jsonResponse(200, roomInfo()));
+    expect((await new ApiClient({ secret: SECRET, fetchFn }).getRoom(ROOM)).webConnectorSince).toBeUndefined();
+    const bad = fakeFetch(() => jsonResponse(200, roomInfo({ webConnectorSince: "yesterday" })));
+    await expect(new ApiClient({ secret: SECRET, fetchFn: bad.fetchFn }).getRoom(ROOM)).rejects.toMatchObject({ code: "bad_response" });
+  });
+
+  it("listTokens sends GET with the bearer secret and returns the validated rows", async () => {
+    const tokens = [
+      row(),
+      row({ tokenId: "tokenid0002", kind: "web", rights: "read", lastUsedAt: 99, createdBy: { role: "edit", linkVersion: 2 } }),
+    ];
+    const { calls, fetchFn } = fakeFetch(() => jsonResponse(200, { tokens }));
+    const api = new ApiClient({ secret: SECRET, fetchFn });
+    expect(await api.listTokens(ROOM)).toEqual(tokens);
+    expect(calls[0]?.url).toBe(`/api/v1/rooms/${ROOM}/tokens`);
+    expect(calls[0]?.init.method).toBe("GET");
+    expect((calls[0]?.init.headers as Record<string, string>).Authorization).toBe(`Bearer ${b64u(SECRET)}`);
+    expect(calls[0]?.init.body).toBeUndefined();
+  });
+
+  it("listTokens refuses an unknown shape with bad_response", async () => {
+    const bad: unknown[] = [
+      {},
+      { tokens: "none" },
+      { tokens: [row({ kind: "burn" })] },
+      { tokens: [row({ rights: "burn" })] },
+      { tokens: [row({ tokenId: "short" })] },
+      { tokens: [row({ lastUsedAt: "never" })] },
+      { tokens: [row({ nameBlob: 5 })] },
+      { tokens: [row({ createdBy: { role: "view", linkVersion: 1 } })] },
+      { tokens: [row({ createdBy: { role: "edit" } })] },
+    ];
+    for (const body of bad) {
+      const { fetchFn } = fakeFetch(() => jsonResponse(200, body));
+      await expect(new ApiClient({ secret: SECRET, fetchFn }).listTokens(ROOM)).rejects.toMatchObject({ code: "bad_response" });
+    }
+  });
+
+  it("createToken posts exactly the four fields and returns the token id of a 201", async () => {
+    const { calls, fetchFn } = fakeFetch(() => jsonResponse(201, { tokenId: TOKEN_ID }));
+    const api = new ApiClient({ secret: SECRET, fetchFn });
+    const body = { secretHash: "a".repeat(64), kind: "web" as const, rights: "read" as const, nameBlob: "AQxx" };
+    // A field the type does not know never reaches the server (tokens have no burn right, OQ-10).
+    const res = await api.createToken(ROOM, { ...body, burn: true } as typeof body);
+    expect(res).toEqual({ tokenId: TOKEN_ID });
+    expect(calls[0]?.url).toBe(`/api/v1/rooms/${ROOM}/tokens`);
+    expect(calls[0]?.init.method).toBe("POST");
+    expect((calls[0]?.init.headers as Record<string, string>).Authorization).toBe(`Bearer ${b64u(SECRET)}`);
+    expect((calls[0]?.init.headers as Record<string, string>)["Content-Type"]).toBe("application/json");
+    expect(JSON.parse(String(calls[0]?.init.body))).toEqual(body);
+  });
+
+  it("createToken refuses a bad body before any request and a bad answer as bad_response", async () => {
+    const { calls, fetchFn } = fakeFetch(() => jsonResponse(201, { tokenId: "short" }));
+    const api = new ApiClient({ secret: SECRET, fetchFn });
+    const good = { secretHash: "a".repeat(64), kind: "local" as const, rights: "edit" as const, nameBlob: "AQxx" };
+    await expect(api.createToken(ROOM, { ...good, secretHash: "abc" })).rejects.toMatchObject({ status: 0, code: "bad_request" });
+    await expect(api.createToken(ROOM, { ...good, kind: "burn" as "local" })).rejects.toMatchObject({ code: "bad_request" });
+    await expect(api.createToken(ROOM, { ...good, rights: "burn" as "edit" })).rejects.toMatchObject({ code: "bad_request" });
+    await expect(api.createToken(ROOM, { ...good, nameBlob: "" })).rejects.toMatchObject({ code: "bad_request" });
+    expect(calls).toHaveLength(0);
+    await expect(api.createToken(ROOM, good)).rejects.toMatchObject({ status: 201, code: "bad_response" });
+    // A 200 is not the documented answer.
+    const ok200 = fakeFetch(() => jsonResponse(200, { tokenId: TOKEN_ID }));
+    await expect(new ApiClient({ secret: SECRET, fetchFn: ok200.fetchFn }).createToken(ROOM, good)).rejects.toMatchObject({ code: "bad_response" });
+  });
+
+  it("createToken maps the server's refusals to their codes and messages", async () => {
+    const good = { secretHash: "a".repeat(64), kind: "web" as const, rights: "edit" as const, nameBlob: "AQxx" };
+    const limit = fakeFetch(() => errorResponse(403, "token_limit_reached", "This room already has 20 API tokens."));
+    await expect(new ApiClient({ secret: SECRET, fetchFn: limit.fetchFn }).createToken(ROOM, good)).rejects.toMatchObject({
+      status: 403,
+      code: "token_limit_reached",
+    });
+    const owner = fakeFetch(() => errorResponse(403, "forbidden", "Only the owner can create a web connector token."));
+    await expect(new ApiClient({ secret: SECRET, fetchFn: owner.fetchFn }).createToken(ROOM, good)).rejects.toMatchObject({
+      status: 403,
+      code: "forbidden",
+      message: "Only the owner can create a web connector token.",
+    });
+  });
+
+  it("revokeToken sends DELETE for that token id and accepts 204", async () => {
+    const { calls, fetchFn } = fakeFetch(() => new Response(null, { status: 204 }));
+    const api = new ApiClient({ secret: SECRET, fetchFn });
+    await expect(api.revokeToken(ROOM, TOKEN_ID)).resolves.toBeUndefined();
+    expect(calls[0]?.url).toBe(`/api/v1/rooms/${ROOM}/tokens/${TOKEN_ID}`);
+    expect(calls[0]?.init.method).toBe("DELETE");
+    expect((calls[0]?.init.headers as Record<string, string>).Authorization).toBe(`Bearer ${b64u(SECRET)}`);
+    expect(calls[0]?.init.body).toBeUndefined();
+  });
+
+  it("revokeToken refuses a bad token id before any request and maps 404 to not_found", async () => {
+    const { calls, fetchFn } = fakeFetch(() => errorResponse(404, "not_found"));
+    const api = new ApiClient({ secret: SECRET, fetchFn });
+    await expect(api.revokeToken(ROOM, "../x")).rejects.toMatchObject({ status: 0, code: "bad_request" });
+    expect(calls).toHaveLength(0);
+    await expect(api.revokeToken(ROOM, TOKEN_ID)).rejects.toMatchObject({ status: 404, code: "not_found" });
+  });
+});
+
+describe("ApiClient errors", () => {
+  it.each([
+    [429, "12", 12], [429, "0", 0], [429, null, undefined], [429, "2.5", undefined],
+    [429, "-1", undefined], [429, "1s", undefined], [429, "99999999999999999999", undefined],
+    [503, "12", undefined],
+  ] as const)("reads Retry-After on HTTP %i with header %s for JSON and streams", async (status, header, retryAfter) => {
+    const { fetchFn } = fakeFetch(() => {
+      const res = errorResponse(status, "rate_limited");
+      if (header !== null) res.headers.set("Retry-After", header);
+      return res;
+    });
+    const api = new ApiClient({ secret: SECRET, fetchFn });
+    await expect(api.getRoom(ROOM)).rejects.toMatchObject({ status, retryAfter });
+    await expect(api.openStream(ROOM, 0, new AbortController().signal)).rejects.toMatchObject({ status, retryAfter });
+  });
+
+
+  it("maps a JSON error body to ApiError(status, code, message)", async () => {
+    const { fetchFn } = fakeFetch(() => errorResponse(404, "room_not_found", "room not found"));
+    const api = new ApiClient({ secret: SECRET, fetchFn });
+    await expect(api.getRoom(ROOM)).rejects.toMatchObject({ status: 404, code: "room_not_found", message: "room not found" });
+  });
+
+  it("maps an HTML error body to bad_response", async () => {
+    const { fetchFn } = fakeFetch(() => new Response("<html>bad gateway</html>", { status: 502, headers: { "Content-Type": "text/html" } }));
+    const api = new ApiClient({ secret: SECRET, fetchFn });
+    await expect(api.getRoom(ROOM)).rejects.toMatchObject({ status: 502, code: "bad_response" });
+  });
+
+  it("maps a rejected fetch to network", async () => {
+    const fetchFn = vi.fn(async () => {
+      throw new TypeError("fetch failed");
+    }) as unknown as typeof fetch;
+    const api = new ApiClient({ secret: SECRET, fetchFn });
+    await expect(api.getRoom(ROOM)).rejects.toMatchObject({ status: 0, code: "network" });
+  });
+
+  it("maps a timeout to timeout", async () => {
+    const fetchFn = ((_url: RequestInfo | URL, init?: RequestInit) => {
+      return new Promise<Response>((_res, rej) => {
+        init?.signal?.addEventListener("abort", () => rej(new DOMException("aborted", "AbortError")));
+      });
+    }) as typeof fetch;
+    const api = new ApiClient({ secret: SECRET, fetchFn, timeoutMs: 10 });
+    await expect(api.getRoom(ROOM)).rejects.toMatchObject({ status: 0, code: "timeout" });
+  });
+
+  it("maps a non-JSON 2xx body to bad_response", async () => {
+    const { fetchFn } = fakeFetch(() => new Response("not json", { status: 200 }));
+    const api = new ApiClient({ secret: SECRET, fetchFn });
+    await expect(api.getRoom(ROOM)).rejects.toMatchObject({ code: "bad_response" });
+  });
+
+  it("maps an unexpected success status to bad_response", async () => {
+    const { fetchFn } = fakeFetch(() => jsonResponse(200, { roomId: ROOM }));
+    const api = new ApiClient({ fetchFn });
+    await expect(
+      api.createRoom({ view: "a".repeat(64), edit: "b".repeat(64), owner: "c".repeat(64) }),
+    ).rejects.toMatchObject({ status: 200, code: "bad_response" });
+  });
+});
+
+describe("ApiClient.withSecret", () => {
+  it("returns a client with the secret and the same options", async () => {
+    const { calls, fetchFn } = fakeFetch(() => jsonResponse(200, roomInfo()));
+    const base = new ApiClient({ fetchFn, baseUrl: "/x", timeoutMs: 1234 });
+    const authed = base.withSecret(SECRET);
+    await authed.getRoom(ROOM);
+    expect(calls[0]?.url).toBe(`/x/rooms/${ROOM}`);
+    expect((calls[0]?.init.headers as Record<string, string>).Authorization).toBe(`Bearer ${b64u(SECRET)}`);
+  });
+});
+
+describe("ApiClient timeouts and keepalive (P2-FIX-03b)", () => {
+  it("a body that never ends times out with code timeout", async () => {
+    const { fetchFn } = fakeFetch((c) => {
+      const signal = c.init.signal as AbortSignal;
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          signal.addEventListener("abort", () => controller.error(new Error("aborted")));
+        },
+      });
+      return new Response(body, { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    const api = new ApiClient({ secret: SECRET, fetchFn, timeoutMs: 50 });
+    await expect(api.getRoom(ROOM)).rejects.toMatchObject({ code: "timeout", status: 0 });
+  });
+
+  it("postEvent sends keepalive for a body up to 60 000 characters", async () => {
+    const { calls, fetchFn } = fakeFetch(() => jsonResponse(201, { seq: 1, ts: 9 }));
+    const api = new ApiClient({ secret: SECRET, fetchFn });
+    await api.postEvent(ROOM, { id: "AAAAAAAAAAAAAAAAAAAAAA", blob: "AQxx" });
+    expect(calls[0]?.init.keepalive).toBe(true);
+  });
+
+  it("drops keepalive for an event body above 60 000 characters", async () => {
+    const { calls, fetchFn } = fakeFetch(() => jsonResponse(201, { seq: 1, ts: 9 }));
+    const api = new ApiClient({ secret: SECRET, fetchFn });
+    await api.postEvent(ROOM, { id: "AAAAAAAAAAAAAAAAAAAAAA", blob: "A".repeat(60_000) });
+    expect(calls[0]?.init.keepalive).toBe(false);
+  });
+
+  it("getEvents never sends keepalive", async () => {
+    const { calls, fetchFn } = fakeFetch(() => jsonResponse(200, { events: [], lastSeq: 0 }));
+    const api = new ApiClient({ secret: SECRET, fetchFn });
+    await api.getEvents(ROOM, 0);
+    expect(calls[0]?.init.keepalive).toBe(false);
+  });
+});

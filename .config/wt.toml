@@ -1,0 +1,10 @@
+# Worktrunk project config (https://worktrunk.dev/config/).
+# New worktrees get only the gitignored files listed in .worktreeinclude.
+# --require-include: copy nothing unless .worktreeinclude exists.
+[pre-start]
+copy = "git-wt step copy-ignored --require-include"
+
+# Local CI before merging into main: build and unit tests must pass. scripts/pre-merge.sh skips the
+# build when scripts/verify.sh already passed on the same code (only Markdown differs).
+[pre-merge]
+build = "bash scripts/pre-merge.sh </dev/null"

@@ -1,0 +1,323 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/VidGuiCode/kanished/internal/crypto"
+)
+
+// tokenFor returns a NewToken with a fresh secret, and the secret's hash.
+func tokenFor(t *testing.T, kind, rights, byRole string, byVersion int) (NewToken, string) {
+	t.Helper()
+	s, err := crypto.NewSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := crypto.HashSecret(s)
+	return NewToken{SecretHash: h, Kind: kind, Rights: rights, NameBlob: "bmFtZQ", CreatedByRole: byRole, CreatedByLinkVersion: byVersion}, h
+}
+
+func mustCreateToken(t *testing.T, st *Store, nt NewToken, now int64) string {
+	t.Helper()
+	id, err := st.CreateToken(context.Background(), testRoomID, nt, 20, now)
+	if err != nil {
+		t.Fatalf("CreateToken: %v", err)
+	}
+	if len(id) != 11 || crypto.B64U(mustDecode(t, id)) != id {
+		t.Fatalf("token id %q is not 11 base64url characters", id)
+	}
+	return id
+}
+
+func mustDecode(t *testing.T, s string) []byte {
+	t.Helper()
+	b, err := crypto.DecodeB64U(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestCreateTokenAndList(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	createTestRoom(t, st, testRoomID)
+	list, err := st.Tokens(ctx, testRoomID)
+	if err != nil || list == nil || len(list) != 0 {
+		t.Fatalf("no tokens: %#v, %v; want an empty non-nil slice", list, err)
+	}
+	local, _ := tokenFor(t, "local", "read", "edit", 1)
+	web, _ := tokenFor(t, "web", "edit", "owner", 0)
+	web.NameBlob = "d2Vi"
+	id1 := mustCreateToken(t, st, local, 100)
+	id2 := mustCreateToken(t, st, web, 200)
+	list, err = st.Tokens(ctx, testRoomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []TokenMeta{
+		{ID: id1, Kind: "local", Rights: "read", NameBlob: "bmFtZQ", CreatedAt: 100, LastUsedAt: 0, CreatedByRole: "edit", CreatedByLinkVersion: 1},
+		{ID: id2, Kind: "web", Rights: "edit", NameBlob: "d2Vi", CreatedAt: 200, LastUsedAt: 0, CreatedByRole: "owner", CreatedByLinkVersion: 0},
+	}
+	if len(list) != 2 || list[0] != want[0] || list[1] != want[1] {
+		t.Errorf("Tokens = %+v\nwant %+v", list, want)
+	}
+	// Invalid input → ErrBadInput.
+	for name, mut := range map[string]func(*NewToken){
+		"hash":   func(n *NewToken) { n.SecretHash = strings.Repeat("A", 64) },
+		"kind":   func(n *NewToken) { n.Kind = "cloud" },
+		"rights": func(n *NewToken) { n.Rights = "owner" },
+		"name":   func(n *NewToken) { n.NameBlob = "" },
+		"by":     func(n *NewToken) { n.CreatedByRole = "view" },
+	} {
+		nt, _ := tokenFor(t, "local", "read", "edit", 0)
+		mut(&nt)
+		if _, err := st.CreateToken(ctx, testRoomID, nt, 20, 1); !errors.Is(err, ErrBadInput) {
+			t.Errorf("%s: %v, want ErrBadInput", name, err)
+		}
+	}
+}
+
+func TestCreateTokenLimit(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	createTestRoom(t, st, testRoomID)
+	var first string
+	for i := 0; i < 3; i++ {
+		nt, _ := tokenFor(t, "local", "read", "edit", 0)
+		id, err := st.CreateToken(ctx, testRoomID, nt, 3, int64(i))
+		if err != nil {
+			t.Fatalf("token %d: %v", i, err)
+		}
+		if i == 0 {
+			first = id
+		}
+	}
+	nt, _ := tokenFor(t, "local", "read", "edit", 0)
+	if _, err := st.CreateToken(ctx, testRoomID, nt, 3, 9); !errors.Is(err, ErrTokenLimit) {
+		t.Fatalf("4th token: %v, want ErrTokenLimit", err)
+	}
+	if err := st.RevokeToken(ctx, testRoomID, first, 10); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateToken(ctx, testRoomID, nt, 3, 11); err != nil {
+		t.Errorf("after a revoke: %v, want success", err)
+	}
+}
+
+func TestCreateTokenDuplicateHash(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	hashes := createTestRoom(t, st, testRoomID)
+	// Same hash as a link.
+	nt, _ := tokenFor(t, "local", "read", "edit", 0)
+	nt.SecretHash = hashes[RoleEdit]
+	if _, err := st.CreateToken(ctx, testRoomID, nt, 20, 1); !errors.Is(err, ErrConflict) {
+		t.Errorf("hash of a link: %v, want ErrConflict", err)
+	}
+	// Same hash as a token, and as a revoked token.
+	nt2, _ := tokenFor(t, "local", "read", "edit", 0)
+	id := mustCreateToken(t, st, nt2, 2)
+	if _, err := st.CreateToken(ctx, testRoomID, nt2, 20, 3); !errors.Is(err, ErrConflict) {
+		t.Errorf("hash of a token: %v, want ErrConflict", err)
+	}
+	if err := st.RevokeToken(ctx, testRoomID, id, 4); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateToken(ctx, testRoomID, nt2, 20, 5); !errors.Is(err, ErrConflict) {
+		t.Errorf("hash of a revoked token: %v, want ErrConflict", err)
+	}
+}
+
+func TestCreateTokenUnknownRoom(t *testing.T) {
+	st := newTestStore(t)
+	nt, _ := tokenFor(t, "local", "read", "edit", 0)
+	if _, err := st.CreateToken(context.Background(), testRoomID, nt, 20, 1); !errors.Is(err, ErrRoomNotFound) {
+		t.Errorf("unknown room: %v, want ErrRoomNotFound", err)
+	}
+	if _, err := st.Tokens(context.Background(), testRoomID); !errors.Is(err, ErrRoomNotFound) {
+		t.Errorf("Tokens unknown room: %v, want ErrRoomNotFound", err)
+	}
+}
+
+func TestAuthenticateToken(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	hashes := createTestRoomVersion(t, st, testRoomID, 1)
+	read, readHash := tokenFor(t, "local", "read", "edit", 1)
+	edit, editHash := tokenFor(t, "web", "edit", "owner", 0)
+	readID := mustCreateToken(t, st, read, 1)
+	editID := mustCreateToken(t, st, edit, 2)
+
+	cred, err := st.Authenticate(ctx, testRoomID, readHash)
+	want := Credential{ID: "token:" + readID, Role: RoleView, TokenID: readID, Rights: "read", Kind: "local"}
+	if err != nil || cred != want {
+		t.Errorf("read token = %+v, %v; want %+v", cred, err, want)
+	}
+	cred, err = st.Authenticate(ctx, testRoomID, editHash)
+	want = Credential{ID: "token:" + editID, Role: RoleEdit, TokenID: editID, Rights: "edit", Kind: "web"}
+	if err != nil || cred != want {
+		t.Errorf("edit token = %+v, %v; want %+v", cred, err, want)
+	}
+	// Links: Kind "", LinkVersion the stored value (owner row keeps 0).
+	for role, lv := range map[Role]int{RoleView: 1, RoleEdit: 1, RoleOwner: 0} {
+		cred, err := st.Authenticate(ctx, testRoomID, hashes[role])
+		if err != nil || cred.Kind != "" || cred.LinkVersion != lv || cred.Role != role || cred.Burn {
+			t.Errorf("%s link = %+v, %v; want kind \"\" and link version %d", role, cred, err, lv)
+		}
+	}
+	if err := st.RevokeToken(ctx, testRoomID, readID, 3); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Authenticate(ctx, testRoomID, readHash); !errors.Is(err, ErrUnauthorized) {
+		t.Errorf("revoked token: %v, want ErrUnauthorized", err)
+	}
+}
+
+// createTestRoomVersion is createTestRoom with a link version.
+func createTestRoomVersion(t *testing.T, st *Store, roomID string, linkVersion int) map[Role]string {
+	t.Helper()
+	hashes := map[Role]string{}
+	for _, role := range []Role{RoleView, RoleEdit, RoleOwner} {
+		s, err := crypto.NewSecret()
+		if err != nil {
+			t.Fatal(err)
+		}
+		hashes[role] = crypto.HashSecret(s)
+	}
+	if err := st.CreateRoom(context.Background(), roomID, hashes, linkVersion, 1); err != nil {
+		t.Fatal(err)
+	}
+	return hashes
+}
+
+func TestRevokeToken(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	createTestRoom(t, st, testRoomID)
+	nt, _ := tokenFor(t, "local", "edit", "edit", 0)
+	id := mustCreateToken(t, st, nt, 1)
+	if err := st.RevokeToken(ctx, testRoomID, id, 2); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	if list, _ := st.Tokens(ctx, testRoomID); len(list) != 0 {
+		t.Errorf("list after revoke = %+v", list)
+	}
+	if err := st.RevokeToken(ctx, testRoomID, id, 3); !errors.Is(err, ErrTokenNotFound) {
+		t.Errorf("second revoke: %v, want ErrTokenNotFound", err)
+	}
+	if err := st.RevokeToken(ctx, testRoomID, "AAAAAAAAAAA", 3); !errors.Is(err, ErrTokenNotFound) {
+		t.Errorf("unknown token: %v, want ErrTokenNotFound", err)
+	}
+}
+
+func TestTouchTokenThrottle(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	createTestRoom(t, st, testRoomID)
+	nt, _ := tokenFor(t, "local", "read", "edit", 0)
+	id := mustCreateToken(t, st, nt, 1)
+	lastUsed := func() int64 {
+		t.Helper()
+		list, err := st.Tokens(ctx, testRoomID)
+		if err != nil || len(list) != 1 {
+			t.Fatalf("Tokens = %+v, %v", list, err)
+		}
+		return list[0].LastUsedAt
+	}
+	steps := []struct {
+		now, want int64
+	}{
+		{1000, 1000},   // first use sets it
+		{30000, 1000},  // within a minute: no write
+		{61000, 61000}, // exactly 60 s later: written
+		{61001, 61000},
+		{121001, 121001},
+	}
+	for _, s := range steps {
+		if err := st.TouchToken(ctx, testRoomID, id, s.now); err != nil {
+			t.Fatal(err)
+		}
+		if got := lastUsed(); got != s.want {
+			t.Errorf("after touch at %d: lastUsedAt = %d, want %d", s.now, got, s.want)
+		}
+	}
+	// A revoked token is not touched.
+	nt2, _ := tokenFor(t, "local", "read", "edit", 0)
+	id2 := mustCreateToken(t, st, nt2, 2)
+	if err := st.RevokeToken(ctx, testRoomID, id2, 3); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.TouchToken(ctx, testRoomID, id2, 500000); err != nil {
+		t.Fatal(err)
+	}
+	r, err := st.acquire(ctx, testRoomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.release(r)
+	var n int
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM credentials WHERE token_id = ? AND last_used_at IS NOT NULL`, id2).Scan(&n); err != nil || n != 0 {
+		t.Errorf("revoked token touched: %d rows, %v", n, err)
+	}
+}
+
+func TestWebConnectorState(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	createTestRoom(t, st, testRoomID)
+	state := func() (bool, int64) {
+		t.Helper()
+		m, err := st.Room(ctx, testRoomID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m.WebConnectorActive, m.WebConnectorSince
+	}
+	if a, s := state(); a || s != 0 {
+		t.Errorf("never: %v %d", a, s)
+	}
+	local, _ := tokenFor(t, "local", "edit", "edit", 0)
+	mustCreateToken(t, st, local, 50)
+	if a, s := state(); a || s != 0 {
+		t.Errorf("local token only: %v %d, want false 0", a, s)
+	}
+	w1, _ := tokenFor(t, "web", "read", "owner", 0)
+	w2, _ := tokenFor(t, "web", "edit", "owner", 0)
+	id1 := mustCreateToken(t, st, w1, 100)
+	if a, s := state(); !a || s != 100 {
+		t.Errorf("web token at 100: %v %d", a, s)
+	}
+	id2 := mustCreateToken(t, st, w2, 200)
+	if a, s := state(); !a || s != 100 {
+		t.Errorf("second web token at 200: %v %d, want true 100", a, s)
+	}
+	for _, id := range []string{id1, id2} {
+		if err := st.RevokeToken(ctx, testRoomID, id, 300); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if a, s := state(); a || s != 100 {
+		t.Errorf("after revoking both: %v %d, want false 100", a, s)
+	}
+}
+
+func TestRoomLinkVersionsIgnoreTokens(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	createTestRoomVersion(t, st, testRoomID, 1)
+	read, _ := tokenFor(t, "local", "read", "edit", 1)
+	edit, _ := tokenFor(t, "local", "edit", "owner", 0)
+	mustCreateToken(t, st, read, 1)
+	mustCreateToken(t, st, edit, 2)
+	m, err := st.Room(ctx, testRoomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.LinkVersions != (LinkVersions{View: 1, Edit: 1}) {
+		t.Errorf("LinkVersions = %+v, want {1 1}", m.LinkVersions)
+	}
+}

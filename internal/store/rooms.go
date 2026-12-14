@@ -1,0 +1,269 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"regexp"
+	"time"
+
+	"github.com/VidGuiCode/kanished/internal/crypto"
+)
+
+// hashRe matches a stored secret hash: 64 lowercase hex characters (PROTOCOL.md §2).
+var hashRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// validHash reports whether s is a 64-char lowercase hex hash.
+func validHash(s string) bool {
+	return hashRe.MatchString(s)
+}
+
+// linkActors maps a link role to its envelope actor (PROTOCOL.md §4.1).
+var linkActors = map[Role]string{
+	RoleView:  "link:view",
+	RoleEdit:  "link:edit",
+	RoleOwner: "link:owner",
+}
+
+// CreateRoom creates a new room file with its schema, room row and three link credentials in one
+// transaction. linkVersion (0 or 1, PROTOCOL.md §2) is stored on the view and edit credentials —
+// the owner row keeps 0. On any failure the file (and -wal/-shm) is removed again. A full disk →
+// ErrStorageFull.
+func (st *Store) CreateRoom(ctx context.Context, roomID string, hashes map[Role]string, linkVersion int, now int64) (err error) {
+	defer func() { err = mapDiskFull(err) }()
+	st.mu.Lock()
+	closed := st.closed
+	st.mu.Unlock()
+	if closed {
+		return ErrClosed
+	}
+	if !crypto.ValidRoomID(roomID) {
+		return ErrBadInput
+	}
+	if linkVersion != 0 && linkVersion != 1 {
+		return ErrBadInput
+	}
+	if len(hashes) != 3 {
+		return ErrBadInput
+	}
+	seen := map[string]bool{}
+	for _, role := range []Role{RoleView, RoleEdit, RoleOwner} {
+		h, ok := hashes[role]
+		if !ok || !validHash(h) || seen[h] {
+			return ErrBadInput
+		}
+		seen[h] = true
+	}
+
+	path := st.roomPath(roomID)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		if os.IsExist(err) {
+			return ErrRoomExists
+		}
+		return fmt.Errorf("create room file: %w", err)
+	}
+	_ = f.Close()
+
+	db, err := sql.Open("sqlite", dsn(path, true))
+	if err != nil {
+		st.removeRoomFiles(roomID)
+		return fmt.Errorf("open new room: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	// fail closes db and removes the files again.
+	fail := func(err error) error {
+		_ = db.Close()
+		st.removeRoomFiles(roomID)
+		return err
+	}
+
+	if err := createSchema(ctx, db); err != nil {
+		return fail(err)
+	}
+
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fail(fmt.Errorf("begin: %w", err))
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO room (id, room_id, created_at, last_activity_at, inactivity_days, last_seq) VALUES (1, ?, ?, ?, 30, 0)`,
+		roomID, now, now); err != nil {
+		_ = tx.Rollback()
+		return fail(fmt.Errorf("insert room row: %w", err))
+	}
+	for _, role := range []Role{RoleView, RoleEdit, RoleOwner} {
+		// Only the view and edit rows carry the link version; the owner row keeps 0.
+		lv := 0
+		if role == RoleView || role == RoleEdit {
+			lv = linkVersion
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO credentials (id, hash, role, link_version, created_at) VALUES (?, ?, ?, ?, ?)`,
+			linkActors[role], hashes[role], string(role), lv, now); err != nil {
+			_ = tx.Rollback()
+			return fail(fmt.Errorf("insert credential: %w", err))
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fail(fmt.Errorf("commit: %w", err))
+	}
+
+	r := &roomDB{db: db, lastUsed: time.Now()}
+	if err := st.loadSize(ctx, r, roomID, db); err != nil {
+		return fail(err)
+	}
+	// Keep the new room open in the cache.
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.closed {
+		_ = db.Close()
+		st.removeRoomFiles(roomID)
+		return ErrClosed
+	}
+	r.memAct.Store(now)
+	st.rooms[roomID] = r
+	return nil
+}
+
+// Room returns the room's metadata; SizeBytes counts used SQLite pages plus the WAL.
+func (st *Store) Room(ctx context.Context, roomID string) (RoomMeta, error) {
+	r, err := st.acquire(ctx, roomID)
+	if err != nil {
+		return RoomMeta{}, err
+	}
+	defer st.release(r)
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.sizeBytes == 0 {
+		if err := st.loadSize(ctx, r, roomID, r.db); err != nil {
+			return RoomMeta{}, err
+		}
+	}
+	var m RoomMeta
+	var since sql.NullInt64
+	err = r.db.QueryRowContext(ctx,
+		`SELECT room_id, created_at, last_activity_at, inactivity_days, last_seq, web_connector_since FROM room WHERE id = 1`).
+		Scan(&m.ID, &m.CreatedAt, &m.LastActivityAt, &m.InactivityDays, &m.LastSeq, &since)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return RoomMeta{}, ErrRoomNotFound
+		}
+		return RoomMeta{}, fmt.Errorf("read room: %w", err)
+	}
+	m.WebConnectorSince = since.Int64 // NULL → 0: the room never had a web connector token
+	// The disk value lags by at most a minute (Touch throttles writes); report the newest.
+	if mem := r.memAct.Load(); mem > m.LastActivityAt {
+		m.LastActivityAt = mem
+	}
+	// Link versions of the view/edit credentials (PROTOCOL.md §2); the server reports them only
+	// to the owner (the HTTP layer decides). The two link credentials are selected by their actor
+	// ids: P3-01's token rows share the role view/edit, so a role would also match their rows and
+	// let a token's link_version 0 hide the version of the link it belongs to.
+	viewLink, editLink := linkActors[RoleView], linkActors[RoleEdit]
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT id, link_version FROM credentials WHERE id IN (?, ?) AND revoked = 0`, viewLink, editLink)
+	if err != nil {
+		return RoomMeta{}, fmt.Errorf("read link versions: %w", err)
+	}
+	for rows.Next() {
+		var id string
+		var lv int
+		if err := rows.Scan(&id, &lv); err != nil {
+			_ = rows.Close()
+			return RoomMeta{}, fmt.Errorf("scan link version: %w", err)
+		}
+		switch id {
+		case viewLink:
+			m.LinkVersions.View = lv
+		case editLink:
+			m.LinkVersions.Edit = lv
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return RoomMeta{}, fmt.Errorf("iterate link versions: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return RoomMeta{}, fmt.Errorf("close link versions: %w", err)
+	}
+	m.SizeBytes = r.sizeBytes
+	if err := r.db.QueryRowContext(ctx,
+		`SELECT EXISTS(SELECT 1 FROM credentials WHERE kind = 'web' AND token_id IS NOT NULL AND revoked = 0)`).
+		Scan(&m.WebConnectorActive); err != nil {
+		return RoomMeta{}, fmt.Errorf("read web connector state: %w", err)
+	}
+	return m, nil
+}
+
+// Touch records activity at now: the newest time is kept in memory per open room and written to
+// disk at most once per minute per room (PROTOCOL.md §6: newer activity is kept in memory in
+// between, and Room reports the in-memory value).
+func (st *Store) Touch(ctx context.Context, roomID string, now int64) error {
+	r, err := st.acquire(ctx, roomID)
+	if err != nil {
+		return err
+	}
+	defer st.release(r)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if now > r.memAct.Load() {
+		r.memAct.Store(now)
+	}
+	var stored int64
+	if err := r.db.QueryRowContext(ctx, `SELECT last_activity_at FROM room WHERE id = 1`).Scan(&stored); err != nil {
+		return fmt.Errorf("read last_activity_at: %w", err)
+	}
+	if now-stored >= 60_000 {
+		if _, err := r.db.ExecContext(ctx, `UPDATE room SET last_activity_at = ? WHERE id = 1`, now); err != nil {
+			return fmt.Errorf("touch room: %w", err)
+		}
+		st.refreshSize(ctx, r, roomID)
+	}
+	return nil
+}
+
+// flushActivity writes the in-memory activity time to disk when it is newer than the stored
+// value (PROTOCOL.md §6 "Room activity"). The caller holds r.mu.
+func (r *roomDB) flushActivity(ctx context.Context) error {
+	mem := r.memAct.Load()
+	if mem == 0 {
+		return nil
+	}
+	if _, err := r.db.ExecContext(ctx,
+		`UPDATE room SET last_activity_at = ? WHERE id = 1 AND last_activity_at < ?`, mem, mem); err != nil {
+		return fmt.Errorf("flush activity: %w", err)
+	}
+	return nil
+}
+
+// DeleteRoom removes the room from the cache, closes its database and deletes .db, -wal and -shm
+// (PROTOCOL.md §8). Afterwards every method for the room returns ErrRoomNotFound.
+func (st *Store) DeleteRoom(ctx context.Context, roomID string) error {
+	if !crypto.ValidRoomID(roomID) {
+		return ErrRoomNotFound
+	}
+	st.mu.Lock()
+	r, cached := st.rooms[roomID]
+	if cached {
+		delete(st.rooms, roomID)
+	}
+	st.mu.Unlock()
+
+	if !cached {
+		if _, err := os.Stat(st.roomPath(roomID)); err != nil {
+			return ErrRoomNotFound
+		}
+	}
+	if r != nil {
+		// Close before removing: on Windows an open file cannot be deleted.
+		r.mu.Lock()
+		_ = r.db.Close()
+		r.mu.Unlock()
+	}
+	st.removeRoomFiles(roomID)
+	return nil
+}

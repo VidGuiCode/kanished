@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Refuses commit messages with AI/agent attribution (AGENTS.md hard rule: the owner is the only author).
+# Active via: git config core.hooksPath scripts/hooks
+msg_file="$1"
+
+if grep -Eiq '^[[:space:]]*co-authored-by:' "$msg_file" \
+   || grep -Eiq 'generated (with|by) .*(claude|gpt|copilot|gemini|cursor|codex|\bai\b|an? (llm|agent|model))' "$msg_file" \
+   || grep -Eiq 'noreply@anthropic\.com|claude\.com/claude-code|🤖' "$msg_file"; then
+    echo "commit-msg: refused — the message contains an attribution line (Co-Authored-By," >&2
+    echo "commit-msg: 'Generated with …' or similar). The owner is the only author. Remove it." >&2
+    exit 1
+fi
+
+# Conventional Commit subject: type(scope)?: summary  (merge/revert subjects are allowed)
+subject="$(head -n 1 "$msg_file")"
+if ! printf '%s' "$subject" | grep -Eq '^(feat|fix|refactor|test|docs|chore|build|perf|ci|style|revert)(\([A-Za-z0-9._-]+\))?!?: .+|^Merge |^Revert '; then
+    echo "commit-msg: refused — subject is not a Conventional Commit: '$subject'" >&2
+    echo "commit-msg: expected e.g. 'feat(P1-04): offline cache for search results'" >&2
+    exit 1
+fi
+exit 0

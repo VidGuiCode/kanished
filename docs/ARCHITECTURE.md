@@ -1,0 +1,321 @@
+# Architecture
+
+How Kanished is built. Product and security design is in [DESIGN.md](DESIGN.md); the wire format
+in [PROTOCOL.md](PROTOCOL.md); decisions in [DECISIONS.md](DECISIONS.md); code patterns in
+[CONVENTIONS.md](CONVENTIONS.md). Section names here are referenced by task files — keep them
+stable (add, do not renumber).
+
+---
+
+## 1. Overview
+
+```
+ Browser (web app, holds room key)          AI agent
+   │  encrypt/decrypt locally                 │
+   │                                          ├── local token → kanished mcp (bridge, stdio)
+   │  HTTPS (ciphertext only)                 │       decrypts locally, talks HTTPS to the server
+   ▼                                          └── web connector token → HTTPS /mcp
+ Reverse proxy (TLS) ──► kanished serve (one Go binary, :8080)
+                            ├── static web app (go:embed)
+                            ├── HTTP API: rooms, events, snapshots, tokens   (ciphertext in/out)
+                            ├── SSE: live events per room
+                            ├── /mcp: decrypts in memory for web connector tokens only
+                            └── store: one SQLite file per room in /data
+```
+
+## 2. Modules and packages
+
+| Package | Contains | May depend on |
+|---|---|---|
+| `cmd/kanished` | `main`: subcommands `serve`, `mcp`, `healthcheck`, `version` | everything below |
+| `internal/config` | env var parsing, defaults, validation | stdlib |
+| `internal/logging` | slog JSON logger, `Redact` | stdlib |
+| `internal/httpx` | JSON responses and errors, middleware helpers | `logging` |
+| `internal/server` | HTTP routing, middleware, static files, security headers | all `internal/*` except `bridge` |
+| `web` (Go package in `web/`) | `embed.FS` of the built web app | stdlib |
+| `internal/crypto` (Phase 1) | AES-256-GCM, key and token encoding | stdlib |
+| `internal/events` (Phase 1) | event types, envelope, (de)serialisation, board state from events | `crypto` |
+| `internal/store` (Phase 1) | room files (SQLite), event log, snapshots, token hashes; `instance.db` (Phase 3) | `config`, `events`, `crypto` (types and id checks only — the store never decrypts) |
+| `internal/room` (Phase 1+) | room lifecycle: create, open, touch timer, burn | `store`, `config` |
+| `internal/limits` (P3-12; Phase 4 adds more) | quotas and rate limits | `config` |
+| `internal/mcp` (Phase 3) | MCP tool definitions shared by bridge and `/mcp` | `events`, `crypto`, `store` (types only: `RoomMeta`) |
+| `internal/bridge` (Phase 3) | local stdio MCP server talking HTTPS to an instance | `mcp`, `crypto`, `events`, `store` (types only: `RoomMeta`) |
+
+## 3. Layer rules
+
+- `internal/store` never sees plaintext or room keys; it stores bytes it cannot read.
+- Only `internal/mcp` on the `/mcp` path and `internal/bridge` decrypt in Go. The HTTP API handlers
+  never decrypt.
+- `web/` TypeScript and `internal/crypto` + `internal/events` implement the same format; shared
+  test vectors keep them equal.
+- No package imports `cmd/`. No cyclic imports. No global mutable state except the logger.
+
+## 4. Data flow and core models
+
+Formats are defined in [PROTOCOL.md](PROTOCOL.md). The **code map** below fixes the names every
+task uses. A task may add functions; it does not rename these without a DECISIONS.md entry.
+
+### 4.1 Go code map
+
+Room creation uses an in-memory `limits.DailyCounter` per network. The server releases a
+reservation if creation fails. Each open room caches its live SQLite pages plus WAL bytes.
+`Store.AppendEvent` checks the room budget under the writer lock after looking up duplicate
+event IDs. Reads and snapshots remain available at the limit.
+
+```go
+// internal/crypto — PROTOCOL.md §1–3, §9
+type Key [32]byte
+func NewKey() (Key, error)
+func NewSecret() ([]byte, error)                       // 32 bytes
+func HashSecret(secret []byte) string                  // hex(SHA-256)
+func B64U(b []byte) string
+func DecodeB64U(s string) ([]byte, error)
+func AAD(roomID, purpose string) []byte                // "kanished/1/<roomId>/<purpose>"
+func Seal(k Key, roomID, purpose string, plaintext []byte) (blob string, err error)
+func Open(k Key, roomID, purpose, blob string) ([]byte, error)
+type Link struct{ Host, RoomID string; Key Key; Secret []byte }
+func ParseLink(s string) (Link, error); func (l Link) String() string
+type Token struct{ Kind, URL, RoomID, TokenID string; Secret []byte; Key Key } // Kind: "local" | "web"
+func ParseToken(s string) (Token, error); func (t Token) String() string
+var ErrBadBlob, ErrUnsupportedVersion, ErrDecrypt, ErrBadLink, ErrBadToken error
+
+// internal/events — PROTOCOL.md §4–5
+type Envelope struct{ Seq int64; ID, Actor string; TS int64; Blob string }   // JSON: seq,id,actor,ts,blob
+type Payload struct{ V int; Type, By string; At int64; Data json.RawMessage } // JSON: v,type,by,at,data
+type Limits struct{ MaxCardsPerRoom, MaxColumnsPerBoard int }
+type State struct{ … }                     // exactly PROTOCOL.md §5
+func NewState(l Limits) *State
+func (s *State) Apply(env Envelope, p Payload) bool   // false = ignored (s.Ignored++)
+func (s *State) CanonicalJSON() ([]byte, error)       // sorted keys, for vectors
+func LoadState(b []byte, l Limits) (*State, error)    // a snapshot, checked like the browser's parseSnapshotState: JSON.parse rules, exact shape, §6.3 content (P3-11)
+func (s *State) Blocked(cardID string) bool
+func (s *State) Overdue(cardID, today string) bool
+func Encrypt(k crypto.Key, roomID string, p Payload) (blob string, err error)
+func Decrypt(k crypto.Key, roomID string, env Envelope) (Payload, error)
+func Validate(p Payload) error                        // shape + text limits, no state needed
+func LabelKey(name string) string                     // ASCII-trimmed, A–Z folded to a–z (P2-09)
+func IsCalendarDate(s string) bool                    // YYYY-MM-DD, real day, year 0001–9999 (P2-10)
+func IsLinkURL(s string) bool                         // http(s) only, PROTOCOL.md §4.3 "Link URL rule" (P2-11)
+const FormatVersion = 1                               // the event format this code implements, PROTOCOL.md §4.6
+func FormatTypes() []string                           // every event type of that format, sorted (P2-FIX-09a)
+func (s *State) WouldCreateCycle(cardID, blockedBy string) bool // PROTOCOL.md §4.5 rule 14, iterative DFS (P2-12)
+func AllTypes() []string                              // every event type of PROTOCOL.md §4.3, sorted, a new slice per call; FormatTypes returns it (P3-03)
+func (s *State) IsDoneColumn(columnID string) bool    // the column exists and has done == true (P3-03)
+func (s *State) ColumnIndex(columnID string) int      // index in s.Columns, or -1 (P3-03)
+// payloads.go (P3-03): one data struct per event type, named in CamelCase without the dot (RoomCreated,
+// CardUpdated, DependencyRemoved, …), JSON tags exactly as §4.3; optional fields are pointers with
+// omitzero, a nullable required `after` is a pointer that encodes nil as null. Decode with exact keys.
+type Opt[T any] struct{ Set, Null bool; Value T }    // absent / null / value; IsZero = !Set, so omitzero drops absent
+
+// internal/store — one SQLite file per room, PROTOCOL.md §6, §8
+// Schema v3 (P2-FIX-09a) keeps up to 3 snapshots in table `snapshots(up_to_seq, blob, ts, format_version)`;
+// the v2 → v3 migration moves the single `snapshot` row into it with format version 1.
+type Role string // "view" | "edit" | "owner"
+type Credential struct{ ID string; Role Role; TokenID string; Rights string; Burn bool; Kind string; LinkVersion int } // ID = actor; Kind "" = link, "local"/"web" = token; Burn always false (OQ-10)
+type RoomMeta struct{ ID string; CreatedAt, LastActivityAt int64; InactivityDays int; LastSeq int64; SizeBytes int64; WebConnectorActive bool; WebConnectorSince int64; LinkVersions LinkVersions }
+// Schema v4 (P3-01) adds room.web_connector_since and credentials.created_by_role / created_by_link_version.
+// API tokens are rows of `credentials` (id "token:<tokenId>", role view or edit, token_id, kind, rights, name_blob,
+// last_used_at, revoked, creator columns); there is no tokens table.
+type TokenMeta struct{ ID, Kind, Rights, NameBlob string; CreatedAt, LastUsedAt int64; CreatedByRole string; CreatedByLinkVersion int }
+type NewToken struct{ SecretHash, Kind, Rights, NameBlob string; CreatedByRole string; CreatedByLinkVersion int }
+type SnapshotRow struct{ UpToSeq int64; Blob string; FormatVersion int } // one stored snapshot (P2-FIX-09a)
+type Store struct{ … }
+func Open(dataDir string, log *slog.Logger) (*Store, error)
+func (st *Store) SetLimits(maxRoomSize int64)
+func (st *Store) CreateRoom(ctx context.Context, roomID string, hashes map[Role]string, now int64) error
+func (st *Store) Room(ctx context.Context, roomID string) (RoomMeta, error)
+func (st *Store) Authenticate(ctx context.Context, roomID, secretHash string) (Credential, error)
+func (st *Store) ReplaceLink(ctx context.Context, roomID string, role Role, secretHash string, version int) error // view/edit only; version must be stored+1, else ErrConflict (P2-18)
+func (st *Store) AppendEvent(ctx context.Context, roomID, eventID, actor, blob string, now int64) (seq, ts int64, existed bool, err error)
+func (st *Store) Events(ctx context.Context, roomID string, after int64, limit int) ([]events.Envelope, int64, error)
+func (st *Store) Snapshot(ctx context.Context, roomID string, before int64) (SnapshotRow, error) // before <= 0: newest (P2-FIX-09a)
+func (st *Store) PutSnapshot(ctx context.Context, roomID string, upToSeq int64, blob string, formatVersion int, now int64) error
+func (st *Store) Touch(ctx context.Context, roomID string, now int64) error
+func (st *Store) CreateToken(ctx context.Context, roomID string, t NewToken, maxTokens int, now int64) (tokenID string, err error) // ErrTokenLimit, ErrConflict (P3-01)
+func (st *Store) Tokens(ctx context.Context, roomID string) ([]TokenMeta, error)    // active tokens, never a hash
+func (st *Store) RevokeToken(ctx context.Context, roomID, tokenID string, now int64) error // ErrTokenNotFound; the row stays
+func (st *Store) TouchToken(ctx context.Context, roomID, tokenID string, now int64) error  // last_used_at, at most once a minute
+func (st *Store) DeleteRoom(ctx context.Context, roomID string) error
+func (st *Store) EventByID(ctx context.Context, roomID, eventID string) (seq, ts int64, found bool, err error) // idempotent retry when storage is full (P3-15)
+func (st *Store) TotalSize(ctx context.Context) (int64, error) // bytes of rooms/*.db, *.db-wal, *.db-shm and instance.db*; opens no database (P3-15)
+func (st *Store) CountRooms(ctx context.Context) (int, error)  // number of rooms/<roomId>.db files (P3-15)
+func (st *Store) Close() error
+var ErrRoomNotFound, ErrUnauthorized, ErrConflict, ErrRoomFull, ErrStorageFull, ErrTokenNotFound, ErrTokenLimit error
+// ErrStorageFull: CreateRoom, AppendEvent and PutSnapshot map SQLITE_FULL, "database or disk is full"
+// and ENOSPC to it (mapDiskFull); the transaction is rolled back and the room stays readable (P3-15).
+// The server checks KANISHED_MAX_ROOMS and KANISHED_MAX_TOTAL_STORAGE before a creation (under one
+// mutex) and the total size before a new event, through a 10 s cache of TotalSize (storagecache.go).
+// Phase 3 adds: Instance, OpenInstance, OAuthClient (P3-08).
+// Phase 4 adds: AppendEvents (P4-09), ListRooms, SetInactivity (P4-01).
+
+// internal/limits — per-key token bucket and the client address rule (P3-12; P4-05/P4-06 add more)
+type Limiter struct{ … }                                   // capacity N, refilled N per Per; bounded keys, fail closed when full
+const DefaultMaxKeys = 100_000
+func NewLimiter(r config.RateLimit, maxKeys int, now func() time.Time) *Limiter
+func (l *Limiter) Allow(key string) (ok bool, retryAfter time.Duration) // retryAfter whole seconds, ≥ 1 s
+func (l *Limiter) Prune() int                              // drops idle (full) buckets; the server runs it every minute
+func ClientIP(r *http.Request, trusted []netip.Prefix) netip.Addr // X-Forwarded-For only from a trusted peer: rightmost untrusted entry
+func IsTrusted(a netip.Addr, trusted []netip.Prefix) bool
+func IPKey(a netip.Addr) string                           // IPv4 full address, IPv6 /64, zero address "invalid"
+// internal/server/ratelimit.go (P3-12): rateLimitIP middleware decided by route only (POST /api/v1/rooms,
+// /oauth/*, /.well-known/*), chargeFailedAuth (called by authenticate on every failure), writeRateLimited (429 + Retry-After)
+// allowCredential charges authenticated callers by token, link and address, or presence before the role check.
+// internal/room — Hub (P2-01): per-room SSE subscribers and fan-out (PROTOCOL.md §7). Data arrives as
+// ready JSON, so the package imports only the standard library.
+type Message struct{ Event string; Seq int64; Data []byte } // Event: "event" | "presence" | "room" (P3-01; Phase 4 adds "burned")
+const DefaultBuffer = 256                                    // per-subscriber channel size; overflow drops the client
+type Hub struct{ … }
+type Subscription struct{ … }
+func NewHub(buffer int) *Hub                                  // buffer < 1 → 1
+func (h *Hub) Subscribe(roomID, actor string) *Subscription
+func (s *Subscription) C() <-chan Message                     // closed when the hub drops the subscription
+func (s *Subscription) Actor() string
+func (h *Hub) Unsubscribe(s *Subscription)                    // idempotent; the channel is closed exactly once
+func (h *Hub) DisconnectActor(roomID, actor string) int       // closes every subscription of that actor in that room (P2-18 link reset)
+func (h *Hub) Publish(roomID string, m Message)               // never blocks; a full buffer drops the subscriber
+type RoomEvent struct{ ExpiresAt int64; InactivityDays int; WebConnectorActive bool; WebConnectorSince int64 } // "room" message data (P3-01)
+func (h *Hub) PublishRoom(roomID string, info RoomEvent)      // event: room, after a web token is created or revoked
+func (h *Hub) WithRoomLock(roomID string, fn func() error) error // per-room lock: append + publish in seq order
+func (h *Hub) Subscribers(roomID string) int
+func (h *Hub) CloseAll()                                      // shutdown: closes every subscription
+//   Lifecycle (P3-01: NewLifecycle, Burn — the only delete path; P4-01: Touch, Meta, ExpiresAt), Toucher and Sweeper (P4-01)
+// internal/server — handlers in api_rooms.go, api_events.go, stream.go + presence.go (P2), api_links.go (P2-18), api_tokens.go (P3), mcp.go (P3), oauth.go (P3)
+// Server.storeSnapshot(ctx, roomID, upToSeq, blob) (api_events.go, P3-11): stores a checked snapshot and records
+// activity; PUT …/snapshot and the /mcp snapshot sink share it, store.ErrConflict = newer snapshot or ahead of the log.
+// internal/mcp — the MCP tools once for both transports (P3-04). SDK imported as mcpsdk (D-015).
+type Identity struct{ RoomID, TokenID, Rights string }      // the calling API token; Rights "read" | "edit"; no burn flag (OQ-10)
+func (id Identity) MemberID() string                        // "tok_<tokenId>"
+func (id Identity) CanEdit() bool
+type RoomClient interface {                                 // no Burn: agents cannot burn a room (OQ-10)
+    Load(ctx context.Context) (*events.State, error)       // snapshot + events, decrypted; the caller must not modify it
+    Append(ctx context.Context, p events.Payload) (int64, error) // encrypts, posts, returns seq; retry-safe (same event id)
+    Info(ctx context.Context) (store.RoomMeta, error)
+    Limits() events.Limits                                  // card and column limits of the room
+}
+var ErrTokenInvalid, ErrRoomNotFound, ErrWrongKey error     // *ToolError values
+type APIError struct{ Status int; Code, Message string; RetryAfter int }    // a JSON error of the HTTP API (PROTOCOL.md §10)
+type ToolError struct{ Msg string }                         // text shown to the agent as-is (one sentence)
+type EventSource interface {                                // ciphertext of one room: HTTP API (bridge) or store (/mcp)
+    Snapshot(ctx context.Context) (upToSeq int64, blob string, err error) // ErrNoSnapshot when none
+    Events(ctx context.Context, after int64, limit int) ([]events.Envelope, int64, error)
+}
+type Loader struct{ … }                                     // snapshot + events → state, keeps a cursor; ErrWrongKey when nothing opens
+func NewLoader(src EventSource, key crypto.Key, roomID string, l events.Limits, log *slog.Logger) *Loader
+func (l *Loader) Refresh(ctx context.Context) (*events.State, error)
+const SnapshotEvery = 500                                   // PROTOCOL.md §6.3 threshold (P3-11)
+type SnapshotSink interface{ PutSnapshot(ctx context.Context, upToSeq int64, blob string) error } // bridge: HTTP PUT; /mcp: Server.storeSnapshot
+var ErrSnapshotConflict error                               // a sink's 409: a newer snapshot exists
+func (l *Loader) SnapshotIfDue(ctx context.Context, sink SnapshotSink) (bool, error) // edit tokens, after Append; never with skipped events
+type Tools struct{ … }                                      // tool methods; one call at a time per server
+func NewTools(rc RoomClient, id Identity, now func() time.Time, log *slog.Logger) *Tools
+type Options struct{ Version string; Now func() time.Time; Logger *slog.Logger; SchemaCache *mcpsdk.SchemaCache }
+func NewServer(rc RoomClient, id Identity, opts Options) *mcpsdk.Server
+func ListBoardsText(st *events.State, roomID string) string; func BoardMarkdown(…) string; func CardMarkdown(…) string
+// internal/mcp/mcptest — FakeRoom (in-memory RoomClient over the real reducer) and BoardFixture, for P3-04 … P3-07 tests
+// internal/server/mcp.go — RoomClient over the Store in memory (P3-07)
+// internal/bridge — the local bridge (P3-06): one room over the HTTP API, decrypted on this machine
+type Options struct{ HTTPClient *http.Client; Log *slog.Logger; MaxRetries int; BaseDelay time.Duration; Sleep func(ctx context.Context, d time.Duration) error; Version string }
+func New(tok crypto.Token, opts Options) (*Room, error)        // local token, https (http only for localhost); no network call
+type Room struct{ … }                                          // implements mcp.RoomClient and mcp.EventSource; no Burn (OQ-10)
+func (r *Room) Identity(ctx context.Context) (mcp.Identity, error) // rights from GET /rooms/{id}
+// On 429, read tools retry once for waits up to 10 seconds (missing or invalid Retry-After defaults to 5 seconds).
+// Writes report the wait immediately. API.do retries network errors and 500/502/503/504 responses. errors → ErrTokenInvalid, ErrRoomNotFound, *mcp.APIError
+// cmd/kanished/mcp.go — runMCP(args, stdin, stdout, stderr, getenv) int: --token or KANISHED_TOKEN, SDK IOTransport on stdin/stdout, logs on stderr
+```
+
+### 4.2 TypeScript code map (`web/src/`)
+
+| Path | Exports |
+|---|---|
+| `crypto/b64u.ts` | `b64u(bytes)`, `fromB64u(s)` |
+| `crypto/aead.ts` | `importKey(raw)`, `seal(key, roomId, purpose, plaintext: Uint8Array): Promise<string>`, `open(key, roomId, purpose, blob): Promise<Uint8Array>`, `aad(roomId, purpose)` |
+| `crypto/secrets.ts` | `newKey()`, `newSecret()`, `hashSecret(secret): Promise<string>`, `deriveLinkSecret(owner, role, version): Promise<Uint8Array>` (PROTOCOL.md §2) |
+| `crypto/link.ts` | `type Link`, `parseLink(url)`, `formatLink(link)` |
+| `crypto/token.ts` | `type ApiToken`, `parseToken(s)`, `formatToken(t)` |
+| `model/types.ts` | `Envelope`, `Payload`, `BoardState`, `Card`, `Column`, … (PROTOCOL.md §5) |
+| `model/reducer.ts` | `initialState(limits)`, `apply(state, env, payload): { state, applied }` (pure, no mutation of the input) |
+| `model/derived.ts` | `isBlocked(state, cardId)`, `isOverdue(state, cardId, today)`, `visibleCards(state, filter, sort, today?)` — the filter bar's per-column visible card ids in display order (P2-14), `checklistProgress(card)` (done/total for the badge and the section), `memberLabel(state, memberId)` ("Any agent"/member name/"Agent"/"Unknown member"), `columnCount(state, columnId)`, `isColumnFull(state, columnId)`, `archivedCards(state)` — newest archive first (P2-13) |
+| `model/order.ts` | `afterForIndex(ids, movingId, targetIndex)` — the `after` value of a move (PROTOCOL.md §4.5 rule 5); shared by the checklist buttons (P2-06) and drag and drop |
+| `model/moves.ts` | `keyboardMoveTarget(state, from, cardId, dir)` — the position one arrow step takes a picked-up card to (`null` at the edges), `positionToAfter(state, cardId, pos)` — its `after` value, `positionOf(state, cardId)` — where a card is now (P2-16) |
+| `model/labels.ts` | `labelKey(name)` (ASCII-only case folding, PROTOCOL.md §4.3), `sortedLabels(state)` — the one label order everywhere |
+| `model/dates.ts` | `isCalendarDate(v)` (PROTOCOL.md §1 date rule, same as Go), `localToday(d?)`, `formatDueDate(date, today)` — "Today"/"Tomorrow"/"Yesterday"/"3 Dec"/"3 Dec 2027" (P2-10) |
+| `model/links.ts` | `isLinkUrl(v)` (PROTOCOL.md §4.3 "Link URL rule", same as Go), `linkHost(url)` — the host part, for display only (P2-11) |
+| `model/dependencies.ts` | `wouldCreateCycle(state, cardId, blockedBy)` (PROTOCOL.md §4.5 rule 14, same as Go), `blockers(state, cardId)` — blockedBy order with an active flag, `blocking(state, cardId)` — board order (P2-12) |
+| `model/filter.ts` | `CardFilter`, `DueFilter`, `BlockedFilter`, `CardSort`, `emptyFilter()`, `isFilterActive(f)`, `activeFilterCount(f)`, `weekRange(today)` — Monday and Sunday of the ISO week, `loadFilterState(roomId)` / `saveFilterState(roomId, s)` — per-tab filter and sort in sessionStorage `kanished.filter.<roomId>`, never the URL (P2-14) |
+| `model/activity.ts` | `describeEntry(state, e, scope, detail?)` — the verb phrase of one history/audit entry ("card" scope says "this card", "room" scope the quoted title), `actorText(actor)` — "via … link/API token", `cardHistory(state, cardId, details?)`, `roomActivity(state, offset, limit, details?)` — `ActivityLine`s newest first, `quotedCardTitle(title)` (P2-15); `entryDetail(before, after, payload)` — what an applied event says beyond its stored entry (assignee, changed card fields, old and new name, column setting; the checklist item, link or label a line names, P2-FIX-36), shown when a `DetailLookup` is passed (P2-FIX-25); `ActivityLine.cardAt` — where the card's title stands in a room line; a `RevokedLookup` marks revoked agents (P2-FIX-36) |
+| `model/format.ts` | `FORMAT_VERSION` — the event format this app implements (PROTOCOL.md §4.6, checked against `format.json`) |
+| `model/codec.ts` | `encryptPayload(key, roomId, payload)`, `decryptEnvelope(key, roomId, env)`, `validatePayload(p)`, `PayloadError {reason}`, `isFutureEvent(err)` — a payload that decrypted but may come from a newer format version (P2-FIX-09b) |
+| `api/client.ts` | `class ApiClient` (one method per PROTOCOL.md §6 endpoint; `getSnapshot(roomId, before?)`, `putSnapshot` with `formatVersion`, `replaceLink(roomId, role, secretHash, version)` — the reset, P2-18), `ApiError {status, code, message}` |
+| `api/messages.ts` | `messageFor(code): string` — plain-words text per error code |
+| `markdown/render.ts` | `renderMarkdown(src): DocumentFragment`, `renderInline(src): DocumentFragment` |
+| `room/session.ts` | `RoomSession`: link, key, confirmed `BoardState` + pending re-applied (`state`, `confirmedState`), `lastSeq`, `status`, `pendingCount`, `unsentCount`, `syncError`, `actor`, `send(type, data, eventId?) → SendResult`, `load()`, `receive(env)`, `retrySync()`, `retryPending()`, `start()`, `stop()`, `flush()`, `subscribe((e: SessionEvent) => void)`, `outdated`, `canEdit(session)` (view role is read-only in the UI). Every event apply runs in one serial chain (`enqueue`), so `lastSeq` never goes back; a failed catch-up sets `syncError` and retries by itself (P2-FIX-03a). One snapshot loader (`loadSnapshot`) serves the first load and every reload: the newest snapshot, else the one behind it when it cannot be read. An event of an unknown type or `v` starts one `checkFormat` (`GET room info`); when the server's format version is newer, the session becomes `outdated` (event `{kind: "outdated"}`, board note with Reload) and writes no snapshot (P2-FIX-09b). `entryDetail(seq)` returns the `EntryDetail` the session recorded when it applied that event (confirmed or pending), in memory only; events loaded from a snapshot have none (P2-FIX-25). `checkTokens()` asks the server for the active API tokens and `isRevoked(memberId)` says which agent members have none any more (memory only, edit and owner links, P2-FIX-36) |
+| `sync/backoff.ts` | `cryptoRandom()`, `backoffDelay(attempt, random?)` — 1 s → 30 s with jitter (PROTOCOL.md §7) |
+| `sync/stream.ts` | `createSseParser(onMessage)`, `EventStream` (reconnect, watchdog, online/offline), `StreamStatus` |
+| `sync/queue.ts` | `PendingQueue`: serial send, idempotent retry, `confirm(id)`, `drained()`, `QueueOutcome` |
+| `sync/presence.ts` | `encodePresence(key, roomId, p)` / `decodePresence(key, roomId, blob)` (purpose `presence`, null on any error), `OnlineList` (60 s expiry by receipt time, self never expires, self → names → viewers), `PresenceSender` (one post at start, every 20 s while visible, failed post ignored) (P2-17) |
+| `device/rooms.ts` | rooms on this device: `listRooms()`, `getRoom()`, `saveRoom()`, `updateRoom()`, `removeRoom()`, `storageAvailable()`, `roleRank()`, `newMemberId()`, `adoptLegacyMemberId()` (localStorage `kanished.rooms.v1`, every access wrapped in try/catch; the stored link holds the room key) |
+| `ui/dom.ts` | `h(tag, attrs, ...children)` helper (textContent only), `clear(el)` |
+| `ui/media.ts` | `PHONE_QUERY` — `(max-width: 640px)`, the breakpoint app.css uses; `isPhoneLayout()` — false when the browser has no `matchMedia`; `onLayoutChange(cb)` — calls back when the layout flips, returns the unsubscribe (P2-19b) |
+| `ui/avatar.ts` | `initials(name)`, `renderAvatar(label, memberId)` — initials badge, "AI" for the `ai` member, no images |
+| `ui/label-chip.ts` | `renderLabelChip(label)` — coloured pill, `data-color` picks the theme tokens; the name is always shown |
+| `ui/focus-keep.ts` | `captureFocus(container)`, `restoreFocus(container, snap)`, `captureScroll(el)` (the scroll position of a container that is rebuilt, P2-FIX-35), `rebuilding(fn)`, `isRebuilding()`, `focusKeySelector(key)`, `refocus(el, key)` — edit-safe full re-renders: focus, caret, selection direction and scroll come back after a rebuild, and a blur a rebuild causes is ignored (P2-FIX-04a, D-027) |
+| `ui/states.ts` | `renderLoading`, `renderError(err, onRetry)`, `renderEmpty(text)`, `renderOfflineBanner(pendingCount?)`, `watchOnline(cb)` |
+| `ui/dialog.ts` | `openDialog(title, body, initialFocus, onEscape)`, `confirmDialog`, `promptDialog`, `closeAllDialogs()`, `closeDialogsOf(panel)` (accessible, stacked on top of each other, focus trap with `select`/`textarea`, Escape closes the top one, focus return; no `window.confirm`) (P2-FIX-05); the one dialog rule: the top dialog keeps the focus, Escape and Tab are handled on the document in the capture phase, `initialFocus` is an element or a function, a dialog goes with the drawer it was opened from, a `danger` confirm starts on Cancel (P2-FIX-32); `confirmDialog` takes `cancelLabel` for a question whose safe way has its own words ("Go back to the token", P3-FIX-03) |
+| `ui/panels.ts` | `registerPanel(close)`, `closeAllPanels()`, `isTopPanel(panel)`, `topPanel()` — the card panel and the side panels live on `document.body`, register themselves, and only the last one in the document answers Escape (P2-FIX-05); a side panel is matched by the frame's class `.side-panel` (P2-FIX-29) |
+| `ui/side-panel.ts` | `renderSidePanel(opts)` — the frame of People, Labels, Archived and Activity: the aside and its heading, Escape for the top panel, focus keeping and the close; a view supplies only its body (P2-FIX-13). The frame opens the aside as a modal drawer (`ui/drawer.ts`). Only one side panel is open: the frame closes the open one before it builds the next (P2-FIX-29) |
+| `ui/drawer.ts` | `openDrawer(panel, close)`, `raiseDrawer(panel)` — makes a side panel or the card panel a modal drawer: puts it into `document.body` with its backdrop under it, makes everything under the top drawer `inert`, keeps Tab inside it, closes it on a backdrop click with the drawer's own close, and registers it with `ui/panels.ts`. The drawers form a stack (a card on Archived) (P2-FIX-30) |
+| `ui/announce.ts` | `announce(text)` — one polite, visually hidden live region for screen-reader announcements (P2-16) |
+| `ui/icon.ts` | `renderIcon(name)` — the small line icons as inline SVG built node by node: the tile badges (checklist, comment, link, blocked) the icons of the header and its menus (P2-FIX-39) and those of a checklist item's menu and of the card's footer (P2-FIX-40); decorative, in the text colour and at the text size (P2-FIX-34) |
+| `ui/menu.ts` | `openMenu(anchor, items, options?)`, `closeMenu()` — the one popover menu (`role="menu"`, one at a time): arrow keys, Home, End, Escape and a click outside; an item can be a checkbox or a radio (`checked`, `radio`) and can carry an `icon`, a `meta` text at its right, a `dot`, a `separator` before it, `current` for the page on screen and a `side` button beside it; the options give the menu a `label` (its accessible name), a `head` line that is no item, `align: "end"` and `sheet: true`, which makes it a sheet at the bottom of a phone's screen over a scrim (P2-FIX-39); a menu without room under its anchor opens above it, and the class `menu-solid` makes it a solid surface for a menu over a drawer (P2-FIX-40) |
+| `ui/toast.ts` | `showToast({text, action?, ms?, alert?})`, `closeToast()` — one short line at the bottom of the page with at most one action, gone after 6 s (the time stops under the pointer or with the focus in it), spoken once through `ui/announce.ts`; never inert under a drawer (P2-FIX-34) |
+| `ui/time.ts` | `formatRelative(ms, now)`, `formatDate(ms)`, `formatDateTime(ms)` — pure, no locale APIs |
+| `views/*.ts` | `start.ts`, `room.ts` (`openRoom`, `showCreatedRoom` — link from fragment or device record, then the join prompt for edit/owner; a `401` with a view/edit record shows the replaced page, P2-18; `leaveRoom(root)` stops the session and closes its panels, and an open that finishes after it gives up — P2-FIX-05), `board.ts`, `header.ts` (`renderBoardHeader(session, {navigate, device, roomInfo, presence, actions}) → BoardHeader`: the top bar — Rooms, name, role, the "Key not saved" chip, `saveSlot`, the AI connector state, the avatar stack, Share and the Room menu; `HeaderActions` are what the menu's items do (people, labels, archived, activity, tokens, and on a phone `filters` with `open`/`count`/`sort`/`setSort`), `ownerKey` gives the chip and "Save owner key"; `tabsSlot` takes the phone's column tabs as the bar's second row, `menuButton()` is the menu's button in the current layout, `refresh()` redraws the chip and the phone's dot, `relayout()` switches between the two layouts, P2-FIX-39), `share.ts` (`shareLinks`, `openShareDialog` — the owner's Reset link per row and its retry/reload states, P2-18), `link-replaced.ts` (`renderLinkReplaced` — "This link was replaced" with "Remove from this device", P2-18), `owner-key.ts` (`openOwnerKeyDialog`, `roomKeyJson` v2, `shouldShowOwnerKeyReminder`), `device-rooms.ts`, `card-panel.ts`, `join.ts` (`renderJoin`), `tokens.ts` (P3; `renderTokensView` returns a `TokensView`: the cleanup with `leave(then?)` and `holdsToken()`, so that every way out asks while a new token is on screen, P3-FIX-03), `snippets.ts` (the setup blocks of a token: a title, the text to copy, and optional steps, note and Copy label), `burned.ts` (P4), … |
+| `views/error-page.ts` | `renderErrorPage({title, text, onRetry?, actions?, onBack, className?, backClassName?})` — the one layout of every page that cannot open what was asked for (`.problem-page`: the Kanished name, a heading, one sentence, the actions; "Try again" only with `onRetry`, always "Back to start"; the first action takes the focus). `roomProblem(code)` gives the heading, the sentence and whether a retry can help for an error code (`bad_link`, `no_key`, `key_mismatch`, `room_not_found` and `unauthorized` stay as they are: no retry); `renderRoomProblem(code, {onRetry?, onBack})` is the page for it. Used by `room.ts` (a room that cannot be opened), `board.ts` (a fatal session event), `link-replaced.ts` (with "Remove from this device") and `not-found.ts` (P2-FIX-37) |
+| `views/page-address.ts` | The page inside a room: `RoomPage` (`"board"`, `"tokens"`), `pageOfPath`, `roomPath`, and `PageAddress` (`current()`, `show(page)`, `onChange(listener)`). `historyAddress(roomId)` is the browser's address: `show("tokens")` adds a history entry at `/r/<roomId>/tokens` and carries the part after `#` along unchanged, `show("board")` goes one step back from such an entry (else it replaces the address), and `changed()` is called by `room.ts` when the browser moved in its history while the room stayed open. `memoryAddress()` has no history (tests, a board without a router). `board.ts` follows the address and never calls `history` itself (P3-FIX-03) |
+| `views/card/*.ts` | the card-panel section pattern (P2-06): `context.ts` (`CardSectionContext`, `buildSectionContext`, `renderSection`), one file per section; `panel-host.ts` (`PanelHost`, `setPanelHost`, `onPanelClose`, `rerenderPanel`, `openLabelManager`, `hasLabelManager` — the one host the sections register with; `focusAfterRender(...keys)` and `applyPendingFocus(panel)` give the focus to the button that opened an editor once the editor is gone, P2-FIX-31), `drafts.ts` (`getDraft`, `setDraft`, `clearDraft`, `clearCardDrafts`, `draftFields`, `renderDraftNote` — unsaved text per card and field, in memory on the session object only, P2-FIX-31), `assignees.ts` (`renderAssigneesSection`, checkbox picker), `checklist.ts` (`renderChecklistSection` — an item is its tick box, its text and one `⋯` button whose menu holds Edit, Move up, Move down and Delete, P2-FIX-40), `comments.ts` (`renderCommentsSection(ctx, now)`), `dates.ts` (`renderPriorityDatesSection(ctx, today)` — priority select and start/due date inputs, text-only on view links, P2-10; the three fields are one row, `.date-fields` > `.date-field`, each with its label above and its error below, P2-FIX-40), `links.ts` (`renderLinksSection` — safe anchors plus the add form, P2-11), `dependencies.ts` (`renderDependenciesSection` — blocker list, add-blocker picker with cycle-refusing options, Blocks list, P2-12), `history.ts` (`renderHistorySection(ctx, now)` — plain sentences newest first, "Show all (N)", P2-15; what changed from the session's `entryDetail`, P2-FIX-25) |
+| `views/members.ts` | `renderMembersPanel(session, {onClose, presence?})` — the People side panel (live; an agent whose token was revoked is listed last with "(revoked)", P2-FIX-36; with `presence` every member who is online carries "Online" and a visitor with a view link has a row of its own, P2-FIX-39), `memberIdsSorted(session)` — the People order reused by the assignee picker |
+| `views/labels.ts` | `renderLabelManager(session, {onClose})` — the room label set (live): create, rename, recolour, delete; one colour control (`colourDots`) for a new label and for an existing one (P2-FIX-36) |
+| `views/archived.ts` | `renderArchivedPanel(session, {openCard, onClose})` — the archived cards (live): search, Restore after the limit confirm, Delete with confirm (P2-13) |
+| `views/archive-undo.ts` | `offerArchiveUndo(session, cardId)` — the "Card archived" toast with Undo after an archive from the tile menu or the card panel; Undo is the Archived panel's `restoreCard` (same limit question), a refusal shows as an alert toast (P2-FIX-34) |
+| `views/column-limit.ts` | `confirmColumnLimit(state, columnId, movingCardId?)` — the "Column is full" confirm before add/move/restore, `promptColumnLimit(session, columnId)` — the "Set card limit…" prompt sending `column.updated` (P2-13) |
+| `views/activity.ts` | `renderActivityPanel(session, {openCard, onClose, now})` — the owner-only room activity log (live, paged by 50, card titles as buttons, P2-15) |
+| `views/move-dialog.ts` | `openMoveDialog(session, cardId)` — the "Move to…" dialog: column and position selects, the full-column confirm, announcements (P2-16) |
+| `views/column-tabs.ts` | `renderColumnTabs(state, {scrollTo, counts?, onActive?}) → {el, setActive(columnId), watch(container)}` — the phone layout's column switcher, the second row of the header's bar: one button per column with its visible card count and the tick of a done column, `aria-current` on the column in view; `onActive` tells the board which column the menu at the end of the row belongs to; `watch` follows the scroll position with an `IntersectionObserver` (threshold 0.6) or a throttled scroll handler, and returns the cleanup (P2-19b, P2-FIX-39) |
+| `views/filter-bar.ts` | `renderFilterBar(session, {initial, onChange, visibleCount}) → {el, update(state), clear(), openSheet(returnFocus), activeCount(), setSort(sort)}` — the filter bar: debounced text search, assignee/label/priority checkbox menus, due/blocked radios, sort select, Clear filters, "Showing N of M cards" (P2-14); on a phone the bar has no row of its own: the header's menu opens the full-screen sheet with the same controls and Done (`openSheet`) and sets the order (`setSort`), and the bar shows only its status line (P2-19b, P2-FIX-39); `destroy()` detaches its layout listener |
+| `views/online.ts` | `watchPresence(session, {now}) → Presence` (`people()`, `isOnline(memberId)`, `offline()`, `subscribe`, `destroy()`) — decodes presence events once for the whole board: names from the state, then the payload, then "Viewer"; a 10 s interval drops expired entries (P2-17). `renderAvatarStack(session, presence, {onOpen}) → {el, destroy()}` — the header's stacked avatars: a dot on who is online, the accessible name "People: N members, M online: …", the same names in a tip under the pointer and under the keyboard focus (Escape hides it), a click opens People (FR-LINK-06, P2-FIX-39). `onlineLabel(person)`, `countWords(n, noun)` |
+| `views/card/labels.ts` | `renderLabelsSection(ctx)` — chips, the checkbox picker, the manager link (P2-09) |
+| `router.ts` | `/` → start, `/r/<roomId>` and `/r/<roomId>/tokens` → room (link from the fragment, else the device record; the page inside the room is a part of the path, P3-FIX-03), `/oauth/authorize` → consent (P3) |
+
+## 5. Error handling
+
+- Go functions return errors; HTTP handlers map them to `httpx.WriteError` with a stable code.
+- A recover middleware turns panics into 500 `internal`; the server keeps running.
+- The web app maps every error code to plain words and a retry path.
+
+## 6. Storage
+
+- `/data/rooms/<roomId>.db` — one SQLite file per room, WAL mode (Phase 1).
+- `/data/instance.db` — created in Phase 3 (P3-08): OAuth client registrations only (client id,
+  name, redirect URIs, creation time), no content, no secrets.
+- Rooms-per-IP-per-day counters and rate-limit buckets (Phase 4) stay **in memory** and reset on
+  restart; client IPs are never written to disk.
+- Never destructive migrations; each room file stores its schema version.
+
+## 7. Networking
+
+- Plain HTTP on `KANISHED_ADDR` behind a TLS reverse proxy. Client IP from `X-Forwarded-For` only
+  when the peer is in `KANISHED_TRUSTED_PROXIES`.
+- Server timeouts: ReadHeader 5 s, Read 30 s, Idle 120 s, no write timeout (SSE).
+- The server makes no outgoing connections.
+
+## 8. Security and privacy
+
+- Secrets at runtime: access-secret hashes in room files; room keys never on the server (except in
+  memory during a web connector request).
+- Security headers on every response (CSP `default-src 'self'`, no referrer, no framing).
+- Logs: CONVENTIONS.md §Logging.
+
+## 9. Concurrency
+
+- One goroutine per request (net/http). Each open room has one writer lock; events are appended in
+  order under it. Idle rooms are closed. SSE subscribers per room get events through a channel.

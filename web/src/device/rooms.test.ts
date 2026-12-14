@@ -1,0 +1,196 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { formatLink } from "../crypto/link";
+import { b64u } from "../crypto/b64u";
+import {
+  adoptLegacyMemberId,
+  getRoom,
+  listRooms,
+  newMemberId,
+  removeRoom,
+  roleRank,
+  saveRoom,
+  storageAvailable,
+  updateRoom,
+} from "./rooms";
+import type { DeviceRoom } from "./rooms";
+
+const ROOM_A = "AAAAAAAAAAAAAAAAAAAAAA";
+const ROOM_B = "AQIDBAUGBwgJCgsMDQ4PEA";
+const KEY32 = new Uint8Array(32).fill(7);
+const SECRET32 = new Uint8Array(32).fill(9);
+
+function linkOf(roomId: string, host = "http://localhost:8080"): string {
+  return formatLink({ host, roomId, key: KEY32, secret: SECRET32 });
+}
+
+function room(over: Partial<DeviceRoom> = {}): DeviceRoom {
+  return {
+    roomId: ROOM_A,
+    host: "http://localhost:8080",
+    link: linkOf(ROOM_A),
+    role: "owner",
+    name: "Alpha",
+    memberId: "BBBBBBBBBBB",
+    memberName: "Ana",
+    joined: true,
+    ownerKeySaved: false,
+    ownerKeyReminderOff: false,
+    addedAt: 1000,
+    lastOpenedAt: 2000,
+    ...over,
+  };
+}
+
+describe("device/rooms", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    localStorage.clear();
+  });
+
+  it("storageAvailable is true with a working localStorage", () => {
+    expect(storageAvailable()).toBe(true);
+  });
+
+  it("save → get → list in lastOpenedAt descending order; save replaces by roomId", () => {
+    expect(listRooms()).toEqual([]);
+    expect(saveRoom(room({ roomId: ROOM_A, lastOpenedAt: 2000 }))).toBe(true);
+    expect(saveRoom(room({ roomId: ROOM_B, host: "http://localhost:8080", link: linkOf(ROOM_B), name: "Beta", lastOpenedAt: 3000 }))).toBe(true);
+    expect(listRooms().map((r) => r.roomId)).toEqual([ROOM_B, ROOM_A]);
+    expect(getRoom(ROOM_A)?.name).toBe("Alpha");
+    // Replace: same roomId, new name, no duplicate.
+    expect(saveRoom(room({ roomId: ROOM_A, name: "Alpha 2", lastOpenedAt: 4000 }))).toBe(true);
+    expect(listRooms().map((r) => r.roomId)).toEqual([ROOM_A, ROOM_B]);
+    expect(getRoom(ROOM_A)?.name).toBe("Alpha 2");
+    expect(JSON.parse(localStorage.getItem("kanished.rooms.v1") ?? "[]")).toHaveLength(2);
+  });
+
+  it("updateRoom patches fields and keeps roomId; unknown room → false", () => {
+    saveRoom(room());
+    expect(updateRoom(ROOM_A, { name: "Renamed", lastOpenedAt: 5000, ownerKeySaved: true })).toBe(true);
+    const r = getRoom(ROOM_A);
+    expect(r?.name).toBe("Renamed");
+    expect(r?.lastOpenedAt).toBe(5000);
+    expect(r?.ownerKeySaved).toBe(true);
+    expect(r?.roomId).toBe(ROOM_A);
+    expect(updateRoom("CCCCCCCCCCCCCCCCCCCCCC", { name: "x" })).toBe(false);
+  });
+
+  it("removeRoom deletes only that record", () => {
+    saveRoom(room({ roomId: ROOM_A }));
+    saveRoom(room({ roomId: ROOM_B, link: linkOf(ROOM_B) }));
+    expect(removeRoom(ROOM_A)).toBe(true);
+    expect(getRoom(ROOM_A)).toBeNull();
+    expect(getRoom(ROOM_B)).not.toBeNull();
+  });
+
+  it("invalid JSON reads as []; non-array reads as []", () => {
+    localStorage.setItem("kanished.rooms.v1", "{not json");
+    expect(listRooms()).toEqual([]);
+    localStorage.setItem("kanished.rooms.v1", '{"a":1}');
+    expect(listRooms()).toEqual([]);
+  });
+
+  it("entries with a missing field, a bad role or a mismatched link are skipped", () => {
+    const good = room();
+    const raw = [
+      good,
+      { ...room(), roomId: undefined }, // missing field
+      { ...room(), role: "admin" }, // bad role
+      { ...room(), link: linkOf(ROOM_B) }, // link room id mismatch
+      { ...room(), link: "not a link" }, // unparsable link
+      { ...room(), memberId: "short" }, // bad member id
+      "string",
+      null,
+    ];
+    localStorage.setItem("kanished.rooms.v1", JSON.stringify(raw));
+    const all = listRooms();
+    expect(all).toHaveLength(1);
+    expect(all[0]?.roomId).toBe(ROOM_A);
+  });
+
+  it("missing ownerKey… fields default to false", () => {
+    const r = room();
+    const raw = JSON.parse(JSON.stringify(r)) as Record<string, unknown>;
+    delete raw.ownerKeySaved;
+    delete raw.ownerKeyReminderOff;
+    localStorage.setItem("kanished.rooms.v1", JSON.stringify([raw]));
+    const got = getRoom(ROOM_A);
+    expect(got?.ownerKeySaved).toBe(false);
+    expect(got?.ownerKeyReminderOff).toBe(false);
+  });
+
+  it("saveRoom refuses an invalid entry", () => {
+    expect(saveRoom({ ...room(), role: "admin" as never })).toBe(false);
+    expect(listRooms()).toEqual([]);
+  });
+
+  it("setItem throwing → save/update/remove return false, list reads []", () => {
+    vi.stubGlobal("localStorage", {
+      getItem: () => {
+        throw new Error("denied");
+      },
+      setItem: () => {
+        throw new Error("denied");
+      },
+      removeItem: () => {
+        throw new Error("denied");
+      },
+      clear: () => {},
+    });
+    expect(storageAvailable()).toBe(false);
+    expect(saveRoom(room())).toBe(false);
+    expect(updateRoom(ROOM_A, { name: "x" })).toBe(false);
+    expect(removeRoom(ROOM_A)).toBe(false);
+    expect(listRooms()).toEqual([]);
+    expect(getRoom(ROOM_A)).toBeNull();
+    expect(adoptLegacyMemberId(ROOM_A)).toBeNull();
+  });
+
+  it("the localStorage getter throwing → storageAvailable() === false", () => {
+    vi.stubGlobal("localStorage", undefined);
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      get() {
+        throw new Error("denied");
+      },
+    });
+    expect(storageAvailable()).toBe(false);
+    expect(listRooms()).toEqual([]);
+    expect(saveRoom(room())).toBe(false);
+  });
+
+  it("roleRank orders view < edit < owner", () => {
+    expect(roleRank("view")).toBeLessThan(roleRank("edit"));
+    expect(roleRank("edit")).toBeLessThan(roleRank("owner"));
+    expect(roleRank("view")).toBe(0);
+    expect(roleRank("edit")).toBe(1);
+    expect(roleRank("owner")).toBe(2);
+  });
+
+  it("newMemberId returns 11 b64u chars and unique values", () => {
+    const a = newMemberId();
+    const b = newMemberId();
+    expect(a).toHaveLength(11);
+    expect(/^[A-Za-z0-9_-]{11}$/.test(a)).toBe(true);
+    expect(a).not.toBe(b);
+  });
+
+  it("adoptLegacyMemberId returns the Phase 1 id once and deletes the key", () => {
+    localStorage.setItem(`kanished.member.${ROOM_A}`, "DDDDDDDDDDD");
+    expect(adoptLegacyMemberId(ROOM_A)).toBe("DDDDDDDDDDD");
+    expect(localStorage.getItem(`kanished.member.${ROOM_A}`)).toBeNull();
+    // Adopted once: the second call finds nothing.
+    expect(adoptLegacyMemberId(ROOM_A)).toBeNull();
+    // Invalid legacy value → null, key still deleted.
+    localStorage.setItem(`kanished.member.${ROOM_B}`, "no");
+    expect(adoptLegacyMemberId(ROOM_B)).toBeNull();
+    expect(localStorage.getItem(`kanished.member.${ROOM_B}`)).toBeNull();
+  });
+
+  it("round-trips a record with a derived link (host normalised)", () => {
+    const link = linkOf(ROOM_A, "https://Board.Example.COM:8443");
+    expect(saveRoom(room({ link, host: "https://board.example.com:8443" }))).toBe(true);
+    expect(getRoom(ROOM_A)?.link).toBe(link);
+    expect(b64u(KEY32)).toHaveLength(43);
+  });
+});

@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"v\":1,\"type\":\"room.created\",\"bY\":\"00000000000\",\"00\":0,\"dAtA\":{\"name\":\"0\",\"columns\":[{\"columnId\":\"00000000000\",\"title\":\"0\",\"done\":false}]}}")

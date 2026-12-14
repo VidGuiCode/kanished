@@ -1,0 +1,44 @@
+services:
+  kanished:
+    build: .
+    image: kanished:local
+    restart: unless-stopped
+    ports:
+      # The reverse proxy on the same host points at 127.0.0.1:8080.
+      # If the proxy runs inside Docker, remove this and attach both to one network instead.
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - kanished-data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=16m"]
+    environment:
+      KANISHED_LOG_LEVEL: info
+      # Every setting with its default — see docs/DESIGN.md "Limits & anti-spam".
+      # KANISHED_ADDR: ":8080"
+      # KANISHED_DATA_DIR: /data
+      # KANISHED_TRUSTED_PROXIES: ""     # comma-separated CIDRs/IPs allowed to send X-Forwarded-For
+      # KANISHED_MAX_ROOMS: "500"
+      # KANISHED_ROOMS_PER_IP_PER_DAY: "10"
+      # counted in memory; resets when the container restarts
+      # KANISHED_MAX_ROOM_SIZE: 50MB
+      # KANISHED_MAX_TOTAL_STORAGE: 5GB
+      # KANISHED_MAX_CARDS_PER_ROOM: "1000"
+      # KANISHED_MAX_COLUMNS_PER_BOARD: "20"
+      # KANISHED_MAX_TOKENS_PER_ROOM: "20"
+      # KANISHED_UNUSED_ROOM_TTL: 24h
+      # KANISHED_RATE_LIMIT: 60/min
+      # strict per-address budget: room creation, OAuth, failed logins
+      # KANISHED_RATE_LIMIT_TOKEN: 300/min
+      # KANISHED_RATE_LIMIT_LINK: 600/min
+      # KANISHED_RATE_LIMIT_ADDRESS: 600/min
+      # KANISHED_RATE_LIMIT_PRESENCE: 120/min
+      # KANISHED_CREATE_PASSWORD: ""     # optional room-creation password (any letters, at most 256 bytes); never logged; joining rooms stays link-only; use a long password
+    deploy:
+      resources:
+        limits:
+          memory: 128m
+
+volumes:
+  kanished-data:

@@ -1,0 +1,201 @@
+# Kanished — design decisions
+
+Recorded from the founding brainstorm (2026-11-27). Change this file when a decision changes.
+
+## Name
+
+**Kanished** = kanban + vanished ("the board kanished"). Chosen over EmberBoard, Burn After Use,
+HearthBoard, DispoBoard, Throwaway Kanban. Rejected: Kanaway (kanaway.com is a JLPT kana-learning
+site; Kanaway Seafoods Inc; "kanaway" is a Tagalog bird word), Campfire (37signals), Slate and
+LibreBoard (taken), OpenEmber (robotics framework), Kan.bn / Kanzo / AgentBoard / Corkboard (exist).
+
+## Goals
+
+- **Self-hosted from day one.** Target: one VPS, one domain, one reverse proxy, one container.
+- **Lightweight.** Small image, low idle RAM, low CPU per request — many AI requests on a small box.
+- **The operator cannot read the boards.** End-to-end encryption is always on. There is no
+  plaintext mode. Only exception: a room whose members create a web connector API token (see
+  below) — the server then decrypts in memory while it answers that AI agent, and the room shows it.
+- **Easy to put behind a proxy, small attack surface.**
+
+## Core model
+
+- **Rooms are the unit.** One room = one project board. No accounts, no signup, ever.
+- **Create and go (like draw.io).** Creating a room opens its board at once; the creator is the
+  owner on this browser. There is no key card to read first (v0.1 had one; replaced in v0.2).
+- **Capability links instead of credentials.** Each room has three links: join link (edit), view
+  link (read-only), owner link (extend, burn, reset links; every link can export). A **Share**
+  button shows, at any time, the links you may give out, with Copy and a QR code: the owner sees
+  the join and view links, a member the join link, a viewer the view link.
+- **Only the owner key needs a backup.** The owner link is the owner key. The board reminds the
+  owner to save it (copy, QR code to open it on a phone, or `room-key.json`) until it is saved.
+  The join and view secrets are derived from the owner secret with a link version, so the owner key
+  alone shows every link again on any device; resetting a link moves it to the next version. They
+  are not stored inside the room: viewers hold the room key and could read them.
+- **Link format:** `https://<host>/r/<roomId>#k=<roomKey>&t=<accessToken>`. Everything after `#`
+  stays in the browser. The browser sends only the access token (in a header); the server stores
+  only its hash. The room key is never sent to the server.
+- **Losing all links = unrecoverable by design.** The room then expires at its timer, so "lost"
+  means "unreachable, then deleted", never "leaked forever".
+- **This device remembers.** Browsers store created/joined rooms in localStorage ("rooms on this
+  device"), so the same browser gets back in without the link.
+
+## End-to-end encryption (always on, in the MVP)
+
+- **Key:** one random 256-bit room key per room, created in the browser, carried only in the link
+  fragment. Cipher: AES-256-GCM (WebCrypto in the browser, Go standard library in the agent bridge).
+  The same format on both sides.
+- **What the server stores:** an append-only log of encrypted events per room (card created,
+  moved, edited, commented, ...), plus encrypted snapshots that clients write to keep the log short.
+  The server orders and relays events. It cannot read, search or merge them — clients do that.
+- **Permissions without reading:** the server checks the access token's role (view / edit / owner)
+  before it accepts a read, a write or a burn. A view link holds the key but no write right.
+- **Names are encrypted too:** board, column and card titles, member display names, comments,
+  checklists, links.
+- **What the server can still see (metadata):** that a room exists, its size, the number and
+  timing of events, which token id made each event, IP addresses. Not the content.
+- **Known limit:** the web page code comes from the server. An operator who changes the server
+  could serve changed page code. This is true for every web-based E2E app. The agent bridge does
+  not depend on the served page code.
+
+## AI agents (MCP) — API tokens
+
+Each room has an **API tokens** page (edit or owner link). A user clicks "Create API token",
+gives it a name (for example "Claude — backend tasks"), picks read or edit rights, and picks one
+of two kinds. The token is shown once. It contains the room id, an access secret and the room key;
+the server stores only a hash of the access secret. Tokens can be revoked at any time on the same
+page.
+
+**1. Local token — fully encrypted.** Used with the Kanished binary in **bridge mode**, which runs
+on the agent's machine and decrypts locally. The server never sees the key.
+
+```bash
+claude mcp add kanished -- kanished mcp --token "kan_local_..."
+# or, without installing the binary:
+claude mcp add kanished -- docker run -i --rm ghcr.io/<you>/kanished mcp --token "kan_local_..."
+```
+
+Transport: stdio (Claude Code, Cursor and other MCP clients that run local commands).
+
+**2. Web connector token — no helper needed.** Pasted into any MCP connector (claude.ai
+Connectors, Cursor, ...) together with the server's MCP address:
+
+```
+URL:    https://board.example.com/mcp
+Header: Authorization: Bearer kan_web_...
+```
+
+Transport: streamable HTTP. The server takes the key from the token, decrypts the room **in
+memory for that request only**, answers, and drops the key. It never writes the key or plaintext
+to disk or logs. Trade-off, accepted: while the request runs, the server could read that room.
+So a room with an active web connector token shows a visible badge **"AI connector active"**, and
+the token page states this in one line. After the last web connector token is revoked, the room
+keeps the note `AI connector was used since <date>`: a changed server could have kept the room key.
+
+**Tools (both kinds):** PROTOCOL.md §11 is the list. P3-05 narrows it to OQ-10: an agent's
+  `delete_card` archives the card, and agents get no burn tool in v1.
+- Agents appear as board members with their own token id, name and `@ai` assignee.
+- **Audit log:** every event records the actor (token id + encrypted display name). When an AI
+  moves a card at 2am, you can see it.
+
+## Timer & persistence
+
+- **Sliding inactivity timer.** Default: a room is deleted after **30 days without activity**.
+  Activity = opening the board, a change, a token change, or an agent's tool call (exact list:
+  PROTOCOL.md §6 "Room activity"). An idle open tab does not count.
+- **Extend:** the owner can set the inactivity limit to 7 days, 30 days, 90 days or **6 months
+  (maximum)**.
+- **Warning:** when fewer than 7 days are left, the room shows a banner with "Export now" and
+  "Extend".
+- **Storage:** one SQLite file per room (WAL mode) on a mounted volume. Survives restarts and
+  container rebuilds. Not replicated / not HA — it's a self-host. A backup of the volume contains
+  only ciphertext.
+
+## Burn & export
+
+- **Export runs in the browser** (or the bridge), because only clients can decrypt: Markdown + JSON
+  archive, saved on the user's device.
+- **Owner burn:** export → server deletes the room file → all tokens stop working.
+- **Timer expiry:** the server deletes the room file. It cannot export (it has no key), so the
+  warning banner is the only chance to export.
+- **What a burn deletes:** the server's copy of the room. Backups that the operator made and
+  exports that members saved are not affected; a person who still has a link of the room and
+  such a copy can read it.
+
+## Limits & anti-spam
+
+Room creation is open: no account, no password by default. Limits in the config protect the
+server. All are environment variables in `docker-compose.yml`.
+
+| Variable | Default | What it stops |
+|---|---|---|
+| `KANISHED_MAX_ROOMS` | 500 | Rooms created until the server is full |
+| `KANISHED_ROOMS_PER_IP_PER_DAY` | 10 | One person or bot spamming new rooms |
+| `KANISHED_MAX_ROOM_SIZE` | 50MB | One room filling the disk |
+| `KANISHED_MAX_TOTAL_STORAGE` | 5GB | All rooms together filling the VPS |
+| `KANISHED_MAX_CARDS_PER_ROOM` | 1000 | Very large boards (enforced by the app) |
+| `KANISHED_MAX_COLUMNS_PER_BOARD` | 20 | Same (enforced by the app) |
+| `KANISHED_MAX_TOKENS_PER_ROOM` | 20 | API token spam |
+| `KANISHED_UNUSED_ROOM_TTL` | 24h | Rooms created and never opened again |
+| `KANISHED_RATE_LIMIT` | 60/min per address | Strict budget for room creation, OAuth and metadata requests and failed authentication (wrong links, wrong tokens) |
+| `KANISHED_RATE_LIMIT_LINK` | 600/min per link and room | Edits from people sharing a link |
+| `KANISHED_RATE_LIMIT_ADDRESS` | 600/min per address | Floods from one network |
+| `KANISHED_RATE_LIMIT_PRESENCE` | 120/min per link and room | Presence floods |
+| `KANISHED_RATE_LIMIT_TOKEN` | 300/min per API token | AI agent floods |
+| `KANISHED_CREATE_PASSWORD` | empty (off) | Optional lock if the server is ever spammed |
+
+Room creation, OAuth and metadata requests and failed authentications count against
+`KANISHED_RATE_LIMIT` per client address (IPv6 by /64). People sharing a link count together in each room,
+with a separate, loose limit per address. Page files are free. Presence posts have their own
+budget for links. All token requests use only the token budget. The route determines which
+limits apply, regardless of request headers. These counters reset on restart.
+
+**Other settings**
+
+| Variable | Default | What it does | Added to `internal/config` by |
+|---|---|---|---|
+| `KANISHED_PUBLIC_URL` | empty (derived from the request: scheme and host) | Public origin, e.g. `https://board.example.com`; needed for the OAuth issuer and `/mcp` metadata behind a reverse proxy | P3-07 |
+| `KANISHED_METRICS_ADDR` | empty (off) | Prometheus metrics on a separate address (e.g. `127.0.0.1:9090`); never expose it publicly | P5-03 |
+
+- **Why some limits are "enforced by the app":** boards are encrypted, so the server cannot tell
+  a card from a column. The app (browser and bridge) enforces card and column limits. The server
+  enforces what it can see: room count, room size, total storage, token count, request rates.
+  Room size is the hard stop behind the app limits.
+- **Unused room:** a room with no event after creation besides the initial setup.
+- When a limit is hit, the server answers with a clear error (HTTP 429 for rates, 507 for
+  storage, 403 for room count), and the app shows it in plain words.
+
+## Security & deployment
+
+- **One static Go binary** in a `scratch`/distroless image (target: under 20 MB). No shell, no
+  package manager, no runtime dependencies.
+- Runs as a non-root user, read-only root filesystem, one port (`8080`), one data volume
+  (`/data`), a `/healthz` endpoint.
+- **TLS at the reverse proxy** (Caddy, Traefik, nginx). The app speaks plain HTTP inside the
+  Docker network. A setting lists trusted proxies, so client IPs (for rate limits) are read from
+  `X-Forwarded-For` only when the request comes from the proxy.
+- Realtime via Server-Sent Events (plain HTTP, works behind any proxy; turn off proxy buffering
+  for `/api/v1/rooms/*/stream`).
+- P3-12 adds per-IP request limits. P4-06 adds limits per link, token, and address.
+- The server sends strict security headers. The content security policy blocks third-party scripts.
+
+## Stack
+
+- **Go** (current stable), standard library `net/http`, `modernc.org/sqlite` (pure Go, no CGO, so
+  the binary stays static), the official MCP Go SDK (`github.com/modelcontextprotocol/go-sdk`) for
+  bridge mode.
+- **Frontend:** small vanilla TypeScript app (no framework), bundled with esbuild, embedded in the
+  binary with `go:embed`.
+- **Why Go over Node:** about 10× smaller image, about 3–5× less idle RAM, cheap concurrency for
+  many simultaneous AI requests, one binary for both server and bridge, smaller attack surface.
+  Cost: the server is not TypeScript like the owner's other repos.
+
+## MVP scope
+
+Rooms + capability links + Share and owner key, E2E encryption, columns/cards with drag-drop, realtime sync,
+API tokens page (local + web connector), MCP bridge and HTTP MCP endpoint with the tools above, sliding inactivity timer with extend and warning, burn with
+browser export, the limits above. One container behind a reverse proxy.
+
+## Open questions
+
+- Hosted "burner" tier as a later product surface?

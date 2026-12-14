@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Blocks the common ways secrets and private planning end up in git. Not a replacement for care.
+# Active via: git config core.hooksPath scripts/hooks
+set -u
+cd "$(git rev-parse --show-toplevel)" || exit 1
+fail=0
+
+staged="$(git diff --cached --name-only --diff-filter=ACMR)"
+[ -z "$staged" ] && exit 0
+
+# 1. Files that must never be committed.
+bad_files="$(printf '%s\n' "$staged" | grep -Ei '(^|/)(AGENTS\.local\.md|local\.properties|\.env(\..+)?|secrets?\..+|credentials\..+|id_(rsa|ed25519)[^/]*)$|\.(pem|key|p12|pfx|jks|keystore)$' | grep -v '\.env\.example$' | grep -vE '^web/src/crypto/secrets(\.test)?\.ts$')"
+if [ -n "$bad_files" ]; then
+    echo "pre-commit: refused — local or secret files are staged:" >&2
+    printf '  %s\n' $bad_files >&2
+    fail=1
+fi
+
+# 2. Private files: planning/ (its own private repo) and all agent instructions never enter this
+#    public repo.
+priv_files="$(printf '%s\n' "$staged" | grep -E '^(planning/|skills/|\.claude/|\.agents/|\.vibe/|CLAUDE\.md$|AGENTS\.md$|AGENTS\.local(\.example)?\.md$)')"
+if [ -n "$priv_files" ]; then
+    echo "pre-commit: refused — private files are staged (planning and agent files stay out of" >&2
+    echo "pre-commit: this public repo):" >&2
+    printf '  %s\n' $priv_files >&2
+    fail=1
+fi
+
+# 3. Secret-looking content in the added lines.
+patterns='-----BEGIN [A-Z ]*PRIVATE KEY-----|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{40,}|sk-[A-Za-z0-9_-]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}'
+hits="$(git diff --cached -U0 --no-color | grep -E '^\+' | grep -v '^+++' | grep -E -- "$patterns")"
+if [ -n "$hits" ]; then
+    echo "pre-commit: refused — staged lines look like a key or token:" >&2
+    printf '%s\n' "$hits" | cut -c1-80 >&2
+    fail=1
+fi
+
+[ "$fail" -ne 0 ] && echo "pre-commit: fix it, or ask the owner. Never bypass with --no-verify." >&2
+exit "$fail"

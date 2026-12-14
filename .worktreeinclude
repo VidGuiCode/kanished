@@ -1,0 +1,7 @@
+# Gitignored files Worktrunk copies into new worktrees.
+# Only harmless local config. Never list keys, .env files with real secrets, or planning/.
+CLAUDE.md
+AGENTS.md
+AGENTS.local.md
+.agents/
+.vibe/

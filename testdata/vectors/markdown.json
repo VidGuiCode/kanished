@@ -1,0 +1,1351 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "empty",
+      "input": "",
+      "inline": false,
+      "output": []
+    },
+    {
+      "name": "plain paragraph",
+      "input": "hello world",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            "hello world"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "two paragraphs",
+      "input": "one\n\ntwo",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            "one"
+          ]
+        },
+        {
+          "tag": "p",
+          "children": [
+            "two"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "line break in paragraph",
+      "input": "line one\nline two",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            "line one",
+            {
+              "tag": "br"
+            },
+            "line two"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "h1",
+      "input": "# Title",
+      "inline": false,
+      "output": [
+        {
+          "tag": "h1",
+          "children": [
+            "Title"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "h2",
+      "input": "## Sub",
+      "inline": false,
+      "output": [
+        {
+          "tag": "h2",
+          "children": [
+            "Sub"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "h3",
+      "input": "### Deep",
+      "inline": false,
+      "output": [
+        {
+          "tag": "h3",
+          "children": [
+            "Deep"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "h4 is text",
+      "input": "#### not a heading",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            "#### not a heading"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "hash no space is text",
+      "input": "#nospace",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            "#nospace"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "heading closing hashes",
+      "input": "## Title ##",
+      "inline": false,
+      "output": [
+        {
+          "tag": "h2",
+          "children": [
+            "Title"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "strong",
+      "input": "**bold**",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            {
+              "tag": "strong",
+              "children": [
+                "bold"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "strong underscores",
+      "input": "__bold__",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            {
+              "tag": "strong",
+              "children": [
+                "bold"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "em star",
+      "input": "*it*",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            {
+              "tag": "em",
+              "children": [
+                "it"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "em underscore",
+      "input": "_it_",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            {
+              "tag": "em",
+              "children": [
+                "it"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "strong em",
+      "input": "***bi***",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            {
+              "tag": "em",
+              "children": [
+                {
+                  "tag": "strong",
+                  "children": [
+                    "bi"
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "bold with italic",
+      "input": "**bold *and italic***",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            {
+              "tag": "strong",
+              "children": [
+                "bold ",
+                {
+                  "tag": "em",
+                  "children": [
+                    "and italic"
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "snake_case no em",
+      "input": "snake_case_name",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            "snake_case_name"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "spaced star no em",
+      "input": "* not em *",
+      "inline": false,
+      "output": [
+        {
+          "tag": "ul",
+          "children": [
+            {
+              "tag": "li",
+              "children": [
+                "not em *"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "unclosed strong",
+      "input": "**x",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            "**x"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "40-star runs stay linear",
+      "input": "****************************************x****************************************",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            "*************************************",
+            {
+              "tag": "em",
+              "children": [
+                {
+                  "tag": "strong",
+                  "children": [
+                    "**********************************",
+                    {
+                      "tag": "em",
+                      "children": [
+                        {
+                          "tag": "strong",
+                          "children": [
+                            "*******************************",
+                            {
+                              "tag": "em",
+                              "children": [
+                                {
+                                  "tag": "strong",
+                                  "children": [
+                                    "****************************",
+                                    {
+                                      "tag": "em",
+                                      "children": [
+                                        {
+                                          "tag": "strong",
+                                          "children": [
+                                            "*************************",
+                                            {
+                                              "tag": "em",
+                                              "children": [
+                                                {
+                                                  "tag": "strong",
+                                                  "children": [
+                                                    "**********************",
+                                                    {
+                                                      "tag": "em",
+                                                      "children": [
+                                                        {
+                                                          "tag": "strong",
+                                                          "children": [
+                                                            "*******************",
+                                                            {
+                                                              "tag": "em",
+                                                              "children": [
+                                                                {
+                                                                  "tag": "strong",
+                                                                  "children": [
+                                                                    "****************",
+                                                                    {
+                                                                      "tag": "em",
+                                                                      "children": [
+                                                                        {
+                                                                          "tag": "strong",
+                                                                          "children": [
+                                                                            "*************",
+                                                                            {
+                                                                              "tag": "em",
+                                                                              "children": [
+                                                                                {
+                                                                                  "tag": "strong",
+                                                                                  "children": [
+                                                                                    "**********",
+                                                                                    {
+                                                                                      "tag": "em",
+                                                                                      "children": [
+                                                                                        {
+                                                                                          "tag": "strong",
+                                                                                          "children": [
+                                                                                            "**********x**********"
+                                                                                          ]
+                                                                                        }
+                                                                                      ]
+                                                                                    }
+                                                                                  ]
+                                                                                }
+                                                                              ]
+                                                                            }
+                                                                          ]
+                                                                        }
+                                                                      ]
+                                                                    }
+                                                                  ]
+                                                                }
+                                                              ]
+                                                            }
+                                                          ]
+                                                        }
+                                                      ]
+                                                    }
+                                                  ]
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "inline code",
+      "input": "`x`",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            {
+              "tag": "code",
+              "children": [
+                "x"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "double backtick with backtick",
+      "input": "``a`b``",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            {
+              "tag": "code",
+              "children": [
+                "a`b"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "unclosed backtick",
+      "input": "`x",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            "`x"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "fence with script",
+      "input": "```\n<script>alert(1)</script>\n```",
+      "inline": false,
+      "output": [
+        {
+          "tag": "pre",
+          "children": [
+            {
+              "tag": "code",
+              "children": [
+                "<script>alert(1)</script>"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "tilde fence",
+      "input": "~~~\ncode\n~~~",
+      "inline": false,
+      "output": [
+        {
+          "tag": "pre",
+          "children": [
+            {
+              "tag": "code",
+              "children": [
+                "code"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "unclosed fence",
+      "input": "```\nabc",
+      "inline": false,
+      "output": [
+        {
+          "tag": "pre",
+          "children": [
+            {
+              "tag": "code",
+              "children": [
+                "abc"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "stars in code span",
+      "input": "`**x**`",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            {
+              "tag": "code",
+              "children": [
+                "**x**"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "bullet dash",
+      "input": "- a\n- b",
+      "inline": false,
+      "output": [
+        {
+          "tag": "ul",
+          "children": [
+            {
+              "tag": "li",
+              "children": [
+                "a"
+              ]
+            },
+            {
+              "tag": "li",
+              "children": [
+                "b"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "bullet star",
+      "input": "* a",
+      "inline": false,
+      "output": [
+        {
+          "tag": "ul",
+          "children": [
+            {
+              "tag": "li",
+              "children": [
+                "a"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "bullet plus",
+      "input": "+ a",
+      "inline": false,
+      "output": [
+        {
+          "tag": "ul",
+          "children": [
+            {
+              "tag": "li",
+              "children": [
+                "a"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "ordered from 1",
+      "input": "1. a\n2. b",
+      "inline": false,
+      "output": [
+        {
+          "tag": "ol",
+          "children": [
+            {
+              "tag": "li",
+              "children": [
+                "a"
+              ]
+            },
+            {
+              "tag": "li",
+              "children": [
+                "b"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "ordered from 3",
+      "input": "3. a",
+      "inline": false,
+      "output": [
+        {
+          "tag": "ol",
+          "attrs": {
+            "start": "3"
+          },
+          "children": [
+            {
+              "tag": "li",
+              "children": [
+                "a"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "ordered paren",
+      "input": "1) a",
+      "inline": false,
+      "output": [
+        {
+          "tag": "ol",
+          "children": [
+            {
+              "tag": "li",
+              "children": [
+                "a"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "two lists",
+      "input": "- a\n\n1. b",
+      "inline": false,
+      "output": [
+        {
+          "tag": "ul",
+          "children": [
+            {
+              "tag": "li",
+              "children": [
+                "a"
+              ]
+            }
+          ]
+        },
+        {
+          "tag": "ol",
+          "children": [
+            {
+              "tag": "li",
+              "children": [
+                "b"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "continuation line",
+      "input": "- a\n  cont",
+      "inline": false,
+      "output": [
+        {
+          "tag": "ul",
+          "children": [
+            {
+              "tag": "li",
+              "children": [
+                "a",
+                {
+                  "tag": "br"
+                },
+                "cont"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "indented marker flattened",
+      "input": "- a\n  - b",
+      "inline": false,
+      "output": [
+        {
+          "tag": "ul",
+          "children": [
+            {
+              "tag": "li",
+              "children": [
+                "a"
+              ]
+            },
+            {
+              "tag": "li",
+              "children": [
+                "b"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "task unchecked",
+      "input": "- [ ] todo",
+      "inline": false,
+      "output": [
+        {
+          "tag": "ul",
+          "children": [
+            {
+              "tag": "li",
+              "children": [
+                "[ ] todo"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "task checked",
+      "input": "- [x] done",
+      "inline": false,
+      "output": [
+        {
+          "tag": "ul",
+          "children": [
+            {
+              "tag": "li",
+              "children": [
+                "[x] done"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "quote one line",
+      "input": "> hello",
+      "inline": false,
+      "output": [
+        {
+          "tag": "blockquote",
+          "children": [
+            {
+              "tag": "p",
+              "children": [
+                "hello"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "quote two lines",
+      "input": "> one\n> two",
+      "inline": false,
+      "output": [
+        {
+          "tag": "blockquote",
+          "children": [
+            {
+              "tag": "p",
+              "children": [
+                "one",
+                {
+                  "tag": "br"
+                },
+                "two"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "quote with list",
+      "input": "> - a\n> - b",
+      "inline": false,
+      "output": [
+        {
+          "tag": "blockquote",
+          "children": [
+            {
+              "tag": "ul",
+              "children": [
+                {
+                  "tag": "li",
+                  "children": [
+                    "a"
+                  ]
+                },
+                {
+                  "tag": "li",
+                  "children": [
+                    "b"
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "7 nested quotes",
+      "input": "> > > > > > > deep",
+      "inline": false,
+      "output": [
+        {
+          "tag": "blockquote",
+          "children": [
+            {
+              "tag": "blockquote",
+              "children": [
+                {
+                  "tag": "blockquote",
+                  "children": [
+                    {
+                      "tag": "blockquote",
+                      "children": [
+                        {
+                          "tag": "blockquote",
+                          "children": [
+                            {
+                              "tag": "p",
+                              "children": [
+                                "> > deep"
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "rule dashes",
+      "input": "---",
+      "inline": false,
+      "output": [
+        {
+          "tag": "hr"
+        }
+      ]
+    },
+    {
+      "name": "rule stars",
+      "input": "* * *",
+      "inline": false,
+      "output": [
+        {
+          "tag": "hr"
+        }
+      ]
+    },
+    {
+      "name": "rule underscores",
+      "input": "___",
+      "inline": false,
+      "output": [
+        {
+          "tag": "hr"
+        }
+      ]
+    },
+    {
+      "name": "link https",
+      "input": "[a](https://example.com)",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            {
+              "tag": "a",
+              "attrs": {
+                "href": "https://example.com/",
+                "rel": "noopener noreferrer nofollow",
+                "target": "_blank"
+              },
+              "children": [
+                "a"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "link http query fragment",
+      "input": "[a](http://x.y/p?q=1#f)",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            {
+              "tag": "a",
+              "attrs": {
+                "href": "http://x.y/p?q=1#f",
+                "rel": "noopener noreferrer nofollow",
+                "target": "_blank"
+              },
+              "children": [
+                "a"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "autolink",
+      "input": "<https://x.y>",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            {
+              "tag": "a",
+              "attrs": {
+                "href": "https://x.y/",
+                "rel": "noopener noreferrer nofollow",
+                "target": "_blank"
+              },
+              "children": [
+                "https://x.y"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "autolink mailto",
+      "input": "<mailto:a@b.c>",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            {
+              "tag": "a",
+              "attrs": {
+                "href": "mailto:a@b.c",
+                "rel": "noopener noreferrer nofollow",
+                "target": "_blank"
+              },
+              "children": [
+                "mailto:a@b.c"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "autolink inside link label stays text",
+      "input": "[<https://a.b>](https://c.d)",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            {
+              "tag": "a",
+              "attrs": {
+                "href": "https://c.d/",
+                "rel": "noopener noreferrer nofollow",
+                "target": "_blank"
+              },
+              "children": [
+                "<https://a.b>"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "bare url trailing dot",
+      "input": "see https://x.y/z. now",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            "see ",
+            {
+              "tag": "a",
+              "attrs": {
+                "href": "https://x.y/z",
+                "rel": "noopener noreferrer nofollow",
+                "target": "_blank"
+              },
+              "children": [
+                "https://x.y/z"
+              ]
+            },
+            " now"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "link mailto",
+      "input": "[a](mailto:a@b.c)",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            {
+              "tag": "a",
+              "attrs": {
+                "href": "mailto:a@b.c",
+                "rel": "noopener noreferrer nofollow",
+                "target": "_blank"
+              },
+              "children": [
+                "a"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "xss script tag",
+      "input": "<script>alert(1)</script>",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            "<script>alert(1)</script>"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "xss img onerror",
+      "input": "<img src=x onerror=alert(1)>",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            "<img src=x onerror=alert(1)>"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "xss javascript link",
+      "input": "[x](javascript:alert(1))",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            "x)"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "xss mixed case javascript",
+      "input": "[x](JaVaScRiPt:alert(1))",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            "x)"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "xss tab in scheme",
+      "input": "[x](java\tscript:alert(1))",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            "[x](java    script:alert(1))"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "xss leading spaces in url",
+      "input": "[x](  javascript:alert(1))",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            "[x](  javascript:alert(1))"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "xss data url",
+      "input": "[x](data:text/html;base64,PHNjcmlwdD4=)",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            "x"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "xss vbscript",
+      "input": "[x](vbscript:msgbox(1))",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            "x)"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "xss protocol relative",
+      "input": "[x](//evil.example)",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            "x"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "xss relative",
+      "input": "[x](/relative)",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            "x"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "xss autolink javascript",
+      "input": "<javascript:alert(1)>",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            "<javascript:alert(1)>"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "xss image syntax",
+      "input": "![x](https://evil.example/a.png)",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            "!",
+            {
+              "tag": "a",
+              "attrs": {
+                "href": "https://evil.example/a.png",
+                "rel": "noopener noreferrer nofollow",
+                "target": "_blank"
+              },
+              "children": [
+                "x"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "entity stays literal",
+      "input": "&lt;b&gt;",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            "&lt;b&gt;"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "html anchor is text",
+      "input": "<a href=\"https://x.y\">x</a>",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            "<a href=\"https://x.y\">x</a>"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "link with space in url",
+      "input": "[a](https://x.y \"title\")",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            "[a](",
+            {
+              "tag": "a",
+              "attrs": {
+                "href": "https://x.y/",
+                "rel": "noopener noreferrer nofollow",
+                "target": "_blank"
+              },
+              "children": [
+                "https://x.y"
+              ]
+            },
+            " \"title\")"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "inline ignores heading",
+      "input": "# x",
+      "inline": true,
+      "output": [
+        "# x"
+      ]
+    },
+    {
+      "name": "inline ignores list",
+      "input": "- x",
+      "inline": true,
+      "output": [
+        "- x"
+      ]
+    },
+    {
+      "name": "inline ignores quote",
+      "input": "> x",
+      "inline": true,
+      "output": [
+        "> x"
+      ]
+    },
+    {
+      "name": "backslash escape",
+      "input": "\\*not em\\*",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            "*not em*"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "crlf and tab",
+      "input": "a\r\nb\tc",
+      "inline": false,
+      "output": [
+        {
+          "tag": "p",
+          "children": [
+            "a",
+            {
+              "tag": "br"
+            },
+            "b    c"
+          ]
+        }
+      ]
+    }
+  ]
+}

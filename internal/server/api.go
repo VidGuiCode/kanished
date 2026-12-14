@@ -1,0 +1,182 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime"
+	"net/http"
+	"regexp"
+	"strings"
+
+	"github.com/VidGuiCode/kanished/internal/crypto"
+	"github.com/VidGuiCode/kanished/internal/httpx"
+	"github.com/VidGuiCode/kanished/internal/store"
+)
+
+// hashRe matches a secret hash: 64 lowercase hex characters (PROTOCOL.md §2).
+var hashRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// apiBodyLimit is the request body limit of PROTOCOL.md §6 (128 KiB); the snapshot PUT uses 8 MiB.
+const apiBodyLimit = 128 * 1024
+
+// decodeJSON decodes one JSON request body into v with a size limit. Content-Type must be
+// application/json (parameters allowed), unknown fields and trailing data are rejected. It
+// writes the error response itself and returns false on failure; errors never echo values, only
+// field names.
+func decodeJSON(w http.ResponseWriter, r *http.Request, limit int64, v any) bool {
+	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mt != "application/json" {
+		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "Content-Type must be application/json")
+		return false
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			httpx.WriteError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body is too large")
+			return false
+		}
+		if name, ok := strings.CutPrefix(err.Error(), "json: unknown field "); ok {
+			httpx.WriteError(w, http.StatusBadRequest, "bad_request", "unknown field "+strings.Trim(name, `"`))
+			return false
+		}
+		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "malformed JSON body")
+		return false
+	}
+	// No trailing data after the one JSON value.
+	if err := dec.Decode(new(any)); err != io.EOF {
+		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "unexpected data after JSON body")
+		return false
+	}
+	return true
+}
+
+// authenticate checks the bearer access secret of a room request against the credential's role
+// (PROTOCOL.md §2, §6.2). It writes the error response itself and returns ok=false on failure.
+// It does not record room activity; for an API token it records the token's last use. A token's
+// role is its stored role (read → view, edit → edit), so every role check holds for tokens too. The secret, its hash and the header value never reach a log line
+// or an error message.
+func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, need store.Role) (roomID string, cred store.Credential, ok bool) {
+	roomID = r.PathValue("id")
+	if !crypto.ValidRoomID(roomID) {
+		// No 400: do not help id probing. Every failed authentication is charged (P3-12).
+		if !s.chargeFailedAuth(w, r) {
+			return "", store.Credential{}, false
+		}
+		httpx.WriteError(w, http.StatusNotFound, "room_not_found", "room not found")
+		return "", store.Credential{}, false
+	}
+	h := r.Header.Get("Authorization")
+	scheme, token, found := strings.Cut(h, " ")
+	if !found || !strings.EqualFold(scheme, "Bearer") || token == "" || strings.ContainsAny(token, " \t") {
+		if !s.chargeFailedAuth(w, r) {
+			return "", store.Credential{}, false
+		}
+		httpx.WriteError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid credential")
+		return "", store.Credential{}, false
+	}
+	secret, err := crypto.DecodeB64U(token)
+	if err != nil || len(secret) != 32 {
+		if !s.chargeFailedAuth(w, r) {
+			return "", store.Credential{}, false
+		}
+		httpx.WriteError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid credential")
+		return "", store.Credential{}, false
+	}
+	cred, err = s.st.Authenticate(r.Context(), roomID, crypto.HashSecret(secret))
+	if err != nil {
+		if errors.Is(err, store.ErrUnauthorized) || errors.Is(err, store.ErrRoomNotFound) {
+			if !s.chargeFailedAuth(w, r) {
+				return "", store.Credential{}, false
+			}
+		}
+		s.writeStoreError(w, err)
+		return "", store.Credential{}, false
+	}
+	if !s.allowCredential(w, r, roomID, cred) {
+		return "", store.Credential{}, false
+	}
+	if !cred.Role.Allows(need) {
+		httpx.WriteError(w, http.StatusForbidden, "forbidden", "this link does not allow this action")
+		return "", store.Credential{}, false
+	}
+	if cred.TokenID != "" {
+		// Last used (FR-TOKEN-06); the store writes at most once per minute per token.
+		if err := s.st.TouchToken(r.Context(), roomID, cred.TokenID, s.nowMillis()); err != nil {
+			s.log.Warn("touch token", "room", roomID, "error", err)
+		}
+	}
+	return roomID, cred, true
+}
+
+// touch records room activity (PROTOCOL.md §6 "Room activity"); an error is logged with the room
+// id and a fixed text and does not fail the request.
+func (s *Server) touch(ctx context.Context, roomID string) {
+	if err := s.st.Touch(ctx, roomID, s.now().UnixMilli()); err != nil {
+		s.log.Warn("touch room", "room", roomID, "error", err)
+	}
+}
+
+// writeStoreError maps store errors to the PROTOCOL.md §10 error responses. Unknown errors are
+// logged and answered with 500 without details.
+func (s *Server) writeStoreError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, store.ErrRoomNotFound):
+		httpx.WriteError(w, http.StatusNotFound, "room_not_found", "room not found")
+	case errors.Is(err, store.ErrUnauthorized):
+		httpx.WriteError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid credential")
+	case errors.Is(err, store.ErrConflict):
+		httpx.WriteError(w, http.StatusConflict, "conflict", "conflicting state")
+	case errors.Is(err, store.ErrBadInput):
+		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "invalid request")
+	case errors.Is(err, store.ErrStorageFull):
+		httpx.WriteError(w, http.StatusInsufficientStorage, "storage_full", storageFullMessage)
+	case errors.Is(err, store.ErrRoomFull):
+		httpx.WriteError(w, http.StatusInsufficientStorage, "room_full", "This room has reached its size limit ("+formatMB(s.cfg.MaxRoomSize)+" MB). No more changes can be saved.")
+	case errors.Is(err, store.ErrClosed):
+		httpx.WriteError(w, http.StatusServiceUnavailable, "storage_unavailable", "storage is unavailable")
+	default:
+		s.log.Error("store error", "error", err)
+		httpx.WriteError(w, http.StatusInternalServerError, "internal", "internal server error")
+	}
+}
+
+// apiNotFound answers unknown GET paths under /api/ with a JSON 404 instead of the web app shell.
+func (s *Server) apiNotFound(w http.ResponseWriter, r *http.Request) {
+	httpx.WriteError(w, http.StatusNotFound, "not_found", "not found")
+}
+
+// noStoreAPI sets Cache-Control: no-store on every /api/ response.
+func noStoreAPI(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// validEventID reports whether s is a 22-char base64url event id (16 bytes).
+func validEventID(s string) bool {
+	b, err := crypto.DecodeB64U(s)
+	return err == nil && len(b) == 16
+}
+
+// checkBlobFormat checks only the outer blob format (base64url, ≥ 29 bytes, version 0x01) — the
+// server cannot and does not decrypt (PROTOCOL.md §3).
+func checkBlobFormat(blob string) error {
+	raw, err := crypto.DecodeB64U(blob)
+	if err != nil || len(raw) < 1+12+16 || raw[0] != 0x01 {
+		return errors.New("not a valid encrypted blob")
+	}
+	return nil
+}
+
+// nowMillis is the server clock in milliseconds (PROTOCOL.md §1).
+func (s *Server) nowMillis() int64 {
+	return s.now().UnixMilli()
+}

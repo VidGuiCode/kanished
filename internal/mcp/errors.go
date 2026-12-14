@@ -1,0 +1,79 @@
+package mcp
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
+
+	"github.com/VidGuiCode/kanished/internal/events"
+)
+
+// ToolError is an error whose text is shown to the agent as-is: one plain sentence. Agent-facing
+// sentences use it instead of errors.New, which staticcheck ST1005 refuses for capitalised text.
+type ToolError struct{ Msg string }
+
+// Error returns the sentence.
+func (e *ToolError) Error() string { return e.Msg }
+
+// toolErrorf builds a ToolError from a format.
+func toolErrorf(format string, a ...any) error {
+	return &ToolError{Msg: fmt.Sprintf(format, a...)}
+}
+
+// errReadOnly is the answer of a write tool to a read token.
+func errReadOnly() error { return &ToolError{Msg: "This token is read-only."} }
+
+// errCardNotFound names the card id the agent sent.
+func errCardNotFound(id string) error {
+	return toolErrorf("Card %s not found. Use get_board to see card ids.", id)
+}
+
+// errColumnNotFound lists every column with its id, so the agent can retry with a right one.
+func errColumnNotFound(ref string, st *events.State) error {
+	parts := make([]string, 0, len(st.Columns))
+	for _, c := range st.Columns {
+		parts = append(parts, fmt.Sprintf("%s (%s)", oneLine(c.Title), c.ColumnID))
+	}
+	return toolErrorf("Column %q not found. Columns: %s.", ref, strings.Join(parts, ", "))
+}
+
+// errColumnAmbiguous asks for a column id when several columns share the title.
+func errColumnAmbiguous(ref string, ids []string) error {
+	return toolErrorf("More than one column is named %q; use a column id: %s.", ref, strings.Join(ids, ", "))
+}
+
+// errMissing names a required input field.
+func errMissing(field string) error { return toolErrorf("%s is required.", field) }
+
+// clientError maps a RoomClient error to what the agent sees. Only an unexpected error is logged,
+// and only through log (whose handler redacts); never a payload.
+func clientError(err error, log *slog.Logger) error {
+	var te *ToolError
+	if errors.As(err, &te) {
+		return te
+	}
+	var ae *APIError
+	if errors.As(err, &ae) {
+		// Prefer the specific code: room and server capacity both use 507.
+		if ae.Status == http.StatusTooManyRequests {
+			return &ToolError{Msg: RateLimitMessage(ae.RetryAfter)}
+		}
+		if msg, ok := LimitMessage(ae.Code); ok {
+			return &ToolError{Msg: msg}
+		}
+		if ae.Status == http.StatusInsufficientStorage {
+			return &ToolError{Msg: "There is not enough storage to save this change."}
+		}
+		return toolErrorf("The Kanished server refused the request: %s", ae.Message)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return &ToolError{Msg: "The Kanished server did not answer in time. Try again."}
+	}
+	if log != nil {
+		log.Warn("room client error", "error", err)
+	}
+	return &ToolError{Msg: "Could not reach the Kanished server. Try again."}
+}

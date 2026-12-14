@@ -1,0 +1,408 @@
+package bridge
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/VidGuiCode/kanished/internal/crypto"
+	"github.com/VidGuiCode/kanished/internal/events"
+	"github.com/VidGuiCode/kanished/internal/mcp"
+)
+
+// testPayload is a card.created payload with the given title.
+func testPayload(title string) events.Payload {
+	return events.Payload{V: 1, Type: events.TypeCardCreated, By: "tok_tokenAAAAAA", At: 1,
+		Data: fmt.Appendf(nil, `{"cardId":"card0000001","columnId":"colTodo0001","title":%q,"after":null}`, title)}
+}
+
+// fakeAPI is an in-memory room behind the HTTP API of PROTOCOL.md §6.1, enough for the bridge.
+type fakeAPI struct {
+	mu         sync.Mutex
+	rights     string // "" leaves the field out of the room info
+	envs       []events.Envelope
+	ids        map[string]int64
+	afters     []string // the `after` of every GET events
+	methods    []string // "METHOD path" of every request
+	snapSeq    int64
+	snapBlob   *string
+	snapStatus int // the answer of PUT snapshot (0 → 204)
+	puts       []int64
+}
+
+func newFakeAPI(rights string) *fakeAPI {
+	return &fakeAPI{rights: rights, ids: map[string]int64{}}
+}
+
+func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.methods = append(f.methods, r.Method+" "+r.URL.Path)
+	base := "/api/v1/rooms/" + testRoomID
+	w.Header().Set("Content-Type", "application/json")
+	switch {
+	case r.Method == "GET" && r.URL.Path == base:
+		info := map[string]any{"roomId": testRoomID, "role": "edit", "createdAt": 1, "lastActivityAt": 2,
+			"inactivityDays": 30, "webConnectorActive": false, "webConnectorSince": nil,
+			"limits": map[string]any{"maxCardsPerRoom": 50, "maxColumnsPerBoard": 7, "maxRoomSize": 1}, "sizeBytes": 3}
+		if f.rights != "" {
+			info["rights"] = f.rights
+		}
+		_ = json.NewEncoder(w).Encode(info)
+	case r.Method == "GET" && r.URL.Path == base+"/snapshot":
+		_ = json.NewEncoder(w).Encode(map[string]any{"upToSeq": f.snapSeq, "blob": f.snapBlob, "formatVersion": 1})
+	case r.Method == "GET" && r.URL.Path == base+"/events":
+		after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		f.afters = append(f.afters, r.URL.Query().Get("after"))
+		out := []events.Envelope{}
+		for _, e := range f.envs {
+			if e.Seq > after && len(out) < limit {
+				out = append(out, e)
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"events": out, "lastSeq": int64(len(f.envs))})
+	case r.Method == "POST" && r.URL.Path == base+"/events":
+		var body struct{ ID, Blob string }
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if seq, ok := f.ids[body.ID]; ok {
+			_ = json.NewEncoder(w).Encode(map[string]any{"seq": seq, "ts": 1})
+			return
+		}
+		seq := int64(len(f.envs) + 1)
+		f.envs = append(f.envs, events.Envelope{Seq: seq, ID: body.ID, Actor: "token:tokenAAAAAA", TS: 1795770000000 + seq, Blob: body.Blob})
+		f.ids[body.ID] = seq
+		w.WriteHeader(201)
+		_ = json.NewEncoder(w).Encode(map[string]any{"seq": seq, "ts": 1})
+	case r.Method == "PUT" && r.URL.Path == base+"/snapshot":
+		var body struct {
+			UpToSeq int64  `json:"upToSeq"`
+			Blob    string `json:"blob"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.puts = append(f.puts, body.UpToSeq)
+		if f.snapStatus != 0 {
+			w.WriteHeader(f.snapStatus)
+			_, _ = io.WriteString(w, `{"error":{"code":"x","message":"refused"}}`)
+			return
+		}
+		f.snapSeq, f.snapBlob = body.UpToSeq, &body.Blob
+		w.WriteHeader(204)
+	default:
+		w.WriteHeader(404)
+		_, _ = io.WriteString(w, `{"error":{"code":"not_found","message":"not found"}}`)
+	}
+}
+
+// seed appends n sealed events posted by "another client": room.created, then cards.
+func (f *fakeAPI) seed(t *testing.T, k crypto.Key, n int) {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := 0; i < n; i++ {
+		seq := int64(len(f.envs) + 1)
+		p := events.Payload{V: 1, Type: events.TypeCardCreated, By: "memberAna01", At: 1,
+			Data: fmt.Appendf(nil, `{"cardId":"card%07d","columnId":"colTodo0001","title":"Card %d","after":null}`, seq, seq)}
+		if seq == 1 {
+			p = events.Payload{V: 1, Type: events.TypeRoomCreated, By: "memberAna01", At: 1,
+				Data: []byte(`{"name":"Room","columns":[{"columnId":"colTodo0001","title":"To do","done":false}]}`)}
+		}
+		blob, err := events.Encrypt(k, testRoomID, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.envs = append(f.envs, events.Envelope{Seq: seq, ID: fmt.Sprintf("evt%019d", seq), Actor: events.ActorLinkOwner, TS: 1795770000000 + seq, Blob: blob})
+	}
+}
+
+func TestNewRefuses(t *testing.T) {
+	for name, tc := range map[string]struct {
+		kind, url string
+		want      string // "" = accepted
+	}{
+		"web token":      {"web", "https://h.example", "this is a web connector token; use it at https://h.example/mcp, not with the bridge"},
+		"http remote":    {"local", "http://example.com", "the token's server address must use https"},
+		"other scheme":   {"local", "ftp://example.com", "the token's server address must use https"},
+		"path":           {"local", "https://h/x", "the token's server address is not valid"},
+		"query":          {"local", "https://h?x=1", "the token's server address is not valid"},
+		"empty query":    {"local", "https://h?", "the token's server address is not valid"},
+		"fragment":       {"local", "https://h#f", "the token's server address is not valid"},
+		"user info":      {"local", "https://u@h", "the token's server address is not valid"},
+		"no host":        {"local", "https://", "the token's server address is not valid"},
+		"https":          {"local", "https://h", ""},
+		"https slash":    {"local", "https://h/", ""},
+		"http 127.0.0.1": {"local", "http://127.0.0.1:8080", ""},
+		"http localhost": {"local", "http://localhost:8080", ""},
+		"http ::1":       {"local", "http://[::1]:8080", ""},
+	} {
+		tok := testToken(t, tc.url)
+		tok.Kind = tc.kind
+		r, err := New(tok, Options{})
+		switch {
+		case tc.want == "" && err != nil:
+			t.Errorf("%s: refused: %v", name, err)
+		case tc.want != "" && (err == nil || err.Error() != tc.want):
+			t.Errorf("%s: err = %v, want %q", name, err, tc.want)
+		case err != nil && strings.Contains(err.Error(), crypto.B64U(tok.Secret)):
+			t.Errorf("%s: the error holds the secret", name)
+		case tc.want == "" && r.Limits() != (events.Limits{MaxCardsPerRoom: 1000, MaxColumnsPerBoard: 20}):
+			t.Errorf("%s: default limits = %+v", name, r.Limits())
+		}
+	}
+}
+
+func TestLoadFreshEachCall(t *testing.T) {
+	f := newFakeAPI("edit")
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	tok := testToken(t, srv.URL)
+	f.seed(t, tok.Key, 3)
+	r, _ := newTestRoom(t, srv, tok, nil)
+	st, err := r.Load(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Cards) != 2 || r.Limits() != (events.Limits{MaxCardsPerRoom: 50, MaxColumnsPerBoard: 7}) {
+		t.Fatalf("cards %d, limits %+v", len(st.Cards), r.Limits())
+	}
+	f.seed(t, tok.Key, 2) // another client posts between two tool calls
+	st, err = r.Load(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Cards) != 4 {
+		t.Fatalf("cards after the second load = %d, want 4", len(st.Cards))
+	}
+	if strings.Join(f.afters, ",") != "0,3" {
+		t.Fatalf("after values = %v, want 0,3", f.afters)
+	}
+	// Every Load asks for the room info first (room activity).
+	infos := 0
+	for _, m := range f.methods {
+		if m == "GET /api/v1/rooms/"+testRoomID {
+			infos++
+		}
+	}
+	if infos != 2 {
+		t.Fatalf("room info requests = %d, want 2", infos)
+	}
+}
+
+func TestLoadFromSnapshot(t *testing.T) {
+	f := newFakeAPI("read")
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	tok := testToken(t, srv.URL)
+	f.seed(t, tok.Key, 4)
+	// A snapshot of the first 3 events, written as the browser would.
+	st := events.NewState(events.Limits{})
+	for _, e := range f.envs[:3] {
+		p, err := events.Decrypt(tok.Key, testRoomID, e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.Apply(e, p)
+	}
+	plain, err := st.CanonicalJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob, err := crypto.Seal(tok.Key, testRoomID, crypto.PurposeSnapshot, plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.snapSeq, f.snapBlob = 3, &blob
+	r, _ := newTestRoom(t, srv, tok, nil)
+	got, err := r.Load(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Cards) != 3 || strings.Join(f.afters, ",") != "3" {
+		t.Fatalf("cards %d, afters %v", len(got.Cards), f.afters)
+	}
+}
+
+func TestAppendEncrypts(t *testing.T) {
+	f := newFakeAPI("edit")
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	tok := testToken(t, srv.URL)
+	r, _ := newTestRoom(t, srv, tok, nil)
+	p := testPayload("Secret title")
+	seq, err := r.Append(context.Background(), p)
+	if err != nil || seq != 1 {
+		t.Fatalf("Append = %d, %v", seq, err)
+	}
+	env := f.envs[0]
+	if len(env.ID) != 22 {
+		t.Fatalf("event id %q has %d characters, want 22", env.ID, len(env.ID))
+	}
+	if b, err := crypto.DecodeB64U(env.ID); err != nil || len(b) != 16 {
+		t.Fatalf("event id is not 16 base64url bytes")
+	}
+	if strings.Contains(env.Blob, "Secret") {
+		t.Fatal("the blob holds plaintext")
+	}
+	got, err := events.Decrypt(tok.Key, testRoomID, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := json.Marshal(p)
+	gotJSON, _ := json.Marshal(got)
+	if !bytes.Equal(want, gotJSON) {
+		t.Fatalf("decrypted payload = %s, want %s", gotJSON, want)
+	}
+}
+
+func TestIdentityRights(t *testing.T) {
+	for rights, want := range map[string]string{"read": "read", "edit": "edit", "": "", "admin": ""} {
+		f := newFakeAPI(rights)
+		srv := httptest.NewServer(f)
+		tok := testToken(t, srv.URL)
+		r, _ := newTestRoom(t, srv, tok, nil)
+		id, err := r.Identity(context.Background())
+		if want == "" {
+			if err == nil || err.Error() != "the server did not return the token's rights; update the server" {
+				t.Errorf("rights %q: err = %v", rights, err)
+			}
+		} else if err != nil || id != (mcp.Identity{RoomID: testRoomID, TokenID: "tokenAAAAAA", Rights: want}) {
+			t.Errorf("rights %q: %+v, %v", rights, id, err)
+		}
+		srv.Close()
+	}
+	// A revoked token: 401 → mcp.ErrTokenInvalid.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(401)
+		_, _ = io.WriteString(w, `{"error":{"code":"unauthorized","message":"missing or invalid credential"}}`)
+	}))
+	defer srv.Close()
+	r, _ := newTestRoom(t, srv, testToken(t, srv.URL), nil)
+	if _, err := r.Identity(context.Background()); !errors.Is(err, mcp.ErrTokenInvalid) {
+		t.Fatalf("revoked: err = %v", err)
+	}
+	if _, err := r.Load(context.Background()); !errors.Is(err, mcp.ErrTokenInvalid) {
+		t.Fatalf("revoked Load: err = %v", err)
+	}
+	if _, err := r.Info(context.Background()); !errors.Is(err, mcp.ErrTokenInvalid) {
+		t.Fatalf("revoked Info: err = %v", err)
+	}
+}
+
+func TestInfoMeta(t *testing.T) {
+	f := newFakeAPI("edit")
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	r, _ := newTestRoom(t, srv, testToken(t, srv.URL), nil)
+	m, err := r.Info(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.ID != testRoomID || m.CreatedAt != 1 || m.LastActivityAt != 2 || m.InactivityDays != 30 || m.SizeBytes != 3 || m.WebConnectorSince != 0 {
+		t.Fatalf("meta = %+v", m)
+	}
+}
+
+func TestAppendWritesSnapshot(t *testing.T) {
+	for _, status := range []int{0, 403, 500} {
+		f := newFakeAPI("edit")
+		f.snapStatus = status
+		srv := httptest.NewServer(f)
+		tok := testToken(t, srv.URL)
+		f.seed(t, tok.Key, mcp.SnapshotEvery-1)
+		var buf bytes.Buffer
+		r, _ := newTestRoom(t, srv, tok, &buf)
+		if _, err := r.Load(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Append(context.Background(), testPayload("Card at 500")); err != nil {
+			t.Fatalf("status %d: Append failed: %v", status, err)
+		}
+		wantPuts := 1
+		if status == 500 {
+			wantPuts = 4 // retried like any 5xx
+		}
+		if len(f.puts) != wantPuts || f.puts[0] != int64(mcp.SnapshotEvery) {
+			t.Fatalf("status %d: puts = %v", status, f.puts)
+		}
+		if status == 0 && (f.snapBlob == nil || f.snapSeq != int64(mcp.SnapshotEvery)) {
+			t.Fatal("no snapshot stored")
+		}
+		if status != 0 && !strings.Contains(buf.String(), "snapshot not written") {
+			t.Fatalf("status %d: no warn line: %s", status, buf.String())
+		}
+		srv.Close()
+	}
+	// A read token never writes a snapshot.
+	f := newFakeAPI("read")
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	tok := testToken(t, srv.URL)
+	f.seed(t, tok.Key, mcp.SnapshotEvery+1)
+	r, _ := newTestRoom(t, srv, tok, nil)
+	if _, err := r.Load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	r.snapshotIfDue(context.Background())
+	if len(f.puts) != 0 {
+		t.Fatalf("a read token wrote a snapshot: %v", f.puts)
+	}
+}
+
+func TestSnapshotConflictMapped(t *testing.T) {
+	f := newFakeAPI("edit")
+	f.snapStatus = 409
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	r, _ := newTestRoom(t, srv, testToken(t, srv.URL), nil)
+	if err := (snapshotSink{r}).PutSnapshot(context.Background(), 5, "blob"); !errors.Is(err, mcp.ErrSnapshotConflict) {
+		t.Fatalf("err = %v, want ErrSnapshotConflict", err)
+	}
+}
+
+func TestAppendBeforeLoadNoSnapshot(t *testing.T) {
+	f := newFakeAPI("edit")
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	r, _ := newTestRoom(t, srv, testToken(t, srv.URL), nil)
+	if _, err := r.Identity(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Append(context.Background(), testPayload("x")); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.puts) != 0 {
+		t.Fatal("snapshot without a loader")
+	}
+}
+
+func TestNeverDeletesRoom(t *testing.T) {
+	f := newFakeAPI("edit")
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	tok := testToken(t, srv.URL)
+	f.seed(t, tok.Key, 2)
+	r, _ := newTestRoom(t, srv, tok, nil)
+	if _, err := r.Identity(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Append(context.Background(), testPayload("x")); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range f.methods {
+		if strings.HasPrefix(m, "DELETE") {
+			t.Fatalf("the bridge sent %s", m)
+		}
+	}
+}

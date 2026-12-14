@@ -1,0 +1,2393 @@
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+
+import type { ApiClient } from "../api/client";
+import { renderBoard } from "./board";
+import { closeAllDialogs, confirmDialog } from "../ui/dialog";
+import { rebuilding } from "../ui/focus-keep";
+import { closeMenu } from "../ui/menu";
+import { closeAllPanels } from "../ui/panels";
+import { makeCard, makeFakeSession, makeState, stubMediaQuery, TEST_ROOM } from "../testutil/fakes";
+import { showToast } from "../ui/toast";
+import { formatLink } from "../crypto/link";
+import { getRoom, saveRoom } from "../device/rooms";
+import type { DeviceRoom } from "../device/rooms";
+import * as datesModule from "../model/dates";
+import { memoryAddress } from "./page-address";
+import type { PageAddress } from "./page-address";
+import { waitUntil } from "../testutil/wait";
+
+// The board reads its local date from model/dates (P2-10). Control it in the interval test.
+vi.mock("../model/dates", async (importOriginal) => {
+  const mod = await importOriginal<typeof import("../model/dates")>();
+  let today = "2026-12-01";
+  return {
+    ...mod,
+    localToday: () => today,
+    __setTestToday: (v: string) => {
+      today = v;
+    },
+  };
+});
+
+// roomMenu opens the header's Room menu and presses one of its items, the way a person does
+// (P2-FIX-39): the press puts the focus on the Room button first.
+function roomMenu(root: HTMLElement, item: string): void {
+  const button = root.querySelector(".room-menu-button") as HTMLButtonElement;
+  button.focus();
+  button.click();
+  (document.querySelector(`.menu .${item}`) as HTMLElement).click();
+}
+
+// roomMenuLabels opens the Room menu, reads the names of its items and closes it.
+function roomMenuLabels(root: HTMLElement): string[] {
+  (root.querySelector(".room-menu-button") as HTMLButtonElement).click();
+  const labels = Array.from(document.querySelectorAll(".menu .menu-item .menu-label")).map((el) => el.textContent ?? "");
+  closeMenu();
+  return labels;
+}
+
+// tokensItemCurrent says how the Room menu marks "AI agents": "page" while the API tokens page is
+// on screen, else null.
+function tokensItemCurrent(root: HTMLElement): string | null {
+  (root.querySelector(".room-menu-button") as HTMLButtonElement).click();
+  const current = (document.querySelector(".menu .menu-tokens") as HTMLElement).getAttribute("aria-current");
+  closeMenu();
+  return current;
+}
+
+async function flush(): Promise<void> {
+  for (let i = 0; i < 30; i++) await Promise.resolve();
+}
+
+describe("renderBoard", () => {
+  afterEach(() => {
+    document.body.replaceChildren();
+  });
+
+  it("renders the room name, role badge, columns and card titles in order", () => {
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState(), "edit");
+    renderBoard(root, session);
+    expect(root.querySelector(".board-name")?.textContent).toBe("Uni project");
+    expect(root.querySelector(".role-badge")?.textContent).toBe("Can edit");
+    const cols = Array.from(root.querySelectorAll(".column"));
+    expect(cols.map((c) => c.getAttribute("data-column-id"))).toEqual(["colA", "colB"]);
+    expect(cols[0]?.querySelector(".column-title")?.textContent).toBe("To do");
+    expect(cols[0]?.querySelector(".column-count")?.textContent).toBe("2");
+    const cards = Array.from(cols[0]?.querySelectorAll(".card") ?? []).map((c) => c.textContent);
+    expect(cards).toEqual(["First", "Second"]);
+    expect(cols[1]?.querySelector(".empty-note")?.textContent).toBe("No cards yet");
+    expect(root.querySelector(".add-column-button")).not.toBeNull();
+  });
+
+  it("keeps both drafts at the room limits and sends neither creation", () => {
+    const root = document.createElement("div");
+    const state = makeState();
+    state.columns.push({ columnId: "colC", title: "Later", cards: [], done: false, limit: null });
+    const session = makeFakeSession(state);
+    Object.assign(session.limits, { maxCardsPerRoom: 2, maxColumnsPerBoard: 3 });
+    renderBoard(root, session);
+    const click = (selector: string) => root.querySelector<HTMLButtonElement>(selector)!.click();
+    click(".add-card");
+    const card = root.querySelector<HTMLTextAreaElement>(".add-card-input")!;
+    card.value = "Keep this card";
+    card.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    expect(root.querySelector(".add-card-form .field-error")?.textContent).toBe(
+      "This board has reached its limit of 2 cards (archived cards count too). Delete cards you no longer need to add new ones.",
+    );
+    click(".add-column-button");
+    root.querySelector<HTMLInputElement>(".add-column-input")!.value = "Keep this column";
+    click(".add-column-submit");
+    session.notify();
+    expect(root.querySelector<HTMLTextAreaElement>(".add-card-input")?.value).toBe("Keep this card");
+    expect(root.querySelector<HTMLInputElement>(".add-column-input")?.value).toBe("Keep this column");
+    expect(root.querySelector(".add-column .field-error")?.textContent).toBe(
+      "This board has reached its limit of 3 columns. Delete a column to add a new one.",
+    );
+    expect(session.send).not.toHaveBeenCalled();
+  });
+
+  it("updates the header at 90 percent, including archived cards, and clears it after deletion", () => {
+    const root = document.createElement("div");
+    const state = makeState();
+    const session = makeFakeSession(state);
+    Object.assign(session.limits, { maxCardsPerRoom: 10, maxColumnsPerBoard: 2 });
+    for (let i = 0; i < 6; i++) state.cards["old" + i] = makeCard({ archived: true });
+    renderBoard(root, session);
+    const usage = () => root.querySelector(".board-header .board-usage")?.textContent;
+    expect(usage()).toBe("2 of 2 columns");
+    state.cards.last = makeCard({ archived: true });
+    session.notify();
+    expect(usage()).toContain("9 of 10 cards");
+    delete state.cards.last;
+    session.notify();
+    expect(usage()).toBe("2 of 2 columns");
+  });
+
+  it("restores a card and inline warning if a concurrent edit took the last slot", async () => {
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState());
+    const message = "This board has reached its limit of 3 cards (archived cards count too). Delete cards you no longer need to add new ones.";
+    session.send.mockResolvedValueOnce({ ok: false, code: "card_limit", message });
+    renderBoard(root, session);
+    root.querySelector<HTMLButtonElement>(".add-card")!.click();
+    root.querySelector<HTMLTextAreaElement>(".add-card-input")!.value = "Last slot";
+    root.querySelector<HTMLButtonElement>(".add-card-submit")!.click();
+    await flush();
+    expect(root.querySelector<HTMLTextAreaElement>(".add-card-input")?.value).toBe("Last slot");
+    expect(root.querySelector(".add-card-form .field-error")?.textContent).toBe(message);
+  });
+
+  it("view role renders no edit controls but cards still open", () => {
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState(), "view");
+    renderBoard(root, session);
+    expect(root.querySelector(".role-badge")?.textContent).toBe("View only");
+    expect(root.querySelector(".add-column-button")).toBeNull();
+    expect(root.querySelector(".column-menu")).toBeNull();
+    expect(root.querySelector(".add-card")).toBeNull();
+    expect(root.querySelector(".card")).not.toBeNull();
+  });
+
+  it("shows the unreadable note and dismisses it", () => {
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState());
+    (session as { unreadable: number }).unreadable = 3;
+    renderBoard(root, session);
+    expect(root.querySelector(".unreadable-note")?.textContent).toContain("3 changes");
+    (root.querySelector('.unreadable-note + .icon-button') as HTMLElement).click();
+    expect(root.querySelector(".unreadable-note")).toBeNull();
+  });
+
+  it("shows the reload note and Reload button when the page is out of date", () => {
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState());
+    renderBoard(root, session);
+    expect(root.querySelector(".outdated-note")).toBeNull();
+
+    (session as { outdated: boolean }).outdated = true;
+    session.notify({ kind: "outdated" });
+    expect(root.querySelector(".outdated-note")?.textContent).toBe(
+      "A new version of Kanished is available. Reload the page to see every change.",
+    );
+    const reload = root.querySelector(".outdated-note + .retry-button") as HTMLElement;
+    expect(reload.textContent).toBe("Reload");
+    // Not dismissible: no close button next to it, and the note stays after another event.
+    expect(root.querySelector(".outdated-note + .icon-button")).toBeNull();
+    session.notify();
+    expect(root.querySelector(".outdated-note")).not.toBeNull();
+    // The control is a plain button (a click reloads the page; jsdom cannot observe that).
+    expect(reload.getAttribute("type")).toBe("button");
+  });
+
+  it("shows the history gap note when the history has a gap, nothing otherwise", () => {
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState());
+    renderBoard(root, session);
+    expect(root.querySelector(".history-gap-note")).toBeNull();
+    (session as { historyGapFrom: number | null }).historyGapFrom = 1501;
+    session.notify();
+    expect(root.querySelector(".history-gap-note")?.textContent).toBe("History before #1501 is not available.");
+  });
+
+  it("save status goes Saving… → Saved on a column add", async () => {
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState());
+    renderBoard(root, session);
+    (root.querySelector(".add-column-button") as HTMLElement).click();
+    const input = root.querySelector(".add-column-input") as HTMLInputElement;
+    input.value = "Doing";
+    (root.querySelector(".add-column-submit") as HTMLElement).click();
+    expect(root.querySelector(".save-status")?.textContent).toBe("Saving…");
+    await flush();
+    expect(root.querySelector(".save-status")?.textContent).toBe("Saved");
+    expect(session.send).toHaveBeenCalledTimes(1);
+    const [type, data] = session.send.mock.calls[0] as [string, Record<string, unknown>];
+    expect(type).toBe("column.created");
+    expect(data.title).toBe("Doing");
+    expect(data.after).toBe("colB"); // after the last column
+  });
+
+  it.each([true, false])("a queued edit only says Saved after confirmation, rollback %s", async (rollback) => {
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState());
+    const stop = renderBoard(root, session);
+    session.setPending(1);
+    root.querySelector<HTMLButtonElement>(".add-column-button")!.click();
+    root.querySelector<HTMLInputElement>(".add-column-input")!.value = "Next";
+    root.querySelector<HTMLButtonElement>(".add-column-submit")!.click();
+    await flush();
+    const line = root.querySelector(".save-line")!;
+    expect(line.textContent).toContain("Saving");
+    session.setPending(0);
+    session.notify({ kind: "state", rollback });
+    if (rollback) session.notify({ kind: "rejected", message: "Refused" });
+    expect(line.textContent).toBe(rollback ? "" : "Saved");
+    stop();
+  });
+
+  it("carries the pending count as data-pending on the board root (P2-FIX-14)", () => {
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState());
+    renderBoard(root, session);
+    const board = root.querySelector("main.board");
+    expect(board?.getAttribute("data-pending")).toBe("0");
+
+    // A queued change: the browser shows it, the server has not confirmed it yet.
+    session.setPending(2);
+    session.notify();
+    expect(board?.getAttribute("data-pending")).toBe("2");
+
+    // The confirmations arrived on the stream (any event recounts, not only a state event).
+    session.setPending(0);
+    session.notify({ kind: "status", status: "online" });
+    expect(board?.getAttribute("data-pending")).toBe("0");
+  });
+
+  it("send error shows the plain-words alert and Try again re-uses the same event id", async () => {
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState());
+    session.send.mockRejectedValueOnce(new Error("secret xyz"));
+    renderBoard(root, session);
+    (root.querySelector(".add-column-button") as HTMLElement).click();
+    (root.querySelector(".add-column-input") as HTMLInputElement).value = "Doing";
+    (root.querySelector(".add-column-submit") as HTMLElement).click();
+    await flush();
+    const alert = root.querySelector(".save-status .state-error-inline");
+    expect(alert?.textContent).toBe("Something went wrong.");
+    expect(alert?.textContent).not.toContain("secret xyz");
+    const firstId = (session.send.mock.calls[0] as [string, unknown, string])[2];
+    (root.querySelector(".retry-button") as HTMLElement).click();
+    await flush();
+    expect(session.send).toHaveBeenCalledTimes(2);
+    expect((session.send.mock.calls[1] as [string, unknown, string])[2]).toBe(firstId);
+  });
+
+  it("ignored (reducer refused) shows 'could not be applied' without retry", async () => {
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState());
+    session.send.mockResolvedValueOnce({ ok: false, code: "ignored", message: "This change is not possible right now." });
+    renderBoard(root, session);
+    (root.querySelector(".add-column-button") as HTMLElement).click();
+    (root.querySelector(".add-column-input") as HTMLInputElement).value = "Doing";
+    (root.querySelector(".add-column-submit") as HTMLElement).click();
+    await flush();
+    expect(root.querySelector(".save-status")?.textContent).toContain("This change could not be applied.");
+    expect(root.querySelector(".retry-button")).toBeNull();
+  });
+
+  it("no_member → name prompt → join → the original send repeats with the same id", async () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState());
+    session.send.mockResolvedValueOnce({ ok: false, code: "no_member", message: "Set your name on this board first." });
+    renderBoard(root, session);
+    (root.querySelector(".add-column-button") as HTMLElement).click();
+    (root.querySelector(".add-column-input") as HTMLInputElement).value = "Doing";
+    (root.querySelector(".add-column-submit") as HTMLElement).click();
+    await flush();
+    // the prompt dialog is open
+    const input = document.querySelector(".dialog-input") as HTMLInputElement;
+    expect(input).not.toBeNull();
+    input.value = "Ana";
+    (document.querySelector(".dialog-confirm") as HTMLElement).click();
+    await flush();
+    expect(session.join).toHaveBeenCalledWith("Ana");
+    expect(session.send).toHaveBeenCalledTimes(2);
+    const id1 = (session.send.mock.calls[0] as [string, unknown, string | undefined])[2];
+    const id2 = (session.send.mock.calls[1] as [string, unknown, string | undefined])[2];
+    expect(id2).toBe(id1);
+    expect((session.send.mock.calls[1] as [string, Record<string, unknown>])[1].title).toBe("Doing");
+  });
+
+  it("restores focus to the same card button after a re-render", () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState());
+    renderBoard(root, session);
+    const cardBtn = root.querySelector('[data-focus-key="card:card1"]') as HTMLElement;
+    cardBtn.focus();
+    expect(document.activeElement).toBe(cardBtn);
+    session.notify(); // re-render
+    const again = root.querySelector('[data-focus-key="card:card1"]') as HTMLElement;
+    expect(document.activeElement).toBe(again);
+  });
+});
+
+describe("renderBoard live status (P2-02)", () => {
+  afterEach(() => {
+    document.body.replaceChildren();
+  });
+
+  it("status offline shows the banner with the pending count and disables Add card; online hides it", () => {
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState());
+    (session as unknown as { pendingCount: number }).pendingCount = 2;
+    renderBoard(root, session);
+    expect(root.querySelector(".banner-offline")).toBeNull();
+    session.notify({ kind: "status", status: "offline" });
+    const banner = root.querySelector(".banner-offline");
+    expect(banner?.textContent).toContain("Offline — reconnecting…");
+    expect(banner?.textContent).toContain("2 changes waiting to be sent.");
+    expect((root.querySelector(".add-column-button") as HTMLButtonElement).disabled).toBe(true);
+    expect(root.querySelector(".board")?.getAttribute("data-offline")).toBe("true");
+    (session as unknown as { pendingCount: number }).pendingCount = 0;
+    session.notify({ kind: "status", status: "online" });
+    expect(root.querySelector(".banner-offline")).toBeNull();
+    expect((root.querySelector(".add-column-button") as HTMLButtonElement).disabled).toBe(false);
+    expect(root.querySelector(".board")?.getAttribute("data-offline")).toBeNull();
+  });
+
+  it("pending count 1 says '1 change waiting to be sent.'", () => {
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState());
+    (session as unknown as { pendingCount: number }).pendingCount = 1;
+    renderBoard(root, session);
+    session.notify({ kind: "status", status: "offline" });
+    expect(root.querySelector(".banner-offline")?.textContent).toContain("1 change waiting to be sent.");
+  });
+
+  it("a rejected event shows a dismissible message bar", () => {
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState());
+    renderBoard(root, session);
+    session.notify({ kind: "rejected", message: "The server did not accept this request." });
+    const bar = root.querySelector(".msg-bar");
+    expect(bar?.getAttribute("role")).toBeNull(); // plain text; spoken once elsewhere (P2-FIX-28)
+    expect(bar?.textContent).toContain("The server did not accept this request.");
+    (bar?.querySelector("button") as HTMLElement).click();
+    expect(root.querySelector(".msg-bar")).toBeNull();
+  });
+
+  it("a fatal event replaces the board with the error page; a room that is gone offers no retry", () => {
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState());
+    renderBoard(root, session);
+    history.replaceState(null, "", `/r/${TEST_ROOM}`);
+    session.notify({ kind: "fatal", code: "room_not_found" });
+    expect(root.querySelector(".board")).toBeNull();
+    expect(root.querySelector(".problem-page h2")?.textContent).toBe("This room does not exist");
+    const buttons = Array.from(root.querySelectorAll(".problem-actions button"));
+    expect(buttons.map((b) => b.textContent)).toEqual(["Back to start"]);
+    (buttons[0] as HTMLElement).click();
+    expect(location.pathname).toBe("/"); // the router's navigate, no reload
+  });
+
+  it("a fatal event that can pass keeps Try again before Back to start (P2-FIX-37)", () => {
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState());
+    renderBoard(root, session);
+    session.notify({ kind: "fatal", code: "unreadable_data" });
+    expect(root.querySelector(".problem-page h2")?.textContent).toBe("The room could not be opened");
+    expect(root.querySelector(".problem-page p")?.textContent).toBe("Some data could not be read.");
+    const buttons = Array.from(root.querySelectorAll(".problem-actions button"));
+    expect(buttons.map((b) => b.textContent)).toEqual(["Try again", "Back to start"]);
+  });
+
+  it("a fatal unauthorized event (a reset link) shows the replaced-link page, not a retry", () => {
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState());
+    renderBoard(root, session);
+    session.notify({ kind: "fatal", code: "unauthorized" });
+    expect(root.querySelector(".link-replaced h2")?.textContent).toBe("This link was replaced");
+    expect(root.querySelector(".link-replaced p")?.textContent).toContain("“Uni project”");
+    expect(root.querySelector(".state-error")).toBeNull();
+    expect(root.querySelector(".link-replaced .problem-actions button")?.textContent).toBe("Remove from this device");
+  });
+
+  it("a state event re-renders and keeps the focused card tile focused", () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState());
+    renderBoard(root, session);
+    const cardBtn = root.querySelector('[data-focus-key="card:card1"]') as HTMLElement;
+    cardBtn.focus();
+    expect(document.activeElement).toBe(cardBtn);
+    session.notify({ kind: "state" });
+    const again = root.querySelector('[data-focus-key="card:card1"]') as HTMLElement;
+    expect(document.activeElement).toBe(again);
+  });
+});
+
+// P2-04: the header lives above the board, the stored room name follows the board's name, and the
+// owner-key reminder is shown/dismissed per the device record.
+describe("renderBoard header + device record (P2-04)", () => {
+  function rec(over: Partial<DeviceRoom> = {}): DeviceRoom {
+    return {
+      roomId: TEST_ROOM,
+      host: "http://localhost:8080",
+      link: formatLink({ host: "http://localhost:8080", roomId: TEST_ROOM, key: new Uint8Array(32).fill(1), secret: new Uint8Array(32).fill(2) }),
+      role: "owner",
+      name: "Uni project",
+      memberId: "BBBBBBBBBBB",
+      memberName: "Ana",
+      joined: true,
+      ownerKeySaved: false,
+      ownerKeyReminderOff: false,
+      addedAt: 1,
+      lastOpenedAt: 2,
+      ...over,
+    };
+  }
+
+  afterEach(() => {
+    localStorage.clear();
+    document.body.replaceChildren();
+  });
+
+  it("a state event with a new name updates the heading and the stored DeviceRoom.name", () => {
+    saveRoom(rec());
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState(), "owner");
+    renderBoard(root, session);
+    expect(root.querySelector(".board-name")?.textContent).toBe("Uni project");
+    // Who you are is the first line of the Room menu (P2-FIX-39).
+    (root.querySelector(".room-menu-button") as HTMLElement).click();
+    expect(document.querySelector(".menu .menu-head-name")?.textContent).toBe("Ana");
+    closeMenu();
+    session.state.name = "Alpha 2";
+    session.notify({ kind: "state" });
+    expect(root.querySelector(".board-name")?.textContent).toBe("Alpha 2");
+    expect(getRoom(TEST_ROOM)?.name).toBe("Alpha 2");
+  });
+
+  it("owner-key reminder: the chip for an owner without a saved key; its × persists ownerKeyReminderOff and hides it (OQ-34)", () => {
+    saveRoom(rec());
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState(), "owner");
+    renderBoard(root, session);
+    const chip = root.querySelector(".key-chip") as HTMLElement;
+    expect(chip.hidden).toBe(false);
+    expect(chip.querySelector(".key-chip-open")?.textContent).toContain("Key not saved");
+    expect(chip.querySelector(".key-chip-open")?.textContent).toContain("Save your owner key");
+    (chip.querySelector(".key-chip-dismiss") as HTMLElement).click();
+    expect(getRoom(TEST_ROOM)?.ownerKeyReminderOff).toBe(true);
+    expect(chip.hidden).toBe(true);
+    // The focus does not stay on a hidden button: it is on the Room button.
+    expect(document.activeElement).toBe(root.querySelector(".room-menu-button"));
+    // The Room menu keeps the way to the key and still says that it is not saved.
+    (root.querySelector(".room-menu-button") as HTMLElement).click();
+    expect(document.querySelector(".menu .menu-owner-key .menu-meta")?.textContent).toBe("Not saved");
+    closeMenu();
+  });
+
+  it("'Key not saved' → show QR → chip gone and ownerKeySaved persisted", async () => {
+    saveRoom(rec());
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState(), "owner");
+    // The fake's link is empty; the owner-key dialog formats it, so give it a real one.
+    (session as unknown as { link: unknown }).link = {
+      host: "http://localhost:8080",
+      roomId: TEST_ROOM,
+      key: new Uint8Array(32).fill(1),
+      secret: new Uint8Array(32).fill(2),
+    };
+    renderBoard(root, session);
+    const chip = root.querySelector(".key-chip") as HTMLElement;
+    expect(chip.hidden).toBe(false);
+    (chip.querySelector(".key-chip-open") as HTMLElement).click();
+    await flush();
+    expect(document.querySelector(".dialog h2")?.textContent).toBe("Owner key");
+    (document.querySelector(".owner-key-qr-toggle") as HTMLElement).click();
+    expect(getRoom(TEST_ROOM)?.ownerKeySaved).toBe(true);
+    expect(chip.hidden).toBe(true);
+    (document.querySelector(".dialog-cancel") as HTMLElement | null)?.click();
+    // The menu item stays and no longer says "Not saved".
+    (root.querySelector(".room-menu-button") as HTMLElement).click();
+    expect(document.querySelector(".menu .menu-owner-key .menu-label")?.textContent).toBe("Save owner key");
+    expect(document.querySelector(".menu .menu-owner-key .menu-meta")).toBeNull();
+    closeMenu();
+  });
+
+  it("no reminder when the key was saved, when it was dismissed, or for a non-owner", () => {
+    const chipHidden = (root: HTMLElement): boolean => (root.querySelector(".key-chip") as HTMLElement).hidden === true;
+    const ownerKeyMeta = (root: HTMLElement): string | null => {
+      (root.querySelector(".room-menu-button") as HTMLElement).click();
+      const meta = document.querySelector(".menu .menu-owner-key .menu-meta")?.textContent ?? null;
+      closeMenu();
+      return meta;
+    };
+    saveRoom(rec({ ownerKeySaved: true }));
+    let root = document.createElement("div");
+    renderBoard(root, makeFakeSession(makeState(), "owner"));
+    expect(chipHidden(root)).toBe(true);
+    expect(ownerKeyMeta(root)).toBeNull();
+
+    // Dismissed and not saved: no chip, and the menu still says "Not saved" (OQ-34).
+    saveRoom(rec({ ownerKeySaved: false, ownerKeyReminderOff: true }));
+    root = document.createElement("div");
+    renderBoard(root, makeFakeSession(makeState(), "owner"));
+    expect(chipHidden(root)).toBe(true);
+    expect(ownerKeyMeta(root)).toBe("Not saved");
+
+    saveRoom(rec({ role: "edit" }));
+    root = document.createElement("div");
+    renderBoard(root, makeFakeSession(makeState(), "edit"));
+    expect(root.querySelector(".key-chip")).toBeNull();
+    // Rename room and Save owner key are the owner's: an edit link's menu has neither.
+    expect(roomMenuLabels(root)).toEqual(["People", "Labels", "Archived", "AI agents"]);
+  });
+});
+
+// P2-05: a view link opens the board read-only (FR-LINK-01) — no edit control anywhere.
+describe("renderBoard read-only view role (P2-05)", () => {
+  // jsdom has no PointerEvent: MouseEvent + defined pointerType/pointerId (as in ui/drag.test.ts).
+  function pe(type: string, x: number, y: number): Event {
+    const e = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 });
+    Object.defineProperty(e, "pointerType", { value: "mouse" });
+    Object.defineProperty(e, "pointerId", { value: 1 });
+    return e;
+  }
+
+  afterEach(() => {
+    document.body.replaceChildren();
+  });
+
+  it("view: no Add column, no column menu, no Add card; edit: the controls exist", () => {
+    const viewRoot = document.createElement("div");
+    renderBoard(viewRoot, makeFakeSession(makeState(), "view"));
+    expect(viewRoot.querySelector(".add-column-button")).toBeNull();
+    expect(viewRoot.querySelector(".column-menu")).toBeNull();
+    expect(viewRoot.querySelector(".add-card")).toBeNull();
+
+    const editRoot = document.createElement("div");
+    renderBoard(editRoot, makeFakeSession(makeState(), "edit"));
+    expect(editRoot.querySelector(".add-column-button")).not.toBeNull();
+    expect(editRoot.querySelector(".column-menu")).not.toBeNull();
+    expect(editRoot.querySelector(".add-card")).not.toBeNull();
+  });
+
+  it("view: dragging a card does not start a drag", async () => {
+    // Fake clock: the drag's frame callbacks run when the test advances it, not after a real wait.
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const root = document.createElement("div");
+    document.body.append(root);
+    renderBoard(root, makeFakeSession(makeState(), "view"));
+    const board = root.querySelector("main.board") as HTMLElement;
+    const card = root.querySelector('[data-card-id="card1"]') as HTMLElement;
+    card.dispatchEvent(pe("pointerdown", 10, 120));
+    board.dispatchEvent(pe("pointermove", 400, 120));
+    await vi.advanceTimersByTimeAsync(30); // a frame of the fake clock (P2-FIX-26)
+    board.dispatchEvent(pe("pointermove", 500, 120));
+    board.dispatchEvent(pe("pointerup", 500, 120));
+    expect(document.querySelector(".drag-ghost")).toBeNull();
+    expect(document.querySelector(".dragging")).toBeNull();
+  });
+
+  it("the date refresh interval re-renders the badges when the day changes, and stops on cleanup", () => {
+    const setTestToday = (v: string) => {
+      // test hook added by the vi.mock above; the real module does not export it
+      (datesModule as unknown as { __setTestToday: (v: string) => void }).__setTestToday(v);
+    };
+    vi.useFakeTimers();
+    try {
+      setTestToday("2026-12-01");
+      const state = makeState();
+      state.cards = {
+        card1: makeCard({ title: "First", columnId: "colA", dueDate: "2026-12-01" }),
+        card2: makeCard({ title: "Second", columnId: "colA" }),
+      };
+      const root = document.createElement("div");
+      const cleanup = renderBoard(root, makeFakeSession(state, "edit"));
+      expect(root.textContent).toContain("Due today");
+      expect(root.querySelector(".is-overdue")).toBeNull();
+
+      setTestToday("2026-12-02");
+      vi.advanceTimersByTime(60_000);
+      expect(root.textContent).toContain("Overdue · yesterday");
+      const overdue = root.querySelector(".is-overdue");
+      expect(overdue?.textContent).toBe("Overdue · yesterday");
+      expect(overdue?.getAttribute("aria-label")).toBe("Overdue, due yesterday");
+
+      cleanup();
+      setTestToday("2026-12-03");
+      vi.advanceTimersByTime(180_000);
+      expect(root.textContent).toContain("Overdue · yesterday"); // the interval stopped with the board
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+// P2-14: the filter bar on the board — filtered rendering, empty states, drag switch, storage.
+describe("renderBoard filter and sort (P2-14)", () => {
+  function pe(type: string, x: number, y: number): Event {
+    const e = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 });
+    Object.defineProperty(e, "pointerType", { value: "mouse" });
+    Object.defineProperty(e, "pointerId", { value: 1 });
+    return e;
+  }
+
+  afterEach(() => {
+    document.body.replaceChildren();
+    sessionStorage.clear();
+  });
+
+  it("a filter that hides everything shows No matching cards, the board-wide message and keeps counts", () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    renderBoard(root, makeFakeSession(makeState(), "edit"));
+    expect(root.querySelector(".filter-empty")).toBeNull();
+
+    vi.useFakeTimers();
+    try {
+      const search = root.querySelector(".filter-search") as HTMLInputElement;
+      search.value = "zzz";
+      search.dispatchEvent(new Event("input"));
+      vi.advanceTimersByTime(150);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const colA = root.querySelector('[data-column-id="colA"]') as HTMLElement;
+    const colB = root.querySelector('[data-column-id="colB"]') as HTMLElement;
+    expect(colA.querySelectorAll(".card")).toHaveLength(0);
+    expect(colA.querySelector(".empty-note")?.textContent).toBe("No matching cards");
+    expect(colA.querySelector(".column-count")?.textContent).toBe("2"); // still counts every card
+    expect(colB.querySelector(".empty-note")?.textContent).toBe("No cards yet"); // the board's own state
+    expect(root.querySelector(".filter-empty")?.textContent).toContain("No cards match these filters.");
+    expect(root.querySelector(".filter-status")?.textContent).toBe("Showing 0 of 2 cards");
+
+    // One "Clear filters" on the screen: the bar has it, the line does not repeat it (P2-FIX-34).
+    expect(root.querySelector(".filter-empty .filter-clear")).toBeNull();
+    expect(root.querySelectorAll(".filter-clear")).toHaveLength(1);
+    (root.querySelector(".filter-bar .filter-clear") as HTMLElement).click();
+    const colAFresh = root.querySelector('[data-column-id="colA"]') as HTMLElement;
+    expect(colAFresh.querySelectorAll(".card")).toHaveLength(2);
+    expect(colAFresh.querySelector(".empty-note")).toBeNull();
+    expect(root.querySelector(".filter-empty")).toBeNull();
+  });
+
+  it("on a phone the no-match line carries Clear filters, because the bar's button is inside the sheet (P2-FIX-34)", () => {
+    stubMediaQuery(true);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const root = document.createElement("div");
+    document.body.append(root);
+    renderBoard(root, makeFakeSession(makeState(), "edit"));
+
+    vi.useFakeTimers();
+    try {
+      const search = root.querySelector(".filter-search") as HTMLInputElement;
+      search.value = "zzz";
+      search.dispatchEvent(new Event("input"));
+      vi.advanceTimersByTime(150);
+    } finally {
+      vi.useRealTimers();
+    }
+    const clear = root.querySelector(".filter-empty .filter-clear") as HTMLButtonElement;
+    expect(clear.textContent).toBe("Clear filters");
+    expect(clear.type).toBe("button");
+    clear.click();
+    expect(root.querySelector(".filter-empty")).toBeNull();
+    expect(root.querySelectorAll('[data-column-id="colA"] .card')).toHaveLength(2);
+    expect((root.querySelector(".filter-search") as HTMLInputElement).value).toBe("");
+  });
+
+  it("sort not manual shows the hint and turns dragging off; Manual order turns it back on", async () => {
+    // Fake clock: the drag's frame callbacks run when the test advances it, not after a real wait.
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const root = document.createElement("div");
+    document.body.append(root);
+    renderBoard(root, makeFakeSession(makeState(), "edit"));
+    const board = root.querySelector("main.board") as HTMLElement;
+    const select = root.querySelector(".filter-sort-select") as HTMLSelectElement;
+
+    select.value = "priority";
+    select.dispatchEvent(new Event("change"));
+    expect(root.querySelector(".filter-note")?.textContent).toBe(
+      "Cards are sorted by priority. Choose Manual order to drag them.",
+    );
+    const card = root.querySelector('[data-card-id="card1"]') as HTMLElement;
+    card.dispatchEvent(pe("pointerdown", 10, 120));
+    board.dispatchEvent(pe("pointermove", 400, 120));
+    await vi.advanceTimersByTimeAsync(30); // a frame of the fake clock (P2-FIX-26)
+    board.dispatchEvent(pe("pointermove", 500, 120));
+    board.dispatchEvent(pe("pointerup", 500, 120));
+    expect(document.querySelector(".dragging")).toBeNull(); // sorted: no drag
+
+    select.value = "manual";
+    select.dispatchEvent(new Event("change"));
+    expect(root.querySelector(".filter-note")).toBeNull();
+    expect(root.querySelector(".filter-menu")).toBeNull(); // no menu left open
+  });
+
+  it("the filter is saved to sessionStorage per room, kept on a reload, and never written to the URL", () => {
+    const hrefBefore = window.location.href;
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState(), "edit");
+    renderBoard(root, session);
+
+    vi.useFakeTimers();
+    try {
+      const search = root.querySelector(".filter-search") as HTMLInputElement;
+      search.value = "First";
+      search.dispatchEvent(new Event("input"));
+      vi.advanceTimersByTime(150);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(sessionStorage.getItem(`kanished.filter.${TEST_ROOM}`)).toContain("First");
+    expect(window.location.href).toBe(hrefBefore);
+    expect(window.location.search).toBe("");
+    expect(root.querySelectorAll('[data-column-id="colA"] .card')).toHaveLength(1);
+    expect(root.querySelector(".filter-status")?.textContent).toBe("Showing 1 of 2 cards");
+
+    // A reload: a fresh render of the same room keeps the stored filter (same tab).
+    const root2 = document.createElement("div");
+    document.body.append(root2);
+    renderBoard(root2, makeFakeSession(makeState(), "edit"));
+    expect(root2.querySelectorAll('[data-column-id="colA"] .card')).toHaveLength(1);
+    expect((root2.querySelector(".filter-search") as HTMLInputElement).value).toBe("First");
+  });
+});
+
+// P2-16: the keyboard model — focus movement, pick-up / preview / drop / cancel, announcements,
+// the tile actions menu and the column move items.
+describe("renderBoard keyboard moves (P2-16)", () => {
+  function kbState() {
+    const s = makeState();
+    s.columns = [
+      { columnId: "colA", title: "To do", done: false, limit: null, cards: ["cardA1", "cardA2"] },
+      { columnId: "colB", title: "Doing", done: false, limit: null, cards: [] }, // empty: focus skips it
+      { columnId: "colC", title: "Done", done: true, limit: null, cards: ["cardC1"] },
+    ];
+    s.cards = {
+      cardA1: makeCard({ title: "A one", columnId: "colA" }),
+      cardA2: makeCard({ title: "A two", columnId: "colA" }),
+      cardC1: makeCard({ title: "C one", columnId: "colC" }),
+    };
+    return s;
+  }
+
+  const cleanups: Array<() => void> = [];
+
+  beforeEach(() => {
+    // announce() sets the region text in a frame: run it at once for assertions.
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      cb(0);
+      return 0;
+    });
+  });
+
+  afterEach(() => {
+    for (const c of cleanups.splice(0)) c();
+    document.body.replaceChildren();
+    sessionStorage.clear(); // the filter bar persists the sort per room
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  function mount(role: "owner" | "edit" | "view" = "edit") {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(kbState(), role);
+    cleanups.push(renderBoard(root, session));
+    const btn = (id: string): HTMLButtonElement =>
+      root.querySelector(`.card-open[data-card-id="${id}"]`) as HTMLButtonElement;
+    return { root, session, btn };
+  }
+
+  function key(el: HTMLElement, k: string): void {
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+  }
+
+  const region = (): string => document.querySelector('[aria-live="polite"]')?.textContent ?? "";
+
+  it.each([false, true])("a local move into Done respects reduced motion (%s)", async (reduce) => {
+    vi.useFakeTimers();
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: reduce && query.includes("reduced-motion"),
+      addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    }));
+    const { root, session, btn } = mount();
+    key(btn("cardA1"), " ");
+    key(btn("cardA1"), "ArrowRight");
+    key(btn("cardA1"), "ArrowRight");
+    key(btn("cardA1"), " ");
+    await flush();
+    expect(session.send).toHaveBeenCalledTimes(1);
+    expect(root.querySelectorAll(".finish-burst")).toHaveLength(reduce ? 0 : 1);
+    vi.advanceTimersByTime(800);
+    expect(root.querySelector(".finish-burst")).toBeNull();
+  });
+
+  it("arrow keys move the focus between tiles; empty columns are skipped", () => {
+    const { btn } = mount();
+    btn("cardA1").focus();
+    key(btn("cardA1"), "ArrowDown");
+    expect(document.activeElement).toBe(btn("cardA2"));
+    key(btn("cardA2"), "ArrowUp");
+    expect(document.activeElement).toBe(btn("cardA1"));
+    key(btn("cardA1"), "ArrowUp"); // edge: stays
+    expect(document.activeElement).toBe(btn("cardA1"));
+    key(btn("cardA1"), "ArrowRight"); // colB is empty: lands in colC
+    expect(document.activeElement).toBe(btn("cardC1"));
+    key(btn("cardC1"), "ArrowLeft"); // back to colA at the same index (clamped)
+    expect(document.activeElement).toBe(btn("cardA1"));
+    key(btn("cardA1"), "ArrowRight"); // forward again: the empty colB is skipped
+    expect(document.activeElement).toBe(btn("cardC1"));
+    key(btn("cardC1"), "ArrowRight"); // last column: stays
+    expect(document.activeElement).toBe(btn("cardC1"));
+  });
+
+  it("Space picks up, arrows move the preview without sending, Space drops and sends one move", async () => {
+    const { root, session, btn } = mount();
+    btn("cardA2").focus();
+    key(btn("cardA2"), " ");
+    expect(btn("cardA2").classList.contains("is-picked")).toBe(true);
+    expect(btn("cardA2").getAttribute("aria-describedby")).toBe("board-pickup-hint");
+    expect(region()).toContain("Picked up “A two”.");
+    expect(session.send).not.toHaveBeenCalled();
+
+    key(btn("cardA2"), "ArrowRight"); // one column right: into the empty colB at the top
+    expect(session.send).not.toHaveBeenCalled();
+    const moved = root.querySelector('[data-column-id="colB"] .card-open[data-card-id="cardA2"]') as HTMLElement;
+    expect(moved).not.toBeNull(); // the preview shows it in the new place
+    expect(moved.classList.contains("is-picked")).toBe(true);
+    expect(document.activeElement).toBe(moved); // the focus stays on the card
+    expect(region()).toContain("“A two”, “Doing”, position 1 of 1");
+
+    key(moved, " ");
+    await flush();
+    expect(session.send).toHaveBeenCalledTimes(1);
+    expect(session.send.mock.calls[0]![0]).toBe("card.moved");
+    expect(session.send.mock.calls[0]![1]).toEqual({ cardId: "cardA2", columnId: "colB", after: null });
+    expect(region()).toContain("Dropped “A two” in “Doing”, position 1 of 1.");
+  });
+
+  it("Escape during pick-up puts the card back and sends nothing", async () => {
+    const { root, session, btn } = mount();
+    btn("cardA1").focus();
+    key(btn("cardA1"), " ");
+    key(btn("cardA1"), "ArrowRight");
+    key(btn("cardA1"), "Escape");
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+    expect(root.querySelector(".is-picked")).toBeNull();
+    const back = root.querySelector('[data-column-id="colA"] .card-open[data-card-id="cardA1"]');
+    expect(back).not.toBeNull();
+    expect(region()).toBe("Move cancelled.");
+  });
+
+  it("with a sort active Space announces instead of picking up", () => {
+    const { root, btn } = mount();
+    const select = root.querySelector(".filter-sort-select") as HTMLSelectElement;
+    select.value = "priority";
+    select.dispatchEvent(new Event("change"));
+    btn("cardA1").focus();
+    key(btn("cardA1"), " ");
+    expect(root.querySelector(".is-picked")).toBeNull();
+    expect(region()).toContain("Cards are sorted. Use “Move to…” or choose Manual order.");
+  });
+
+  it("a view link announces read-only", () => {
+    const { root, btn } = mount("view");
+    btn("cardA1").focus();
+    key(btn("cardA1"), " ");
+    expect(root.querySelector(".is-picked")).toBeNull();
+    expect(region()).toBe("This board is read-only.");
+    expect(root.querySelector(".card-actions")).toBeNull();
+  });
+
+  it("a remote change to the picked card cancels the pick-up", async () => {
+    const { root, session, btn } = mount();
+    btn("cardA1").focus();
+    key(btn("cardA1"), " ");
+    // Another browser deletes the card.
+    delete session.state.cards["cardA1"];
+    session.state.columns[0]!.cards = ["cardA2"];
+    session.notify();
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+    expect(root.querySelector(".is-picked")).toBeNull();
+    expect(region()).toContain("was changed by someone else. Move cancelled.");
+  });
+
+  it("the tile actions menu offers Open, Move to… and Archive; Escape returns the focus", () => {
+    const { root } = mount();
+    const actions = root.querySelector('.card-actions[data-focus-key="card-actions:cardA1"]') as HTMLButtonElement;
+    actions.click();
+    const items = Array.from(document.querySelectorAll(".menu [role='menuitem']")).map((i) => i.textContent);
+    expect(items).toEqual(["Open", "Move to…", "Archive"]);
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(document.querySelector(".menu")).toBeNull();
+    expect(document.activeElement).toBe(actions);
+  });
+
+  it("column Move left and Move right send column.moved with the right after", async () => {
+    const { root, session } = mount();
+    const menuOf = (columnId: string) =>
+      root.querySelector(`.column-menu[data-focus-key="col-menu:${columnId}"]`) as HTMLButtonElement;
+    menuOf("colC").click();
+    (Array.from(document.querySelectorAll(".menu [role='menuitem']"))
+      .find((i) => i.textContent === "Move left") as HTMLElement).click();
+    await flush();
+    expect(session.send).toHaveBeenCalledTimes(1);
+    expect(session.send.mock.calls[0]![0]).toBe("column.moved");
+    expect(session.send.mock.calls[0]![1]).toEqual({ columnId: "colC", after: "colA" });
+
+    menuOf("colA").click();
+    (Array.from(document.querySelectorAll(".menu [role='menuitem']"))
+      .find((i) => i.textContent === "Move right") as HTMLElement).click();
+    await flush();
+    expect(session.send).toHaveBeenCalledTimes(2);
+    expect(session.send.mock.calls[1]![1]).toEqual({ columnId: "colA", after: "colB" });
+  });
+
+  it("the skip link focuses the board", () => {
+    const { root } = mount();
+    const skip = root.querySelector(".skip-link") as HTMLElement;
+    skip.click();
+    const main = root.querySelector("main.board") as HTMLElement;
+    expect(document.activeElement).toBe(main);
+    expect(main.getAttribute("tabindex")).toBe("-1");
+  });
+});
+
+describe("renderBoard sync banner and beforeunload (P2-FIX-03b)", () => {
+  afterEach(() => {
+    document.body.replaceChildren();
+  });
+
+  it("shows a rate-limit countdown without a manual retry and clears it when saving resumes", () => {
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState());
+    const cleanup = renderBoard(root, session);
+    const message = "Too many changes at once. Saving again in 3 s.";
+    Object.assign(session, { rateLimitMessage: message });
+    session.notify({ kind: "sync" });
+    expect(root.querySelector(".banner-sync")?.textContent).toBe(message);
+    expect(root.querySelector(".banner-sync-retry")).toBeNull();
+    Object.assign(session, { rateLimitMessage: null });
+    session.notify({ kind: "sync" });
+    expect(root.querySelector(".banner-sync")).toBeNull();
+    cleanup();
+  });
+
+  it("a sync error shows the retry banner, Retry now asks the session, and the banner goes when it clears", () => {
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState());
+    renderBoard(root, session);
+    expect(root.querySelector(".banner-sync")).toBeNull();
+    (session as unknown as { syncError: string | null }).syncError = "network";
+    session.notify({ kind: "sync" });
+    const banner = root.querySelector(".banner-sync");
+    expect(banner?.textContent).toContain("Some changes could not be loaded. Retrying…");
+    (banner?.querySelector(".banner-sync-retry") as HTMLButtonElement).click();
+    expect((session as unknown as { retrySync: ReturnType<typeof vi.fn> }).retrySync).toHaveBeenCalledTimes(1);
+    (session as unknown as { syncError: string | null }).syncError = null;
+    session.notify({ kind: "sync" });
+    expect(root.querySelector(".banner-sync")).toBeNull();
+  });
+
+  it("the offline banner wins over the sync banner while the stream is offline", () => {
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState());
+    (session as unknown as { syncError: string | null }).syncError = "network";
+    renderBoard(root, session);
+    expect(root.querySelector(".banner-sync")).not.toBeNull();
+    session.notify({ kind: "status", status: "offline" });
+    expect(root.querySelector(".banner-offline")).not.toBeNull();
+    expect(root.querySelector(".banner-sync")).toBeNull();
+  });
+
+  it("beforeunload is prevented only while a change is unsent, and the cleanup removes the listener", () => {
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState());
+    const cleanup = renderBoard(root, session);
+    const prevented = (): boolean => {
+      const ev = new Event("beforeunload", { cancelable: true }) as BeforeUnloadEvent;
+      window.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    };
+    expect(prevented()).toBe(false); // nothing unsent
+    (session as unknown as { unsentCount: number }).unsentCount = 1;
+    expect(prevented()).toBe(true);
+    cleanup();
+    (session as unknown as { unsentCount: number }).unsentCount = 3;
+    expect(prevented()).toBe(false); // the board's listener is gone
+    (session as unknown as { unsentCount: number }).unsentCount = 0;
+  });
+});
+
+// P2-FIX-04b: the board rebuilds its columns on every remote change. A field being edited keeps
+// its text, focus and caret, a refused save gives the text back, and a render alone never moves
+// the focus into an editor the user did not open.
+describe("renderBoard edit-safe re-render (P2-FIX-04b)", () => {
+  afterEach(() => {
+    document.body.replaceChildren();
+  });
+
+  // openRename opens the column's menu and chooses Rename, then returns the rename input.
+  function openRename(root: HTMLElement, columnId: string): HTMLInputElement {
+    (root.querySelector(`.column-menu[data-focus-key="col-menu:${columnId}"]`) as HTMLElement).click();
+    const item = Array.from(document.querySelectorAll(".menu [role='menuitem']")).find(
+      (i) => i.textContent === "Rename",
+    ) as HTMLElement;
+    item.click();
+    return root.querySelector(".column-rename") as HTMLInputElement;
+  }
+
+  it("a rename input keeps its text, focus and caret when someone else changes the board", async () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState());
+    renderBoard(root, session);
+    const input = openRename(root, "colA");
+    await flush();
+    expect(document.activeElement).toBe(input);
+
+    input.value = "Backlog";
+    input.dispatchEvent(new Event("input"));
+    input.setSelectionRange(3, 3);
+    session.notify(); // a change by someone else
+
+    const again = root.querySelector(".column-rename") as HTMLInputElement;
+    expect(again).not.toBeNull();
+    expect(again.value).toBe("Backlog");
+    expect(document.activeElement).toBe(again);
+    expect(again.selectionStart).toBe(3);
+    expect(session.send).not.toHaveBeenCalled();
+  });
+
+  it("a blur caused by a rebuild sends nothing; a real blur commits", async () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState());
+    renderBoard(root, session);
+    const input = openRename(root, "colA");
+    await flush();
+    input.value = "Backlog";
+    input.dispatchEvent(new Event("input"));
+
+    rebuilding(() => input.dispatchEvent(new FocusEvent("blur")));
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+    expect(root.querySelector(".column-rename")).not.toBeNull();
+
+    input.dispatchEvent(new FocusEvent("blur")); // the user leaves the field
+    await flush();
+    expect(session.send).toHaveBeenCalledTimes(1);
+    expect(session.send.mock.calls[0]![0]).toBe("column.renamed");
+    expect(session.send.mock.calls[0]![1]).toEqual({ columnId: "colA", title: "Backlog" });
+  });
+
+  it("a refused rename reopens the input with the typed name", async () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState());
+    session.send.mockResolvedValueOnce({ ok: false, code: "offline", message: "You are offline." });
+    renderBoard(root, session);
+    const input = openRename(root, "colA");
+    await flush();
+    input.value = "Backlog";
+    input.dispatchEvent(new Event("input"));
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await flush();
+
+    const again = root.querySelector(".column-rename") as HTMLInputElement;
+    expect(again).not.toBeNull();
+    expect(again.value).toBe("Backlog");
+    expect(document.activeElement).toBe(again);
+    expect(root.querySelector(".save-status")?.textContent).toContain("You are offline.");
+    // Nothing was applied: the column still shows its input, not the old or the new title.
+    expect(root.querySelector('[data-column-id="colA"] .column-title')).toBeNull();
+  });
+
+  it("a refused new column gives the typed title back to the box", async () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState());
+    session.send.mockResolvedValueOnce({ ok: false, code: "forbidden", message: "You cannot change this board." });
+    renderBoard(root, session);
+    (root.querySelector(".add-column-button") as HTMLElement).click();
+    const input = root.querySelector(".add-column-input") as HTMLInputElement;
+    input.value = "Doing";
+    (root.querySelector(".add-column-submit") as HTMLElement).click();
+    await flush();
+
+    const again = root.querySelector(".add-column-input") as HTMLInputElement;
+    expect(again).not.toBeNull();
+    expect(again.value).toBe("Doing");
+  });
+
+  it("a caret in the add-card box survives a remote change", async () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState());
+    renderBoard(root, session);
+    const colA = root.querySelector('[data-column-id="colA"]') as HTMLElement;
+    (colA.querySelector(".add-card") as HTMLElement).click();
+    await flush();
+    const ta = root.querySelector(".add-card-input") as HTMLTextAreaElement;
+    expect(document.activeElement).toBe(ta);
+    ta.value = "Write the summary";
+    ta.dispatchEvent(new Event("input"));
+    ta.setSelectionRange(4, 4);
+
+    session.notify(); // a change by someone else
+
+    const again = root.querySelector(".add-card-input") as HTMLTextAreaElement;
+    expect(again.value).toBe("Write the summary");
+    expect(document.activeElement).toBe(again);
+    expect(again.selectionStart).toBe(4);
+    expect(session.send).not.toHaveBeenCalled();
+  });
+
+  it("a caret in the add-column box survives a remote change", async () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState());
+    renderBoard(root, session);
+    (root.querySelector(".add-column-button") as HTMLElement).click();
+    await flush();
+    const input = root.querySelector(".add-column-input") as HTMLInputElement;
+    expect(document.activeElement).toBe(input);
+    input.value = "Backlog";
+    input.dispatchEvent(new Event("input"));
+    input.setSelectionRange(3, 3);
+
+    session.notify(); // a change by someone else
+
+    const again = root.querySelector(".add-column-input") as HTMLInputElement;
+    expect(again.value).toBe("Backlog");
+    expect(document.activeElement).toBe(again);
+    expect(again.selectionStart).toBe(3);
+    expect(session.send).not.toHaveBeenCalled();
+  });
+
+  it("a remote change never moves the focus into an open editor the user left", async () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState());
+    renderBoard(root, session);
+    // The add-card form of the other column is open (it took the focus once, on opening).
+    (root.querySelector('[data-column-id="colB"] .add-card') as HTMLElement).click();
+    await flush();
+    const box = root.querySelector('[data-column-id="colB"] .add-card-input') as HTMLTextAreaElement;
+    expect(document.activeElement).toBe(box);
+
+    // The user is back on a card tile in the first column.
+    (root.querySelector('.card-open[data-focus-key="card:card1"]') as HTMLElement).focus();
+    session.notify(); // a change by someone else
+
+    const again = root.querySelector('.card-open[data-focus-key="card:card1"]') as HTMLElement;
+    expect(document.activeElement).toBe(again);
+    expect(root.querySelector('[data-column-id="colB"] .add-card-input')).not.toBeNull(); // still open
+  });
+});
+
+// P2-FIX-05: everything the board opens over itself lives on document.body and must go when the
+// board does; a side panel button pressed again brings its panel back to the front. P2-FIX-29: a
+// second side panel closes the first.
+describe("renderBoard teardown and panels (P2-FIX-05)", () => {
+  afterEach(() => {
+    closeAllDialogs();
+    closeMenu();
+    closeAllPanels();
+    document.body.replaceChildren();
+  });
+
+  it("the cleanup closes an open card panel, side panel, menu and dialog", () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState());
+    const cleanup = renderBoard(root, session);
+
+    (root.querySelector('.card-open[data-focus-key="card:card1"]') as HTMLElement).click();
+    expect(document.querySelector(".card-panel")).not.toBeNull();
+    roomMenu(root, "menu-people");
+    expect(document.querySelector(".members-panel")).not.toBeNull();
+    (root.querySelector('.card-actions[data-focus-key="card-actions:card2"]') as HTMLElement).click();
+    expect(document.querySelector(".menu")).not.toBeNull();
+    void confirmDialog({ title: "Delete?", message: "Really?", confirmLabel: "Delete" });
+    expect(document.querySelectorAll(".dialog-backdrop").length).toBe(1);
+    (root.querySelector(".filter-menu-button") as HTMLElement).click(); // the filter bar's own popup
+    expect(document.querySelectorAll(".filter-menu").length).toBe(1);
+
+    cleanup();
+
+    expect(document.querySelector(".card-panel")).toBeNull();
+    expect(document.querySelector(".members-panel")).toBeNull();
+    expect(document.querySelector(".menu")).toBeNull();
+    expect(document.querySelectorAll(".filter-menu").length).toBe(0);
+    expect(document.querySelectorAll(".dialog-backdrop").length).toBe(0);
+  });
+
+  it("pressing People again keeps one panel, moves it last in the body and focuses its close button", () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState());
+    const cleanup = renderBoard(root, session);
+
+    const people = root.querySelector(".people-stack-button") as HTMLElement;
+    people.click();
+    const aside = document.querySelector(".members-panel") as HTMLElement;
+    // The panels live on document.body, not inside the board's root.
+    expect(root.querySelector(".members-panel")).toBeNull();
+    expect(document.querySelectorAll(".members-panel").length).toBe(1);
+
+    // A card opened afterwards is on top of the panel.
+    (root.querySelector('.card-open[data-focus-key="card:card1"]') as HTMLElement).click();
+    expect(document.body.lastElementChild?.classList.contains("card-panel")).toBe(true);
+
+    people.click(); // again: the same panel comes back to the front
+    expect(document.querySelectorAll(".members-panel").length).toBe(1);
+    expect(document.body.lastElementChild).toBe(aside);
+    expect(document.activeElement).toBe(aside.querySelector(".members-close"));
+    cleanup();
+  });
+
+  it("every panel of the Room menu closes the side panel that is open and opens its own (P2-FIX-29)", async () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState(), "owner"); // the owner has all four panels
+    const cleanup = renderBoard(root, session);
+    const room = root.querySelector(".room-menu-button") as HTMLElement;
+
+    // What each item opens and where the focus goes: the Labels panel starts in its name field,
+    // the others on their close button.
+    const panels = [
+      { item: "menu-people", panel: "side-panel members-panel", focus: ".members-close" },
+      { item: "menu-labels", panel: "side-panel labels-panel", focus: ".label-name-input" },
+      { item: "menu-archived", panel: "side-panel archived-panel", focus: ".archived-close" },
+      { item: "menu-activity", panel: "side-panel activity-panel", focus: ".activity-close" },
+    ];
+    const open = (): string[] => Array.from(document.querySelectorAll(".side-panel")).map((p) => p.className);
+
+    let pairs = 0;
+    for (const first of panels) {
+      for (const second of panels) {
+        if (first === second) continue;
+        const what = `${first.item} then ${second.item}`;
+        roomMenu(root, first.item);
+        expect(open(), what).toEqual([first.panel]);
+
+        roomMenu(root, second.item);
+        expect(open(), what).toEqual([second.panel]);
+        // The menu itself is closed again, and its button says so.
+        expect(document.querySelector(".menu"), what).toBeNull();
+        expect(room.getAttribute("aria-expanded"), what).toBe("false");
+        await Promise.resolve(); // the frame focuses in a microtask
+        expect(document.activeElement, what).toBe(document.querySelector(`.side-panel ${second.focus}`));
+
+        // Its close button gives the focus to the Room button, which opened it, and nothing stays open.
+        (document.querySelector(".side-panel .icon-button") as HTMLElement).click();
+        expect(open(), what).toEqual([]);
+        expect(document.activeElement, what).toBe(room);
+        pairs++;
+      }
+    }
+    expect(pairs).toBe(12); // four panels, every ordered pair
+    cleanup();
+  });
+
+  it("an open drawer makes the board and its header inert; closing it gives them back (P2-FIX-30)", () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState(), "owner");
+    const cleanup = renderBoard(root, session);
+    expect(root.hasAttribute("inert")).toBe(false);
+
+    // A press in a browser puts the focus on the control; a menu item gives it to the Room button.
+    const press = (selector: string) => (): void => {
+      const control = root.querySelector(selector) as HTMLElement;
+      control.focus();
+      control.click();
+    };
+    for (const [openIt, panel, opener] of [
+      [() => roomMenu(root, "menu-people"), ".members-panel", ".room-menu-button"],
+      [() => roomMenu(root, "menu-labels"), ".labels-panel", ".room-menu-button"],
+      [() => roomMenu(root, "menu-archived"), ".archived-panel", ".room-menu-button"],
+      [() => roomMenu(root, "menu-activity"), ".activity-panel", ".room-menu-button"],
+      [press(".people-stack-button"), ".members-panel", ".people-stack-button"],
+      [press('.card-open[data-focus-key="card:card1"]'), ".card-panel", '.card-open[data-focus-key="card:card1"]'],
+    ] as const) {
+      openIt();
+      const drawer = document.querySelector(panel) as HTMLElement;
+      expect(drawer, panel).not.toBeNull();
+      // The whole board view, header included, is under the backdrop and inert.
+      expect(root.hasAttribute("inert"), panel).toBe(true);
+      const backdrop = drawer.previousElementSibling as HTMLElement;
+      expect(backdrop.className, panel).toBe("drawer-backdrop");
+
+      backdrop.click(); // a click outside the drawer closes it
+      expect(document.querySelector(panel), panel).toBeNull();
+      expect(document.querySelector(".drawer-backdrop"), panel).toBeNull();
+      expect(root.hasAttribute("inert"), panel).toBe(false);
+      // The focus is back on what opened the drawer.
+      expect(document.activeElement, `${panel} from ${opener}`).toBe(root.querySelector(opener));
+    }
+    cleanup();
+  });
+
+  it("the backdrop of a card opened from Archived closes only the card, and the focus stays in Archived (P2-FIX-30)", async () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const state = makeState();
+    (state.cards.card2 as { archived: boolean }).archived = true;
+    const session = makeFakeSession(state);
+    const cleanup = renderBoard(root, session);
+
+    roomMenu(root, "menu-archived");
+    const archived = document.querySelector(".archived-panel") as HTMLElement;
+    await Promise.resolve(); // the panel has taken the focus (its close button)
+    const row = archived.querySelector(".archived-card") as HTMLElement;
+    row.focus(); // a click in a browser puts the focus on the row
+    row.click();
+    const card = document.querySelector(".card-panel") as HTMLElement;
+    // Archived is under the card's own backdrop and inert; the card is not.
+    // Only the top drawer's backdrop dims (P2-FIX-35): the one under it is marked as covered.
+    expect(Array.from(document.querySelectorAll(".drawer-backdrop, .side-panel, .card-panel")).map((p) => p.className)).toEqual([
+      "drawer-backdrop is-covered",
+      "side-panel archived-panel",
+      "drawer-backdrop",
+      "card-panel",
+    ]);
+    expect(archived.hasAttribute("inert")).toBe(true);
+    expect(card.hasAttribute("inert")).toBe(false);
+
+    (card.previousElementSibling as HTMLElement).click();
+    expect(document.querySelector(".card-panel")).toBeNull();
+    expect(archived.isConnected).toBe(true);
+    expect(archived.hasAttribute("inert")).toBe(false);
+    expect(root.hasAttribute("inert")).toBe(true); // Archived is still a modal drawer
+    expect(document.querySelectorAll(".drawer-backdrop")).toHaveLength(1);
+    // The focus goes back to the row that opened the card, one microtask after the close.
+    await Promise.resolve();
+    expect(document.activeElement).toBe(archived.querySelector(".archived-card"));
+
+    (archived.previousElementSibling as HTMLElement).click();
+    expect(document.querySelector(".archived-panel")).toBeNull();
+    expect(root.hasAttribute("inert")).toBe(false);
+    expect(document.activeElement).toBe(root.querySelector(".room-menu-button"));
+    cleanup();
+  });
+
+  it("Manage labels in a card opened from Archived closes Archived and keeps the card (P2-FIX-29)", () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const state = makeState();
+    (state.cards.card2 as { archived: boolean }).archived = true;
+    const session = makeFakeSession(state);
+    const cleanup = renderBoard(root, session);
+
+    roomMenu(root, "menu-archived");
+    (document.querySelector(".archived-panel .archived-card") as HTMLElement).click();
+    // The P2-FIX-05 stacking stays: the card sits on top of the Archived panel.
+    expect(Array.from(document.querySelectorAll(".side-panel, .card-panel")).map((p) => p.className)).toEqual([
+      "side-panel archived-panel",
+      "card-panel",
+    ]);
+
+    (document.querySelector(".card-panel .label-edit") as HTMLElement).click(); // opens the picker
+    (document.querySelector(".card-panel .label-manage") as HTMLElement).click();
+    expect(Array.from(document.querySelectorAll(".side-panel, .card-panel")).map((p) => p.className)).toEqual([
+      "card-panel",
+      "side-panel labels-panel",
+    ]);
+    cleanup();
+  });
+
+  it("the avatar stack announces that it opens a dialog, and the People panel closes back to it (P2-REVIEW, P2-FIX-39)", () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState());
+    const cleanup = renderBoard(root, session);
+
+    const people = root.querySelector(".people-stack-button") as HTMLElement;
+    expect(people.getAttribute("aria-haspopup")).toBe("dialog");
+    people.focus(); // a press in a browser puts the focus on the button
+    people.click();
+    expect(document.querySelector(".members-panel")).not.toBeNull();
+    // The panel is a modal dialog (P2-FIX-30): the header under it is inert, so nobody can reach
+    // the button while the panel is open, and it has no open state to say.
+    expect(root.hasAttribute("inert")).toBe(true);
+
+    (document.querySelector(".members-close") as HTMLElement).click(); // the panel's close button
+    expect(document.querySelector(".members-panel")).toBeNull();
+    expect(document.activeElement).toBe(people);
+    cleanup();
+  });
+
+  it("a failing join in the no_member path shows an error with Try again", async () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState());
+    session.send.mockResolvedValueOnce({ ok: false, code: "no_member", message: "Set your name on this board first." });
+    session.join.mockRejectedValueOnce(new Error("network down"));
+    renderBoard(root, session);
+    (root.querySelector(".add-column-button") as HTMLElement).click();
+    (root.querySelector(".add-column-input") as HTMLInputElement).value = "Doing";
+    (root.querySelector(".add-column-submit") as HTMLElement).click();
+    await flush();
+
+    const input = document.querySelector(".dialog-input") as HTMLInputElement;
+    expect(input).not.toBeNull();
+    input.value = "Ana";
+    (document.querySelector(".dialog-confirm") as HTMLElement).click();
+    await flush();
+
+    const alert = root.querySelector(".save-status .state-error-inline");
+    expect(alert?.textContent).toBe("Something went wrong.");
+    expect(root.querySelector(".retry-button")).not.toBeNull();
+    expect(root.querySelector(".save-status")?.textContent).not.toContain("Saving…");
+  });
+});
+
+// P2-FIX-06: a card opened from Archived reports a delete by someone else, and the keyboard pick-up
+// is refused while a filter hides cards (OQ-28 proposed default).
+describe("renderBoard small fixes (P2-FIX-06)", () => {
+  afterEach(() => {
+    document.body.replaceChildren();
+    sessionStorage.clear();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it("a card opened from Archived reports a remote delete", async () => {
+    const state = makeState();
+    state.cards["card1"]!.archived = true;
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(state, "edit");
+    const cleanup = renderBoard(root, session);
+
+    roomMenu(root, "menu-archived");
+    await flush();
+    (document.querySelector(".archived-card") as HTMLElement).click();
+    await flush();
+    expect(document.querySelector(".card-panel")).not.toBeNull();
+
+    // Someone else deletes the card: the panel closes and the board says so.
+    delete session.state.cards["card1"];
+    session.notify();
+    await flush();
+    expect(document.querySelector(".card-panel")).toBeNull();
+    expect(root.querySelector(".save-status")?.textContent).toBe("This card was deleted.");
+    cleanup();
+  });
+
+  it("with a filter active Space announces the filter message and picks nothing up", async () => {
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      cb(0);
+      return 0;
+    });
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState(), "edit");
+    const cleanup = renderBoard(root, session);
+
+    vi.useFakeTimers();
+    try {
+      const search = root.querySelector(".filter-search") as HTMLInputElement;
+      search.value = "First";
+      search.dispatchEvent(new Event("input"));
+      vi.advanceTimersByTime(150);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const tile = root.querySelector('.card-open[data-focus-key="card:card1"]') as HTMLButtonElement;
+    expect(tile).not.toBeNull(); // the filter keeps this card visible
+    tile.focus();
+    tile.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }));
+
+    expect(root.querySelector(".is-picked")).toBeNull();
+    expect(document.querySelector('[aria-live="polite"]')?.textContent).toBe(
+      "Cards are filtered. Use “Move to…” or clear the filters.",
+    );
+    cleanup();
+  });
+});
+
+describe("the add-column form's error message (P2-FIX-21)", () => {
+  const shown = (root: HTMLElement): string => {
+    const el = root.querySelector<HTMLElement>(".add-column-form .field-error");
+    return el === null || el.style.display === "none" ? "" : (el.textContent ?? "");
+  };
+
+  it("stays after a change by another person, leaves on typing and after Cancel", async () => {
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState());
+    renderBoard(root, session);
+    (root.querySelector(".add-column-button") as HTMLElement).click();
+    (root.querySelector(".add-column-submit") as HTMLElement).click();
+    expect(shown(root)).toBe("Enter a column title.");
+    const before = root.querySelector(".add-column-form .field-error");
+    session.notify();
+    session.notify();
+    await flush();
+    expect(root.querySelector(".add-column-form .field-error")).not.toBe(before); // rebuilt
+    expect(shown(root)).toBe("Enter a column title.");
+
+    const input = root.querySelector(".add-column-input") as HTMLInputElement;
+    input.value = "D";
+    input.dispatchEvent(new Event("input"));
+    expect(shown(root)).toBe("");
+    session.notify();
+    expect(shown(root)).toBe("");
+
+    (root.querySelector(".add-column-input") as HTMLInputElement).value = "";
+    (root.querySelector(".add-column-submit") as HTMLElement).click();
+    expect(shown(root)).toBe("Enter a column title.");
+    (root.querySelector(".add-column-cancel") as HTMLElement).click();
+    (root.querySelector(".add-column-button") as HTMLElement).click();
+    expect(root.querySelector(".add-column-input")).not.toBeNull();
+    expect(shown(root)).toBe("");
+    expect(session.send).not.toHaveBeenCalled();
+  });
+});
+
+// Every message of the board is spoken once, when it is new (P2-FIX-28). The board builds its
+// status slot, its banner and its notes again on later events; none of those parts is a live
+// region, and a redraw that shows the same words again says nothing. The tests empty the regions
+// after each message: that stands in for the screen reader having read it.
+describe("the board speaks each message once (P2-FIX-28)", () => {
+  beforeEach(() => {
+    // The regions take their text in the next animation frame; run the frame at once.
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      cb(0);
+      return 0;
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    document.body.replaceChildren();
+    sessionStorage.clear();
+  });
+
+  const alertText = (): string => document.querySelector(".alert-region")?.textContent ?? "";
+  const politeText = (): string => document.querySelector('[aria-live="polite"]')?.textContent ?? "";
+  const heard = (): void => {
+    for (const el of document.querySelectorAll('.alert-region, [aria-live="polite"]')) el.textContent = "";
+  };
+
+  function mount(role: "owner" | "edit" | "view" = "edit") {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState(), role);
+    renderBoard(root, session);
+    return { root, session };
+  }
+
+  function addColumn(root: HTMLElement): void {
+    (root.querySelector(".add-column-button") as HTMLElement).click();
+    (root.querySelector(".add-column-input") as HTMLInputElement).value = "Doing";
+    (root.querySelector(".add-column-submit") as HTMLElement).click();
+  }
+
+  it("a refused change: the message bar is plain text and the message is spoken once", () => {
+    const { root, session } = mount();
+    session.notify({ kind: "rejected", message: "The server did not accept this request." });
+    const bar = root.querySelector(".msg-bar") as HTMLElement;
+    expect(bar.getAttribute("role")).toBeNull();
+    expect(bar.getAttribute("aria-live")).toBeNull();
+    expect(alertText()).toBe("The server did not accept this request.");
+
+    // A second refusal is news, also with the same words.
+    heard();
+    session.notify({ kind: "rejected", message: "The server did not accept this request." });
+    expect(alertText()).toBe("The server did not accept this request.");
+  });
+
+  it("a save error is spoken once; later board changes keep it on screen and say nothing", async () => {
+    const { root, session } = mount();
+    session.send.mockRejectedValueOnce(new Error("secret xyz"));
+    addColumn(root);
+    await flush();
+    const shown = (): HTMLElement => root.querySelector(".save-status .state-error-inline") as HTMLElement;
+    expect(shown().textContent).toBe("Something went wrong.");
+    expect(shown().getAttribute("role")).toBeNull();
+    expect(alertText()).toBe("Something went wrong.");
+
+    heard();
+    const before = shown();
+    session.notify();
+    session.notify();
+    expect(shown()).not.toBe(before); // the slot was built again
+    expect(shown().textContent).toBe("Something went wrong."); // still on screen, with its retry
+    expect(root.querySelector(".save-status .retry-button")?.textContent).toBe("Try again");
+    expect(alertText()).toBe(""); // and not spoken again
+  });
+
+  it("“could not be applied” is spoken once, not again by a board change", async () => {
+    const { root, session } = mount();
+    session.send.mockResolvedValueOnce({ ok: false, code: "ignored", message: "This change is not possible right now." });
+    addColumn(root);
+    await flush();
+    expect(alertText()).toBe("This change could not be applied.");
+    heard();
+    session.notify();
+    expect(root.querySelector(".save-status .state-error-inline")?.textContent).toBe("This change could not be applied.");
+    expect(alertText()).toBe("");
+  });
+
+  it("the save status has one live line, which only a new status writes", async () => {
+    const { root, session } = mount();
+    const status = root.querySelector(".save-status") as HTMLElement;
+    const line = root.querySelector(".save-status .save-line") as HTMLElement;
+    expect(status.getAttribute("role")).toBeNull();
+    expect(line.getAttribute("role")).toBe("status");
+    expect(status.firstElementChild).toBe(line);
+
+    session.send.mockResolvedValueOnce({ ok: false, code: "offline", message: "You are offline." });
+    addColumn(root);
+    await flush();
+    expect(line.textContent).toBe("You are offline.");
+    const written = line.firstChild;
+
+    // Two board changes: the line is the same element with the same text node, so nothing was
+    // written and a screen reader has nothing to read again.
+    session.notify();
+    session.notify();
+    expect(root.querySelector(".save-status .save-line")).toBe(line);
+    expect(line.firstChild).toBe(written);
+    expect(status.textContent).toBe("You are offline.");
+    // No other live region sits in the slot, whatever it shows.
+    expect(status.querySelectorAll("[role], [aria-live]")).toHaveLength(1);
+  });
+
+  it("the save status sits in the header's own slot; only a long text marks the slot wide (P2-FIX-34)", async () => {
+    const { root, session } = mount();
+    const slot = root.querySelector(".board-header-right > .header-save") as HTMLElement;
+    expect(slot.querySelector(".save-status")).not.toBeNull();
+    expect(root.querySelectorAll(".save-status")).toHaveLength(1);
+    // It left the status group, so "N online" and the badges never move when it shows.
+    expect(root.querySelector(".header-status .save-status")).toBeNull();
+    expect(slot.classList.contains("is-wide")).toBe(false);
+
+    addColumn(root);
+    expect(slot.textContent).toBe("Saving…");
+    expect(slot.classList.contains("is-wide")).toBe(false);
+    await flush();
+    expect(slot.textContent).toBe("Saved");
+    expect(slot.classList.contains("is-wide")).toBe(false);
+
+    // A refusal is a sentence: it gets room. (The add-column box stays open after a save.)
+    session.send.mockResolvedValueOnce({ ok: false, code: "offline", message: "You are offline." });
+    (root.querySelector(".add-column-input") as HTMLInputElement).value = "Review";
+    (root.querySelector(".add-column-submit") as HTMLElement).click();
+    await flush();
+    expect(slot.textContent).toBe("You are offline.");
+    expect(slot.classList.contains("is-wide")).toBe(true);
+  });
+
+  it("a note in the save slot marks it wide, with or without a save status (P2-FIX-34)", () => {
+    const { root, session } = mount();
+    const slot = root.querySelector(".header-save") as HTMLElement;
+    expect(slot.classList.contains("is-wide")).toBe(false);
+    (session as { historyGapFrom: number | null }).historyGapFrom = 1501;
+    session.notify();
+    expect(slot.querySelector(".history-gap-note")).not.toBeNull();
+    expect(slot.classList.contains("is-wide")).toBe(true);
+    (session as { historyGapFrom: number | null }).historyGapFrom = null;
+    session.notify();
+    expect(slot.classList.contains("is-wide")).toBe(false);
+  });
+
+  it("leaving the board takes its toast along (P2-FIX-34)", () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const cleanup = renderBoard(root, makeFakeSession(makeState(), "edit"));
+    showToast({ text: "Card archived", action: { label: "Undo", onSelect: () => {} } });
+    expect(document.querySelector(".toast")).not.toBeNull();
+    cleanup();
+    expect(document.querySelector(".toast")).toBeNull();
+  });
+
+  it("the notes of the status slot are plain text, each spoken once when it first shows", () => {
+    const { root, session } = mount();
+    expect(politeText()).toBe(""); // a board without notes says nothing
+
+    (session as { outdated: boolean }).outdated = true;
+    session.notify({ kind: "outdated" });
+    expect(root.querySelector(".outdated-note")?.getAttribute("role")).toBeNull();
+    expect(politeText()).toBe("A new version of Kanished is available. Reload the page to see every change.");
+
+    heard();
+    session.notify();
+    session.notify();
+    expect(root.querySelector(".outdated-note")).not.toBeNull(); // still on screen
+    expect(politeText()).toBe("");
+
+    // A second note appears: only the new one is spoken.
+    (session as { historyGapFrom: number | null }).historyGapFrom = 1501;
+    session.notify();
+    expect(root.querySelector(".history-gap-note")?.getAttribute("role")).toBeNull();
+    expect(politeText()).toBe("History before #1501 is not available.");
+    heard();
+    session.notify();
+    expect(politeText()).toBe("");
+  });
+
+  it("notes that are there when the board opens are spoken together, once", () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState(), "edit");
+    (session as { unreadable: number }).unreadable = 3;
+    (session as { historyGapFrom: number | null }).historyGapFrom = 20;
+    renderBoard(root, session);
+    expect(root.querySelector(".unreadable-note")?.getAttribute("role")).toBeNull();
+    expect(politeText()).toBe("Some data could not be read (3 changes). History before #20 is not available.");
+    heard();
+    session.notify();
+    expect(politeText()).toBe("");
+  });
+
+  it("the offline banner is spoken when the connection goes, not when the banner is built again", () => {
+    const { root, session } = mount();
+    (session as unknown as { pendingCount: number }).pendingCount = 2;
+    session.notify({ kind: "status", status: "offline" });
+    expect(root.querySelector(".banner-offline")?.getAttribute("role")).toBeNull();
+    expect(politeText()).toBe("Offline — reconnecting… 2 changes waiting to be sent.");
+
+    // A sync event builds the banner again while the board is still offline.
+    heard();
+    const before = root.querySelector(".banner-offline");
+    session.notify({ kind: "sync" });
+    expect(root.querySelector(".banner-offline")).not.toBe(before);
+    expect(root.querySelector(".banner-offline")?.textContent).toContain("Offline — reconnecting…");
+    expect(politeText()).toBe("");
+
+    // Back online and offline again is a new state: it is spoken again.
+    (session as unknown as { pendingCount: number }).pendingCount = 0;
+    session.notify({ kind: "status", status: "online" });
+    expect(politeText()).toBe("");
+    session.notify({ kind: "status", status: "offline" });
+    expect(politeText()).toBe("Offline — reconnecting…");
+  });
+
+  it("the sync banner is spoken once while the sync keeps failing", () => {
+    const { root, session } = mount();
+    (session as unknown as { syncError: string | null }).syncError = "network";
+    session.notify({ kind: "sync" });
+    expect(root.querySelector(".banner-sync")?.getAttribute("role")).toBeNull();
+    expect(politeText()).toBe("Some changes could not be loaded. Retrying…");
+
+    heard();
+    session.notify({ kind: "sync" }); // the next retry failed too: the banner is built again
+    session.notify({ kind: "sync" });
+    expect(root.querySelector(".banner-sync")).not.toBeNull();
+    expect(politeText()).toBe("");
+
+    // Cleared and failing again later: spoken again.
+    (session as unknown as { syncError: string | null }).syncError = null;
+    session.notify({ kind: "sync" });
+    expect(root.querySelector(".banner-sync")).toBeNull();
+    (session as unknown as { syncError: string | null }).syncError = "network";
+    session.notify({ kind: "sync" });
+    expect(politeText()).toBe("Some changes could not be loaded. Retrying…");
+  });
+
+  it("“No cards match these filters.” is spoken when it appears, not with every board change", () => {
+    const { root, session } = mount();
+    // Only the debounce of the search field is faked: the animation frame stays the one above.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const search = root.querySelector(".filter-search") as HTMLInputElement;
+      search.value = "zzz";
+      search.dispatchEvent(new Event("input"));
+      vi.advanceTimersByTime(150);
+    } finally {
+      vi.useRealTimers();
+    }
+    const line = (): HTMLElement | null => root.querySelector(".filter-empty");
+    expect(line()?.getAttribute("role")).toBeNull();
+    expect(politeText()).toBe("No cards match these filters.");
+
+    heard();
+    const before = line();
+    session.notify();
+    session.notify();
+    expect(line()).not.toBe(before); // built again with the board
+    expect(line()?.textContent).toContain("No cards match these filters.");
+    expect(politeText()).toBe("");
+
+    // Clear filters takes the line away and says nothing.
+    (root.querySelector(".filter-bar .filter-clear") as HTMLElement).click();
+    expect(line()).toBeNull();
+    expect(politeText()).toBe("");
+  });
+});
+
+describe("renderBoard: the API tokens page (P3-02)", () => {
+  afterEach(() => {
+    closeAllDialogs();
+    closeMenu();
+    closeAllPanels();
+    document.body.replaceChildren();
+  });
+
+  function fakeTokensApi() {
+    return {
+      listTokens: vi.fn(async () => []),
+      createToken: vi.fn(async () => ({ tokenId: "tokenid0001" })),
+      revokeToken: vi.fn(async () => {}),
+    };
+  }
+
+  function mountBoard(role: "owner" | "edit" | "view" = "edit") {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState(), role);
+    (session as unknown as { link: unknown }).link = {
+      host: "http://localhost:8080",
+      roomId: TEST_ROOM,
+      key: new Uint8Array(32).fill(1),
+      secret: new Uint8Array(32).fill(2),
+    };
+    const api = fakeTokensApi();
+    const cleanup = renderBoard(root, session, { tokensApi: api as unknown as ApiClient });
+    // "AI agents" in the Room menu opens the page (P2-FIX-39).
+    const openTokens = (): void => roomMenu(root, "menu-tokens");
+    return { root, session, api, cleanup, openTokens };
+  }
+
+  it("the Room menu has “AI agents” after the board's own panels; Share stays in the bar (P2-FIX-39)", () => {
+    const { root } = mountBoard("edit");
+    expect(roomMenuLabels(root)).toEqual(["People", "Labels", "Archived", "AI agents"]);
+    expect(root.querySelector(".board-header-right .share-button")?.textContent).toBe("Share");
+  });
+
+  it("a view link has no “AI agents” item", () => {
+    const { root } = mountBoard("view");
+    expect(roomMenuLabels(root)).toEqual(["People", "Labels", "Archived"]);
+    expect(root.querySelector(".tokens-page")).toBeNull();
+  });
+
+  it("“AI agents” shows the page in place of the board; the header stays", () => {
+    const { root, openTokens, api } = mountBoard("owner");
+    const slot = root.querySelector(".tokens-slot") as HTMLElement;
+    expect(slot.hidden).toBe(true);
+    // An open card and a side panel belong to the board: they close.
+    (root.querySelector('.card-open[data-focus-key="card:card1"]') as HTMLElement).click();
+    expect(document.querySelector(".card-panel")).not.toBeNull();
+    openTokens();
+    expect(document.querySelector(".card-panel")).toBeNull();
+    expect(slot.hidden).toBe(false);
+    expect(slot.querySelector(".tokens-page .tokens-title")?.textContent).toBe("API tokens");
+    expect((root.querySelector(".board") as HTMLElement).hidden).toBe(true);
+    expect((root.querySelector(".board-header") as HTMLElement).hidden).toBe(false);
+    expect(tokensItemCurrent(root)).toBe("page");
+    expect(api.listTokens).toHaveBeenCalledWith(TEST_ROOM);
+    // A second press keeps the same page (a typed name is not lost).
+    const page = slot.querySelector(".tokens-page");
+    openTokens();
+    expect(slot.querySelector(".tokens-page")).toBe(page);
+    expect(api.listTokens).toHaveBeenCalledTimes(1);
+  });
+
+  it("Back to board empties the page, shows the board again and gives the focus back to the Room button", () => {
+    const { root, openTokens } = mountBoard("edit");
+    openTokens();
+    (root.querySelector(".tokens-back") as HTMLElement).click();
+    const slot = root.querySelector(".tokens-slot") as HTMLElement;
+    expect(slot.hidden).toBe(true);
+    expect(slot.childElementCount).toBe(0);
+    expect((root.querySelector(".board") as HTMLElement).hidden).toBe(false);
+    expect(document.activeElement).toBe(root.querySelector(".room-menu-button"));
+    expect(tokensItemCurrent(root)).toBeNull();
+    // It opens again afterwards.
+    openTokens();
+    expect(slot.querySelector(".tokens-page")).not.toBeNull();
+  });
+
+  it("the board keeps following the room while the page is open, and the page is not rebuilt", () => {
+    const { root, openTokens, session } = mountBoard("edit");
+    openTokens();
+    const input = root.querySelector(".token-name-input") as HTMLInputElement;
+    input.value = "Agent A";
+    (session.state.cards.card1 as { title: string }).title = "Renamed meanwhile";
+    session.notify({ kind: "state" });
+    expect(root.querySelector(".token-name-input")).toBe(input);
+    expect(input.value).toBe("Agent A");
+    expect((root.querySelector(".board") as HTMLElement).hidden).toBe(true);
+    (root.querySelector(".tokens-back") as HTMLElement).click();
+    const titles = Array.from(root.querySelectorAll(".card-open")).map((c) => c.textContent);
+    expect(titles).toContain("Renamed meanwhile");
+  });
+
+  it("on the page too, a second side panel closes the first (P2-FIX-29)", async () => {
+    const { root, openTokens } = mountBoard("owner");
+    openTokens();
+    expect((root.querySelector(".tokens-slot") as HTMLElement).hidden).toBe(false);
+
+    roomMenu(root, "menu-labels");
+    roomMenu(root, "menu-people");
+    expect(Array.from(document.querySelectorAll(".side-panel")).map((p) => p.className)).toEqual(["side-panel members-panel"]);
+    await Promise.resolve();
+    expect(document.activeElement).toBe(document.querySelector(".members-panel .members-close"));
+    // The page stays as it was under the panel.
+    expect(root.querySelector(".tokens-page")).not.toBeNull();
+  });
+
+  it("a fatal error closes the page with the board", () => {
+    const { root, openTokens, session } = mountBoard("edit");
+    openTokens();
+    session.notify({ kind: "fatal", code: "room_not_found" });
+    expect(root.querySelector(".tokens-page")).toBeNull();
+    expect(root.querySelector(".problem-page")).not.toBeNull();
+  });
+
+  it("the board's cleanup closes the page too", () => {
+    const { root, openTokens, cleanup } = mountBoard("edit");
+    openTokens();
+    const input = root.querySelector(".token-name-input") as HTMLInputElement;
+    cleanup();
+    expect(input.isConnected).toBe(false);
+  });
+});
+
+// P3-FIX-03: the board has a button for the step after creating a room, the tokens page follows
+// an address inside the room, and a new token is not lost by leaving the page.
+describe("renderBoard: connecting an agent (P3-FIX-03)", () => {
+  afterEach(() => {
+    closeAllDialogs();
+    closeMenu();
+    closeAllPanels();
+    document.body.replaceChildren();
+    history.replaceState(null, "", "/");
+  });
+
+  function mountBoard(role: "owner" | "edit" | "view" = "edit", address: PageAddress = memoryAddress(), state = makeState()) {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(state, role);
+    (session as unknown as { link: unknown }).link = {
+      host: "http://localhost:8080",
+      roomId: TEST_ROOM,
+      key: new Uint8Array(32).fill(1),
+      secret: new Uint8Array(32).fill(2),
+    };
+    const api = {
+      listTokens: vi.fn(async () => []),
+      createToken: vi.fn(async () => ({ tokenId: "tokenid0001" })),
+      revokeToken: vi.fn(async () => {}),
+    };
+    const cleanup = renderBoard(root, session, { tokensApi: api as unknown as ApiClient, address });
+    // The way to the page is "AI agents" in the Room menu; the board had a button of its own
+    // for it in the filter row before the menu (P2-FIX-39).
+    const connect = (): void => roomMenu(root, "menu-tokens");
+    return { root, session, api, cleanup, connect, address };
+  }
+
+  // createToken makes a token on the open page and waits until it is on screen.
+  async function createToken(root: HTMLElement): Promise<string> {
+    (root.querySelector(".token-name-input") as HTMLInputElement).value = "Agent A";
+    (root.querySelector(".token-create") as HTMLElement).click();
+    await waitUntil(() => root.querySelector(".token-once") !== null, "the shown-once panel");
+    return (root.querySelector(".token-value") as HTMLInputElement).value;
+  }
+
+  const pageOpen = (root: HTMLElement): boolean => root.querySelector(".tokens-page") !== null;
+  const dialogTitle = (): string | undefined => document.querySelector(".dialog h2")?.textContent ?? undefined;
+
+  it("an owner and a member reach the page through “AI agents” in the Room menu; the filter row has no button of its own (P2-FIX-39)", () => {
+    for (const role of ["owner", "edit"] as const) {
+      const { root, connect, address } = mountBoard(role);
+      expect(roomMenuLabels(root)).toContain("AI agents");
+      // The filter row holds the filter bar alone.
+      const slot = root.querySelector(".filter-slot") as HTMLElement;
+      expect(Array.from(slot.children).map((c) => c.className.split(" ")[0])).toEqual(["filter-bar"]);
+      expect(root.querySelector(".connect-agent")).toBeNull();
+      connect();
+      expect(address.current()).toBe("tokens");
+      expect(pageOpen(root)).toBe(true);
+      closeAllPanels();
+      document.body.replaceChildren();
+    }
+  });
+
+  it("a view link has no such item", () => {
+    const { root } = mountBoard("view");
+    expect(roomMenuLabels(root)).not.toContain("AI agents");
+    expect(root.querySelector(".connect-agent")).toBeNull();
+  });
+
+  it("an empty board has the item too", () => {
+    const state = makeState();
+    state.columns = [];
+    state.cards = {};
+    const { root, connect } = mountBoard("owner", memoryAddress(), state);
+    expect(root.querySelectorAll(".column").length).toBe(0);
+    expect(roomMenuLabels(root)).toContain("AI agents");
+    connect();
+    expect(pageOpen(root)).toBe(true);
+  });
+
+  it("“AI agents” opens the API tokens page through the address, and Back to board returns the focus to the Room button", () => {
+    const { root, connect, address, api } = mountBoard("owner");
+    const room = root.querySelector(".room-menu-button") as HTMLButtonElement;
+    // jsdom has no layout: say that the button is on screen, as it is in a browser.
+    room.getClientRects = () => [new DOMRect(0, 0, 10, 10)] as unknown as DOMRectList;
+    connect();
+    expect(address.current()).toBe("tokens");
+    expect(root.querySelector(".tokens-page .tokens-title")?.textContent).toBe("API tokens");
+    expect((root.querySelector(".filter-slot") as HTMLElement).hidden).toBe(true); // the filter row belongs to the board
+    expect(tokensItemCurrent(root)).toBe("page");
+    expect(api.listTokens).toHaveBeenCalledTimes(1);
+    (root.querySelector(".board-header .share-button") as HTMLElement).focus(); // the focus is somewhere else
+    (root.querySelector(".tokens-back") as HTMLElement).click();
+    expect(address.current()).toBe("board");
+    expect(pageOpen(root)).toBe(false);
+    expect((root.querySelector(".filter-slot") as HTMLElement).hidden).toBe(false);
+    expect(document.activeElement).toBe(room);
+    expect(tokensItemCurrent(root)).toBeNull();
+  });
+
+  it("opened on a phone, the focus returns to the three-line button", () => {
+    stubMediaQuery(true);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const { root, address } = mountBoard("edit");
+    const menu = root.querySelector(".header-menu-button") as HTMLButtonElement;
+    expect(menu.hidden).toBe(false);
+    menu.getClientRects = () => [new DOMRect(0, 0, 44, 44)] as unknown as DOMRectList;
+    menu.focus();
+    menu.click();
+    (document.querySelector(".menu .menu-tokens") as HTMLElement).click();
+    expect(address.current()).toBe("tokens");
+    (root.querySelector(".board-header .share-button") as HTMLElement).focus();
+    (root.querySelector(".tokens-back") as HTMLElement).click();
+    expect(document.activeElement).toBe(menu);
+  });
+
+  it("a page that was opened by its address gives the focus to the board when it closes", () => {
+    const { root, address } = mountBoard("edit", memoryAddress("tokens"));
+    expect(pageOpen(root)).toBe(true);
+    (root.querySelector(".tokens-back") as HTMLElement).click();
+    expect(address.current()).toBe("board");
+    expect(document.activeElement).toBe(root.querySelector("main.board"));
+  });
+
+  it("the page follows the address: the browser's steps open and close it", () => {
+    const { root, address } = mountBoard("edit");
+    address.show("tokens"); // Forward
+    expect(pageOpen(root)).toBe(true);
+    const page = root.querySelector(".tokens-page");
+    address.show("tokens"); // the same address again keeps the page
+    expect(root.querySelector(".tokens-page")).toBe(page);
+    address.show("board"); // Back
+    expect(pageOpen(root)).toBe(false);
+    expect((root.querySelector(".board") as HTMLElement).hidden).toBe(false);
+    address.show("board"); // nothing to close
+    expect(pageOpen(root)).toBe(false);
+  });
+
+  it("an address that names the tokens page opens it with the board (a reload on the page)", () => {
+    const { root, api } = mountBoard("owner", memoryAddress("tokens"));
+    expect(pageOpen(root)).toBe(true);
+    expect((root.querySelector(".board") as HTMLElement).hidden).toBe(true);
+    expect(api.listTokens).toHaveBeenCalledTimes(1);
+  });
+
+  it("a view link never shows the page: its address goes back to the board", () => {
+    const first = mountBoard("view", memoryAddress("tokens"));
+    expect(pageOpen(first.root)).toBe(false);
+    expect(first.address.current()).toBe("board");
+    expect(first.api.listTokens).not.toHaveBeenCalled();
+    first.address.show("tokens");
+    expect(pageOpen(first.root)).toBe(false);
+    expect(first.address.current()).toBe("board");
+  });
+
+  it("Escape on the page is Back to board", () => {
+    const { root, connect, address } = mountBoard("edit");
+    connect();
+    (root.querySelector(".token-name-input") as HTMLElement).dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+    expect(address.current()).toBe("board");
+    expect(pageOpen(root)).toBe(false);
+  });
+
+  it("the browser's Back with a new token on screen keeps the page, puts its address back and asks", async () => {
+    const { root, connect, address } = mountBoard("owner");
+    connect();
+    const token = await createToken(root);
+    address.show("board"); // the browser went back
+    expect(address.current()).toBe("tokens");
+    expect(pageOpen(root)).toBe(true);
+    expect((root.querySelector(".token-value") as HTMLInputElement).value).toBe(token);
+    await waitUntil(() => dialogTitle() !== undefined, "the question");
+    expect(dialogTitle()).toBe("Did you copy the token?");
+    expect(document.querySelector(".dialog-body p")?.textContent).toBe("It is not shown again.");
+
+    (document.querySelector(".dialog-cancel") as HTMLElement).click(); // Go back to the token
+    await waitUntil(() => document.querySelector(".dialog") === null, "the question closed");
+    expect(pageOpen(root)).toBe(true);
+    expect(address.current()).toBe("tokens");
+    expect((root.querySelector(".token-value") as HTMLInputElement).value).toBe(token);
+
+    address.show("board"); // Back once more
+    await waitUntil(() => dialogTitle() !== undefined, "the second question");
+    expect(document.querySelectorAll(".dialog").length).toBe(1);
+    (document.querySelector(".dialog-confirm") as HTMLElement).click(); // Leave
+    await waitUntil(() => !pageOpen(root), "the page closed");
+    expect(address.current()).toBe("board");
+    expect(document.body.textContent).not.toContain(token);
+  });
+
+  it("Back to board with a new token asks too, and Leave shows the board", async () => {
+    const { root, connect, address } = mountBoard("edit");
+    connect();
+    await createToken(root);
+    (root.querySelector(".tokens-back") as HTMLElement).click();
+    await waitUntil(() => dialogTitle() !== undefined, "the question");
+    expect(address.current()).toBe("tokens"); // nothing moved yet
+    expect(Array.from(document.querySelectorAll(".dialog-actions button")).map((b) => b.textContent)).toEqual([
+      "Go back to the token",
+      "Leave",
+    ]);
+    (document.querySelector(".dialog-confirm") as HTMLElement).click();
+    await waitUntil(() => !pageOpen(root), "the page closed");
+    expect(address.current()).toBe("board");
+  });
+
+  it("Rooms with a new token asks first; without one it leaves at once", async () => {
+    history.replaceState(null, "", `/r/${TEST_ROOM}`);
+    const { root, connect } = mountBoard("owner");
+    connect();
+    await createToken(root);
+    (root.querySelector(".all-rooms-button") as HTMLElement).click();
+    await waitUntil(() => dialogTitle() !== undefined, "the question");
+    expect(dialogTitle()).toBe("Did you copy the token?");
+    expect(location.pathname).toBe(`/r/${TEST_ROOM}`);
+    (document.querySelector(".dialog-cancel") as HTMLElement).click();
+    await waitUntil(() => document.querySelector(".dialog") === null, "the question closed");
+    expect(location.pathname).toBe(`/r/${TEST_ROOM}`);
+    expect(pageOpen(root)).toBe(true);
+
+    (root.querySelector(".all-rooms-button") as HTMLElement).click();
+    await waitUntil(() => dialogTitle() !== undefined, "the second question");
+    (document.querySelector(".dialog-confirm") as HTMLElement).click();
+    await waitUntil(() => location.pathname === "/", "the start page's address");
+
+    // A page without a new token: one press leaves.
+    document.body.replaceChildren();
+    history.replaceState(null, "", `/r/${TEST_ROOM}`);
+    const plain = mountBoard("owner");
+    plain.connect();
+    (plain.root.querySelector(".all-rooms-button") as HTMLElement).click();
+    expect(location.pathname).toBe("/");
+    expect(document.querySelector(".dialog")).toBeNull();
+  });
+
+  it("closing or reloading the tab is held back while a new token is on screen, and only then", async () => {
+    const { root, connect, cleanup } = mountBoard("edit");
+    const prevented = (): boolean => {
+      const ev = new Event("beforeunload", { cancelable: true }) as BeforeUnloadEvent;
+      window.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    };
+    connect();
+    expect(prevented()).toBe(false); // the page alone holds nothing
+    await createToken(root);
+    expect(prevented()).toBe(true);
+    (root.querySelector(".token-done") as HTMLElement).click();
+    expect(prevented()).toBe(false);
+    await createToken(root);
+    expect(prevented()).toBe(true);
+    cleanup();
+    expect(prevented()).toBe(false); // the board's listener is gone
+  });
+
+  it("after the cleanup the board no longer follows the address", () => {
+    const { root, cleanup, address } = mountBoard("edit");
+    cleanup();
+    address.show("tokens");
+    expect(pageOpen(root)).toBe(false);
+  });
+});
+
+// P2-FIX-39: the phone's bar — the column tabs are its second row and carry the menu of the column
+// in view; Filters and Sort are in the menu sheet.
+describe("renderBoard: the phone bar (P2-FIX-39)", () => {
+  afterEach(() => {
+    closeAllDialogs();
+    closeMenu();
+    closeAllPanels();
+    document.body.replaceChildren();
+    sessionStorage.clear();
+    localStorage.clear();
+    vi.unstubAllGlobals();
+  });
+
+  function mountPhone(role: "owner" | "edit" | "view" = "edit", state = makeState(), phone = true) {
+    stubMediaQuery(phone);
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(state, role);
+    (session as unknown as { link: unknown }).link = {
+      host: "http://localhost:8080",
+      roomId: TEST_ROOM,
+      key: new Uint8Array(32).fill(1),
+      secret: new Uint8Array(32).fill(2),
+    };
+    const api = { listTokens: vi.fn(async () => []), createToken: vi.fn(), revokeToken: vi.fn() };
+    const cleanup = renderBoard(root, session, { tokensApi: api as unknown as ApiClient, address: memoryAddress() });
+    const slot = root.querySelector(".board-header > .header-tabs") as HTMLElement;
+    const menu = root.querySelector(".header-menu-button") as HTMLButtonElement;
+    return { root, session, cleanup, slot, menu };
+  }
+
+  const menuLabels = (): string[] =>
+    Array.from(document.querySelectorAll(".menu .menu-item .menu-label")).map((el) => el.textContent ?? "");
+  const meta = (item: string): string | null => document.querySelector(`.menu .${item} .menu-meta`)?.textContent ?? null;
+
+  it("the column tabs are the second row of the header's bar; the first column is the one in view", () => {
+    const { root, slot } = mountPhone();
+    expect(slot.querySelector("nav.column-tabs")).not.toBeNull();
+    expect(Array.from(slot.querySelectorAll(".column-tab")).map((b) => b.textContent)).toEqual(["To do (2)", "Done (0)"]);
+    // One switcher on the page, and it is in the bar: the board has no row of its own for it.
+    expect(root.querySelectorAll(".column-tabs")).toHaveLength(1);
+    expect(root.querySelector(".column-tabs-slot")).toBeNull();
+    expect(slot.querySelector('[aria-current="true"]')?.textContent).toBe("To do (2)");
+  });
+
+  it("on the desktop layout the row stays empty", () => {
+    const { slot, root } = mountPhone("edit", makeState(), false);
+    expect(slot.childElementCount).toBe(0);
+    expect(root.querySelector(".column-tabs-menu")).toBeNull();
+  });
+
+  it("the button at the end of the tab row opens the menu of the column in view", () => {
+    const { root, slot } = mountPhone();
+    const button = slot.querySelector(".column-tabs-menu") as HTMLButtonElement;
+    expect(slot.lastElementChild).toBe(button);
+    expect(button.getAttribute("aria-label")).toBe("Column actions for To do");
+    expect(button.getAttribute("aria-haspopup")).toBe("menu");
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(button.type).toBe("button");
+
+    // It holds what the column header's own menu holds, which a phone does not show.
+    (root.querySelector('[data-column-id="colA"] .column-menu') as HTMLElement).click();
+    const own = menuLabels();
+    closeMenu();
+    expect(own[0]).toBe("Rename");
+    expect(own).toContain("Delete");
+    button.click();
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    expect(menuLabels()).toEqual(own);
+
+    // Rename: the column shows its name field (the stylesheet brings the header back for it).
+    (document.querySelector(".menu .menu-item") as HTMLElement).click();
+    const field = root.querySelector('[data-column-id="colA"] .column-rename') as HTMLInputElement;
+    expect(field.value).toBe("To do");
+    // The board was drawn again: the button is a new node with the same name.
+    const again = root.querySelector(".column-tabs-menu") as HTMLButtonElement;
+    expect(again.getAttribute("aria-label")).toBe("Column actions for To do");
+  });
+
+  it("a view link has the tabs and no column menu; a board without columns has no menu either", () => {
+    const view = mountPhone("view");
+    expect(view.slot.querySelectorAll(".column-tab")).toHaveLength(2);
+    expect(view.slot.querySelector(".column-tabs-menu")).toBeNull();
+    view.cleanup();
+    document.body.replaceChildren();
+
+    const state = makeState();
+    state.columns = [];
+    state.cards = {};
+    const empty = mountPhone("edit", state);
+    expect(empty.slot.querySelectorAll(".column-tab")).toHaveLength(0);
+    expect(empty.slot.querySelector(".column-tabs-menu")).toBeNull();
+  });
+
+  it("offline disables the column menu like every edit control, also across a redraw", () => {
+    const { root, session } = mountPhone();
+    const button = (): HTMLButtonElement => root.querySelector(".column-tabs-menu") as HTMLButtonElement;
+    expect(button().disabled).toBe(false);
+    (session as unknown as { status: string }).status = "offline";
+    session.notify({ kind: "status", status: "offline" });
+    expect(button().disabled).toBe(true);
+    session.notify({ kind: "state" }); // the tab row is built again
+    expect(button().disabled).toBe(true);
+    (session as unknown as { status: string }).status = "online";
+    session.notify({ kind: "status", status: "online" });
+    expect(button().disabled).toBe(false);
+  });
+
+  it("Filters in the menu sheet opens the filter sheet; Done gives the focus back to the three-line button", () => {
+    const { root, menu } = mountPhone();
+    // The bar has no Filters button of its own any more.
+    expect(root.querySelector(".filter-toggle")).toBeNull();
+    menu.click();
+    expect(document.querySelector(".menu")?.classList.contains("menu-sheet")).toBe(true);
+    expect(meta("menu-filters")).toBe("None");
+    (document.querySelector(".menu .menu-filters") as HTMLElement).click();
+    const sheet = root.querySelector(".filter-sheet") as HTMLElement;
+    expect(sheet.hidden).toBe(false);
+    expect(document.activeElement).toBe(sheet.querySelector(".filter-search"));
+
+    // One filter on: Blocked.
+    (Array.from(sheet.querySelectorAll<HTMLButtonElement>(".filter-menu-button")).find((b) => b.textContent === "Blocked") as HTMLButtonElement).click();
+    const options = document.querySelector(".filter-menu") as HTMLElement;
+    (Array.from(options.querySelectorAll("button")).find((b) => b.textContent === "Blocked") as HTMLButtonElement).click();
+    (sheet.querySelector(".filter-sheet-done") as HTMLElement).click();
+    expect(sheet.hidden).toBe(true);
+    expect(document.activeElement).toBe(menu);
+
+    // The menu says that a filter is on.
+    menu.click();
+    expect(meta("menu-filters")).toBe("1 on");
+  });
+
+  it("Sort in the menu sheet sets the order the select of the desktop layout sets", () => {
+    const { root, menu } = mountPhone();
+    const select = root.querySelector(".filter-sort-select") as HTMLSelectElement;
+    expect(select.value).toBe("manual");
+    menu.click();
+    expect(meta("menu-sort")).toBe("Manual order");
+    (document.querySelector(".menu .menu-sort") as HTMLElement).click();
+    expect(document.querySelector(".menu")?.getAttribute("aria-label")).toBe("Sort cards");
+    (Array.from(document.querySelectorAll<HTMLElement>(".menu .menu-item")).find((b) => b.textContent === "Priority") as HTMLElement).click();
+    expect(select.value).toBe("priority");
+    // The order is kept for this room like a change of the select is.
+    expect(sessionStorage.length).toBeGreaterThan(0);
+    menu.click();
+    expect(meta("menu-sort")).toBe("Priority");
+  });
+
+  it("the API tokens page hides the tab row with the board, and Back to board shows it again", () => {
+    const { root, menu, slot } = mountPhone("owner");
+    expect(slot.hidden).toBe(false);
+    menu.click();
+    (document.querySelector(".menu .menu-tokens") as HTMLElement).click();
+    expect(root.querySelector(".tokens-page")).not.toBeNull();
+    expect(slot.hidden).toBe(true);
+    // The bar itself stays, with the way back to the menu.
+    expect((root.querySelector(".board-header") as HTMLElement).hidden).toBe(false);
+    (root.querySelector(".tokens-back") as HTMLElement).click();
+    expect(slot.hidden).toBe(false);
+    expect(slot.querySelectorAll(".column-tab")).toHaveLength(2);
+  });
+
+  it("“Not now” in the menu sheet ends the reminder: the dot leaves the button, the item stays (OQ-34)", () => {
+    const { menu } = mountPhone("owner");
+    const dot = menu.querySelector(".header-menu-dot") as HTMLElement;
+    expect(dot.hidden).toBe(false);
+    expect(menu.getAttribute("aria-label")).toBe("Menu. Owner key not saved.");
+    menu.click();
+    (document.querySelector(".menu .menu-owner-key-dismiss") as HTMLElement).click();
+    expect(dot.hidden).toBe(true);
+    expect(menu.getAttribute("aria-label")).toBe("Menu");
+    menu.click();
+    expect(menuLabels()).toContain("Save owner key");
+    expect(meta("menu-owner-key")).toBe("Not saved");
+    expect(document.querySelector(".menu .menu-owner-key-dismiss")).toBeNull();
+  });
+});

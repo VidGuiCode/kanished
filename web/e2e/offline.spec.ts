@@ -1,0 +1,149 @@
+// offline.spec.ts (P2-20, FR-SYNC-03, FR-SYNC-01): the app shows "offline", keeps working, reconnects
+// by itself and catches up on what it missed. Three failures are tested: the browser goes offline,
+// one POST fails at the network layer, and the server itself goes away and comes back.
+import { expect, test } from "@playwright/test";
+import type { Browser, BrowserContext, Page } from "@playwright/test";
+import { b64u } from "../src/crypto/b64u";
+import { parseLink } from "../src/crypto/link";
+import { addCard, baseUrl, card, createRoom, linksOf, mark, openAndJoin, restartServer, waitForStoredChanges } from "./helpers";
+
+const OFFLINE_TEXT = "Offline — reconnecting…";
+
+// twoUsers creates a room and returns a second browser context that joined with the edit link.
+async function twoUsers(page: Page, browser: Browser): Promise<{ b: Page; ctx: BrowserContext; roomId: string; ownerAuth: string }> {
+  const { owner } = await createRoom(page, { roomName: `Offline ${mark()}`, displayName: `Ana ${mark()}` });
+  const { edit } = await linksOf(owner);
+  const ctx = await browser.newContext();
+  const b = await ctx.newPage();
+  await openAndJoin(b, edit, `Bo ${mark()}`);
+  const parsed = parseLink(owner);
+  return { b, ctx, roomId: parsed.roomId, ownerAuth: `Bearer ${b64u(parsed.secret)}` };
+}
+
+// titlesOf returns the tile titles of a column, in board order.
+async function titlesOf(page: Page, columnTitle: string): Promise<string[]> {
+  const col = page.locator("section.column", { has: page.locator(".column-title", { hasText: columnTitle }) }).first();
+  return col.locator("button.card-open").allInnerTexts();
+}
+
+test.describe("offline and catch-up (P2-20)", () => {
+  test("the offline banner shows, edits wait, and the missed cards arrive on reconnect", async ({ page, browser }) => {
+    const { b, ctx } = await twoUsers(page, browser);
+    try {
+      await ctx.setOffline(true);
+      await expect(b.locator(".banner-offline-title")).toHaveText(OFFLINE_TEXT, { timeout: 5000 });
+      // No edit is offered while offline: the button is there and disabled (FR-SYNC-03).
+      await expect(b.locator(".add-card").first()).toBeDisabled({ timeout: 5000 });
+
+      const first = `While offline 1 ${mark()}`;
+      const second = `While offline 2 ${mark()}`;
+      await addCard(page, "To do", first);
+      await addCard(page, "To do", second);
+      await expect(card(b, first)).toHaveCount(0);
+
+      await ctx.setOffline(false);
+      await expect(b.locator(".banner-offline")).toHaveCount(0, { timeout: 10_000 });
+      await expect(card(b, first)).toBeVisible({ timeout: 10_000 });
+      await expect(card(b, second)).toBeVisible({ timeout: 10_000 });
+      // Catch-up applies the events in the server's order, so the two cards sit in A's order.
+      const titles = await titlesOf(b, "To do");
+      expect(titles.indexOf(first)).toBeGreaterThanOrEqual(0);
+      expect(titles.indexOf(second)).toBe(titles.indexOf(first) + 1);
+    } finally {
+      await ctx.close();
+    }
+  });
+
+  test("the header says “You are offline” instead of who is online while the stream is offline (P2-FIX-24)", async ({ page, browser }) => {
+    const { b, ctx } = await twoUsers(page, browser);
+    try {
+      // Presence can take a heartbeat to arrive, so one person is online (only Bo) or two (Bo and
+      // Ana). The avatar stack says it in its name (P2-FIX-39).
+      const count = /^People: 2 members, [12] online: /;
+      const stack = b.locator(".people-stack-button");
+      await expect(stack).toHaveAttribute("aria-label", count);
+      await expect(stack.locator(".avatar.is-online").first()).toBeVisible();
+      await ctx.setOffline(true);
+      await expect(b.locator(".banner-offline-title")).toHaveText(OFFLINE_TEXT, { timeout: 5000 });
+      await expect(stack).toHaveAttribute("aria-label", "People: 2 members. You are offline.", { timeout: 5000 });
+      // Who is online is not known: no avatar carries the dot.
+      await expect(stack.locator(".avatar.is-online")).toHaveCount(0);
+      // The other browser is still connected and keeps its count.
+      await expect(page.locator(".people-stack-button")).toHaveAttribute("aria-label", count);
+
+      await ctx.setOffline(false);
+      await expect(b.locator(".banner-offline")).toHaveCount(0, { timeout: 10_000 });
+      await expect(stack).toHaveAttribute("aria-label", count, { timeout: 10_000 });
+    } finally {
+      await ctx.setOffline(false);
+      await ctx.close();
+    }
+  });
+
+  test("a POST that fails at the network layer is retried with the same id and stored once", async ({ page, browser }) => {
+    const { b, ctx, roomId, ownerAuth } = await twoUsers(page, browser);
+    try {
+      let aborted: string | null = null;
+      await b.route("**/api/v1/rooms/*/events", async (route) => {
+        const req = route.request();
+        if (req.method() === "POST" && aborted === null) {
+          aborted = req.postData();
+          await route.abort("failed");
+          return;
+        }
+        await route.continue();
+      });
+
+      const title = `Retried ${mark()}`;
+      await addCard(b, "To do", title);
+      await expect(card(page, title)).toBeVisible({ timeout: 5000 });
+      // This wait only gives the client time to send its retry (the backoff starts at one second).
+      // The assertion is the server check below: exactly one stored event carries the id of the
+      // aborted request. The tile count is the browser-side view of the same fact.
+      await page.waitForTimeout(2000);
+      expect(await page.locator("button.card-open", { hasText: title }).count()).toBe(1);
+      expect(aborted).not.toBeNull();
+
+      const sent = JSON.parse(aborted ?? "{}") as { id?: string };
+      expect(typeof sent.id).toBe("string");
+      const res = await fetch(`${baseUrl()}/api/v1/rooms/${roomId}/events?after=0`, {
+        headers: { Authorization: ownerAuth },
+      });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { events: Array<{ id: string }> };
+      // One stored event with the id of the aborted request: the retry reused it (idempotent POST).
+      expect(body.events.filter((e) => e.id === sent.id).length).toBe(1);
+    } finally {
+      await ctx.close();
+    }
+  });
+
+  test("both browsers ride out a server restart and stay in step", async ({ page, browser }) => {
+    test.setTimeout(120_000); // two reconnects with backoff plus the three-context setup
+    const { b, ctx } = await twoUsers(page, browser);
+    try {
+      const before = `Before restart ${mark()}`;
+      await addCard(page, "To do", before);
+      await expect(card(b, before)).toBeVisible({ timeout: 5000 });
+      await waitForStoredChanges(page);
+      await waitForStoredChanges(b);
+
+      await restartServer(async () => {
+        await expect(page.locator(".banner-offline-title")).toHaveText(OFFLINE_TEXT, { timeout: 15_000 });
+        await expect(b.locator(".banner-offline-title")).toHaveText(OFFLINE_TEXT, { timeout: 15_000 });
+      });
+
+      await expect(page.locator(".banner-offline")).toHaveCount(0, { timeout: 30_000 });
+      await expect(b.locator(".banner-offline")).toHaveCount(0, { timeout: 30_000 });
+      // Still one board with the same content on both sides.
+      await expect(card(page, before)).toBeVisible({ timeout: 5000 });
+      await expect(card(b, before)).toBeVisible({ timeout: 5000 });
+      const after = `After restart ${mark()}`;
+      await addCard(page, "To do", after);
+      await expect(card(b, after)).toBeVisible({ timeout: 5000 });
+      expect(await titlesOf(page, "To do")).toEqual(await titlesOf(b, "To do"));
+    } finally {
+      await ctx.close();
+    }
+  });
+});

@@ -1,0 +1,386 @@
+# Testing
+
+How Kanished is verified: automated checks run by agents and CI, a full review by a fresh agent
+session at the end of each phase, and a milestone checklist per phase that the owner runs. The
+owner tests behaviour only and does not review code. Commands:
+[CONVENTIONS.md §Verification commands](CONVENTIONS.md#verification-commands).
+
+---
+
+## 1. Test levels
+
+| Level | Who | Where | Required |
+|---|---|---|---|
+| Unit tests | agents | Go `*_test.go`, web `web/src/**/*.test.ts` | for all logic a task adds (the task lists the cases) |
+| Shared test vectors | agents | `testdata/vectors/` (from Phase 1) | crypto and protocol: Go and TypeScript both pass. `snapshots/content.json`: snapshot texts with a hand-written `valid`, run by Go `TestLoadStateVectors` and `snapshot.test.ts`. `snapshots/go-canonical.json`: Go canonical states that `snapshot-go.test.ts` loads in the browser; rewrite it only with `go test ./internal/events -run TestGoCanonicalFixture -update` (P3-11) |
+| Quality checks | agents, CI | `bash scripts/verify.sh`; CI also `go test -race` | every task |
+| End-to-end (browser) | agents, CI | `web/e2e/*.spec.ts` via `npm run e2e` inside `scripts/check.sh` (Playwright, real Chromium against a real `kanished serve`); teardown scans data dir + log for plaintext | from P1-13 |
+| Fuzz tests | agents (seeds), CI (30 s per target) | Go `Fuzz*` in `internal/crypto` and `internal/events` (seeds run in `scripts/check.sh`, `-fuzz` in the CI `fuzz` job); seeded property tests in `web/src/**/fuzz.test.ts` | from P1-14 |
+| Coverage gate | agents, CI | part of `scripts/check.sh` (from P0-04): Go total ≥ 80%, web lines ≥ 80% | every task; never lowered |
+| Phase review | fresh agent session | `planning/tasks/_REVIEW.md` (private): reads all phase code, runs every manual step, fixes findings | end of every phase, before the owner test |
+| Release build | agents | `docker build -t kanished:dev .` | last task of every phase |
+| Manual task tests | owner | local Docker or `go run` | steps in each task file and report |
+| Milestone test | owner | VPS behind the reverse proxy (from Phase 1), Docker image built from `main` | the checklist in §5 |
+
+### Must-have unit tests (by area)
+
+- Config: defaults, every format, every invalid value.
+- Logging: redaction of fragments, tokens, auth headers.
+- Crypto (Phase 1): encrypt/decrypt round trip, wrong key fails cleanly, damaged ciphertext fails
+  cleanly, test vectors match in Go and TypeScript.
+- Store (Phase 1): append order, concurrent appends, a room file contains no plaintext.
+
+## 2. Test targets (owner)
+
+- Local: `docker compose up -d --build`, http://localhost:8080.
+- VPS (from Phase 1): the image built from `main`, behind the owner's reverse proxy and domain.
+- Browsers: a desktop browser and a phone browser. AI clients (Phase 3): Claude Code, claude.ai Connectors.
+
+## 3. Prerequisites (owner)
+
+- Go, Node 22, Docker on the development PC.
+- VPS with Docker and a reverse proxy (from Phase 1).
+
+## 4. How milestone results are recorded
+
+1. When the last task of a phase is done, PROGRESS.md shows the phase as `awaiting owner test`.
+2. The owner builds from `main` in the main checkout and works through the phase checklist (§5).
+3. Every failing item becomes a fix line in PROGRESS.md above the OWNER box:
+   `- [ ] P1-FIX-01 <what fails> (TESTING §5 P1 item 4)`. Fix lines are tasks (commit
+   `fix(P1-FIX-01): …`, with a regression test).
+4. When everything passes, the owner ticks the OWNER box. The next session performs the release.
+
+## 5. Milestone checklists
+
+Each item: do the steps, compare with the expected result. "✓" only if it fully matches.
+
+### Phase 0 — Scaffold (checkpoint, no version)
+
+- [ ] `bash scripts/verify.sh` passes on the owner's PC (web checks, gofmt, vet, staticcheck, tests,
+      govulncheck, actionlint).
+- [ ] `docker compose up -d --build` → `docker compose ps` shows `healthy`.
+- [ ] http://localhost:8080 shows the start page with the "Create room" form and "Rooms on this
+      device" (with "No rooms on this device yet." until this browser remembers one); dark mode
+      follows the system.
+- [ ] `docker image ls kanished` shows under 20 MB.
+- [ ] `git ls-files` shows no `planning/`, `AGENTS.md`, `CLAUDE.md`, `.agents/`, `.vibe/` or `AGENTS.local.md`.
+- [ ] `git log` shows no attribution line in any commit.
+
+### Phase 1 — v0.1 "Encrypted board"
+
+Run together with the Phase 0 list and Phase 2 items 1–11 (combined test, OQ-15).
+
+**Setup:** build the image from `main` and run it on the VPS behind the reverse proxy and your
+domain (`docker compose up -d --build`). Use a desktop browser and a phone browser. Below,
+`https://<domain>` is your instance.
+
+Each item: do the steps, compare with the expected result. "✓" only if it fully matches.
+
+- [ ] `docker compose ps` on the VPS → the service is `healthy`. `https://<domain>` → the start page
+      with "Kanished", a short explanation, the form "Room name" and "Your name" and the button
+      "Create room"; "Rooms on this device" lists what this browser remembers, or says
+      "No rooms on this device yet.".
+- [ ] Desktop: click "Create room" with both fields empty → "Please enter a room name." and "Please
+      enter your name." appear under the fields; nothing is created.
+- [ ] Desktop: create a room "<unique word> project" with your name → the board opens at once with
+      the columns To do, Doing, Done; the address bar shows no `#…`.
+- [ ] Add a column, rename it, move it with "Move left" and "Move right", then delete it (it is
+      empty, so no question is asked) → each change shows at once and "Saved" appears.
+- [ ] Add several cards to two columns → each card shows only its title, in the order you added them.
+- [ ] Open a card → a panel opens at the side. Change the title; in "Description" type `**bold**`, a
+      bullet list, a `code` word and a link `[test](https://example.com)` → shown formatted; the link
+      opens in a new tab.
+- [ ] In a description, type `<script>alert(1)</script>` and `[click](javascript:alert(1))` → both
+      appear as plain text; no popup; "click" is not a link.
+- [ ] In the card panel click "Delete card" → "“<title>” will be deleted for everyone. This cannot be
+      undone."; confirm → the card is gone.
+- [ ] Delete a column that has cards → the question names the column and says how many of its cards
+      are archived and that they can be restored from Archived; "Cancel" keeps everything.
+- [ ] Drag cards with the mouse within a column and to another column, and drag a column to a new
+      place → the order changes; a plain click still opens the card panel.
+- [ ] Reload the page (F5) → the board is exactly as you left it. Run `docker compose restart` on the
+      VPS and reload again → still the same.
+- [ ] Phone: open the owner link → the board works at phone width: the columns scroll sideways one
+      at a time with the column tabs above them, a card opens full screen, a long press on a card
+      lets you drag it to another column. The first change asks "Your name on this board" once.
+- [ ] Change one letter after `k=` in the owner link and open it → "This link's key does not match
+      this room."; open `https://<domain>/r/AAAAAAAAAAAAAAAAAAAAAA` (no part after `#`) → "Open
+      this room with its link."; cut the part after `#` short (`…#k=abc`) → "This link is
+      incomplete. Copy the whole link, including the part after #." No blank page, no crash.
+- [ ] Turn the network off on the phone (or DevTools → Offline on desktop) → "Offline —
+      reconnecting…" appears at the top; turn it on again → the banner disappears and the missed
+      changes arrive without a reload.
+- [ ] On the VPS: find the volume path (`docker volume inspect <project>_kanished-data`, field
+      `Mountpoint`) and run `sudo grep -rl "<unique word>" <Mountpoint>`, then the same with your
+      display name and a card title → no file is listed.
+- [ ] `docker compose logs kanished` and the reverse proxy's access log contain no `#k=`, no `k=`
+      value, no card title and no display name.
+
+### Phase 2 — v0.2 "Together"
+
+The owner's checklist for the v0.2 milestone. Behaviour only, no code. Run it on the VPS behind the
+reverse proxy with the image built from `main`. Use three browsers:
+
+- **A** — desktop browser, creates the room (owner).
+- **B** — phone browser, joins with the join link.
+- **C** — a third browser (or a private window on the desktop), opens the view link.
+
+Each item: do the action, compare with the expected result. Tick only if it fully matches. A
+failing item becomes a `P2-FIX-NN` line in PROGRESS.md above the OWNER box (docs/TESTING.md §4).
+
+#### Checklist
+
+- [ ] 1. **A** creates a room "Milestone 2" with the name "Ana" → the board opens at once with To do,
+      Doing, Done; no key card; the address bar shows no `#…`. Reload → the same board.
+- [ ] 2. **A** sees the chip "Key not saved" beside the room name (on a phone: a dot on the menu
+      button, and "Save owner key — Not saved" in the menu) → click it → "Download room-key.json"
+      → the chip is gone, also after a reload. The file holds one owner link and your domain.
+- [ ] 3. **A** opens Share → a join link and a view link, each with Copy and a QR code. Send the join
+      link to **B** by scanning its QR code with the phone.
+- [ ] 4. **B** opens the join link → asks once for a name; enter "Bo" → the board opens in under 30
+      seconds from opening the link. Reload **B** → no name prompt again. **B**'s Share shows only
+      the join link.
+- [ ] 5. **C** opens the view link → the board shows "View only"; there is no way to add, edit, move
+      or delete anything, also not in an opened card.
+- [ ] 6. Open the owner link from `room-key.json` in another browser (or a private window) → it
+      opens "Milestone 2" as Owner; its Share shows the same two links as **A**.
+- [ ] 7. **A** adds a card "Live" → it appears on **B** and **C** within about 1 second. **B** drags
+      it to Doing → **A** and **C** show it there within about 1 second.
+- [ ] 8. **A** and **B** rename the same card at the same moment → after a second all three
+      browsers show the same title.
+- [ ] 9. Close the second owner browser of item 6 at least one minute before this item. All three
+      headers show three avatars with a dot; pointing at them (or Tab to them) lists Ana, Bo and
+      Viewer under "Online now", and People marks the same three "Online". Close **C** → after
+      about a minute **A** shows two.
+- [ ] 10. Turn on flight mode on **B** → "Offline — reconnecting…" appears and editing is paused.
+      **A** adds two cards. Turn flight mode off → the banner goes away by itself and **B** shows
+      both cards, without reloading.
+- [ ] 11. Stop the container on the VPS for 20 seconds, start it again → **A** and **B** show the
+      offline banner, then recover by themselves; all boards are identical afterwards.
+- [ ] 12. Open a card on **B** → add a checklist with three items (one with `**bold**` text), tick
+      one, move one up and delete one from the item's `⋯` menu → **A** sees every step live; the tile shows
+      the progress.
+- [ ] 13. **A** writes a comment with Markdown and a link → **B** sees it with "Ana" and the time;
+      **B** cannot edit Ana's comment; **A** (owner) can delete **B**'s comment.
+- [ ] 14. **A** assigns a card to Bo and to "Any agent" → the tile shows both on **B**. **B**
+      changes their name to "Bob" in People → **A** shows "Bob".
+- [ ] 15. **A** creates labels "bug" (red) and "ui" (blue) and puts "bug" on a card → **B** sees the
+      red chip; creating a second "BUG" is refused.
+- [ ] 16. **B** sets priority Urgent and a due date of yesterday on a card in To do → it shows
+      "Urgent" and "Overdue" everywhere; moving it to Done removes "Overdue". A start date after the
+      due date is refused with a message.
+- [ ] 17. **A** adds a link `https://example.com` titled "Example" → it opens in a new tab on **B**;
+      `example.com` without `https://` is refused.
+- [ ] 18. **A** makes card X "blocked by" card Y → X shows "Blocked" everywhere; trying to make Y
+      blocked by X is refused as a cycle; moving Y to Done removes "Blocked" from X.
+- [ ] 19. **A** archives a card → it disappears from all boards and is listed under "Archived";
+      **B** restores it → back at the bottom of its column. Deleting a column with cards says the
+      cards are archived, and they appear in "Archived".
+- [ ] 20. **A** sets a card limit of 2 on Doing with 2 cards → header shows "2 / 2" in the warning
+      colour; adding a third card asks first; "Add anyway" shows "3 / 2".
+- [ ] 21. On **A**, filter by text, label, priority, due "This week" and "Blocked" → only matching
+      cards show, with "Showing N of M cards"; sort by priority puts Urgent first; the address bar
+      never shows the filter; reloading the tab keeps the filter.
+- [ ] 22. Open a card that was created, moved and commented on → its History lists those changes
+      with names and times (no "via …" there). **A** opens "Activity" → every change in the room,
+      newest first, each with "via owner link" or "via edit link"; **B** and **C** have no "Activity"
+      in the Room menu.
+- [ ] 23. Keyboard only on **A**: Tab to a card, Space, arrow right, Space → the card moves to the
+      next column and **B** sees it; "Move to…" moves a card to a chosen position.
+- [ ] 24. **A** renames the room → all headers show the new name. On **B**, the start page lists the
+      room under "Rooms on this device"; opening it works without the link; "Remove" asks first and
+      removes it.
+- [ ] 25. **A** resets the view link in Share → **C** shows "This link was replaced" within a few
+      seconds; Share on **A** and on the second owner browser (item 6) both show the new view link;
+      it works in a fresh browser; **B** is not affected.
+- [ ] 26. On **B** (phone, 360 px or more): one column per screen with swipe and a column switcher;
+      the card opens full screen; buttons are easy to tap; no sideways page scroll; long-press drag
+      moves a card to the next column.
+- [ ] 27. Switch **A** and **B** to dark mode → every screen, panel, dialog, date picker and label
+      is readable; the QR codes stay black on white.
+- [ ] 28. On the VPS, search the room file for "Milestone 2", "Bo", the comment text and a label
+      name (for example `grep -c` on the file in the data volume) → no match; `docker compose logs`
+      contains no `#k=` and no `t=` value.
+
+### Phase 3 — v0.3 "AI agents"
+
+The owner runs this list after P3-REVIEW, on the VPS behind the reverse proxy, with the image built
+from `main`. Each item: do the steps, compare with the expected result, tick only on a full match.
+A failing item becomes a fix line in PROGRESS.md above the OWNER box
+(`- [ ] P3-FIX-NN <what fails> (_MILESTONE item N)`).
+
+**Before you start**
+- Deploy the image from `main` on the VPS. Set `KANISHED_PUBLIC_URL=https://<your host>` in
+  docker-compose. The reverse proxy forwards `/mcp` and `/oauth/*` like every other path.
+- On the PC: the `kanished` binary built from `main` (`go build -o kanished.exe ./cmd/kanished`),
+  on `PATH`. Claude Code installed. A claude.ai account that can add custom connectors.
+- Create a fresh room on the VPS called "Milestone 3" and keep its owner link open in a desktop
+  browser. Open its edit link on the phone.
+
+#### Tokens page
+
+- [ ] 1. Board header (owner link) → "Room" → "AI agents" → the page "API tokens" with a create
+      form and "No API tokens yet." The view link's Room menu has no "AI agents".
+- [ ] 2. Choose "Web connector" in the form → the line "The server decrypts this room in memory
+      while it answers this AI app." is visible **before** you create anything.
+- [ ] 3. Create "Claude local", Read and edit, Local → the token is shown once with three setup
+      blocks (Claude Code, Claude Code in Docker, JSON). Each "Copy" button copies exactly the
+      text shown. After "Done — I copied it" the token is gone from the page; the list shows
+      "Claude local · Local · Read and edit · Never".
+- [ ] 4. Open the members list on the board → "Claude local" is there as an agent and can be
+      assigned to a card.
+
+#### Claude Code with the bridge (local token)
+
+- [ ] 5. Paste the copied line `claude mcp add kanished -- kanished mcp --token "kan_local_…"` in a
+      terminal, start `claude`, type `/mcp` → "kanished" is connected and lists 18 tools.
+- [ ] 6. Ask Claude: "Show me the Kanished board." → it lists the three columns and their cards
+      exactly as the browser shows them.
+- [ ] 7. Ask: "Create a card 'Agent test' in To do with high priority, due next Friday, assigned to
+      you, and add a checklist with two items." → within a second the card appears in the desktop
+      browser **and** on the phone, with priority, due date, assignee "Claude local" and the
+      checklist. The card history says it was created by "Claude local".
+- [ ] 8. In the browser, assign a second card to "any agent (@ai)" with priority Urgent. Ask Claude:
+      "What is my next task?" → it names the Urgent @ai card (urgent beats high). Mark that card as
+      blocked by another open card in the browser, ask again → it now names "Agent test".
+- [ ] 9. Ask Claude to move "Agent test" to Doing and comment "Started" → both show in the browser
+      within a second; the comment's author is "Claude local".
+
+#### Web connector with a bearer header (Claude Code over HTTP)
+
+- [ ] 10. Create "Claude HTTP", Read and edit, Web connector → the board header shows
+      "AI connector active" on the desktop and on the phone.
+- [ ] 11. Run the copied line `claude mcp add --transport http kanished-web https://<host>/mcp --header "Authorization: Bearer kan_web_…"`
+      (rename to `kanished-web` so both servers can coexist), restart `claude`, `/mcp` →
+      "kanished-web" connected; "Show me the board" works; "Archive the card 'Agent test'" → the
+      card disappears from the board and is in the Archived list.
+- [ ] 12. Create a **Read only** web token "Reader", add it the same way as `kanished-reader`, ask
+      it to create a card → Claude reports "This token is read-only." and no card appears.
+
+#### claude.ai with OAuth (web connector)
+
+- [ ] 13. In claude.ai: Settings → Connectors → Add custom connector → name "Kanished", URL
+      `https://<host>/mcp` → Connect → a Kanished page opens: "Connect an AI app to a Kanished
+      room". Paste a **local** token → a plain-words refusal. Paste the "Claude HTTP" web token →
+      you return to claude.ai and the connector is connected.
+- [ ] 14. In a claude.ai chat with the connector on: "Show my Kanished board, then add a comment
+      'Hello from claude.ai' to any card in Doing." → the comment shows in the browser within a
+      second.
+- [ ] 15. Click Connect again but press "Cancel" on the Kanished page → claude.ai shows that the
+      connection was refused; nothing changes on the board.
+
+#### Revoke, burn, privacy
+
+- [ ] 16. Revoke "Claude HTTP" on the tokens page → it asks first; after yes, the next request from
+      claude.ai **and** from `kanished-web` fails with "not valid anymore"; when no web token is
+      left, the header shows `AI connector was used since <today's date>` on desktop and phone,
+      and it stays.
+- [ ] 17. Open the tokens page with the **join** link. The `Web connector` choice is greyed out
+      with `Only the owner can create a web connector token.`; a local token works. In Share
+      (owner), reset the join link. The dialog lists the local token created with the old join
+      link. Choose `Reset and revoke these`. That token stops working at once.
+- [ ] 18. On the VPS: `docker compose logs kanished | grep -c -e kan_local_ -e kan_web_ -e "Agent test" -e "Hello from claude.ai"`
+      → `0`.
+- [ ] 19. `docker image ls` on the VPS → the kanished image is under 20 MB; `docker run --rm -i <image> mcp`
+      → exits with "no token; pass --token or set KANISHED_TOKEN".
+
+### Phase 4 — v0.4 "Ephemeral and safe"
+
+Run on the VPS behind the reverse proxy, with the image built from `main`, a desktop browser, a
+phone browser and Claude Code. Each item: do the action, compare with the expected result. Tick
+only if it fully matches. A failing item becomes a `P4-FIX-NN` line in PROGRESS.md above the
+OWNER box (docs/TESTING.md §4).
+
+For items 9–14, restart the container with the small limits shown, then put the defaults back.
+
+- [ ] 1. Create a room and add a card. → The board header says "Deleted in 30 days if unused".
+- [ ] 2. As owner, open "Keep this room…", choose "6 months", save. → The header says "Deleted in
+      180 days if unused". The phone (join link, already open) shows the same within a second.
+- [ ] 3. Open the join link and the view link. → Neither shows "Keep this room…" or any way to
+      change the timer.
+- [ ] 4. Create a room, add nothing, close every tab. Run the server with
+      `KANISHED_UNUSED_ROOM_TTL=5m` and wait 20 minutes. → Opening that room's link shows "This
+      room no longer exists".
+- [ ] 5. In any room, as the view link, click "Export" → "Download both". → Two files are saved.
+      The `.md` file shows every column, every card with its description, checklist, links,
+      comments and history summary. The `.json` file starts with `"kanished": 1`.
+- [ ] 6. As owner, "Burn room…" → "Export first" → save → close → type the room name with a
+      wrong capital letter. → The "Burn room" button stays disabled.
+- [ ] 7. Type the exact room name and burn. → The owner tab says "You burned this room". The phone,
+      which had the room open, switches to "This room no longer exists" within a few seconds
+      without reloading.
+- [ ] 8. After the burn, open the join, view and owner links, and use the room's API token in
+      Claude Code. → Every one says the room no longer exists / "Room not found". Nothing else.
+- [ ] 9. With `KANISHED_MAX_ROOMS=2`, create three rooms. → The third shows a plain message that
+      the server has reached its room limit. No crash, the page still works.
+- [ ] 10. With `KANISHED_ROOMS_PER_IP_PER_DAY=2` (fresh restart), create three rooms. → The third
+      says too many rooms were created from your network today, with a time to try again.
+- [ ] 11. With `KANISHED_MAX_CARDS_PER_ROOM=3`, add a 4th card in the browser, then ask Claude Code
+      to create one. → The browser shows "This board has reached its limit of 3 cards…"; Claude
+      reports "Card limit reached (3/3)…". No card is added.
+- [ ] 12. With `KANISHED_MAX_TOKENS_PER_ROOM=1`, create two API tokens. → The second shows that the
+      room has reached its token limit.
+- [ ] 13. With `KANISHED_RATE_LIMIT=5/min`, reload the start page quickly 10 times. → After a few
+      reloads you get a "Too many requests" error; after a minute it works again.
+- [ ] 14. With `KANISHED_CREATE_PASSWORD=<any word>`, create a room: first with a wrong password,
+      then the right one. → "The room creation password is not correct.", then the new board.
+      Joining with a link asks for no password.
+- [ ] 15. On the start page, "Import a board" → pick the JSON from item 5. → A new room with the
+      same columns, cards and fields appears (comments show the original author's name). Picking
+      a random `.json` file says "This file is not a Kanished export." and creates nothing.
+- [ ] 16. Check the server log (`docker compose logs kanished`). → No room key, link, token,
+      password or card text in any line; expiry lines show counts only.
+- [ ] 17. With the proxy configured as in `KANISHED_TRUSTED_PROXIES`, the log has **no** line
+      "X-Forwarded-For ignored…". (If it has, the trusted proxy setting is wrong.)
+
+### Phase 5 — v1.0 "Release"
+
+Run after P5-REVIEW. The image must come from ghcr.io for items 1–3: approve the release push of
+a release candidate first (for example tag `v1.0.0-rc.1`, which publishes
+`ghcr.io/vidguicode/kanished:1.0.0-rc.1` without moving `latest`), or, if you prefer not to
+publish before the test, build on the VPS from `main` and set `KANISHED_IMAGE` to that local image
+— then note it next to item 1. Each item: do the action, compare with the expected result. Tick
+only if it fully matches. A failing item becomes a `P5-FIX-NN` line in PROGRESS.md above the
+OWNER box.
+
+- [ ] 1. On a **fresh** VPS (only Docker installed, a domain pointing to it), start a stopwatch and
+      follow only the README section "Deploy on a VPS" with the Caddy example. → The site opens
+      over HTTPS and you create a room in **under 10 minutes**. Write down the time.
+- [ ] 2. On that VPS: `docker compose logs kanished | grep "X-Forwarded-For ignored"`. → Prints
+      nothing.
+- [ ] 3. `docker compose ps` → `healthy`. `docker image ls` → the Kanished image is under 20 MB.
+      `docker stats --no-stream` after 1 minute idle → under 30 MB memory.
+- [ ] 4. Send the join link to a person who has never seen Kanished; time from opening the link to
+      their first card edit. → Under 30 seconds, no signup.
+- [ ] 5. Desktop browser, phone browser and a third device on one board: change a card on one. →
+      The others show it within a second.
+- [ ] 6. Use only the keyboard (Tab, Enter, Space, arrows, Escape) to create a room, add and move a
+      card, open and close it. → Everything works; you can always see where the focus is.
+- [ ] 7. Switch the phone and the desktop to dark mode. → Every screen is readable; nothing needs
+      sideways scrolling on the phone except the columns.
+- [ ] 8. Claude Code with a local token through the downloaded bridge binary for your OS (from the
+      release page, not built yourself): ask it for the next task and to move a card. → It works;
+      the board updates live.
+- [ ] 9. claude.ai Connectors with a web token (OAuth consent page): read the board and add a
+      comment. → It works; the room shows "AI connector active".
+- [ ] 10. Burn a room with the owner link. → All its links and tokens say the room no longer
+      exists; open tabs switch to that page.
+- [ ] 11. On the VPS, search the data volume for a card title you just typed in a room without a
+      web token: `docker run --rm -v kanished_kanished-data:/data busybox grep -r "<title>" /data`
+      (volume name from `docker volume ls`). → No match.
+- [ ] 12. Open docs/TESTING.md §6 on GitHub. → Every PRD success criterion has a measured value
+      and ✓; any ✗ has a reason you accept.
+- [ ] 13. Open the GitHub release page of the tested version. → Six `kanished` binaries (Windows,
+      macOS, Linux × amd64/arm64), `SHA256SUMS`, and notes that match the CHANGELOG section; no
+      attribution text anywhere.
+- [ ] 14. `docker pull ghcr.io/vidguicode/kanished:<version>` on an amd64 machine and on an arm64
+      machine (for example a Raspberry Pi or an ARM VPS). → Both pull and `docker run --rm
+      ghcr.io/vidguicode/kanished:<version> version` prints the version.
+- [ ] 15. Read `SECURITY.md` and `docs/SECURITY.md` on GitHub. → They say plainly what the
+      operator can and cannot see, and how to report a problem. Private vulnerability reporting is
+      enabled in the repository settings.
+- [ ] 16. Read the README as a stranger. → Deploy, configuration, backups, updating, public
+      instance note and AI agent setup are all there and match what you did in items 1–9.
+- [ ] 17. With `KANISHED_METRICS_ADDR=127.0.0.1:9090`: `curl -s 127.0.0.1:9090/metrics` on the
+      VPS. → Room count and request counters; no room ids, tokens or IP addresses. Without the
+      setting nothing listens on 9090.

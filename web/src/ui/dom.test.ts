@@ -1,0 +1,68 @@
+import { describe, expect, it, vi } from "vitest";
+import { clear, h } from "./dom";
+
+describe("h", () => {
+  it("creates the element and appends string children as text nodes", () => {
+    const el = h("p", null, "hello", 42);
+    expect(el.tagName).toBe("P");
+    expect(el.textContent).toBe("hello42");
+    expect(el.childNodes.length).toBe(2);
+    expect(el.childNodes[0]?.nodeType).toBe(Node.TEXT_NODE);
+  });
+
+  it("appends Node children and skips null, undefined and false", () => {
+    const b = h("b", null, "x");
+    const el = h("div", null, b, null, undefined, false, "tail");
+    expect(el.children.length).toBe(1);
+    expect(el.textContent).toBe("xtail");
+  });
+
+  it("sets string and number attributes, empty attribute for true, skips false/null/undefined", () => {
+    const el = h("a", { href: "/x", tabindex: 0, hidden: true, title: null, "data-n": undefined, "data-b": false }, "go");
+    expect(el.getAttribute("href")).toBe("/x");
+    expect(el.getAttribute("tabindex")).toBe("0");
+    expect(el.hasAttribute("hidden")).toBe(true);
+    expect(el.getAttribute("hidden")).toBe("");
+    expect(el.hasAttribute("title")).toBe(false);
+    expect(el.hasAttribute("data-n")).toBe(false);
+    expect(el.hasAttribute("data-b")).toBe(false);
+  });
+
+  it("maps class and text specially", () => {
+    const el = h("div", { class: "box", text: "hi" });
+    expect(el.getAttribute("class")).toBe("box");
+    expect(el.textContent).toBe("hi");
+  });
+
+  it("wires on listeners", () => {
+    const onClick = vi.fn();
+    const el = h("button", { on: { click: onClick } }, "b");
+    el.click();
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it("throws a TypeError for string on* attributes", () => {
+    expect(() => h("div", { onclick: "alert(1)" } as never)).toThrow(TypeError);
+    expect(() => h("div", { onload: "x" } as never)).toThrow(TypeError);
+  });
+
+  it("throws a TypeError for innerHTML, outerHTML and srcdoc keys", () => {
+    expect(() => h("div", { innerHTML: "<b>x</b>" } as never)).toThrow(TypeError);
+    expect(() => h("div", { outerHTML: "<b>x</b>" } as never)).toThrow(TypeError);
+    expect(() => h("iframe", { srcdoc: "<b>x</b>" } as never)).toThrow(TypeError);
+  });
+
+  it("never parses text as HTML", () => {
+    const el = h("p", null, "<b>x</b>");
+    expect(el.querySelector("b")).toBeNull();
+    expect(el.textContent).toBe("<b>x</b>");
+  });
+});
+
+describe("clear", () => {
+  it("removes all children", () => {
+    const el = h("div", null, h("span", null, "a"), "b");
+    clear(el);
+    expect(el.childNodes.length).toBe(0);
+  });
+});

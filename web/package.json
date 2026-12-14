@@ -1,0 +1,29 @@
+{
+  "name": "kanished-web",
+  "private": true,
+  "type": "module",
+  "version": "0.0.1",
+  "description": "Kanished web app: vanilla TypeScript, no runtime dependencies, bundled with esbuild and embedded in the Go binary.",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run --coverage",
+    "build": "node build.mjs",
+    "check": "npm run typecheck && npm run lint && npm run test && npm run build",
+    "e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@playwright/test": "1.65.1",
+    "@vitest/coverage-v8": "5.1.2",
+    "esbuild": "0.28.2",
+    "eslint": "10.15.0",
+    "jsdom": "29.0.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.74.0",
+    "vitest": "5.1.2"
+  },
+  "dependencies": {
+    "qrcode-generator": "2.0.4"
+  }
+}

@@ -1,0 +1,286 @@
+package mcp_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/VidGuiCode/kanished/internal/events"
+	"github.com/VidGuiCode/kanished/internal/mcp"
+	"github.com/VidGuiCode/kanished/internal/mcp/mcptest"
+)
+
+const today = "2026-11-27"
+
+var agentID = mcp.Identity{RoomID: mcptest.FixtureRoomID, TokenID: mcptest.FixtureToken, Rights: "edit"}
+
+// The golden texts are the P3-04 step 7 examples. Only the numbers that depend on how many events
+// BoardFixture posts differ: "Last change: #31" and the History lines of c4rd0000001.
+
+const goldenList = "1 board in this room:\n" +
+	"\n" +
+	"- **Website relaunch** (room `Qm9hcmQxMjM0NTY3ODkwMT`): To do 3 · Doing 2 · Done 1 · archived 1\n" +
+	"\n" +
+	"Use get_board to see the cards."
+
+const goldenBoard = "# Website relaunch\n" +
+	"\n" +
+	"Last change: #31 · Today: 2026-11-27 · You are: Claude backend (`tok_x1Yz9AbCdEf`)\n" +
+	"\n" +
+	"## To do — 3 cards · limit 5 · column `c0lTodo0001`\n" +
+	"- `c4rd0000001` **Write landing copy** · priority high · start 2026-11-10 · due 2026-11-20 (overdue) · assigned: Ana, any agent · labels: copy · checklist 1/2 · blocked by `c4rd0000007`\n" +
+	"- `c4rd0000002` **Fix footer** · labels: bug\n" +
+	"- `c4rd0000007` **Choose tone of voice**\n" +
+	"\n" +
+	"## Doing — 2 cards · column `c0lDoing001`\n" +
+	"- `c4rd0000003` **Deploy preview** · priority urgent · assigned: Claude backend\n" +
+	"- `c4rd0000009` **Publish page** · blocked by `c4rd0000001`\n" +
+	"\n" +
+	"## Done — 1 card · done column · column `c0lDone0001`\n" +
+	"- `c4rd0000004` **Pick domain**\n" +
+	"\n" +
+	"## Members\n" +
+	"- Ana (`m3mb3rAna01`, human)\n" +
+	"- Claude backend (`tok_x1Yz9AbCdEf`, agent)\n" +
+	"- any agent (`ai`)\n" +
+	"\n" +
+	"## Labels\n" +
+	"- copy (blue) · bug (red)"
+
+const goldenCard = "# Write landing copy\n" +
+	"\n" +
+	"- **Card:** `c4rd0000001`\n" +
+	"- **Column:** To do (`c0lTodo0001`)\n" +
+	"- **Status:** blocked\n" +
+	"- **Priority:** high\n" +
+	"- **Dates:** start 2026-11-10 · due 2026-11-20 (overdue)\n" +
+	"- **Assigned:** Ana (`m3mb3rAna01`), any agent (`ai`)\n" +
+	"- **Labels:** copy (blue)\n" +
+	"- **Blocked by:** `c4rd0000007` Choose tone of voice (To do)\n" +
+	"- **Blocks:** `c4rd0000009` Publish page (Doing)\n" +
+	"- **Created:** by Ana, 2026-11-10 09:14 UTC\n" +
+	"\n" +
+	"## Description\n" +
+	"\n" +
+	"We need copy for the hero section.\n" +
+	"\n" +
+	"## Checklist — 1/2 done\n" +
+	"\n" +
+	"- [x] Draft headline (`it3m0000001`)\n" +
+	"- [ ] Draft body (`it3m0000002`)\n" +
+	"\n" +
+	"## Links\n" +
+	"\n" +
+	"- [Brief](https://example.com/brief)\n" +
+	"- https://example.com/raw\n" +
+	"\n" +
+	"## Comments — 2\n" +
+	"\n" +
+	"**Ana** · 2026-11-11 10:02 UTC · `c0mm3nt0001`\n" +
+	"\n" +
+	"Please keep it short.\n" +
+	"\n" +
+	"**Claude backend** · 2026-11-12 08:00 UTC · edited · `c0mm3nt0002`\n" +
+	"\n" +
+	"Draft is in the brief.\n" +
+	"\n" +
+	"## History\n" +
+	"\n" +
+	"- #7 · 2026-11-10 09:14 UTC · Ana · card.created\n" +
+	"- #15 · 2026-11-10 09:22 UTC · Ana · card.updated\n" +
+	"- #16 · 2026-11-10 09:23 UTC · Ana · card.assigned\n" +
+	"- #17 · 2026-11-10 09:24 UTC · Ana · card.assigned\n" +
+	"- #18 · 2026-11-10 09:25 UTC · Ana · card.labeled\n" +
+	"- #19 · 2026-11-10 09:26 UTC · Ana · checklist.added\n" +
+	"- #20 · 2026-11-10 09:27 UTC · Ana · checklist.added\n" +
+	"- #21 · 2026-11-10 09:28 UTC · Ana · checklist.updated\n" +
+	"- #22 · 2026-11-10 09:29 UTC · Ana · link.added\n" +
+	"- #23 · 2026-11-10 09:30 UTC · Ana · link.added\n" +
+	"- #24 · 2026-11-10 09:31 UTC · Ana · dependency.added\n" +
+	"- #29 · 2026-11-11 10:02 UTC · Ana · comment.added\n" +
+	"- #30 · 2026-11-12 08:00 UTC · Claude backend · comment.added\n" +
+	"- #31 · 2026-11-12 08:05 UTC · Claude backend · comment.edited"
+
+func TestListBoardsGolden(t *testing.T) {
+	f := mcptest.BoardFixture(t)
+	if got := mcp.ListBoardsText(f.State(), mcptest.FixtureRoomID); got != goldenList {
+		t.Fatalf("list_boards text:\n%s\n--- want ---\n%s", got, goldenList)
+	}
+}
+
+func TestBoardMarkdownGolden(t *testing.T) {
+	f := mcptest.BoardFixture(t)
+	if got := mcp.BoardMarkdown(f.State(), agentID, today, false); got != goldenBoard {
+		t.Fatalf("get_board text:\n%s\n--- want ---\n%s", got, goldenBoard)
+	}
+}
+
+func TestCardMarkdownGolden(t *testing.T) {
+	f := mcptest.BoardFixture(t)
+	if got := mcp.CardMarkdown(f.State(), "c4rd0000001", today); got != goldenCard {
+		t.Fatalf("get_card text:\n%s\n--- want ---\n%s", got, goldenCard)
+	}
+}
+
+func TestBoardIncludeArchived(t *testing.T) {
+	f := mcptest.BoardFixture(t)
+	got := mcp.BoardMarkdown(f.State(), agentID, today, true)
+	want := "\n## Archived — 1 card\n- `c4rd0000005` **Old idea** · was in To do\n\n## Members\n"
+	if !strings.Contains(got, want) {
+		t.Fatalf("no archived section %q in:\n%s", want, got)
+	}
+	if strings.Contains(mcp.BoardMarkdown(f.State(), agentID, today, false), "Old idea") {
+		t.Fatal("archived card listed without includeArchived")
+	}
+}
+
+// room builds a state from payloads posted by Ana under link:owner.
+func room(t *testing.T, payloads ...events.Payload) *events.State {
+	t.Helper()
+	f := mcptest.NewFakeRoom(events.ActorLinkOwner, events.Limits{})
+	f.Seed(t, payloads...)
+	return f.State()
+}
+
+func p(t *testing.T, typ, data string) events.Payload {
+	return mcptest.P(t, mcptest.FixtureAna, "", typ, data)
+}
+
+const twoCols = `{"name":"R","columns":[{"columnId":"colTodo0001","title":"To do","done":false},{"columnId":"colDone0001","title":"Done","done":true}]}`
+
+func TestBoardEmptyColumn(t *testing.T) {
+	st := room(t, p(t, events.TypeRoomCreated, twoCols))
+	got := mcp.BoardMarkdown(st, agentID, today, true)
+	for _, want := range []string{
+		"## To do — 0 cards · column `colTodo0001`\n_No cards._\n",
+		"## Done — 0 cards · done column · column `colDone0001`\n_No cards._\n",
+		"## Archived — 0 cards\n_No cards._\n",
+		"You are: tok_x1Yz9AbCdEf (`tok_x1Yz9AbCdEf`)",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "## Labels") {
+		t.Error("a room without labels has a Labels section")
+	}
+}
+
+func TestBoardTitleNewlines(t *testing.T) {
+	st := room(t,
+		p(t, events.TypeRoomCreated, `{"name":"Room\nname","columns":[{"columnId":"colTodo0001","title":"To\r\ndo","done":false}]}`),
+		p(t, events.TypeCardCreated, `{"cardId":"card0000001","columnId":"colTodo0001","title":"Two\nlines","after":null}`),
+	)
+	got := mcp.BoardMarkdown(st, agentID, today, false)
+	for _, want := range []string{"# Room name\n", "## To  do — 1 card", "**Two lines**"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	card := mcp.CardMarkdown(st, "card0000001", today)
+	if !strings.HasPrefix(card, "# Two lines\n") {
+		t.Errorf("card title not on one line:\n%s", card)
+	}
+}
+
+func TestCardStatusOrder(t *testing.T) {
+	st := room(t,
+		p(t, events.TypeRoomCreated, twoCols),
+		p(t, events.TypeCardCreated, `{"cardId":"card0000001","columnId":"colTodo0001","title":"Open","after":null}`),
+		p(t, events.TypeCardCreated, `{"cardId":"card0000002","columnId":"colTodo0001","title":"Blocked","after":null}`),
+		p(t, events.TypeDependencyAdded, `{"cardId":"card0000002","blockedBy":"card0000001"}`),
+		p(t, events.TypeCardCreated, `{"cardId":"card0000003","columnId":"colDone0001","title":"Done and blocked","after":null}`),
+		p(t, events.TypeDependencyAdded, `{"cardId":"card0000003","blockedBy":"card0000001"}`),
+		p(t, events.TypeCardCreated, `{"cardId":"card0000004","columnId":"colDone0001","title":"Archived","after":null}`),
+		p(t, events.TypeDependencyAdded, `{"cardId":"card0000004","blockedBy":"card0000001"}`),
+		p(t, events.TypeCardArchived, `{"cardId":"card0000004"}`),
+	)
+	for id, want := range map[string]string{
+		"card0000001": "open", "card0000002": "blocked", "card0000003": "done", "card0000004": "archived",
+	} {
+		if got := mcp.CardMarkdown(st, id, today); !strings.Contains(got, "- **Status:** "+want+"\n") {
+			t.Errorf("%s: want status %s in:\n%s", id, want, got)
+		}
+	}
+	// A blocker in a done column no longer blocks.
+	st2 := room(t,
+		p(t, events.TypeRoomCreated, twoCols),
+		p(t, events.TypeCardCreated, `{"cardId":"card0000001","columnId":"colDone0001","title":"Finished","after":null}`),
+		p(t, events.TypeCardCreated, `{"cardId":"card0000002","columnId":"colTodo0001","title":"Next","after":null}`),
+		p(t, events.TypeDependencyAdded, `{"cardId":"card0000002","blockedBy":"card0000001"}`),
+	)
+	got := mcp.CardMarkdown(st2, "card0000002", today)
+	if !strings.Contains(got, "- **Status:** open\n") ||
+		!strings.Contains(got, "- **Blocked by:** `card0000001` Finished (Done) — no longer blocks\n") {
+		t.Errorf("done blocker:\n%s", got)
+	}
+	if strings.Contains(mcp.BoardMarkdown(st2, agentID, today, false), "blocked by") {
+		t.Error("get_board lists a blocker that no longer blocks")
+	}
+}
+
+func TestCardEmptySections(t *testing.T) {
+	st := room(t,
+		p(t, events.TypeRoomCreated, twoCols),
+		p(t, events.TypeCardCreated, `{"cardId":"card0000001","columnId":"colTodo0001","title":"Bare","after":null}`),
+	)
+	got := mcp.CardMarkdown(st, "card0000001", today)
+	for _, want := range []string{
+		"- **Priority:** none\n", "- **Dates:** none\n", "- **Assigned:** nobody\n", "- **Labels:** none\n",
+		"## Description\n\n_No description._\n", "## Checklist\n\n_None._\n", "## Links\n\n_None._\n",
+		"## Comments\n\n_None._\n", "## History\n\n- #2 · ",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	for _, not := range []string{"Blocked by", "Blocks:"} {
+		if strings.Contains(got, not) {
+			t.Errorf("empty line %q is shown:\n%s", not, got)
+		}
+	}
+	if mcp.CardMarkdown(st, "card9999999", today) != "" {
+		t.Error("unknown card gave text")
+	}
+}
+
+func TestCardHistoryLast20(t *testing.T) {
+	ps := []events.Payload{
+		p(t, events.TypeRoomCreated, twoCols),
+		p(t, events.TypeCardCreated, `{"cardId":"card0000001","columnId":"colTodo0001","title":"Busy","after":null}`),
+	}
+	for i := 0; i < 33; i++ {
+		ps = append(ps, p(t, events.TypeCardUpdated, fmt.Sprintf(`{"cardId":"card0000001","title":"Busy %d"}`, i)))
+	}
+	st := room(t, ps...)
+	got := mcp.CardMarkdown(st, "card0000001", today)
+	// 34 entries (seq 2 … 35); the last 20 are seq 16 … 35, so the first line is entry 15. Ana never
+	// joined this room, so her id stands for her name.
+	if !strings.Contains(got, "## History — last 20 of 34\n\n- #16 · ") {
+		t.Fatalf("history heading or first line wrong:\n%s", got)
+	}
+	if n := strings.Count(got, "\n- #"); n != 20 {
+		t.Fatalf("%d history lines, want 20", n)
+	}
+	if !strings.HasSuffix(got, "- #35 · 2026-11-27 09:00 UTC · m3mb3rAna01 · card.updated") {
+		t.Fatalf("last line:\n%s", got[strings.LastIndex(got, "\n")+1:])
+	}
+}
+
+func TestListBoardsCounts(t *testing.T) {
+	st := room(t, p(t, events.TypeRoomCreated, twoCols))
+	want := "- **R** (room `r`): To do 0 · Done 0 · archived 0\n"
+	if got := mcp.ListBoardsText(st, "r"); !strings.Contains(got, want) {
+		t.Fatalf("got:\n%s", got)
+	}
+}
+
+// TestFixtureIsValidJSON keeps the fixture honest: its state round-trips through the canonical
+// JSON the snapshots use.
+func TestFixtureIsValidJSON(t *testing.T) {
+	raw, err := mcptest.BoardFixture(t).State().CanonicalJSON()
+	if err != nil || !json.Valid(raw) {
+		t.Fatalf("fixture state: %v", err)
+	}
+}

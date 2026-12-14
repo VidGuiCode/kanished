@@ -1,0 +1,42 @@
+// The card-panel section pattern (P2-06): one file per section in views/card/, composed by
+// card-panel.ts in a fixed order — title, description, priority and dates (P2-10), assignees
+// (P2-08), labels (P2-09), checklist (P2-06), links (P2-11), blocked by (P2-12), comments (P2-07),
+// history (P2-15). Each section renders from a CardSectionContext and returns a <section> built
+// only with ui/dom.ts helpers; edit controls appear only while `editable` is true.
+import type { BoardState, Card } from "../../model/types";
+import { canEdit } from "../../room/session";
+import type { RoomSession } from "../../room/session";
+import { h } from "../../ui/dom";
+
+export interface CardSectionContext {
+  session: RoomSession;
+  state: BoardState;
+  cardId: string;
+  card: Card;
+  editable: boolean; // canEdit(session) && the stream is not offline
+  memberId: string; // this device's member id
+}
+
+// buildSectionContext assembles the context of one card's sections; null when the card vanished.
+export function buildSectionContext(session: RoomSession, cardId: string): CardSectionContext | null {
+  const card = session.state.cards[cardId];
+  if (card === undefined) return null;
+  return {
+    session,
+    state: session.state,
+    cardId,
+    card,
+    editable: canEdit(session) && session.status !== "offline",
+    memberId: session.memberId ?? "",
+  };
+}
+
+// renderSection builds a panel section: a <section aria-labelledby> with an <h3> heading and the
+// given children.
+export function renderSection(title: string, ...children: Node[]): HTMLElement {
+  const id = `card-section-${title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+  const section = h("section", { class: "card-section", "aria-labelledby": id });
+  section.append(h("h3", { id }, title));
+  section.append(...children);
+  return section;
+}

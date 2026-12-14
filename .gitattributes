@@ -1,0 +1,21 @@
+# LF everywhere (the owner works on Windows); Windows scripts keep CRLF.
+* text=auto eol=lf
+*.sh      text eol=lf
+*.md      text eol=lf
+*.go      text eol=lf
+*.bat     text eol=crlf
+*.cmd     text eol=crlf
+*.ps1     text eol=crlf
+scripts/hooks/* text eol=lf
+
+# Binaries: never diff, never normalize
+*.png     binary
+*.jpg     binary
+*.jpeg    binary
+*.webp    binary
+*.gif     binary
+*.ico     binary
+*.woff    binary
+*.woff2   binary
+*.zip     binary
+*.db      binary

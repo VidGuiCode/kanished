@@ -1,0 +1,345 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { renderPriorityDatesSection } from "./dates";
+import { buildSectionContext } from "./context";
+import { setPanelHost } from "./panel-host";
+import { makeCard, makeFakeSession, makeState } from "../../testutil/fakes";
+import { apply } from "../../model/reducer";
+import type { Envelope, Payload } from "../../model/types";
+import type { RoomSession } from "../../room/session";
+import { h } from "../../ui/dom";
+
+type FakeSession = RoomSession & {
+  send: ReturnType<typeof vi.fn>;
+  notify: (e?: { kind: string }) => void;
+  state: ReturnType<typeof makeState>;
+};
+
+// CARD_ID is a valid 11-character base64url id: the optimistic harness routes sends through the
+// real reducer, whose validatePayload rejects ids like "card1".
+const CARD_ID = "card0000001";
+const TODAY = "2026-12-01";
+
+function sessionWith(over: Partial<ReturnType<typeof makeCard>> = {}, role: "owner" | "edit" | "view" = "edit"): FakeSession {
+  const state = makeState();
+  state.cards = { [CARD_ID]: makeCard({ title: "First", columnId: "colA", ...over }) };
+  return makeFakeSession(state, role) as FakeSession;
+}
+
+// wireOptimistic makes the fake session behave like the real one (P2-02): a successful send applies
+// the event to the displayed state through the real reducer and emits a state event.
+function wireOptimistic(session: FakeSession): void {
+  const inner = session.send;
+  session.send = vi.fn(async (type: string, data: Record<string, unknown>) => {
+    const res = await inner(type, data);
+    if (res.ok) {
+      const payload: Payload = { v: 1, type, by: session.memberId ?? "AAAAAAAAAAA", at: 1000, data };
+      const env: Envelope = {
+        seq: (session.state.lastSeq ?? 0) + 1,
+        id: res.id,
+        actor: `link:${session.role}`,
+        ts: Date.now(),
+        blob: "",
+      };
+      session.state = apply(session.state, env, payload).state;
+      session.notify({ kind: "state" });
+    }
+    return res;
+  });
+}
+
+function mount(session: FakeSession): HTMLElement {
+  wireOptimistic(session);
+  const ctx = buildSectionContext(session, CARD_ID);
+  if (ctx === null) throw new Error("no card");
+  // The real section lives inside the card panel; the section's helpers look it up there.
+  const panel = h("div", { class: "card-panel" });
+  const root = document.createElement("div");
+  panel.append(root);
+  document.body.append(panel);
+  const unsub = session.subscribe((e) => {
+    if (e.kind === "state") rerender();
+  });
+  unsubs.push(unsub);
+  const rerender = () => {
+    const next = buildSectionContext(session, CARD_ID);
+    root.replaceChildren(next === null ? document.createTextNode("") : renderPriorityDatesSection(next, TODAY));
+  };
+  root.append(renderPriorityDatesSection(ctx, TODAY));
+  return root;
+}
+
+const unsubs: Array<() => void> = [];
+
+// errorOf is the message under one date field ("" while its line is hidden): the line stands
+// directly after the field's row (P2-FIX-35).
+function errorOf(root: HTMLElement, label: "Start date" | "Due date"): string {
+  const row = root.querySelector(`input[aria-label="${label}"]`)?.closest(".date-row");
+  const el = row?.nextElementSibling;
+  if (!(el instanceof HTMLElement) || !el.classList.contains("field-error")) throw new Error(`no error line under ${label}`);
+  return el.style.display === "none" ? "" : (el.textContent ?? "");
+}
+
+function settle(): Promise<void> {
+  return (async () => {
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+  })();
+}
+
+afterEach(() => {
+  setPanelHost(null); // resets the section's kept message (P2-FIX-21)
+  for (const u of unsubs.splice(0)) u();
+  document.body.replaceChildren();
+});
+
+describe("renderPriorityDatesSection", () => {
+  it("priority change sends card.updated with the priority and the state follows", async () => {
+    const session = sessionWith();
+    const root = mount(session);
+    const select = root.querySelector(".priority-select") as HTMLSelectElement;
+    expect(select.value).toBe("none");
+    select.value = "high";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(session.send).toHaveBeenCalledWith("card.updated", { cardId: CARD_ID, priority: "high" });
+    expect(session.state.cards[CARD_ID]?.priority).toBe("high");
+    expect((root.querySelector(".priority-select") as HTMLSelectElement).value).toBe("high");
+  });
+
+  it("due date input sends the date; Clear sends null", async () => {
+    const session = sessionWith();
+    const root = mount(session);
+    const due = root.querySelector('input[aria-label="Due date"]') as HTMLInputElement;
+    due.value = "2026-12-05";
+    due.dispatchEvent(new Event("change", { bubbles: true }));
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(session.send).toHaveBeenCalledWith("card.updated", { cardId: CARD_ID, dueDate: "2026-12-05" });
+    expect(session.state.cards[CARD_ID]?.dueDate).toBe("2026-12-05");
+
+    (root.querySelector('button[aria-label="Clear due date"]') as HTMLElement).click();
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(session.send).toHaveBeenCalledWith("card.updated", { cardId: CARD_ID, dueDate: null });
+    expect(session.state.cards[CARD_ID]?.dueDate).toBeNull();
+  });
+
+  it("a start date after the due date sends nothing, keeps the chosen date and says why under Start date (P2-FIX-35)", async () => {
+    const session = sessionWith({ dueDate: "2026-12-01" });
+    const root = mount(session);
+    const start = root.querySelector('input[aria-label="Start date"]') as HTMLInputElement;
+    start.value = "2026-12-02";
+    start.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect(session.send).not.toHaveBeenCalled();
+    expect(errorOf(root, "Start date")).toBe("The start date is after the due date.");
+    expect(errorOf(root, "Due date")).toBe("");
+    // The person sees what was refused and can correct it; nothing of it is saved.
+    expect((root.querySelector('input[aria-label="Start date"]') as HTMLInputElement).value).toBe("2026-12-02");
+    expect(session.state.cards[CARD_ID]?.startDate).toBeNull();
+    expect(session.state.cards[CARD_ID]?.dueDate).toBe("2026-12-01");
+    // A change by another person rebuilds the section: the chosen date and its message stay.
+    session.notify({ kind: "state" });
+    expect((root.querySelector('input[aria-label="Start date"]') as HTMLInputElement).value).toBe("2026-12-02");
+    expect(errorOf(root, "Start date")).toBe("The start date is after the due date.");
+  });
+
+  it("a due date before the start date is refused the same way, under Due date", async () => {
+    const session = sessionWith({ startDate: "2026-12-01" });
+    const root = mount(session);
+    const due = root.querySelector('input[aria-label="Due date"]') as HTMLInputElement;
+    due.value = "2026-11-30";
+    due.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect(session.send).not.toHaveBeenCalled();
+    expect(errorOf(root, "Due date")).toBe("The due date is before the start date.");
+    expect(errorOf(root, "Start date")).toBe("");
+    expect((root.querySelector('input[aria-label="Due date"]') as HTMLInputElement).value).toBe("2026-11-30");
+  });
+
+  it("a corrected date is saved and the message leaves; picking the saved date again sends nothing", async () => {
+    const session = sessionWith({ startDate: "2026-11-20", dueDate: "2026-12-01" });
+    const root = mount(session);
+    const startField = (): HTMLInputElement => root.querySelector('input[aria-label="Start date"]') as HTMLInputElement;
+    startField().value = "2026-12-02";
+    startField().dispatchEvent(new Event("change", { bubbles: true }));
+    expect(errorOf(root, "Start date")).toBe("The start date is after the due date.");
+    // Back to the saved date: the message goes and no event is sent.
+    startField().value = "2026-11-20";
+    startField().dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect(session.send).not.toHaveBeenCalled();
+    expect(errorOf(root, "Start date")).toBe("");
+    // A date that fits is saved.
+    startField().value = "2026-11-30";
+    startField().dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect(session.send).toHaveBeenCalledWith("card.updated", { cardId: CARD_ID, startDate: "2026-11-30" });
+    expect(startField().value).toBe("2026-11-30");
+    expect(errorOf(root, "Start date")).toBe("");
+  });
+
+  it("saving the other date drops a kept date: the field shows what is saved again", async () => {
+    const session = sessionWith({ startDate: "2026-11-20", dueDate: "2026-12-01" });
+    const root = mount(session);
+    setPanelHost({ rerender: () => session.notify({ kind: "state" }), openLabelManager: null });
+    const start = root.querySelector('input[aria-label="Start date"]') as HTMLInputElement;
+    start.value = "2026-12-05";
+    start.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(errorOf(root, "Start date")).toBe("The start date is after the due date.");
+    const due = root.querySelector('input[aria-label="Due date"]') as HTMLInputElement;
+    due.value = "2026-12-10";
+    due.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect(session.send).toHaveBeenCalledTimes(1);
+    expect(session.send).toHaveBeenCalledWith("card.updated", { cardId: CARD_ID, dueDate: "2026-12-10" });
+    // The kept start date was checked against the old due date: it is not saved by the way.
+    expect((root.querySelector('input[aria-label="Start date"]') as HTMLInputElement).value).toBe("2026-11-20");
+    expect(errorOf(root, "Start date")).toBe("");
+    expect(session.state.cards[CARD_ID]?.startDate).toBe("2026-11-20");
+  });
+
+  it("Clear shows only while the field has a value, and clearing a kept date sends nothing", async () => {
+    const session = sessionWith({ dueDate: "2026-12-01" });
+    const root = mount(session);
+    const clearOf = (label: string): HTMLElement => root.querySelector(`button[aria-label="Clear ${label}"]`) as HTMLElement;
+    expect(clearOf("start date").style.display).toBe("none");
+    expect(clearOf("due date").style.display).toBe("");
+    expect(clearOf("due date").classList.contains("remove-button")).toBe(true);
+    const start = root.querySelector('input[aria-label="Start date"]') as HTMLInputElement;
+    start.value = "2026-12-02";
+    start.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(clearOf("start date").style.display).toBe(""); // the kept date can be cleared
+    clearOf("start date").click();
+    await settle();
+    expect(session.send).not.toHaveBeenCalled();
+    expect(start.value).toBe("");
+    expect(errorOf(root, "Start date")).toBe("");
+    expect(clearOf("start date").style.display).toBe("none");
+    expect(document.activeElement).toBe(start); // the button is gone: the field has the focus
+  });
+
+  it("Priority, Start date and Due date are the three fields of one row, each with its error line in its own cell (P2-FIX-40)", () => {
+    const root = mount(sessionWith());
+    const rows = root.querySelectorAll(".date-fields");
+    expect(rows.length).toBe(1);
+    const cells = Array.from(rows[0]!.children);
+    expect(cells.map((c) => c.className)).toEqual(["date-field", "date-field", "date-field"]);
+    expect(cells.map((c) => c.querySelector("label")?.textContent)).toEqual(["Priority", "Start date", "Due date"]);
+    // A cell holds the row of its field (label, field, Clear) and, for a date, the error line.
+    expect(cells.map((c) => Array.from(c.children).map((el) => el.classList[0]))).toEqual([
+      ["date-row"],
+      ["date-row", "field-error"],
+      ["date-row", "field-error"],
+    ]);
+    expect(Array.from(cells[1]!.querySelector(".date-row")!.children).map((el) => el.classList[0])).toEqual(["date-label", "date-input", "date-clear"]);
+    // A view link reads the values as text: no row of fields.
+    expect(mount(sessionWith({}, "view")).querySelector(".date-fields")).toBeNull();
+  });
+
+  it("the visible labels are tied to their fields, so a click on the words focuses the field (P2-FIX-35)", () => {
+    const root = mount(sessionWith());
+    const pairs = Array.from(root.querySelectorAll<HTMLLabelElement>("label.date-label")).map((l) => [l.textContent, l.htmlFor]);
+    expect(pairs).toEqual([
+      ["Priority", "card-priority"],
+      ["Start date", "card-start-date"],
+      ["Due date", "card-due-date"],
+    ]);
+    for (const label of root.querySelectorAll<HTMLLabelElement>("label.date-label")) {
+      expect(label.control).toBe(root.querySelector(`#${label.htmlFor}`));
+    }
+    expect((root.querySelector("#card-priority") as HTMLElement).tagName).toBe("SELECT");
+    expect((root.querySelector("#card-due-date") as HTMLInputElement).type).toBe("date");
+  });
+
+  it("an overdue card in edit mode shows the overdue note, the day in lower case", () => {
+    const root = mount(sessionWith({ priority: "high", dueDate: "2026-11-30" }));
+    expect(root.querySelector(".overdue-note")?.textContent).toBe("Overdue (due yesterday)");
+  });
+
+  it("view role shows text only: priority, dates and overdue, no inputs", () => {
+    const root = mount(sessionWith({ priority: "high", dueDate: "2026-11-30" }, "view"));
+    expect(root.textContent).toContain("Priority: High");
+    expect(root.textContent).toContain("Due: yesterday");
+    expect(root.textContent).toContain("Overdue");
+    expect(root.querySelector("select")).toBeNull();
+    expect(root.querySelector("input")).toBeNull();
+    expect(root.querySelector("button")).toBeNull();
+  });
+
+  it("view role with no dates shows No dates", () => {
+    const root = mount(sessionWith({}, "view"));
+    expect(root.textContent).toContain("Priority: None");
+    expect(root.textContent).toContain("No dates");
+  });
+});
+
+describe("the dates check's message (P2-FIX-21)", () => {
+  // The message of the Start date field, which every test here refuses, or of the Due date.
+  const shown = (root: HTMLElement, label: "Start date" | "Due date" = "Start date"): string => errorOf(root, label);
+  function refuse(root: HTMLElement): void {
+    const start = root.querySelector('input[aria-label="Start date"]') as HTMLInputElement;
+    start.value = "2026-12-02";
+    start.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  it("stays after a change by another person", () => {
+    const session = sessionWith({ dueDate: "2026-12-01" });
+    const root = mount(session);
+    refuse(root);
+    const before = root.querySelector(".field-error");
+    expect(before).not.toBeNull();
+    session.notify({ kind: "state" });
+    session.notify({ kind: "state" });
+    expect(root.querySelector(".field-error")).not.toBe(before); // the section was rebuilt
+    expect(shown(root)).toBe("The start date is after the due date.");
+    expect(session.send).not.toHaveBeenCalled();
+  });
+
+  it("leaves when a date change is accepted", async () => {
+    const session = sessionWith({ dueDate: "2026-12-01" });
+    const root = mount(session);
+    refuse(root);
+    session.notify({ kind: "state" });
+    const start = root.querySelector('input[aria-label="Start date"]') as HTMLInputElement;
+    start.value = "2026-11-30";
+    start.dispatchEvent(new Event("change", { bubbles: true }));
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(session.send).toHaveBeenCalledWith("card.updated", { cardId: CARD_ID, startDate: "2026-11-30" });
+    expect(shown(root)).toBe("");
+  });
+
+  it("a refused change keeps its message across a rebuild", async () => {
+    const session = sessionWith();
+    const root = mount(session);
+    session.send.mockResolvedValueOnce({ ok: false, code: "offline", message: "Cannot reach the server." });
+    const due = root.querySelector('input[aria-label="Due date"]') as HTMLInputElement;
+    due.value = "2026-12-05";
+    due.dispatchEvent(new Event("change", { bubbles: true }));
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    session.notify({ kind: "state" });
+    // The message stands under the field that was changed, and the chosen date stays in it
+    // (P2-FIX-35); nothing of it is saved.
+    expect(shown(root, "Due date")).toBe("Cannot reach the server.");
+    expect(shown(root, "Start date")).toBe("");
+    expect((root.querySelector('input[aria-label="Due date"]') as HTMLInputElement).value).toBe("2026-12-05");
+    expect(session.state.cards[CARD_ID]?.dueDate).toBeNull();
+  });
+
+  it("a refused Clear puts the saved date back and says why", async () => {
+    const session = sessionWith({ dueDate: "2026-12-05" });
+    const root = mount(session);
+    session.send.mockResolvedValueOnce({ ok: false, code: "offline", message: "Cannot reach the server." });
+    (root.querySelector('button[aria-label="Clear due date"]') as HTMLElement).click();
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    session.notify({ kind: "state" });
+    expect(shown(root, "Due date")).toBe("Cannot reach the server.");
+    expect((root.querySelector('input[aria-label="Due date"]') as HTMLInputElement).value).toBe("2026-12-05");
+  });
+
+  it("closing the panel drops the message", () => {
+    const session = sessionWith({ dueDate: "2026-12-01" });
+    const root = mount(session);
+    refuse(root);
+    setPanelHost(null);
+    session.notify({ kind: "state" });
+    expect(shown(root)).toBe("");
+  });
+});

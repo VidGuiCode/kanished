@@ -1,0 +1,105 @@
+# ---- Private (never in this public repo) ----
+# planning/ is its own private git repository inside the main checkout. It also holds the agent
+# instructions (agents/AGENTS.md, agents/skills/). The pre-commit hook refuses all of these paths.
+/planning/
+/CLAUDE.md
+/AGENTS.md
+/AGENTS.local.md
+/AGENTS.local.example.md
+/skills/
+/.claude/
+/.agents/
+/.vibe/
+# Other agent tools: their instructions, settings and session files stay private too.
+/GEMINI.md
+/.cursor/
+/.cursorrules
+/.codex/
+/.gemini/
+/.windsurf/
+/.continue/
+/.aider*
+/.mcp.json
+/.github/copilot-instructions.md
+
+# ---- Local configuration (machine-specific, never commit) ----
+*.local
+*.local.*
+.env
+.env.*
+!.env.example
+local.properties
+secret.*
+secrets.*
+*.secrets
+# but not the web app crypto module file of the same name (docs/ARCHITECTURE.md 4.2).
+!web/src/crypto/secrets.ts
+!web/src/crypto/secrets.test.ts
+credentials.*
+
+# ---- Keys and certificates ----
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+id_rsa*
+id_ed25519*
+
+# ---- Room data (local runs) ----
+/data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.db-journal
+*.sqlite-*
+*.sqlite3-*
+room-key*.json
+kanished-export*.json
+kanished-export*.md
+
+# ---- Build output ----
+/bin/
+/kanished
+/kanished.exe
+/web/dist/*
+node_modules/
+build/
+/dist/
+!/web/dist/.gitkeep
+coverage/
+*.test
+*.out
+*.prof
+__debug_bin*
+*.tsbuildinfo
+.eslintcache
+
+# ---- Editors ----
+.idea/
+.vscode/
+*.swp
+*~
+
+# ---- OS ----
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---- Logs, dumps ----
+*.log
+*.bak
+*.orig
+*.tmp
+
+# ---- Playwright e2e artifacts (P1-13) ----
+/web/test-results/
+/web/playwright-report/
+/web/blob-report/
+/web/playwright/.cache/
+
+# ---- Agent scratch files ----
+.agent-scratch/

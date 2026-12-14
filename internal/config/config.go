@@ -1,0 +1,350 @@
+// Package config loads Kanished's configuration from environment variables, applies the
+// documented defaults and validates every value. Load takes a getenv function so tests can pass
+// a map lookup; main passes os.Getenv.
+package config
+
+import (
+	"fmt"
+	"log/slog"
+	"math"
+	"net/netip"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// RateLimit is a simple rate limit: N events per Per duration.
+type RateLimit struct {
+	N   int
+	Per time.Duration
+}
+
+// String returns the rate in the same format Load accepts, e.g. "60/min".
+func (r RateLimit) String() string {
+	unit := r.Per.String()
+	switch r.Per {
+	case time.Second:
+		unit = "sec"
+	case time.Minute:
+		unit = "min"
+	case time.Hour:
+		unit = "hour"
+	}
+	return fmt.Sprintf("%d/%s", r.N, unit)
+}
+
+// Config holds every server setting. CreatePassword is the only secret field; it is never
+// logged and never included in an error message.
+type Config struct {
+	Addr               string
+	DataDir            string
+	LogLevel           string
+	TrustedProxies     []netip.Prefix
+	MaxRooms           int
+	RoomsPerIPPerDay   int
+	MaxRoomSize        int64
+	MaxTotalStorage    int64
+	MaxCardsPerRoom    int
+	MaxColumnsPerBoard int
+	MaxTokensPerRoom   int
+	UnusedRoomTTL      time.Duration
+	RateLimit          RateLimit
+	RateLimitToken     RateLimit
+	RateLimitLink      RateLimit
+	RateLimitAddress   RateLimit
+	RateLimitPresence  RateLimit
+	CreatePassword     string
+}
+
+// maxCreatePasswordBytes is the longest accepted KANISHED_CREATE_PASSWORD (UTF-8 bytes); the
+// server's request check uses the same limit (FR-LIMIT-05).
+const maxCreatePasswordBytes = 256
+
+// Default returns the Config with every documented default applied and nothing read from the
+// environment.
+func Default() Config {
+	return Config{
+		Addr:               ":8080",
+		DataDir:            "/data",
+		LogLevel:           "info",
+		TrustedProxies:     nil,
+		MaxRooms:           500,
+		RoomsPerIPPerDay:   10,
+		MaxRoomSize:        50 * 1024 * 1024,
+		MaxTotalStorage:    5 * 1024 * 1024 * 1024,
+		MaxCardsPerRoom:    1000,
+		MaxColumnsPerBoard: 20,
+		MaxTokensPerRoom:   20,
+		UnusedRoomTTL:      24 * time.Hour,
+		RateLimit:          RateLimit{N: 60, Per: time.Minute},
+		RateLimitToken:     RateLimit{N: 300, Per: time.Minute},
+		RateLimitLink:      RateLimit{N: 600, Per: time.Minute},
+		RateLimitAddress:   RateLimit{N: 600, Per: time.Minute},
+		RateLimitPresence:  RateLimit{N: 120, Per: time.Minute},
+		CreatePassword:     "",
+	}
+}
+
+// Load reads the environment through getenv (os.Getenv in main, a map lookup in tests), starting
+// from Default. Every invalid value returns an error naming the variable; the value of
+// KANISHED_CREATE_PASSWORD never appears in an error.
+func Load(getenv func(string) string) (Config, error) {
+	cfg := Default()
+	get := func(name string) (string, bool) {
+		v := getenv(name)
+		return v, v != ""
+	}
+
+	if v, ok := get("KANISHED_ADDR"); ok {
+		cfg.Addr = v
+	}
+	if v, ok := get("KANISHED_DATA_DIR"); ok {
+		cfg.DataDir = v
+	}
+	if v, ok := get("KANISHED_LOG_LEVEL"); ok {
+		switch strings.ToLower(v) {
+		case "debug", "info", "warn", "error":
+			cfg.LogLevel = strings.ToLower(v)
+		default:
+			return Config{}, fmt.Errorf("KANISHED_LOG_LEVEL: must be one of debug, info, warn, error, got %q", v)
+		}
+	}
+	if v, ok := get("KANISHED_TRUSTED_PROXIES"); ok {
+		prefixes, err := parsePrefixes("KANISHED_TRUSTED_PROXIES", v)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.TrustedProxies = prefixes
+	}
+	if v, ok := get("KANISHED_MAX_ROOMS"); ok {
+		n, err := parseInt("KANISHED_MAX_ROOMS", v)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.MaxRooms = n
+	}
+	if v, ok := get("KANISHED_ROOMS_PER_IP_PER_DAY"); ok {
+		n, err := parseInt("KANISHED_ROOMS_PER_IP_PER_DAY", v)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.RoomsPerIPPerDay = n
+	}
+	if v, ok := get("KANISHED_MAX_ROOM_SIZE"); ok {
+		n, err := parseSize("KANISHED_MAX_ROOM_SIZE", v)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.MaxRoomSize = n
+	}
+	if v, ok := get("KANISHED_MAX_TOTAL_STORAGE"); ok {
+		n, err := parseSize("KANISHED_MAX_TOTAL_STORAGE", v)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.MaxTotalStorage = n
+	}
+	if v, ok := get("KANISHED_MAX_CARDS_PER_ROOM"); ok {
+		n, err := parseInt("KANISHED_MAX_CARDS_PER_ROOM", v)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.MaxCardsPerRoom = n
+	}
+	if v, ok := get("KANISHED_MAX_COLUMNS_PER_BOARD"); ok {
+		n, err := parseInt("KANISHED_MAX_COLUMNS_PER_BOARD", v)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.MaxColumnsPerBoard = n
+	}
+	if v, ok := get("KANISHED_MAX_TOKENS_PER_ROOM"); ok {
+		n, err := parseInt("KANISHED_MAX_TOKENS_PER_ROOM", v)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.MaxTokensPerRoom = n
+	}
+	if v, ok := get("KANISHED_UNUSED_ROOM_TTL"); ok {
+		d, err := parseDuration("KANISHED_UNUSED_ROOM_TTL", v)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.UnusedRoomTTL = d
+	}
+	if v, ok := get("KANISHED_RATE_LIMIT"); ok {
+		r, err := parseRate("KANISHED_RATE_LIMIT", v)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.RateLimit = r
+	}
+	if v, ok := get("KANISHED_RATE_LIMIT_TOKEN"); ok {
+		r, err := parseRate("KANISHED_RATE_LIMIT_TOKEN", v)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.RateLimitToken = r
+	}
+	if v, ok := get("KANISHED_RATE_LIMIT_LINK"); ok {
+		r, err := parseRate("KANISHED_RATE_LIMIT_LINK", v)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.RateLimitLink = r
+	}
+	if v, ok := get("KANISHED_RATE_LIMIT_ADDRESS"); ok {
+		r, err := parseRate("KANISHED_RATE_LIMIT_ADDRESS", v)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.RateLimitAddress = r
+	}
+	if v, ok := get("KANISHED_RATE_LIMIT_PRESENCE"); ok {
+		r, err := parseRate("KANISHED_RATE_LIMIT_PRESENCE", v)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.RateLimitPresence = r
+	}
+	if v, ok := get("KANISHED_CREATE_PASSWORD"); ok {
+		// The value never appears in the error (FR-OPS-04).
+		if len(v) > maxCreatePasswordBytes {
+			return Config{}, fmt.Errorf("KANISHED_CREATE_PASSWORD: must be at most %d bytes", maxCreatePasswordBytes)
+		}
+		cfg.CreatePassword = v
+	}
+	return cfg, nil
+}
+
+// LogValue returns the config as a slog group for the startup log. CreatePassword is replaced by
+// "set" or "unset" so the secret can never reach a log line.
+func (c Config) LogValue() slog.Value {
+	proxies := make([]string, 0, len(c.TrustedProxies))
+	for _, p := range c.TrustedProxies {
+		proxies = append(proxies, p.String())
+	}
+	password := "unset"
+	if c.CreatePassword != "" {
+		password = "set"
+	}
+	return slog.GroupValue(
+		slog.String("addr", c.Addr),
+		slog.String("data_dir", c.DataDir),
+		slog.String("log_level", c.LogLevel),
+		slog.Any("trusted_proxies", proxies),
+		slog.Int("max_rooms", c.MaxRooms),
+		slog.Int("rooms_per_ip_per_day", c.RoomsPerIPPerDay),
+		slog.Int64("max_room_size", c.MaxRoomSize),
+		slog.Int64("max_total_storage", c.MaxTotalStorage),
+		slog.Int("max_cards_per_room", c.MaxCardsPerRoom),
+		slog.Int("max_columns_per_board", c.MaxColumnsPerBoard),
+		slog.Int("max_tokens_per_room", c.MaxTokensPerRoom),
+		slog.Duration("unused_room_ttl", c.UnusedRoomTTL),
+		slog.String("rate_limit", c.RateLimit.String()),
+		slog.String("rate_limit_token", c.RateLimitToken.String()),
+		slog.String("rate_limit_link", c.RateLimitLink.String()),
+		slog.String("rate_limit_address", c.RateLimitAddress.String()),
+		slog.String("rate_limit_presence", c.RateLimitPresence.String()),
+		slog.String("create_password", password),
+	)
+}
+
+// parseInt parses a whole number >= 1.
+func parseInt(name, v string) (int, error) {
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 {
+		return 0, fmt.Errorf("%s: must be a whole number ≥ 1, got %q", name, v)
+	}
+	return n, nil
+}
+
+var sizeRe = regexp.MustCompile(`(?i)^([0-9]+)(B|KB|MB|GB)$`)
+
+// parseSize parses a byte size with a B, KB, MB or GB suffix (1024-based, case-insensitive).
+// A bare number is bytes.
+func parseSize(name, v string) (int64, error) {
+	m := sizeRe.FindStringSubmatch(strings.TrimSpace(v))
+	if m == nil {
+		if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil && n >= 1 {
+			return n, nil
+		}
+		return 0, fmt.Errorf("%s: must be a size like \"50MB\", \"512kb\", \"1GB\" or \"100B\", got %q", name, v)
+	}
+	n, err := strconv.ParseInt(m[1], 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("%s: size out of range, got %q", name, v)
+	}
+	var mult int64 = 1
+	switch strings.ToUpper(m[2]) {
+	case "KB":
+		mult = 1024
+	case "MB":
+		mult = 1024 * 1024
+	case "GB":
+		mult = 1024 * 1024 * 1024
+	}
+	if n < 1 || n > math.MaxInt64/mult {
+		return 0, fmt.Errorf("%s: must be a size like \"50MB\", \"512kb\", \"1GB\" or \"100B\", got %q", name, v)
+	}
+	return n * mult, nil
+}
+
+var rateRe = regexp.MustCompile(`(?i)^([0-9]+)/(sec|min|hour)$`)
+
+// parseRate parses a rate like "60/min", "30/sec" or "2/hour".
+func parseRate(name, v string) (RateLimit, error) {
+	m := rateRe.FindStringSubmatch(strings.TrimSpace(v))
+	if m == nil {
+		return RateLimit{}, fmt.Errorf("%s: must be a rate like \"60/min\", \"30/sec\" or \"2/hour\", got %q", name, v)
+	}
+	n, err := strconv.Atoi(m[1])
+	if err != nil || n < 1 {
+		return RateLimit{}, fmt.Errorf("%s: must be a rate like \"60/min\", got %q", name, v)
+	}
+	var per time.Duration
+	switch strings.ToLower(m[2]) {
+	case "sec":
+		per = time.Second
+	case "min":
+		per = time.Minute
+	case "hour":
+		per = time.Hour
+	}
+	return RateLimit{N: n, Per: per}, nil
+}
+
+// parseDuration parses a positive Go duration like "24h" or "30m".
+func parseDuration(name, v string) (time.Duration, error) {
+	d, err := time.ParseDuration(strings.TrimSpace(v))
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("%s: must be a positive duration like \"24h\", got %q", name, v)
+	}
+	return d, nil
+}
+
+// parsePrefixes parses a comma-separated list of CIDRs or plain IPs into netip prefixes.
+func parsePrefixes(name, v string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for _, part := range strings.Split(v, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if strings.Contains(part, "/") {
+			p, err := netip.ParsePrefix(part)
+			if err != nil {
+				return nil, fmt.Errorf("%s: invalid CIDR %q", name, part)
+			}
+			out = append(out, p)
+			continue
+		}
+		addr, err := netip.ParseAddr(part)
+		if err != nil {
+			return nil, fmt.Errorf("%s: invalid CIDR or IP %q", name, part)
+		}
+		out = append(out, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	return out, nil
+}

@@ -1,0 +1,211 @@
+// tokens.spec.ts (P3-02): the API tokens page against the real server. A web connector token turns
+// the "AI connector active" badge on in every open browser and leaves the lasting note when the
+// last one is revoked; the token is shown once and stays out of every request and of the browser's
+// storage; a member's local token is listed in the owner's reset dialog and revoked with the link.
+import { appendFile } from "node:fs/promises";
+import { expect, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { b64u } from "../src/crypto/b64u";
+import { parseToken } from "../src/crypto/token";
+import { baseUrl, collectRequests, createRoom, deliveryMs, joinRoom, linksOf, mark, roomMenu } from "./helpers";
+
+// recordToken adds the token string and its secret to the values the teardown looks for in the
+// server's files and log: neither may ever be there.
+async function recordToken(token: string): Promise<void> {
+  const file = process.env.KANISHED_E2E_SECRETS;
+  if (file === undefined || file === "") return;
+  await appendFile(file, `${token}\n${b64u(parseToken(token).secret)}\n`);
+}
+
+// createToken fills the form on the open tokens page and returns the token that is shown once.
+async function createToken(page: Page, name: string, o: { web?: boolean; read?: boolean } = {}): Promise<string> {
+  await page.fill(".token-name-input", name);
+  if (o.read === true) await page.locator('.token-choice-rights input[value="read"]').check();
+  if (o.web === true) await page.locator('.token-option-box input[value="web"]').check();
+  await page.click(".token-create");
+  await expect(page.locator(".token-once-title")).toHaveText("Copy your token now");
+  const token = await page.locator(".token-value").inputValue();
+  await recordToken(token);
+  return token;
+}
+
+test.describe("API tokens page (P3-02)", () => {
+  test("a web connector token: shown once, badge in every browser, the lasting note after the revoke", async ({ page, browser }) => {
+    const { owner } = await createRoom(page, { roomName: `Tokens ${mark()}` });
+    const { edit } = await linksOf(owner);
+    const memberCtx = await browser.newContext();
+    const memberPage = await memberCtx.newPage();
+    await memberPage.goto(edit);
+    await joinRoom(memberPage, `Mem ${mark()}`);
+
+    // The room never had a web connector token: the header says nothing about one.
+    await expect(page.locator(".connector-status")).toBeEmpty();
+    await expect(memberPage.locator(".connector-status")).toBeEmpty();
+
+    await roomMenu(page, "tokens");
+    await expect(page.locator(".tokens-title")).toHaveText("API tokens");
+    await expect(page.locator(".tokens-title")).toBeFocused();
+    await expect(page.locator(".tokens-lead")).toHaveText(
+      "API tokens let AI apps read and change this board through MCP. Each token appears as a member of the room.",
+    );
+    await expect(page.locator(".tokens-list-slot .state-empty")).toHaveText("No API tokens yet.");
+    await expect(page.locator("main.board")).toBeHidden();
+    // The trade-off is on the page before the token exists.
+    await expect(page.locator(".token-trade-off")).toHaveText("The server decrypts this room in memory while it answers this AI app.");
+
+    const requests = collectRequests(page);
+    const name = `Web ${mark()}`;
+    let token = "";
+    // The badge reaches the other browser within a second of the token's creation (PRD §5.5).
+    const [ms] = await deliveryMs(
+      page,
+      { method: "POST", path: /^\/api\/v1\/rooms\/[^/]+\/tokens$/ },
+      async () => {
+        token = await createToken(page, name, { web: true });
+      },
+      [{ page: memberPage, selector: ".badge-ai", text: "AI connector active" }],
+    );
+    expect(ms).toBeLessThan(1000);
+    await expect(memberPage.locator(".badge-ai")).toContainText("AI connector active");
+    await expect(page.locator(".board-header .badge-ai")).toContainText("AI connector active");
+
+    // The token is a web token for this server and this room.
+    expect(token).toMatch(/^kan_web_[A-Za-z0-9_-]+$/);
+    const parsed = parseToken(token);
+    expect(parsed.url).toBe(baseUrl());
+    expect(parsed.roomId).toBe(new URL(owner).pathname.split("/").pop());
+    await expect(page.locator(".token-once-lead")).toHaveText("It is shown only once. Anyone with this token can read and change this board.");
+    await expect(page.locator(".token-snippet-title")).toHaveText([
+      "Claude Code (HTTP)",
+      "claude.ai (custom connector)",
+      "Other MCP clients (JSON config)",
+    ]);
+    await expect(page.locator(".token-snippet-text").first()).toHaveText(
+      `claude mcp add --transport http kanished ${baseUrl()}/mcp --header "Authorization: Bearer ${token}"`,
+    );
+
+    // Only the hash of the secret went to the server: no request holds the secret or the token.
+    const secret = b64u(parsed.secret);
+    const post = requests.find((r) => r.method === "POST" && r.url.endsWith("/tokens"));
+    expect(post).toBeDefined();
+    const body = JSON.parse(post?.postData ?? "{}") as Record<string, unknown>;
+    expect(Object.keys(body).sort()).toEqual(["kind", "nameBlob", "rights", "secretHash"]);
+    expect(body.kind).toBe("web");
+    expect(body.rights).toBe("edit");
+    expect(String(body.nameBlob)).not.toContain(mark());
+    for (const r of requests) {
+      expect(r.url).not.toContain(secret);
+      expect(r.postData ?? "").not.toContain(secret);
+      expect(r.postData ?? "").not.toContain(token);
+      for (const value of Object.values(r.headers)) expect(value).not.toContain(secret);
+    }
+
+    // The token joined the board as a member: the other browser sees it in People.
+    await roomMenu(memberPage, "people");
+    await expect(memberPage.locator(".members-panel .member-name", { hasText: name })).toBeVisible();
+
+    // Done hides it for good: not on the page, not in the storage, not after a reload.
+    await page.click(".token-done");
+    await expect(page.locator(".token-once")).toHaveCount(0);
+    await expect(page.locator(".token-form")).toBeVisible();
+    const row = page.locator(".token-row", { hasText: name });
+    await expect(row.locator(".token-row-kind")).toHaveText("Web connector");
+    await expect(row.locator(".token-row-rights")).toHaveText("Read and edit");
+    await expect(row.locator(".token-row-used")).toHaveText("Last used: Never");
+    const leftovers = async (): Promise<string> =>
+      page.evaluate(() => {
+        const fields = Array.from(document.querySelectorAll("input, textarea")).map((el) => (el as HTMLInputElement).value);
+        return [document.documentElement.outerHTML, JSON.stringify({ ...localStorage }), JSON.stringify({ ...sessionStorage }), location.href, ...fields].join("\n");
+      });
+    expect(await leftovers()).not.toContain(secret);
+    // A reload stays on the page, which has its own address (P3-FIX-03).
+    await page.reload();
+    await page.waitForSelector(".tokens-title");
+    expect(await leftovers()).not.toContain(secret);
+    await expect(page.locator(".board-header .badge-ai")).toContainText("AI connector active");
+
+    // Revoke: the confirm names the token; the row goes; every browser changes to the lasting note.
+    await roomMenu(page, "tokens");
+    await page.locator(".token-row", { hasText: name }).locator(".token-revoke").click();
+    const confirm = page.locator(".dialog", { hasText: `Revoke the token “${name}”?` });
+    await expect(confirm.locator(".dialog-body")).toContainText("AI apps that use it stop working at once.");
+    const [revokeMs] = await deliveryMs(
+      page,
+      { method: "DELETE", path: /^\/api\/v1\/rooms\/[^/]+\/tokens\/[^/]+$/ },
+      async () => {
+        await confirm.locator(".dialog-confirm").click();
+        await expect(page.locator(".tokens-list-slot .state-empty")).toHaveText("No API tokens yet.");
+      },
+      [{ page: memberPage, selector: ".badge-ai-used", text: "AI connector was used since" }],
+    );
+    expect(revokeMs).toBeLessThan(1000);
+    await expect(memberPage.locator(".badge-ai-used")).toContainText("AI connector was used since");
+    await expect(memberPage.locator(".badge-ai")).toHaveCount(0);
+    await expect(page.locator(".board-header .badge-ai-used")).toContainText("AI connector was used since");
+    await expect(page.locator(".board-header .badge-ai")).toHaveCount(0);
+    // The note has no way to dismiss it and is still there after a reload.
+    await expect(page.locator(".connector-status button")).toHaveCount(0);
+    await memberPage.reload();
+    await memberPage.waitForSelector("main.board");
+    await expect(memberPage.locator(".badge-ai-used")).toContainText("AI connector was used since");
+
+    // Back to board returns to the board with the focus on the button that opened the page.
+    await page.click(".tokens-back");
+    await expect(page.locator("main.board")).toBeVisible();
+    await expect(page.locator(".room-menu-button")).toBeFocused();
+
+    await memberPage.close();
+    await memberCtx.close();
+  });
+
+  test("a member creates a local token; the owner's reset dialog lists it and revokes it with the link", async ({ page, browser }) => {
+    const { owner } = await createRoom(page, { roomName: `Tokens2 ${mark()}` });
+    const { edit } = await linksOf(owner);
+    const memberCtx = await browser.newContext();
+    const memberPage = await memberCtx.newPage();
+    await memberPage.goto(edit);
+    await joinRoom(memberPage, `Mem ${mark()}`);
+
+    // The join link may not create a web connector token; a local one works.
+    await roomMenu(memberPage, "tokens");
+    await expect(memberPage.locator('.token-option-box input[value="web"]')).toBeDisabled();
+    await expect(memberPage.locator(".token-owner-only")).toHaveText("Only the owner can create a web connector token.");
+    const name = `Local ${mark()}`;
+    const token = await createToken(memberPage, name, { read: true });
+    expect(token).toMatch(/^kan_local_[A-Za-z0-9_-]+$/);
+    await expect(memberPage.locator(".token-once-lead")).toHaveText("It is shown only once. Anyone with this token can read this board.");
+    await expect(memberPage.locator(".token-snippet-text").first()).toHaveText(`claude mcp add kanished -- kanished mcp --token "${token}"`);
+    await memberPage.click(".token-done");
+    await expect(memberPage.locator(".token-row", { hasText: name }).locator(".token-row-rights")).toHaveText("Read only");
+    // A local token never turns the connector badge on.
+    await expect(memberPage.locator(".connector-status")).toBeEmpty();
+    await expect(page.locator(".connector-status")).toBeEmpty();
+
+    // A token the owner made is not a token of the join link.
+    await roomMenu(page, "tokens");
+    const ownName = `Own ${mark()}`;
+    await createToken(page, ownName);
+    await page.click(".token-done");
+    await expect(page.locator(".token-row")).toHaveCount(2);
+    await page.click(".tokens-back");
+
+    // Share → Reset link on the join row: the dialog names the member's token only.
+    await page.click(".share-button");
+    await page.locator('.share-row[data-role="edit"] .share-reset').click();
+    const dialog = page.locator(".dialog", { hasText: "Reset the join link?" });
+    await expect(dialog.locator(".share-reset-tokens")).toHaveText(`1 API token was created with the old link: ${name}.`);
+    await expect(dialog.locator(".share-reset-actions button")).toHaveText(["Cancel", "Reset only", "Reset and revoke these"]);
+    await dialog.locator(".dialog-confirm").click();
+    await expect(page.locator(".share-revoke-status")).toHaveText("The API tokens of the old link were revoked.");
+    await expect(page.locator('.share-row[data-role="edit"] .share-reset-note')).toContainText("New link — the old one no longer works.");
+    await page.locator(".share-close").click();
+
+    // The member's token is gone at once; the owner's own token stays.
+    await roomMenu(page, "tokens");
+    await expect(page.locator(".token-row")).toHaveCount(1);
+    await expect(page.locator(".token-row .token-row-name")).toHaveText(ownName);
+
+    await memberPage.close();
+    await memberCtx.close();
+  });
+});

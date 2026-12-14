@@ -1,0 +1,82 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install Playwright browser
+        run: cd web && npm ci --no-audit --no-fund && npx playwright install --with-deps chromium
+      - name: Quality checks (web + Go + e2e + coverage gate + actionlint)
+        run: bash scripts/check.sh
+      - name: Go tests with race detector
+        # Same package list as scripts/check.sh: go list ./... also walks web/node_modules.
+        run: go test -race $(go list ./... | grep -v '/node_modules/')
+
+  fuzz:
+    # Native Go fuzz targets (P1-14): 30 s each; seeds run in the check job. On failure the
+    # crasher files are uploaded so they can be committed as regression seeds.
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Fuzz crypto.Open
+        run: go test ./internal/crypto -run '^$' -fuzz '^FuzzOpen$' -fuzztime 30s
+      - name: Fuzz crypto.ParseLink
+        run: go test ./internal/crypto -run '^$' -fuzz '^FuzzParseLink$' -fuzztime 30s
+      - name: Fuzz crypto.ParseToken
+        run: go test ./internal/crypto -run '^$' -fuzz '^FuzzParseToken$' -fuzztime 30s
+      - name: Fuzz events.DecodePayload
+        run: go test ./internal/events -run '^$' -fuzz '^FuzzDecodePayload$' -fuzztime 30s
+      - name: Fuzz events State.Apply
+        run: go test ./internal/events -run '^$' -fuzz '^FuzzApply$' -fuzztime 30s
+      - name: Upload fuzz crashers
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-crashers
+          path: internal/*/testdata/fuzz/
+          retention-days: 30
+
+  docker:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build image
+        run: docker build -t kanished:ci .
+      - name: Image must be under 20 MB
+        run: |
+          size=$(docker image inspect kanished:ci --format '{{.Size}}')
+          echo "kanished:ci is ${size} bytes (limit 20971520)"
+          test "$size" -lt 20971520

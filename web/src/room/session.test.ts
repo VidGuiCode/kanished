@@ -1,0 +1,1760 @@
+// @vitest-environment node
+// node env because the test seals real blobs with WebCrypto (the jsdom-realm Uint8Array breaks
+// Node's crypto; see docs/CONVENTIONS.md §Gotchas).
+import { describe, expect, it, vi } from "vitest";
+import { importKey, seal } from "../crypto/aead";
+import type { Link } from "../crypto/link";
+import { newId, newKey, newSecret } from "../crypto/secrets";
+import { ApiClient, ApiError } from "../api/client";
+import type { RoomInfo } from "../api/client";
+import { encryptPayload } from "../model/codec";
+import { limitsOf } from "../model/reducer";
+import { serializeState } from "../model/snapshot";
+import type { Envelope, Payload } from "../model/types";
+import { RoomSession } from "./session";
+import type { SessionEvent } from "./session";
+import type { EventStreamOptions } from "../sync/stream";
+import { decodePresence } from "../sync/presence";
+import type { PresenceDoc } from "../sync/presence";
+import { waitUntil } from "../testutil/wait";
+
+// The session decrypts every event with its own WebCrypto call, one after the other, and a busy
+// machine adds milliseconds to each call: a test with 1000 events then ran past its 5 s timeout
+// (P2-FIX-26). Decryption is a pure function of key, room and blob, so the same blob is decrypted
+// for real once per session key and its result (payload or error) is reused for the copies that
+// pushN stores. Every distinct blob still goes through the real decryptEnvelope, and each call
+// gets its own copy of the payload, as a real decrypt would give.
+vi.mock("../model/codec", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../model/codec")>();
+  const cache = new WeakMap<CryptoKey, Map<string, Promise<Payload>>>();
+  return {
+    ...real,
+    decryptEnvelope(key: CryptoKey, roomId: string, env: Envelope): Promise<Payload> {
+      let byBlob = cache.get(key);
+      if (byBlob === undefined) {
+        byBlob = new Map();
+        cache.set(key, byBlob);
+      }
+      const id = `${roomId}/${env.blob}`;
+      let result = byBlob.get(id);
+      if (result === undefined) {
+        result = real.decryptEnvelope(key, roomId, env);
+        byBlob.set(id, result);
+      }
+      return result.then((p) => structuredClone(p));
+    },
+  };
+});
+
+const ROOM = "AAAAAAAAAAAAAAAAAAAAAA";
+
+function makeLink(key: Uint8Array, secret: Uint8Array): Link {
+  return { host: "http://localhost:8080", roomId: ROOM, key, secret };
+}
+
+function roomInfo(role: RoomInfo["role"], formatVersion?: number): RoomInfo {
+  const info: RoomInfo = {
+    roomId: ROOM,
+    role,
+    createdAt: 1,
+    lastActivityAt: 1,
+    expiresAt: 2,
+    inactivityDays: 30,
+    webConnectorActive: false,
+    limits: { maxCardsPerRoom: 1000, maxColumnsPerBoard: 20, maxRoomSize: 52428800 },
+    sizeBytes: 0,
+  };
+  // Omitted on purpose when not given: a server built before P2-FIX-09a sends no formatVersion.
+  if (formatVersion !== undefined) info.formatVersion = formatVersion;
+  return info;
+}
+
+// fakeApi is an in-memory ApiClient: an event list the test fills with real encrypted blobs and a
+// newest-snapshot slot with the server's conflict rules (409 when ahead of the log or older than
+// the stored snapshot).
+function fakeApi(role: RoomInfo["role"]) {
+  const events: Envelope[] = [];
+  const posted: { id: string; blob: string }[] = [];
+  const presencePosts: string[] = [];
+  const putSnapshotCalls: { upToSeq: number; blob: string; formatVersion: number }[] = [];
+  // snapshots are the stored rows, oldest first; getSnapshot adds the newest below `before`.
+  const snapshots: { upToSeq: number; blob: string; formatVersion: number }[] = [];
+  let snapshotFormat = 1;
+  // serverFormat is what the fake room info reports (undefined = the field is missing = 1).
+  let serverFormat: number | undefined;
+  let putSnapshotImpl:
+    | ((body: { upToSeq: number; blob: string; formatVersion: number }) => Promise<void>)
+    | null = null;
+  const api = {
+    getRoom: vi.fn(async () => roomInfo(role, serverFormat)),
+    getEvents: vi.fn(async (_roomId: string, after: number, limit: number) => {
+      const slice = events.filter((e) => e.seq > after).slice(0, limit);
+      return { events: slice, lastSeq: events.length > 0 ? events[events.length - 1]?.seq ?? 0 : 0 };
+    }),
+    getSnapshot: vi.fn(async (_roomId: string, before?: number) => {
+      const below = before === undefined ? snapshots : snapshots.filter((x) => x.upToSeq < before);
+      const newest = below[below.length - 1];
+      return newest === undefined ? null : { ...newest };
+    }),
+    putSnapshot: vi.fn(async (_roomId: string, body: { upToSeq: number; blob: string; formatVersion: number }) => {
+      putSnapshotCalls.push(body);
+      if (putSnapshotImpl !== null) return putSnapshotImpl(body);
+      const lastSeq = events.length > 0 ? events[events.length - 1]?.seq ?? 0 : 0;
+      const newest = snapshots[snapshots.length - 1];
+      if (body.upToSeq > lastSeq || (newest !== undefined && body.upToSeq < newest.upToSeq)) {
+        throw new ApiError(409, "conflict", "snapshot is older than the stored one or ahead of the log");
+      }
+      snapshots.push({ upToSeq: body.upToSeq, blob: body.blob, formatVersion: body.formatVersion });
+    }),
+    postEvent: vi.fn(async (_roomId: string, body: { id: string; blob: string }) => {
+      posted.push(body);
+      const existing = events.find((e) => e.id === body.id);
+      if (existing) return { seq: existing.seq, ts: existing.ts, existed: true };
+      const seq = events.length + 1;
+      const env: Envelope = { seq, id: body.id, actor: "link:edit", ts: 100 + seq, blob: body.blob };
+      events.push(env);
+      return { seq, ts: env.ts, existed: false };
+    }),
+    postPresence: vi.fn(async (_roomId: string, blob: string) => {
+      presencePosts.push(blob);
+    }),
+  };
+  return {
+    api: api as unknown as ApiClient,
+    events,
+    posted,
+    presencePosts,
+    mocks: api,
+    putSnapshotCalls,
+    get snapshot() {
+      return snapshots[snapshots.length - 1] ?? null;
+    },
+    setSnapshot(s: { upToSeq: number; blob: string } | null) {
+      snapshots.length = 0;
+      if (s !== null) snapshots.push({ ...s, formatVersion: snapshotFormat });
+    },
+    // addSnapshot stores one snapshot row, as a server that kept several would.
+    addSnapshot(s: { upToSeq: number; blob: string; formatVersion?: number }) {
+      snapshots.push({ upToSeq: s.upToSeq, blob: s.blob, formatVersion: s.formatVersion ?? 1 });
+      snapshots.sort((x, y) => x.upToSeq - y.upToSeq);
+    },
+    setSnapshotFormat(n: number) {
+      snapshotFormat = n;
+    },
+    // setServerFormat sets the formatVersion of the fake room info (undefined = field missing).
+    setServerFormat(n: number | undefined) {
+      serverFormat = n;
+    },
+    setPutSnapshotImpl(
+      f: ((body: { upToSeq: number; blob: string; formatVersion: number }) => Promise<void>) | null,
+    ) {
+      putSnapshotImpl = f;
+    },
+  };
+}
+
+async function pushEvent(
+  key: CryptoKey,
+  events: Envelope[],
+  payload: Payload,
+  opts: { wrongKey?: boolean; seq?: number; actor?: string } = {},
+): Promise<void> {
+  const k = opts.wrongKey === true ? await importKey(newKey()) : key;
+  const blob = await encryptPayload(k, ROOM, payload);
+  events.push({ seq: opts.seq ?? events.length + 1, id: newId(16), actor: opts.actor ?? "link:edit", ts: 50, blob });
+}
+
+function payload(type: string, by: string, data: Record<string, unknown>): Payload {
+  return { v: 1, type, by, at: 1000, data };
+}
+
+const MEMBER = "AAAAAAAAAAA"; // 11 b64u chars
+
+async function openWith(keyBytes: Uint8Array, fake: { api: ApiClient }): Promise<RoomSession> {
+  return RoomSession.open(makeLink(keyBytes, newSecret()), { api: fake.api, now: () => 4242 });
+}
+
+describe("RoomSession.open + load", () => {
+  it("applies events in seq order across two pages", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("edit");
+    await pushEvent(key, fake.events, payload("room.created", MEMBER, { name: "Test room", columns: [{ columnId: "AAAAAAAAAAA", title: "Todo", done: false }] }), { seq: 1 });
+    await pushEvent(key, fake.events, payload("column.created", MEMBER, { columnId: "BBBBBBBBBBB", title: "Done", after: "AAAAAAAAAAA" }), { seq: 2 });
+    // Force two pages: the fake returns at most 1 event per call when limit is small.
+    fake.mocks.getEvents.mockImplementation(async (_r: string, after: number) => {
+      const slice = fake.events.filter((e) => e.seq > after).slice(0, 1);
+      return { events: slice, lastSeq: fake.events[fake.events.length - 1]?.seq ?? 0 };
+    });
+    const s = await openWith(keyBytes, fake);
+    expect(s.state.name).toBe("Test room");
+    expect(s.state.columns.map((c) => c.title)).toEqual(["Todo", "Done"]);
+    expect(s.state.lastSeq).toBe(2);
+    expect(s.unreadable).toBe(0);
+    expect(s.roomId).toBe(ROOM);
+    expect(s.role).toBe("edit");
+  });
+
+  it("counts an undecryptable event as unreadable and applies the rest", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("edit");
+    await pushEvent(key, fake.events, payload("room.created", MEMBER, { name: "Test room", columns: [{ columnId: "AAAAAAAAAAA", title: "Todo", done: false }] }), { seq: 1 });
+    await pushEvent(key, fake.events, payload("column.created", MEMBER, { columnId: "BBBBBBBBBBB", title: "X", after: null }), { seq: 2, wrongKey: true });
+    await pushEvent(key, fake.events, payload("column.created", MEMBER, { columnId: "CCCCCCCCCCC", title: "Y", after: "BBBBBBBBBBB" }), { seq: 3 });
+    const s = await openWith(keyBytes, fake);
+    expect(s.unreadable).toBe(1);
+    expect(s.state.columns.map((c) => c.title)).toEqual(["Todo", "Y"]);
+  });
+
+  it("throws key_mismatch when every fetched event fails to decrypt", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("edit");
+    await pushEvent(key, fake.events, payload("room.created", MEMBER, { name: "Test room", columns: [{ columnId: "AAAAAAAAAAA", title: "Todo", done: false }] }), { seq: 1, wrongKey: true });
+    await expect(openWith(keyBytes, fake)).rejects.toMatchObject({ name: "SessionError", code: "key_mismatch" });
+  });
+
+  it("propagates API errors from getRoom", async () => {
+    const keyBytes = newKey();
+    const fake = fakeApi("edit");
+    fake.mocks.getRoom.mockRejectedValueOnce(new Error("boom"));
+    await expect(openWith(keyBytes, fake)).rejects.toThrow("boom");
+  });
+});
+
+describe("RoomSession.send", () => {
+  it("rejects read_only on a view link", async () => {
+    const keyBytes = newKey();
+    const fake = fakeApi("view");
+    const s = await openWith(keyBytes, fake);
+    const res = await s.send("room.renamed", { name: "x" });
+    expect(res).toEqual({ ok: false, code: "forbidden", message: "This link is view-only." });
+    expect(fake.posted.length).toBe(0);
+  });
+
+  it("refuses no_member without a member id, except member.joined", async () => {
+    const keyBytes = newKey();
+    const fake = fakeApi("edit");
+    const s = await openWith(keyBytes, fake);
+    const denied = await s.send("room.renamed", { name: "x" });
+    expect(denied).toMatchObject({ ok: false, code: "no_member" });
+    expect(fake.posted.length).toBe(0);
+    const res = await s.send("member.joined", { memberId: MEMBER, name: "Gui", kind: "human" });
+    expect(res.ok).toBe(true);
+    expect(s.state.members[MEMBER]?.name).toBe("Gui");
+    expect(s.pendingCount).toBe(1); // shown optimistically until the stream confirms it
+  });
+
+  it("refuses an invalid payload before any request", async () => {
+    const keyBytes = newKey();
+    const fake = fakeApi("edit");
+    const s = await openWith(keyBytes, fake);
+    s.setMemberId(MEMBER);
+    const res = await s.send("not.a.type", {});
+    expect(res).toEqual({ ok: false, code: "bad_request", message: "This change is not valid." });
+    expect(fake.posted.length).toBe(0);
+  });
+
+  it("refuses while offline with code offline", async () => {
+    const keyBytes = newKey();
+    const fake = fakeApi("edit");
+    const s = await openWith(keyBytes, fake);
+    s.setMemberId(MEMBER);
+    (s as unknown as { _status: string })._status = "offline";
+    const res = await s.send("room.renamed", { name: "x" });
+    expect(res).toEqual({
+      ok: false,
+      code: "offline",
+      message: "You are offline. Changes are paused until the connection returns.",
+    });
+    expect(fake.posted.length).toBe(0);
+  });
+
+  it("refuses when the reducer ignores the event (code ignored)", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("edit");
+    await pushEvent(key, fake.events, payload("room.created", MEMBER, { name: "T", columns: [{ columnId: "AAAAAAAAAAA", title: "Todo", done: false }] }), { seq: 1 });
+    const s = await openWith(keyBytes, fake);
+    s.setMemberId(MEMBER);
+    const res = await s.send("card.created", { cardId: "CCCCCCCCCCC", columnId: "EEEEEEEEEEE", title: "x", after: null });
+    expect(res).toEqual({ ok: false, code: "ignored", message: "This change is not possible right now." });
+    expect(fake.posted.length).toBe(0);
+  });
+
+  it("serialises concurrent sends in call order", async () => {
+    const keyBytes = newKey();
+    const fake = fakeApi("owner");
+    const s = await openWith(keyBytes, fake);
+    s.setMemberId(MEMBER);
+    const order: string[] = [];
+    fake.mocks.postEvent.mockImplementation(async (_r: string, body: { id: string; blob: string }) => {
+      order.push(body.id);
+      const seq = fake.events.length + 1;
+      fake.events.push({ seq, id: body.id, actor: "link:edit", ts: seq, blob: body.blob });
+      return { seq, ts: seq, existed: false };
+    });
+    const p1 = s.send("room.renamed", { name: "one" }, "AAAAAAAAAAAAAAAAAAAAAA");
+    const p2 = s.send("room.renamed", { name: "two" }, "BBBBBBBBBBBBBBBBBBBBBB");
+    await Promise.all([p1, p2]);
+    expect(order).toEqual(["AAAAAAAAAAAAAAAAAAAAAA", "BBBBBBBBBBBBBBBBBBBBBB"]);
+  });
+
+  it("the queue retries a network failure with the same event id; the server stores one event", async () => {
+    // Fake clock for the backoff wait (1000–1250 ms); waitUntil polls on the real clock (P2-FIX-26).
+    vi.useFakeTimers();
+    try {
+      const keyBytes = newKey();
+      const fake = fakeApi("owner");
+      const s = await openWith(keyBytes, fake);
+      s.setMemberId(MEMBER);
+      const id = newId(16);
+      let calls = 0;
+      fake.mocks.postEvent.mockImplementation(async (_r: string, body: { id: string; blob: string }) => {
+        calls += 1;
+        fake.posted.push(body);
+        if (calls === 1) throw new ApiError(0, "network", "network request failed");
+        const existing = fake.events.find((e) => e.id === body.id);
+        if (existing) return { seq: existing.seq, ts: existing.ts, existed: true };
+        const seq = fake.events.length + 1;
+        fake.events.push({ seq, id: body.id, actor: "link:edit", ts: seq, blob: body.blob });
+        return { seq, ts: seq, existed: false };
+      });
+      const res = await s.send("room.renamed", { name: "one" }, id);
+      expect(res.ok).toBe(true);
+      // The first post failed; the queue waits out the first backoff, then retries.
+      await waitUntil(() => fake.posted.length === 1 && s.unsentCount === 1, "the first failed post");
+      await vi.advanceTimersByTimeAsync(1250);
+      // The retry (same id and blob) stores the event once.
+      await waitUntil(() => fake.events.length === 1, "the stored event");
+      expect(fake.posted.filter((p) => p.id === id).length).toBe(2); // posted twice, same id
+      expect(fake.posted[0]?.blob).toBe(fake.posted[1]?.blob); // same blob, never re-encrypted
+      expect(fake.events.filter((e) => e.id === id).length).toBe(1); // stored once
+      s.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("notifies subscribers on state changes, once per change", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("owner");
+    await pushEvent(key, fake.events, payload("room.created", MEMBER, { name: "Test room", columns: [{ columnId: "AAAAAAAAAAA", title: "Todo", done: false }] }), { seq: 1 });
+    const s = await openWith(keyBytes, fake);
+    const events: SessionEvent[] = [];
+    const unsub = s.subscribe((e) => events.push(e));
+    expect(events.length).toBe(0); // subscribed after open's load
+    s.setMemberId(MEMBER);
+    await s.send("room.renamed", { name: "new name" });
+    expect(events.filter((e) => e.kind === "state").length).toBe(1); // the optimistic emit
+    await s.load();
+    expect(events.filter((e) => e.kind === "state").length).toBe(2); // explicit load notifies once
+    unsub();
+    await s.load();
+    expect(events.filter((e) => e.kind === "state").length).toBe(2); // unsubscribed
+  });
+});
+
+describe("RoomSession.join + device rooms", () => {
+  it("join sets and stores the member id on the device record; a failed join leaves it null; open picks up a stored id", async () => {
+    // node env has no localStorage: stub an in-memory Storage (rooms.ts never falls back itself).
+    const mem = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => mem.get(k) ?? null,
+      setItem: (k: string, v: string) => void mem.set(k, String(v)),
+      removeItem: (k: string) => void mem.delete(k),
+      clear: () => mem.clear(),
+    });
+    try {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("edit");
+    await pushEvent(key, fake.events, payload("room.created", MEMBER, { name: "T", columns: [{ columnId: "AAAAAAAAAAA", title: "Todo", done: false }] }), { seq: 1 });
+
+    const { getRoom, removeRoom, saveRoom } = await import("../device/rooms");
+    const { formatLink } = await import("../crypto/link");
+    removeRoom(ROOM);
+    expect(getRoom(ROOM)).toBeNull();
+
+    const s = await openWith(keyBytes, fake);
+    expect(s.memberId).toBeNull(); // no record on this device
+    // join updates the record when one exists; without a record it only sets the session id.
+    await s.join("Ana");
+    expect(s.memberId).not.toBeNull();
+    expect(getRoom(ROOM)).toBeNull(); // no record was opened, so none was created
+    expect(s.state.members[s.memberId as string]?.name).toBe("Ana");
+
+    // With a record present, join stores the member id on it and open picks it up.
+    saveRoom({
+      roomId: ROOM,
+      host: "http://localhost",
+      link: formatLink({ host: "http://localhost", roomId: ROOM, key: keyBytes, secret: newSecret() }),
+      role: "edit",
+      name: "T",
+      memberId: "AAAAAAAAAAA",
+      memberName: "",
+      joined: false,
+      ownerKeySaved: false,
+      ownerKeyReminderOff: false,
+      addedAt: 1,
+      lastOpenedAt: 1,
+    });
+    const s2 = await openWith(keyBytes, fake);
+    expect(s2.memberId).toBe("AAAAAAAAAAA"); // picked up from the device record
+    await s2.join("Bo");
+    expect(getRoom(ROOM)?.memberId).toBe(s2.memberId);
+    expect(getRoom(ROOM)?.memberName).toBe("Bo");
+    expect(getRoom(ROOM)?.joined).toBe(true);
+
+    // A refused join (view link) leaves memberId null and the record unchanged.
+    removeRoom(ROOM);
+    const fake2 = fakeApi("view");
+    await pushEvent(key, fake2.events, payload("room.created", MEMBER, { name: "T", columns: [{ columnId: "AAAAAAAAAAA", title: "Todo", done: false }] }), { seq: 1 });
+    const s3 = await openWith(keyBytes, fake2);
+    await expect(s3.join("Bo")).rejects.toMatchObject({ name: "SessionError", code: "read_only" });
+    expect(s3.memberId).toBeNull();
+    expect(getRoom(ROOM)).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+// pushN pushes n events: the first is room.created, the rest room.renamed, seqs from fromSeq.
+// The room.renamed blob is sealed once and stored under every seq: the same key, room and
+// plaintext make a valid blob for any envelope (the envelope fields are not in the AAD,
+// PROTOCOL.md §3), and a room of hundreds of events then costs two WebCrypto calls, not hundreds
+// (P2-FIX-26).
+async function pushN(key: CryptoKey, events: Envelope[], n: number, fromSeq = 1): Promise<void> {
+  if (n <= 0) return;
+  await pushEvent(key, events, payload("room.created", MEMBER, { name: "T", columns: [{ columnId: "AAAAAAAAAAA", title: "Todo", done: false }] }), { seq: fromSeq });
+  if (n === 1) return;
+  // room.renamed only applies for the owner actor (PROTOCOL.md §4.3).
+  const renamed = await encryptPayload(key, ROOM, payload("room.renamed", MEMBER, { name: "r" }));
+  for (let i = 1; i < n; i++) {
+    events.push({ seq: fromSeq + i, id: newId(16), actor: "link:owner", ts: 50, blob: renamed });
+  }
+}
+
+// sealSnapshot seals text as a snapshot blob for ROOM.
+async function sealSnapshot(
+  keyBytes: Uint8Array,
+  upToSeq: number,
+  opts: { wrongKey?: boolean; raw?: string } = {},
+): Promise<{ upToSeq: number; blob: string }> {
+  const key = await importKey(opts.wrongKey === true ? newKey() : keyBytes);
+  const raw = opts.raw ?? "{}";
+  const blob = await seal(key, ROOM, "snapshot", new TextEncoder().encode(raw));
+  return { upToSeq, blob };
+}
+
+describe("RoomSession snapshots", () => {
+  it("loads from the snapshot and only the events after it", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("edit");
+    await pushN(key, fake.events, 3);
+    const s1 = await openWith(keyBytes, fake);
+    expect(s1.state.lastSeq).toBe(3);
+    // Snapshot covering all 3 events, then one more event arrives.
+    const snap = await sealSnapshot(keyBytes, 3, { raw: serializeState(s1.state) });
+    fake.setSnapshot(snap);
+    await pushEvent(key, fake.events, payload("room.renamed", MEMBER, { name: "after" }), { seq: 4, actor: "link:owner" });
+
+    fake.mocks.getEvents.mockClear();
+    const s2 = await openWith(keyBytes, fake);
+    expect(s2.snapshotFailed).toBe(false);
+    expect(s2.historyGapFrom).toBeNull();
+    expect(fake.mocks.getEvents.mock.calls.length).toBe(1);
+    expect(fake.mocks.getEvents.mock.calls[0]?.[1]).toBe(3); // after = upToSeq
+    expect(s2.state.lastSeq).toBe(4);
+    expect(s2.state.name).toBe("after");
+    expect(s2.state.columns.map((c) => c.title)).toEqual(["Todo"]);
+  });
+
+  it("acceptance: 3000 events → one PUT snapshot with upToSeq 3000; second open = one GET snapshot + one GET events?after=3000, deep-equal state", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("edit");
+    await pushN(key, fake.events, 3000);
+    const s1 = await openWith(keyBytes, fake);
+    expect(s1.state.lastSeq).toBe(3000);
+    await s1.pendingSnapshot; // the background write from open's load
+    expect(fake.putSnapshotCalls.length).toBe(1);
+    expect(fake.putSnapshotCalls[0]?.upToSeq).toBe(3000);
+    expect(fake.snapshot?.upToSeq).toBe(3000);
+
+    fake.mocks.getSnapshot.mockClear();
+    fake.mocks.getEvents.mockClear();
+    const s2 = await openWith(keyBytes, fake);
+    expect(fake.mocks.getSnapshot.mock.calls.length).toBe(1);
+    expect(fake.mocks.getEvents.mock.calls.length).toBe(1);
+    expect(fake.mocks.getEvents.mock.calls[0]?.[1]).toBe(3000);
+    expect(s2.state).toEqual(s1.state);
+    expect(s2.pendingSnapshot).toBeNull(); // 3000 - 3000 < 500: no new write
+    expect(fake.putSnapshotCalls.length).toBe(1);
+  }, 120_000);
+
+  it("a board without a snapshot loads from events without an error", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("edit");
+    await pushN(key, fake.events, 2);
+    const s = await openWith(keyBytes, fake);
+    expect(fake.mocks.getSnapshot).toHaveBeenCalledTimes(1); // answered blob: null
+    expect(s.snapshotFailed).toBe(false);
+    expect(s.state.lastSeq).toBe(2);
+    expect(s.historyGapFrom).toBeNull();
+  });
+
+  it("ignores a broken snapshot (bad blob, wrong key, invalid JSON, wrong shape, upToSeq mismatch) and loads from events", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    // A valid state of this room, for the upToSeq case: a state with made-up ids would be refused
+    // by the §6.3 content rules instead of the upToSeq rule.
+    const probe = fakeApi("edit");
+    await pushN(key, probe.events, 3);
+    const st3 = (await openWith(keyBytes, probe)).state;
+    const cases: [string, { upToSeq: number; blob: string }][] = [
+      ["bad blob", { upToSeq: 3, blob: "!!!not-base64!!!" }],
+      ["wrong key", await sealSnapshot(keyBytes, 3, { wrongKey: true, raw: "anything" })],
+      ["invalid JSON", await sealSnapshot(keyBytes, 3, { raw: "not json" })],
+      ["wrong shape", await sealSnapshot(keyBytes, 3, { raw: '{"foo":1}' })],
+      ["upToSeq mismatch", await sealSnapshot(keyBytes, 2, { raw: serializeState(st3) })],
+    ];
+    for (const [name, snap] of cases) {
+      const fake = fakeApi("edit");
+      await pushN(key, fake.events, 3);
+      fake.setSnapshot(snap);
+      const s = await openWith(keyBytes, fake);
+      expect(s.snapshotFailed, name).toBe(true);
+      expect(s.state.lastSeq, name).toBe(3);
+      expect(s.state.name, name).toBe("r");
+      expect(s.historyGapFrom, name).toBeNull();
+      expect(s.unreadable, name).toBe(0);
+    }
+  });
+
+  it("wrong-key snapshot and no decryptable event → key_mismatch", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("edit");
+    await pushEvent(key, fake.events, payload("room.created", MEMBER, { name: "T", columns: [{ columnId: "AAAAAAAAAAA", title: "Todo", done: false }] }), { seq: 1, wrongKey: true });
+    fake.setSnapshot(await sealSnapshot(keyBytes, 1, { wrongKey: true, raw: "anything" }));
+    await expect(openWith(keyBytes, fake)).rejects.toMatchObject({ name: "SessionError", code: "key_mismatch" });
+  });
+
+  it("decryptable snapshot + corrupt event opens with unreadable, not key_mismatch", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("edit");
+    await pushEvent(key, fake.events, payload("room.created", MEMBER, { name: "T", columns: [{ columnId: "AAAAAAAAAAA", title: "Todo", done: false }] }), { seq: 1 });
+    await pushEvent(key, fake.events, payload("room.renamed", MEMBER, { name: "r" }), { seq: 2, actor: "link:owner" });
+    // The snapshot holds this room's real state: a state with made-up ids would be refused by the
+    // §6.3 content rules, and the point here is the key, not the content.
+    const before = await openWith(keyBytes, fake);
+    fake.setSnapshot(await sealSnapshot(keyBytes, 2, { raw: serializeState(before.state) }));
+    // A corrupt event after the snapshot: the key is right (the snapshot decrypted), so this is
+    // unreadable data, not a key mismatch (PROTOCOL.md §3, FR-E2E-05).
+    await pushEvent(key, fake.events, payload("column.created", MEMBER, { columnId: "BBBBBBBBBBB", title: "X", after: null }), { seq: 3, wrongKey: true });
+    const s = await openWith(keyBytes, fake);
+    expect(s.unreadable).toBe(1);
+    expect(s.snapshotFailed).toBe(false);
+    expect(s.state.lastSeq).toBe(3);
+  });
+
+  it("detects a history gap from compacted events and never writes a snapshot over it", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("edit");
+    await pushN(key, fake.events, 500, 1501); // events start at seq 1501
+    const s = await openWith(keyBytes, fake);
+    expect(s.historyGapFrom).toBe(1501);
+    expect(s.state.lastSeq).toBe(2000);
+    expect(s.pendingSnapshot).toBeNull();
+    expect(fake.putSnapshotCalls.length).toBe(0);
+  }, 60_000); // 500 encrypted events: the same budget as the other 500-event tests below
+
+  it("writes a snapshot at exactly 500 events, none at 499", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake500 = fakeApi("edit");
+    await pushN(key, fake500.events, 500);
+    const s = await openWith(keyBytes, fake500);
+    await s.pendingSnapshot;
+    expect(fake500.putSnapshotCalls.length).toBe(1);
+    expect(fake500.putSnapshotCalls[0]?.upToSeq).toBe(500);
+    expect(fake500.snapshot?.upToSeq).toBe(500);
+
+    const keyBytes2 = newKey();
+    const key2 = await importKey(keyBytes2);
+    const fake499 = fakeApi("edit");
+    await pushN(key2, fake499.events, 499);
+    const s2 = await openWith(keyBytes2, fake499);
+    expect(s2.pendingSnapshot).toBeNull();
+    expect(fake499.putSnapshotCalls.length).toBe(0);
+  }, 60_000);
+
+  it("view role never writes a snapshot", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("view");
+    await pushN(key, fake.events, 600);
+    const s = await openWith(keyBytes, fake);
+    expect(s.role).toBe("view");
+    expect(s.pendingSnapshot).toBeNull();
+    expect(fake.putSnapshotCalls.length).toBe(0);
+  }, 60_000);
+
+  it("never runs two snapshot writes concurrently", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("edit");
+    await pushN(key, fake.events, 600);
+    let resolvePut: (() => void) | null = null;
+    // The write is sealed before putSnapshot is called, and seal is off-thread WebCrypto: wait for
+    // the fake to be reached instead of assuming a microtask (P2-FIX-03a).
+    let putStarted: () => void = () => {};
+    const started = new Promise<void>((res) => {
+      putStarted = res;
+    });
+    fake.setPutSnapshotImpl(
+      () =>
+        new Promise<void>((res) => {
+          resolvePut = res;
+          putStarted();
+        }),
+    );
+    const s = await openWith(keyBytes, fake);
+    await started; // the write reached putSnapshot
+    expect(fake.putSnapshotCalls.length).toBe(1); // first write started
+    await s.load(); // would trigger another write, but one is running
+    expect(fake.putSnapshotCalls.length).toBe(1);
+    const p = s.pendingSnapshot;
+    expect(p).not.toBeNull();
+    (resolvePut as unknown as () => void)();
+    await p;
+    expect(fake.putSnapshotCalls.length).toBe(1);
+  }, 60_000);
+
+  it("409 conflict stops the write (another client wrote a newer snapshot)", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("edit");
+    await pushN(key, fake.events, 600);
+    fake.setPutSnapshotImpl(async () => {
+      throw new ApiError(409, "conflict", "snapshot is older than the stored one or ahead of the log");
+    });
+    const s = await openWith(keyBytes, fake);
+    await s.pendingSnapshot;
+    expect(fake.putSnapshotCalls.length).toBe(1);
+    await s.load(); // snapshotSeq moved to lastSeq: no new write
+    expect(s.pendingSnapshot).toBeNull();
+    expect(fake.putSnapshotCalls.length).toBe(1);
+  }, 60_000);
+
+  it("other write errors are retried after the next load and never surface", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("edit");
+    await pushN(key, fake.events, 600);
+    let calls = 0;
+    fake.setPutSnapshotImpl(async () => {
+      calls += 1;
+      if (calls === 1) throw new ApiError(500, "internal", "boom");
+    });
+    const s = await openWith(keyBytes, fake);
+    await s.pendingSnapshot; // fails, snapshotSeq unchanged
+    expect(fake.putSnapshotCalls.length).toBe(1);
+    await s.load(); // triggers the write again
+    await s.pendingSnapshot;
+    expect(fake.putSnapshotCalls.length).toBe(2);
+    expect(fake.putSnapshotCalls[1]?.upToSeq).toBe(600);
+  }, 60_000);
+});
+
+// --- P2-02: live stream, pending queue, optimistic display (FR-SYNC-01/02/03) ---
+
+const COL = "AAAAAAAAAAA";
+const CARD = "CCCCCCCCCCC";
+
+// openRoomWithCard opens a session whose room has one column and one card (seqs 1 and 2).
+async function openRoomWithCard(keyBytes: Uint8Array, fake: ReturnType<typeof fakeApi>) {
+  const key = await importKey(keyBytes);
+  await pushEvent(key, fake.events, payload("room.created", MEMBER, { name: "T", columns: [{ columnId: COL, title: "Todo", done: false }] }), { seq: 1 });
+  await pushEvent(key, fake.events, payload("card.created", MEMBER, { cardId: CARD, columnId: COL, title: "First", after: null }), { seq: 2 });
+  const s = await openWith(keyBytes, fake);
+  s.setMemberId(MEMBER);
+  return { s, key };
+}
+
+// remoteEnv builds a valid encrypted envelope as if the server stored it.
+async function remoteEnv(key: CryptoKey, seq: number, p: Payload, id?: string): Promise<Envelope> {
+  const blob = await encryptPayload(key, ROOM, p);
+  return { seq, id: id ?? newId(16), actor: "link:edit", ts: 100 + seq, blob };
+}
+
+describe("RoomSession live updates (P2-02)", () => {
+  it("optimistic: the card is in state before the network call resolves, pendingCount 1", async () => {
+    const keyBytes = newKey();
+    const fake = fakeApi("edit");
+    const { s } = await openRoomWithCard(keyBytes, fake);
+    fake.mocks.postEvent.mockImplementation(async (_r: string, body: { id: string; blob: string }) => {
+      fake.posted.push(body);
+      return new Promise(() => {}); // never resolves
+    });
+    const res = await s.send("card.created", { cardId: "DDDDDDDDDDD", columnId: COL, title: "New", after: null });
+    expect(res.ok).toBe(true);
+    expect(s.pendingCount).toBe(1);
+    expect(s.state.cards["DDDDDDDDDDD"]?.title).toBe("New"); // visible at once
+    expect(fake.posted.length).toBe(1);
+  });
+
+  it("confirmation: the same event via receive removes it from pending; state equals confirmedState", async () => {
+    const keyBytes = newKey();
+    const fake = fakeApi("edit");
+    const { s } = await openRoomWithCard(keyBytes, fake);
+    const res = await s.send("card.updated", { cardId: CARD, title: "Renamed" });
+    expect(res.ok).toBe(true);
+    expect(s.state.cards[CARD]?.title).toBe("Renamed");
+    expect(s.pendingCount).toBe(1);
+    const env = fake.events[fake.events.length - 1]!; // the queue posted it; the server stored it
+    expect(env.id).toBe((res as { id: string }).id);
+    await s.receive(env);
+    expect(s.pendingCount).toBe(0);
+    expect(s.state).toEqual(s.confirmedState);
+    expect(s.confirmedState.cards[CARD]?.title).toBe("Renamed");
+  });
+
+  it("interleaving A: pending rename wins over a remote rename with a lower seq", async () => {
+    const keyBytes = newKey();
+    const fake = fakeApi("edit");
+    const { s, key } = await openRoomWithCard(keyBytes, fake);
+    // The remote rename "B" is stored as seq 3, so ours is stored as seq 4.
+    await pushEvent(key, fake.events, payload("card.updated", MEMBER, { cardId: CARD, title: "B" }), { seq: 3 });
+    const res = await s.send("card.updated", { cardId: CARD, title: "A" });
+    const myId = (res as { id: string }).id;
+    // Remote rename "B" arrives as seq 3 while ours is pending.
+    await s.receive(await remoteEnv(key, 3, payload("card.updated", MEMBER, { cardId: CARD, title: "B" })));
+    expect(s.confirmedState.cards[CARD]?.title).toBe("B");
+    expect(s.state.cards[CARD]?.title).toBe("A"); // our pending change still on top
+    // Our event is stored as seq 4 → confirmed, pending gone, final "A".
+    await s.receive(await remoteEnv(key, 4, payload("card.updated", MEMBER, { cardId: CARD, title: "A" }), myId));
+    expect(s.lastSeq).toBe(4);
+    expect(s.pendingCount).toBe(0);
+    expect(s.state.cards[CARD]?.title).toBe("A");
+  });
+
+  it("interleaving B: our rename confirmed first, the later remote rename wins (last write by seq)", async () => {
+    const keyBytes = newKey();
+    const fake = fakeApi("edit");
+    const { s, key } = await openRoomWithCard(keyBytes, fake);
+    const res = await s.send("card.updated", { cardId: CARD, title: "A" });
+    const myId = (res as { id: string }).id;
+    await s.receive(await remoteEnv(key, 3, payload("card.updated", MEMBER, { cardId: CARD, title: "A" }), myId));
+    expect(s.pendingCount).toBe(0);
+    await s.receive(await remoteEnv(key, 4, payload("card.updated", MEMBER, { cardId: CARD, title: "B" })));
+    expect(s.state.cards[CARD]?.title).toBe("B");
+    expect(s.state).toEqual(s.confirmedState);
+  });
+
+  it("pending event invalidated by a remote card.deleted: no card in display, no throw", async () => {
+    const keyBytes = newKey();
+    const fake = fakeApi("edit");
+    const { s, key } = await openRoomWithCard(keyBytes, fake);
+    // The remote delete is stored as seq 3, so our rename is stored as seq 4.
+    await pushEvent(key, fake.events, payload("card.deleted", MEMBER, { cardId: CARD }), { seq: 3 });
+    await s.send("card.updated", { cardId: CARD, title: "A" });
+    expect(s.state.cards[CARD]?.title).toBe("A");
+    await s.receive(await remoteEnv(key, 3, payload("card.deleted", MEMBER, { cardId: CARD })));
+    expect(s.state.cards[CARD]).toBeUndefined();
+    expect(s.pendingCount).toBe(1); // ours is seq 4: it stays queued, the server decides
+  });
+
+  it("duplicate envelope (seq <= lastSeq) is ignored", async () => {
+    const keyBytes = newKey();
+    const fake = fakeApi("edit");
+    const { s, key } = await openRoomWithCard(keyBytes, fake);
+    const before = s.state;
+    await s.receive(await remoteEnv(key, 2, payload("card.updated", MEMBER, { cardId: CARD, title: "dup" })));
+    expect(s.lastSeq).toBe(2);
+    expect(s.state).toBe(before);
+  });
+
+  it("gap (seq lastSeq+3) triggers catchUp with after=lastSeq and applies all in order", async () => {
+    const keyBytes = newKey();
+    const fake = fakeApi("edit");
+    const { s, key } = await openRoomWithCard(keyBytes, fake);
+    await pushEvent(key, fake.events, payload("room.renamed", MEMBER, { name: "r4" }), { seq: 4, actor: "link:owner" });
+    await pushEvent(key, fake.events, payload("room.renamed", MEMBER, { name: "r5" }), { seq: 5, actor: "link:owner" });
+    await s.receive(await remoteEnv(key, 5, payload("room.renamed", MEMBER, { name: "r5" }), undefined));
+    expect(s.lastSeq).toBe(5);
+    expect(s.state.name).toBe("r5");
+    const afterArgs = fake.mocks.getEvents.mock.calls.map((c) => c[1]);
+    expect(afterArgs).toContain(2); // catch-up fetched with after = lastSeq before the gap
+  });
+
+  it("compaction gap on receive reloads from the snapshot like the first load", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("edit");
+    await pushN(key, fake.events, 2); // seqs 1..2
+    const s1 = await openWith(keyBytes, fake);
+    const snap = await sealSnapshot(keyBytes, 2, { raw: serializeState(s1.confirmedState) });
+    fake.setSnapshot(snap);
+    // Events 3..15 compacted away; the stored log continues at 16, 17, 20.
+    fake.events.length = 0;
+    await pushEvent(key, fake.events, payload("room.renamed", MEMBER, { name: "r16" }), { seq: 16, actor: "link:owner" });
+    await pushEvent(key, fake.events, payload("room.renamed", MEMBER, { name: "r17" }), { seq: 17, actor: "link:owner" });
+    await pushEvent(key, fake.events, payload("room.renamed", MEMBER, { name: "r20" }), { seq: 20, actor: "link:owner" });
+    // A fresh open: the snapshot covers 1..2, the event log starts at 16 (gap recorded).
+    const s2 = await openWith(keyBytes, fake);
+    expect(s2.historyGapFrom).toBe(16);
+    expect(s2.lastSeq).toBe(20);
+    const snapCallsBefore = fake.mocks.getSnapshot.mock.calls.length;
+    // A gap on receive (seq 22 with 21 compacted too) triggers the snapshot reload path.
+    fake.events.length = 0;
+    await pushEvent(key, fake.events, payload("room.renamed", MEMBER, { name: "r22" }), { seq: 22, actor: "link:owner" });
+    await s2.receive(await remoteEnv(key, 22, payload("room.renamed", MEMBER, { name: "r22" })));
+    expect(fake.mocks.getSnapshot.mock.calls.length).toBeGreaterThan(snapCallsBefore); // reloaded via snapshot
+    expect(s2.lastSeq).toBe(22);
+    expect(s2.state.name).toBe("r22");
+  });
+
+  it("undecryptable remote event: lastSeq advances, unreadable counts, no throw", async () => {
+    const keyBytes = newKey();
+    const fake = fakeApi("edit");
+    const { s, key } = await openRoomWithCard(keyBytes, fake);
+    const bad = await remoteEnv(key, 3, payload("room.renamed", MEMBER, { name: "x" }));
+    const wrongKeyBlob = await encryptPayload(await importKey(newKey()), ROOM, payload("room.renamed", MEMBER, { name: "x" }));
+    await s.receive({ ...bad, blob: wrongKeyBlob });
+    expect(s.unreadable).toBe(1);
+    expect(s.lastSeq).toBe(3);
+  });
+
+  it("rejected outcome (400): item gone from display, one rejected event", async () => {
+    const keyBytes = newKey();
+    const fake = fakeApi("edit");
+    const { s } = await openRoomWithCard(keyBytes, fake);
+    const events: SessionEvent[] = [];
+    s.subscribe((e) => events.push(e));
+    fake.mocks.postEvent.mockRejectedValue(new ApiError(400, "bad_request", "no"));
+    const res = await s.send("card.created", { cardId: "DDDDDDDDDDD", columnId: COL, title: "New", after: null });
+    expect(res.ok).toBe(true); // accepted into the queue
+    await waitUntil(() => s.pendingCount === 0, "an empty queue");
+    expect(s.state.cards["DDDDDDDDDDD"]).toBeUndefined();
+    expect(events.slice(-2).map((e) => e.kind)).toEqual(["state", "rejected"]);
+    const rejected = events.filter((e) => e.kind === "rejected");
+    expect(rejected.length).toBe(1);
+    expect((rejected[0] as { message: string }).message).toBe("The server did not accept this request.");
+  });
+
+  it("a throwing listener does not stop the next listener", async () => {
+    const keyBytes = newKey();
+    const fake = fakeApi("edit");
+    const { s } = await openRoomWithCard(keyBytes, fake);
+    const second = vi.fn();
+    s.subscribe(() => {
+      throw new Error("boom");
+    });
+    s.subscribe(second);
+    await s.send("card.updated", { cardId: CARD, title: "x" });
+    expect(second).toHaveBeenCalled();
+  });
+});
+
+// --- P2-17: encrypted presence (FR-LINK-06, FR-E2E-02) ---
+
+// fakeDoc is the slice of Document the presence sender watches: always visible here (the hidden
+// tab behaviour is covered in sync/presence.test.ts).
+function fakeDoc(): PresenceDoc {
+  return {
+    visibilityState: "visible",
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+}
+
+// openWithStream opens a session with a fake stream (no SSE, no window) and the visible fake
+// document, so the presence wiring can be driven from the test. withMember = false leaves the
+// session without a member id (a fresh room, where the id arrives after the join).
+async function openWithStream(keyBytes: Uint8Array, fake: ReturnType<typeof fakeApi>, withMember = true) {
+  const streams: EventStreamOptions[] = [];
+  const s = await RoomSession.open(makeLink(keyBytes, newSecret()), {
+    api: fake.api,
+    now: () => 4242,
+    stream: (o) => {
+      streams.push(o);
+      return { start: vi.fn(), stop: vi.fn() };
+    },
+    doc: fakeDoc(),
+  });
+  if (withMember) s.setMemberId(MEMBER);
+  return { s, streams };
+}
+// waitForPosts polls until the sender has posted n blobs (WebCrypto resolves off the microtask
+// queue, so a plain await is not enough). Real timers here: the 20 s interval is covered with fake
+// timers in sync/presence.test.ts, and these tests drive sends through setMemberId instead.
+async function waitForPosts(fake: ReturnType<typeof fakeApi>, n: number): Promise<void> {
+  await waitUntil(() => fake.presencePosts.length === n, `${n} presence posts`);
+}
+
+// settleMs waits a short real interval before a check that something did NOT happen (a post, a
+// second announcement, a retried write). Nothing becomes visible to wait for, and a busy machine
+// can only make such a check pass, never fail it; every wait for a result uses waitUntil.
+function settleMs(ms = 50): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+describe("RoomSession presence (P2-17)", () => {
+  it("relays a stream presence message as a presence session event", async () => {
+    const fake = fakeApi("edit");
+    const { s, streams } = await openWithStream(newKey(), fake);
+    const events: SessionEvent[] = [];
+    s.subscribe((e) => events.push(e));
+    await s.start();
+    streams[0]!.onPresence({ actor: "link:edit", blob: "BLOB" });
+    expect(events.filter((e) => e.kind === "presence")).toEqual([
+      { kind: "presence", actor: "link:edit", blob: "BLOB" },
+    ]);
+    s.stop();
+  });
+
+  it("a stream room message updates the room info and emits a room session event (P3-02)", async () => {
+    const fake = fakeApi("edit");
+    const { s, streams } = await openWithStream(newKey(), fake);
+    const events: SessionEvent[] = [];
+    s.subscribe((e) => events.push(e));
+    await s.start();
+    expect(s.info.webConnectorActive).toBe(false);
+    streams[0]!.onRoom?.({ expiresAt: 777, inactivityDays: 7, webConnectorActive: true, webConnectorSince: 120 });
+    expect(s.info.webConnectorActive).toBe(true);
+    expect(s.info.webConnectorSince).toBe(120);
+    expect(s.info.expiresAt).toBe(777);
+    expect(s.info.inactivityDays).toBe(7);
+    expect(s.info.role).toBe("edit"); // the other fields of the room info stay
+    expect(events.filter((e) => e.kind === "room")).toEqual([{ kind: "room" }]);
+    streams[0]!.onRoom?.({ expiresAt: 778, inactivityDays: 7, webConnectorActive: false, webConnectorSince: 120 });
+    expect(s.info.webConnectorActive).toBe(false);
+    expect(s.info.webConnectorSince).toBe(120);
+    expect(events.filter((e) => e.kind === "room")).toHaveLength(2);
+    s.stop();
+  });
+
+  it("posts one encrypted presence blob at start with the member id and this page's clock", async () => {
+    const keyBytes = newKey();
+    const fake = fakeApi("edit");
+    const { s } = await openWithStream(keyBytes, fake);
+    await s.start();
+    await waitForPosts(fake, 1);
+    const key = await importKey(keyBytes);
+    const p = await decodePresence(key, ROOM, fake.presencePosts[0]!);
+    expect(p).toEqual({ v: 1, memberId: MEMBER, name: "", at: 4242 }); // no device name in this test
+    expect(fake.events).toHaveLength(0); // presence never becomes a stored event
+    s.stop();
+  });
+
+  it("posts as soon as the member id arrives; nothing is sent without one", async () => {
+    const fake = fakeApi("edit");
+    const { s } = await openWithStream(newKey(), fake, false);
+    await s.start();
+    await settleMs();
+    expect(fake.presencePosts).toHaveLength(0); // no member id: nothing to announce yet
+    s.setMemberId(MEMBER);
+    await waitForPosts(fake, 1);
+    s.stop();
+  });
+
+  it("stop() ends the sender: a later send attempt posts nothing", async () => {
+    const fake = fakeApi("edit");
+    const { s } = await openWithStream(newKey(), fake);
+    await s.start();
+    await waitForPosts(fake, 1);
+    s.stop();
+    s.setMemberId(MEMBER); // the sender is gone, so even an immediate send does nothing
+    await settleMs();
+    expect(fake.presencePosts).toHaveLength(1);
+  });
+
+  it("a fatal stream error stops the sender and reports the failure", async () => {
+    const fake = fakeApi("edit");
+    const { s, streams } = await openWithStream(newKey(), fake);
+    const events: SessionEvent[] = [];
+    s.subscribe((e) => events.push(e));
+    await s.start();
+    await waitForPosts(fake, 1);
+    streams[0]!.onFatal("unauthorized");
+    s.setMemberId(MEMBER);
+    await settleMs();
+    expect(fake.presencePosts).toHaveLength(1);
+    expect(events.some((e) => e.kind === "fatal")).toBe(true);
+  });
+
+  it("no presence is posted while the stream is offline; it resumes when back online", async () => {
+    const fake = fakeApi("edit");
+    const { s, streams } = await openWithStream(newKey(), fake);
+    await s.start();
+    await waitForPosts(fake, 1);
+
+    streams[0]!.onStatus("offline");
+    s.setMemberId(MEMBER); // would post at once when online
+    await settleMs();
+    expect(fake.presencePosts).toHaveLength(1); // skipped, not queued
+
+    streams[0]!.onStatus("online");
+    s.setMemberId(MEMBER);
+    await waitForPosts(fake, 2);
+    s.stop();
+  });
+});
+
+describe("RoomSession room limits (P2-FIX-02)", () => {
+  // The room's own card limit (2), not the default 1000.
+  const limitedRoom: RoomInfo = {
+    ...roomInfo("edit"),
+    limits: { maxCardsPerRoom: 2, maxColumnsPerBoard: 20, maxRoomSize: 52428800 },
+  };
+  const createdRoom = { name: "T", columns: [{ columnId: MEMBER, title: "Todo", done: false }] };
+  const cardId = (i: number): string => `card000000${i}`;
+  const cardEvent = (i: number): Payload =>
+    payload("card.created", MEMBER, { cardId: cardId(i), columnId: MEMBER, title: `C${i}`, after: null });
+  const unreadableColumn = (): Payload =>
+    payload("column.created", MEMBER, { columnId: "BBBBBBBBBBB", title: "X", after: null });
+
+  it("defaults to 1000 cards and 20 columns when room info lacks limits", async () => {
+    const info = roomInfo("edit");
+    delete info.limits;
+    const fake = fakeApi("edit");
+    fake.mocks.getRoom.mockResolvedValue(info);
+    const s = await openWith(newKey(), fake);
+    expect(s.limits).toEqual({ maxCardsPerRoom: 1000, maxColumnsPerBoard: 20 });
+    s.stop();
+  });
+
+  it("uses room info and allows only one of two simultaneous creates for the last slot", async () => {
+    const fake = fakeApi("edit");
+    fake.mocks.getRoom.mockResolvedValue({
+      ...limitedRoom,
+      limits: { maxCardsPerRoom: 2, maxColumnsPerBoard: 2, maxRoomSize: 52428800 },
+    });
+    const { s } = await openRoomWithCard(newKey(), fake);
+    expect(s.limits).toEqual({ maxCardsPerRoom: 2, maxColumnsPerBoard: 2 });
+    const [first, second, third, fourth] = await Promise.all([
+      s.send("card.created", { cardId: cardId(1), columnId: COL, title: "A", after: null }),
+      s.send("card.created", { cardId: cardId(2), columnId: COL, title: "B", after: null }),
+      s.send("column.created", { columnId: "colTodo0001", title: "C", after: null }),
+      s.send("column.created", { columnId: "colTodo0002", title: "D", after: null }),
+    ]);
+    expect(first.ok).toBe(true);
+    expect(second).toEqual({
+      ok: false, code: "card_limit",
+      message: "This board has reached its limit of 2 cards (archived cards count too). Delete cards you no longer need to add new ones.",
+    });
+    expect(third.ok).toBe(true);
+    expect(fourth).toEqual({
+      ok: false, code: "column_limit",
+      message: "This board has reached its limit of 2 columns. Delete a column to add a new one.",
+    });
+    expect(fake.posted).toHaveLength(2);
+    expect(s.pendingCount).toBe(2);
+    s.stop();
+  });
+
+  // The limits live on the state as a hidden symbol; an unreadable event only moves lastSeq
+  // forward, so the limit must still be the room's own and not the default.
+  it("a non-default card limit survives an unreadable event", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("edit");
+    fake.mocks.getRoom.mockResolvedValue(limitedRoom);
+    await pushEvent(key, fake.events, payload("room.created", MEMBER, createdRoom), { seq: 1 });
+    await pushEvent(key, fake.events, unreadableColumn(), { seq: 2, wrongKey: true });
+    for (let i = 1; i <= 3; i++) await pushEvent(key, fake.events, cardEvent(i), { seq: 2 + i });
+
+    const s = await openWith(keyBytes, fake);
+    expect(s.unreadable).toBe(1); // an undecryptable event is unreadable, not ignored
+    expect(s.state.lastSeq).toBe(5);
+    // Every card stays: the reducer never hides a card (OQ-21 option C, P2-FIX-11). The room's
+    // limit is what the sending app uses to refuse a new card.
+    expect(Object.keys(s.state.cards).length).toBe(3);
+    expect(limitsOf(s.state)).toEqual({ maxCardsPerRoom: 2, maxColumnsPerBoard: 20 });
+  });
+
+  it("a non-default card limit survives an unreadable envelope on the stream", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("edit");
+    fake.mocks.getRoom.mockResolvedValue(limitedRoom);
+    await pushEvent(key, fake.events, payload("room.created", MEMBER, createdRoom), { seq: 1 });
+
+    const s = await openWith(keyBytes, fake);
+    expect(limitsOf(s.state).maxCardsPerRoom).toBe(2);
+    const otherKey = await importKey(newKey());
+    await s.receive(await remoteEnv(otherKey, 2, unreadableColumn()));
+    expect(s.unreadable).toBe(1);
+    expect(s.lastSeq).toBe(2); // the unreadable envelope still moved lastSeq forward
+    expect(limitsOf(s.state)).toEqual({ maxCardsPerRoom: 2, maxColumnsPerBoard: 20 });
+    for (let i = 1; i <= 3; i++) await s.receive(await remoteEnv(key, 2 + i, cardEvent(i)));
+    expect(s.lastSeq).toBe(5);
+    expect(Object.keys(s.state.cards).length).toBe(3);
+    expect(limitsOf(s.state)).toEqual({ maxCardsPerRoom: 2, maxColumnsPerBoard: 20 });
+  });
+});
+
+// --- P2-FIX-03a: one serial apply chain, confirm by seq, sync recovery ---
+
+// flushMicrotasks lets chained promise work run while fake timers are installed.
+async function flushMicrotasks(n = 20): Promise<void> {
+  for (let i = 0; i < n; i++) await Promise.resolve();
+}
+
+// openStreamWithCard opens a session with a fake stream on a room that already has one column and
+// one card (seqs 1 and 2), so a catch-up or reload has a board to keep.
+async function openStreamWithCard(keyBytes: Uint8Array, fake: ReturnType<typeof fakeApi>) {
+  const key = await importKey(keyBytes);
+  await pushEvent(key, fake.events, payload("room.created", MEMBER, { name: "T", columns: [{ columnId: COL, title: "Todo", done: false }] }), { seq: 1 });
+  await pushEvent(key, fake.events, payload("card.created", MEMBER, { cardId: CARD, columnId: COL, title: "First", after: null }), { seq: 2 });
+  const opened = await openWithStream(keyBytes, fake);
+  return { ...opened, key };
+}
+
+describe("RoomSession serial apply and sync recovery (P2-FIX-03a)", () => {
+  it("concurrent receives apply in seq order without a catch-up", async () => {
+    const keyBytes = newKey();
+    const fake = fakeApi("edit");
+    const { s, key } = await openRoomWithCard(keyBytes, fake);
+    fake.mocks.getEvents.mockClear();
+    const wrongKey = await importKey(newKey());
+    const bad3: Envelope = {
+      seq: 3,
+      id: newId(16),
+      actor: "link:edit",
+      ts: 103,
+      blob: await encryptPayload(wrongKey, ROOM, payload("card.updated", MEMBER, { cardId: CARD, title: "x" })),
+    };
+    const good4 = await remoteEnv(key, 4, payload("card.updated", MEMBER, { cardId: CARD, title: "Latest" }));
+    // Started together, applied in one chain: seq 4 never sees a gap, so no catch-up runs.
+    await Promise.all([s.receive(bad3), s.receive(good4)]);
+    expect(s.lastSeq).toBe(4);
+    expect(s.unreadable).toBe(1);
+    expect(fake.mocks.getEvents).not.toHaveBeenCalled();
+    expect(s.state.cards[CARD]?.title).toBe("Latest");
+  });
+
+  it("a pending item covered by a reload is confirmed", async () => {
+    const keyBytes = newKey();
+    const fake = fakeApi("edit");
+    const { s, key } = await openRoomWithCard(keyBytes, fake);
+    const res = await s.send("card.updated", { cardId: CARD, title: "Mine" });
+    expect(res.ok).toBe(true);
+    await s.flush(); // the server stored it at seq 3; the stream stays silent
+    expect(s.pendingCount).toBe(1);
+    expect(fake.events[fake.events.length - 1]?.seq).toBe(3);
+    // A compaction gap on the next receive: the reload's snapshot covers our own event.
+    fake.setSnapshot(await sealSnapshot(keyBytes, 3, { raw: serializeState(s.state) }));
+    fake.events.length = 0;
+    await pushEvent(key, fake.events, payload("room.renamed", MEMBER, { name: "after" }), { seq: 16, actor: "link:owner" });
+    await s.receive(await remoteEnv(key, 16, payload("room.renamed", MEMBER, { name: "after" })));
+    expect(s.pendingCount).toBe(0);
+    expect(s.state).toEqual(s.confirmedState);
+    expect(s.state.cards[CARD]?.title).toBe("Mine");
+    expect(s.state.name).toBe("after");
+  });
+
+  it("a pending item fetched by load is confirmed", async () => {
+    const keyBytes = newKey();
+    const fake = fakeApi("edit");
+    const { s } = await openRoomWithCard(keyBytes, fake);
+    await s.send("card.updated", { cardId: CARD, title: "Mine" });
+    await s.flush();
+    expect(s.pendingCount).toBe(1);
+    await s.load(); // picks up our own stored event at seq 3
+    expect(s.pendingCount).toBe(0);
+    expect(s.state).toEqual(s.confirmedState);
+    expect(s.state.cards[CARD]?.title).toBe("Mine");
+  });
+
+  it("a failed reload keeps the board, shows a sync error, and a retry clears it", async () => {
+    const keyBytes = newKey();
+    const fake = fakeApi("edit");
+    const { s, streams, key } = await openStreamWithCard(keyBytes, fake);
+    const events: SessionEvent[] = [];
+    s.subscribe((e) => events.push(e));
+    await s.start();
+    // A usable snapshot of the current board, so the retry can succeed.
+    fake.setSnapshot(await sealSnapshot(keyBytes, 2, { raw: serializeState(s.confirmedState) }));
+    fake.events.length = 0;
+    await pushEvent(key, fake.events, payload("room.renamed", MEMBER, { name: "after" }), { seq: 16, actor: "link:owner" });
+    fake.mocks.getSnapshot.mockRejectedValueOnce(new ApiError(0, "network", "network request failed"));
+    streams[0]!.onEvent(await remoteEnv(key, 16, payload("room.renamed", MEMBER, { name: "after" })));
+    await waitUntil(() => s.syncError !== null, "a sync error");
+    expect(s.state.name).toBe("T"); // the old board stays, not an empty one
+    expect(s.state.cards[CARD]?.title).toBe("First");
+    expect(s.syncError).toBe("network");
+    expect(events.filter((e) => e.kind === "sync").length).toBe(1);
+    await s.retrySync();
+    expect(s.syncError).toBeNull();
+    expect(s.lastSeq).toBe(16);
+    expect(s.state.name).toBe("after");
+    s.stop();
+  });
+
+  it("a failed catch-up from the stream sets syncError and retries by itself", async () => {
+    // Fake clock for the backoff timer; the retry decrypts, and WebCrypto is off-thread (see
+    // CONVENTIONS §Gotchas), so waitUntil polls for its end on the real clock (P2-FIX-26).
+    vi.useFakeTimers();
+    try {
+      const keyBytes = newKey();
+      const fake = fakeApi("edit");
+      const { s, streams, key } = await openStreamWithCard(keyBytes, fake);
+      const events: SessionEvent[] = [];
+      s.subscribe((e) => events.push(e));
+      await s.start();
+      // Missed events 3 and 4 sit on the server; the stream announces 4, so a gap is caught up.
+      await pushEvent(key, fake.events, payload("column.created", MEMBER, { columnId: "BBBBBBBBBBB", title: "Done", after: COL }), { seq: 3 });
+      await pushEvent(key, fake.events, payload("room.renamed", MEMBER, { name: "r4" }), { seq: 4, actor: "link:owner" });
+      fake.mocks.getEvents.mockRejectedValueOnce(new ApiError(0, "network", "network request failed"));
+      streams[0]!.onEvent(await remoteEnv(key, 4, payload("room.renamed", MEMBER, { name: "r4" })));
+      await waitUntil(() => s.syncError === "network", "the network error");
+      expect(events.filter((e) => e.kind === "sync").length).toBe(1);
+      // The first backoff is 1000–1250 ms; nobody calls retrySync, the timer does.
+      await vi.advanceTimersByTimeAsync(1250);
+      await waitUntil(() => s.syncError === null, "the cleared sync error");
+      expect(s.lastSeq).toBe(4);
+      expect(s.state.name).toBe("r4");
+      expect(s.state.columns.map((c) => c.title)).toEqual(["Todo", "Done"]);
+      s.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("401 during a catch-up is fatal and schedules no retry", async () => {
+    vi.useFakeTimers();
+    try {
+      const keyBytes = newKey();
+      const fake = fakeApi("edit");
+      const { s, streams } = await openWithStream(keyBytes, fake);
+      const key = await importKey(keyBytes);
+      const events: SessionEvent[] = [];
+      s.subscribe((e) => events.push(e));
+      await s.start();
+      await pushEvent(key, fake.events, payload("room.renamed", MEMBER, { name: "r4" }), { seq: 4, actor: "link:owner" });
+      fake.mocks.getEvents.mockRejectedValueOnce(new ApiError(401, "unauthorized", "x"));
+      streams[0]!.onEvent(await remoteEnv(key, 4, payload("room.renamed", MEMBER, { name: "r4" })));
+      await flushMicrotasks();
+      expect(events.filter((e) => e.kind === "fatal")).toEqual([{ kind: "fatal", code: "unauthorized" }]);
+      expect(s.syncError).toBeNull();
+      const calls = fake.mocks.getEvents.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fake.mocks.getEvents.mock.calls.length).toBe(calls); // no retry was scheduled
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("an undecryptable event below lastSeq changes nothing", async () => {
+    const keyBytes = newKey();
+    const fake = fakeApi("edit");
+    const { s } = await openRoomWithCard(keyBytes, fake);
+    const before = s.state;
+    const wrongKey = await importKey(newKey());
+    const stale: Envelope = {
+      seq: 2,
+      id: newId(16),
+      actor: "link:edit",
+      ts: 102,
+      blob: await encryptPayload(wrongKey, ROOM, payload("card.updated", MEMBER, { cardId: CARD, title: "x" })),
+    };
+    await s.receive(stale);
+    expect(s.lastSeq).toBe(2);
+    expect(s.unreadable).toBe(0);
+    expect(s.state).toBe(before);
+    expect(s.syncError).toBeNull();
+  });
+
+  it("keeps a rate-limited save pending and emits the countdown until it retries", async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = fakeApi("edit");
+      const { s } = await openRoomWithCard(newKey(), fake);
+      fake.mocks.postEvent.mockRejectedValueOnce(new ApiError(429, "rate_limited", "wait", 3));
+      const notices: (string | null)[] = [];
+      s.subscribe((e) => {
+        if (e.kind === "sync") notices.push(s.rateLimitMessage);
+      });
+      await s.send("card.updated", { cardId: CARD, title: "Mine" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(notices[0]).toBe("Too many changes at once. Saving again in 3 s.");
+      expect(s.unsentCount).toBe(1);
+      s.retryPending();
+      await vi.advanceTimersByTimeAsync(2999);
+      expect(fake.mocks.postEvent).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fake.mocks.postEvent).toHaveBeenCalledTimes(2);
+      expect(s.unsentCount).toBe(0);
+      expect(notices.at(-1)).toBeNull();
+      s.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("retryPending posts a queued event at once", async () => {
+    // Fake clock: the backoff timer never fires here, so the second post can only come from
+    // retryPending, however slow the machine is (P2-FIX-26).
+    vi.useFakeTimers();
+    try {
+      const keyBytes = newKey();
+      const fake = fakeApi("edit");
+      const { s } = await openRoomWithCard(keyBytes, fake);
+      let calls = 0;
+      fake.mocks.postEvent.mockImplementation(async (_r: string, body: { id: string; blob: string }) => {
+        calls += 1;
+        fake.posted.push(body);
+        if (calls === 1) throw new ApiError(0, "network", "network request failed");
+        const seq = fake.events.length + 1;
+        fake.events.push({ seq, id: body.id, actor: "link:edit", ts: seq, blob: body.blob });
+        return { seq, ts: seq, existed: false };
+      });
+      const res = await s.send("card.updated", { cardId: CARD, title: "Mine" });
+      expect(res.ok).toBe(true);
+      await waitUntil(() => fake.posted.length === 1 && s.unsentCount === 1, "the first failed post");
+      s.retryPending(); // the backoff wait is at least 1000 ms: this has to beat it
+      await waitUntil(() => fake.posted.length === 2, "the second post");
+      expect(s.unsentCount).toBe(0);
+      s.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("unsentCount counts unsent items only", async () => {
+    const keyBytes = newKey();
+    const fake = fakeApi("edit");
+    const { s } = await openRoomWithCard(keyBytes, fake);
+    let calls = 0;
+    fake.mocks.postEvent.mockImplementation(async (_r: string, body: { id: string; blob: string }) => {
+      calls += 1;
+      fake.posted.push(body);
+      if (calls === 1) {
+        const seq = fake.events.length + 1;
+        fake.events.push({ seq, id: body.id, actor: "link:edit", ts: seq, blob: body.blob });
+        return { seq, ts: seq, existed: false };
+      }
+      return new Promise<{ seq: number; ts: number; existed: boolean }>(() => {});
+    });
+    await s.send("card.updated", { cardId: CARD, title: "one" });
+    await s.send("card.updated", { cardId: CARD, title: "two" });
+    await waitUntil(() => s.pendingCount === 2 && s.unsentCount === 1, "two pending, one unsent");
+    expect(s.unsentCount).toBe(1); // the first has a server answer, the second is in flight
+    s.stop();
+  });
+});
+
+// pushFutureEvent stores an event this app cannot understand: its payload decrypts, but its type
+// is unknown or its v is not 1. encryptPayload refuses such a payload, so it is sealed here.
+async function pushFutureEvent(
+  key: CryptoKey,
+  events: Envelope[],
+  opts: { v?: number; type?: string } = {},
+): Promise<void> {
+  const body = { v: opts.v ?? 1, type: opts.type ?? "card.invented", by: MEMBER, at: 1000, data: {} };
+  const blob = await seal(key, ROOM, "event", new TextEncoder().encode(JSON.stringify(body)));
+  events.push({ seq: events.length + 1, id: newId(16), actor: "link:edit", ts: 50, blob });
+}
+
+// roomInfoDone waits until n GET room info requests (the open, then each format check) have
+// finished, resolved or rejected: the format check's outcome is set in the same step (P2-FIX-26).
+function roomInfoDone(fake: ReturnType<typeof fakeApi>, n: number): Promise<void> {
+  return waitUntil(() => fake.mocks.getRoom.mock.settledResults.length >= n, `${n} room info answers`);
+}
+
+describe("RoomSession format version (P2-FIX-09b)", () => {
+  it("an unknown event from a newer server marks the page outdated once and stops snapshots", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("edit");
+    await pushN(key, fake.events, 3);
+    const s = await openWith(keyBytes, fake);
+    const events: SessionEvent[] = [];
+    s.subscribe((e) => events.push(e));
+    fake.setServerFormat(2);
+
+    await pushFutureEvent(key, fake.events); // seq 4
+    await s.load();
+    await waitUntil(() => s.outdated, "the outdated mark");
+    expect(s.outdated).toBe(true);
+    expect(events.filter((e) => e.kind === "outdated").length).toBe(1);
+    expect(s.unreadable).toBe(1); // the counter still works
+
+    // A second unknown event does not announce again.
+    await pushFutureEvent(key, fake.events);
+    await s.load();
+    await roomInfoDone(fake, 3); // its format check answered
+    expect(events.filter((e) => e.kind === "outdated").length).toBe(1);
+
+    // More than the write threshold ahead, but this page writes no snapshot any more.
+    await pushN(key, fake.events, 500, 6);
+    await s.load();
+    await settleMs(50);
+    expect(fake.putSnapshotCalls.length).toBe(0);
+    expect(s.pendingSnapshot).toBeNull();
+  });
+
+  it("the same unknown event from an equal server is junk: snapshots resume", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("edit");
+    await pushN(key, fake.events, 3);
+    const s = await openWith(keyBytes, fake);
+    fake.setServerFormat(1);
+
+    await pushFutureEvent(key, fake.events);
+    await s.load();
+    await roomInfoDone(fake, 2); // the format check (GET room info) answered
+    expect(s.outdated).toBe(false);
+
+    await pushN(key, fake.events, 500, 5);
+    await s.load();
+    await s.pendingSnapshot;
+    expect(fake.putSnapshotCalls.length).toBe(1);
+    expect(fake.putSnapshotCalls[0]?.formatVersion).toBe(1);
+  });
+
+  it("a failed format check keeps snapshots stopped, and a later unknown event checks again", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("edit");
+    await pushN(key, fake.events, 3);
+    const s = await openWith(keyBytes, fake); // getRoom call 1
+    fake.setServerFormat(1);
+    fake.mocks.getRoom.mockRejectedValueOnce(new ApiError(0, "network", "offline")); // call 2 fails
+
+    await pushFutureEvent(key, fake.events);
+    await s.load();
+    await roomInfoDone(fake, 2); // the failed format check
+    await pushN(key, fake.events, 500, 5);
+    await s.load();
+    await settleMs(50);
+    expect(fake.putSnapshotCalls.length).toBe(0); // still no format answer
+    expect(s.outdated).toBe(false);
+
+    // The next unknown event checks again and succeeds, so snapshots resume.
+    await pushFutureEvent(key, fake.events);
+    await s.load();
+    await roomInfoDone(fake, 3);
+    await pushN(key, fake.events, 500, 506);
+    await s.load();
+    await s.pendingSnapshot;
+    expect(fake.mocks.getRoom.mock.calls.length).toBeGreaterThanOrEqual(3);
+    expect(fake.putSnapshotCalls.length).toBeGreaterThanOrEqual(1);
+    expect(fake.putSnapshotCalls[0]?.formatVersion).toBe(1);
+    expect(s.outdated).toBe(false);
+  });
+
+  it("an event that does not decrypt never stops snapshots", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("edit");
+    await pushN(key, fake.events, 3);
+    await pushEvent(key, fake.events, payload("room.renamed", MEMBER, { name: "x" }), {
+      seq: 4,
+      wrongKey: true,
+      actor: "link:owner",
+    });
+    await pushN(key, fake.events, 500, 5);
+    const s = await openWith(keyBytes, fake);
+    await s.pendingSnapshot;
+    expect(s.unreadable).toBe(1);
+    expect(s.outdated).toBe(false);
+    expect(fake.putSnapshotCalls.length).toBe(1);
+  });
+
+  it("a 409 outdated_client marks the page outdated and stops further writes", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("edit");
+    await pushN(key, fake.events, 500);
+    fake.setPutSnapshotImpl(async () => {
+      throw new ApiError(409, "outdated_client", "This page is out of date. Reload to continue.");
+    });
+    const s = await openWith(keyBytes, fake);
+    await s.pendingSnapshot;
+    expect(s.outdated).toBe(true);
+
+    await pushN(key, fake.events, 500, 501);
+    await s.load();
+    await settleMs(50);
+    expect(fake.putSnapshotCalls.length).toBe(1); // the refused write is not retried
+  });
+
+  it("a 409 conflict still just gives up on that one write", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("edit");
+    await pushN(key, fake.events, 500);
+    fake.setPutSnapshotImpl(async () => {
+      throw new ApiError(409, "conflict", "snapshot is older than the stored one or ahead of the log");
+    });
+    const s = await openWith(keyBytes, fake);
+    await s.pendingSnapshot;
+    expect(s.outdated).toBe(false);
+    await s.load();
+    await settleMs(50);
+    expect(fake.putSnapshotCalls.length).toBe(1);
+  });
+
+  it("an unreadable newest snapshot is replaced by the one behind it", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    // A state of this room with lastSeq 2, for the older snapshot (the §6.3 rules accept it).
+    const probe = fakeApi("edit");
+    await pushN(key, probe.events, 2);
+    const at2 = (await openWith(keyBytes, probe)).confirmedState;
+    const older = await sealSnapshot(keyBytes, 2, { raw: serializeState(at2) });
+
+    const fake = fakeApi("edit");
+    await pushN(key, fake.events, 4);
+    const broken = await sealSnapshot(keyBytes, 4, { wrongKey: true, raw: "anything" });
+    fake.addSnapshot({ upToSeq: 2, blob: older.blob });
+    fake.addSnapshot({ upToSeq: 4, blob: broken.blob });
+
+    const s = await openWith(keyBytes, fake);
+    expect(s.snapshotFailed).toBe(true); // the newest one could not be read
+    expect(fake.mocks.getSnapshot.mock.calls.length).toBe(2);
+    expect(fake.mocks.getSnapshot.mock.calls[1]).toEqual([ROOM, 4]); // the one behind it
+    expect(s.lastSeq).toBe(4);
+    expect(s.historyGapFrom).toBeNull();
+    expect(fake.mocks.getEvents.mock.calls[0]?.[1]).toBe(2); // events after the usable snapshot
+  });
+
+  it("with both snapshots unreadable the board loads from the events", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("edit");
+    await pushN(key, fake.events, 4);
+    const broken1 = await sealSnapshot(keyBytes, 4, { wrongKey: true, raw: "anything" });
+    const broken2 = await sealSnapshot(keyBytes, 2, { wrongKey: true, raw: "anything" });
+    fake.addSnapshot({ upToSeq: 2, blob: broken2.blob });
+    fake.addSnapshot({ upToSeq: 4, blob: broken1.blob });
+
+    const s = await openWith(keyBytes, fake);
+    expect(fake.mocks.getSnapshot.mock.calls.length).toBe(2);
+    expect(fake.mocks.getEvents.mock.calls[0]?.[1]).toBe(0); // from the first event
+    expect(s.lastSeq).toBe(4);
+    expect(s.snapshotFailed).toBe(true);
+  });
+
+  it("a snapshot written by a newer format is not applied and marks the page outdated", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const probe = fakeApi("edit");
+    await pushN(key, probe.events, 3);
+    const base = (await openWith(keyBytes, probe)).confirmedState;
+    const renamed = { ...base, name: "from snapshot" };
+    const future = await sealSnapshot(keyBytes, 3, { raw: serializeState(renamed) });
+
+    const fake = fakeApi("edit");
+    await pushN(key, fake.events, 3);
+    fake.addSnapshot({ upToSeq: 3, blob: future.blob, formatVersion: 2 });
+
+    const s = await openWith(keyBytes, fake);
+    expect(s.outdated).toBe(true);
+    expect(s.snapshotFailed).toBe(true);
+    expect(s.state.name).toBe("r"); // the events, not the snapshot
+    expect(fake.mocks.getSnapshot.mock.calls.length).toBe(1); // no older one is tried
+  });
+
+  it("a newer server format at open marks the page outdated at once and writes nothing", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("edit");
+    await pushN(key, fake.events, 500);
+    fake.setServerFormat(2);
+    const s = await openWith(keyBytes, fake);
+    expect(s.outdated).toBe(true);
+    await settleMs(50);
+    expect(s.pendingSnapshot).toBeNull();
+    expect(fake.putSnapshotCalls.length).toBe(0);
+  });
+});
+
+// --- flush (P2-REVIEW): the room creator waits for the queue, and the wait must leave no timer ---
+
+describe("RoomSession.flush", () => {
+  it("resolves true and clears its 15 s timeout once the queue drained", async () => {
+    const keyBytes = newKey();
+    const fake = fakeApi("edit");
+    const { s } = await openRoomWithCard(keyBytes, fake);
+    vi.useFakeTimers();
+    try {
+      expect(vi.getTimerCount()).toBe(0);
+      // The queue is empty, so drained() resolves at once; the timeout timer must not stay armed.
+      expect(await s.flush()).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      s.stop();
+    }
+  });
+});
+
+describe("RoomSession event details (P2-FIX-25)", () => {
+  it("load records what an event says beyond its entry; an event that needs nothing has none", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("edit");
+    await pushEvent(key, fake.events, payload("room.created", MEMBER, { name: "T", columns: [{ columnId: COL, title: "Todo", done: false }] }), { seq: 1 });
+    await pushEvent(key, fake.events, payload("card.created", MEMBER, { cardId: CARD, columnId: COL, title: "First", after: null }), { seq: 2 });
+    await pushEvent(key, fake.events, payload("card.updated", MEMBER, { cardId: CARD, title: "Second", dueDate: null }), { seq: 3 });
+    const s = await openWith(keyBytes, fake);
+    expect(s.entryDetail(3)).toEqual({ fields: ["title", "dueDate"] });
+    expect(s.entryDetail(2)).toBeUndefined();
+    expect(s.entryDetail(99)).toBeUndefined();
+  });
+
+  it("a live event and a pending own event get their detail too", async () => {
+    const keyBytes = newKey();
+    const fake = fakeApi("edit");
+    const { s, key } = await openRoomWithCard(keyBytes, fake);
+    await s.receive(await remoteEnv(key, 3, payload("column.updated", MEMBER, { columnId: COL, limit: 2 })));
+    expect(s.entryDetail(3)).toEqual({ limit: 2 });
+
+    fake.mocks.postEvent.mockImplementation(async (_r: string, body: { id: string; blob: string }) => {
+      fake.posted.push(body);
+      return new Promise(() => {}); // never confirmed: the event stays pending
+    });
+    const res = await s.send("card.updated", { cardId: CARD, description: "Steps" });
+    expect(res.ok).toBe(true);
+    expect(s.pendingCount).toBe(1);
+    expect(s.entryDetail(4)).toEqual({ fields: ["description"] }); // pending seq = lastSeq + 1
+  });
+
+  it("an event covered by the snapshot the board loaded from has no detail; later ones do", async () => {
+    const keyBytes = newKey();
+    const fake = fakeApi("edit");
+    const { s: s1, key } = await openRoomWithCard(keyBytes, fake);
+    await pushEvent(key, fake.events, payload("card.updated", MEMBER, { cardId: CARD, title: "Second" }), { seq: 3 });
+    await s1.load();
+    expect(s1.entryDetail(3)).toEqual({ fields: ["title"] });
+    fake.setSnapshot(await sealSnapshot(keyBytes, 3, { raw: serializeState(s1.state) }));
+    await pushEvent(key, fake.events, payload("card.updated", MEMBER, { cardId: CARD, priority: "high" }), { seq: 4 });
+    const s2 = await openWith(keyBytes, fake);
+    expect(s2.state.lastSeq).toBe(4);
+    expect(s2.entryDetail(3)).toBeUndefined();
+    expect(s2.entryDetail(4)).toEqual({ fields: ["priority"] });
+  });
+});
+
+describe("P2-FIX-36 — agents whose API token was revoked", () => {
+  const GONE = "tok_BBBBBBBBBBB";
+  const ACTIVE = "tok_CCCCCCCCCCC";
+  const token = (tokenId: string) => ({ tokenId, kind: "local", rights: "edit", nameBlob: "x", createdAt: 1, lastUsedAt: null });
+
+  // roomWithAgents opens a room with two agent members; listTokens answers with `active`.
+  async function roomWithAgents(role: RoomInfo["role"], active: string[]) {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi(role);
+    await pushEvent(key, fake.events, payload("room.created", MEMBER, { name: "Test room", columns: [{ columnId: "AAAAAAAAAAA", title: "Todo", done: false }] }));
+    await pushEvent(key, fake.events, payload("member.joined", MEMBER, { memberId: MEMBER, name: "Ana", kind: "human" }));
+    await pushEvent(key, fake.events, payload("member.joined", MEMBER, { memberId: GONE, name: "Claude local", kind: "agent" }));
+    await pushEvent(key, fake.events, payload("member.joined", MEMBER, { memberId: ACTIVE, name: "Claude web", kind: "agent" }));
+    const listTokens = vi.fn(async () => active.map(token));
+    (fake.api as unknown as { listTokens: typeof listTokens }).listTokens = listTokens;
+    const s = await openWith(keyBytes, fake);
+    expect(Object.keys(s.state.members).sort()).toEqual([MEMBER, GONE, ACTIVE].sort());
+    return { s, key, fake, listTokens };
+  }
+
+  it("marks the agent whose token is not in the list and tells the subscribers once", async () => {
+    const { s, listTokens } = await roomWithAgents("edit", ["CCCCCCCCCCC"]);
+    const seen: string[] = [];
+    s.subscribe((e) => seen.push(e.kind));
+    expect(s.isRevoked(GONE)).toBe(false); // nothing is known before the first check
+    await s.checkTokens();
+    expect(listTokens).toHaveBeenCalledTimes(1);
+    expect(listTokens).toHaveBeenCalledWith(ROOM);
+    expect(s.isRevoked(GONE)).toBe(true);
+    expect(s.isRevoked(ACTIVE)).toBe(false);
+    expect(s.isRevoked(MEMBER)).toBe(false);
+    expect(seen).toEqual(["state"]);
+    // Nothing new the second time: no second event.
+    await s.checkTokens();
+    expect(seen).toEqual(["state"]);
+  });
+
+  it("asks nothing once every agent is known to be revoked, and nothing in a room without agents", async () => {
+    const { s, listTokens } = await roomWithAgents("owner", []);
+    await s.checkTokens();
+    expect(s.isRevoked(GONE)).toBe(true);
+    expect(s.isRevoked(ACTIVE)).toBe(true);
+    await s.checkTokens();
+    expect(listTokens).toHaveBeenCalledTimes(1);
+
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("edit");
+    await pushEvent(key, fake.events, payload("room.created", MEMBER, { name: "Test room", columns: [{ columnId: "AAAAAAAAAAA", title: "Todo", done: false }] }));
+    const none = vi.fn(async () => []);
+    (fake.api as unknown as { listTokens: typeof none }).listTokens = none;
+    const plain = await openWith(keyBytes, fake);
+    await plain.checkTokens();
+    expect(none).not.toHaveBeenCalled();
+  });
+
+  it("a view link never asks: the server gives the list to edit and owner links only", async () => {
+    const { s, listTokens } = await roomWithAgents("view", []);
+    await s.checkTokens();
+    expect(listTokens).not.toHaveBeenCalled();
+    expect(s.isRevoked(GONE)).toBe(false);
+  });
+
+  it("a failed request marks nobody, tells nobody, and the next check asks again", async () => {
+    const { s, listTokens } = await roomWithAgents("edit", []);
+    const seen: string[] = [];
+    s.subscribe((e) => seen.push(e.kind));
+    listTokens.mockRejectedValueOnce(new ApiError(0, "network", "offline"));
+    await s.checkTokens();
+    expect(s.isRevoked(GONE)).toBe(false);
+    expect(seen).toEqual([]);
+    await s.checkTokens();
+    expect(listTokens).toHaveBeenCalledTimes(2);
+    expect(s.isRevoked(GONE)).toBe(true);
+  });
+
+  it("an agent that joins while the list is on its way is not taken for revoked", async () => {
+    const { s, key, listTokens } = await roomWithAgents("edit", []);
+    let answer: (tokens: ReturnType<typeof token>[]) => void = () => {};
+    listTokens.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    const first = s.checkTokens();
+    const second = s.checkTokens(); // overlaps: the same request
+    await flushMicrotasks();
+    expect(listTokens).toHaveBeenCalledTimes(1);
+    // A new token's agent joins now. The list that is on its way was made before its token.
+    const NEW = "tok_DDDDDDDDDDD";
+    await s.receive(await remoteEnv(key, 5, payload("member.joined", MEMBER, { memberId: NEW, name: "Codex", kind: "agent" })));
+    answer([token("CCCCCCCCCCC")]);
+    await Promise.all([first, second]);
+    expect(s.isRevoked(GONE)).toBe(true);
+    expect(s.isRevoked(ACTIVE)).toBe(false);
+    expect(s.isRevoked(NEW)).toBe(false);
+  });
+
+  it("a room message and the start of the stream both check the tokens", async () => {
+    const { s, listTokens } = await roomWithAgents("edit", ["BBBBBBBBBBB", "CCCCCCCCCCC"]);
+    s.handleRoom({ expiresAt: 1, inactivityDays: 30, webConnectorActive: false, webConnectorSince: null } as never);
+    await flushMicrotasks();
+    expect(listTokens).toHaveBeenCalledTimes(1);
+    listTokens.mockResolvedValue([token("CCCCCCCCCCC")]);
+    s.handleRoom({ expiresAt: 1, inactivityDays: 30, webConnectorActive: false, webConnectorSince: null } as never);
+    await flushMicrotasks();
+    expect(s.isRevoked(GONE)).toBe(true);
+    s.stop();
+    await s.checkTokens(); // a stopped session asks nothing
+    expect(listTokens).toHaveBeenCalledTimes(2);
+  });
+});
