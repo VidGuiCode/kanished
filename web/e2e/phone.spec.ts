@@ -1624,8 +1624,8 @@ test.describe("connecting an AI agent on a phone (P3-FIX-03)", () => {
     // The token's line of the JSON config wraps under its own start, not at the edge of the box.
     const line = await page.evaluate((value) => {
       const lines = Array.from(document.querySelectorAll<HTMLElement>(".token-snippet-line"));
-      const el = lines.filter((l) => (l.textContent ?? "").trim() === `"${value}"`).pop();
-      if (el === undefined) throw new Error("no line with the token alone");
+      const el = lines.filter((l) => (l.textContent ?? "").trim() === `"KANISHED_TOKEN": "${value}"`).pop();
+      if (el === undefined) throw new Error("no line with the token");
       const text = el.firstChild as Text;
       const range = document.createRange();
       range.setStart(text, text.data.length - text.data.trimStart().length);

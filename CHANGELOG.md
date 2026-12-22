@@ -139,6 +139,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MCP bridge: kanished mcp --token runs the board tools locally over stdio; the server never sees the room key (P3-06)
 
 ### Changed
+- The setup lines for a local token pass it in KANISHED_TOKEN instead of the program's arguments; --token
+  still works (pre-v1 audit)
+- The web app is sent compressed and is not downloaded again while it is unchanged (pre-v1 audit)
+- Docker-compose.yml sets GOMEMLIMIT and limits the container's logs to 30 MB; the README explains
+  KANISHED_TRUSTED_PROXIES. Operators with their own compose file should copy these settings (pre-v1 audit)
+- Rooms with thousands of cards open much faster, because the board is no longer copied for every event
+  (pre-v1 audit)
+- Without HTTPS (or localhost) the app explains what is needed instead of showing a form that fails (pre-v1
+  audit)
 - Reduced the local Docker image below 20 MB while keeping the server and MCP bridge in one static binary (P2-FIX-46).
 - Cards keep a randomly chosen decoration across redraws. Completed notes get a gold seal and a local move into Done gives a short burst unless reduced motion is enabled (P2-FIX-45).
 - Guard repeated submissions, resume interrupted room creation, show rejected writes and avoid tight retries or repeated full rate-limit scans (P2-FIX-45).
@@ -165,6 +174,99 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The card drawer: a checklist item is its tick box, its text and one `⋯` button; Edit, Move up, Move down and Delete are in that button's menu (Move up is off on the first item, Move down on the last), by mouse, touch and keyboard, and the focus is back on the button when the menu closes. A done item is struck through, and "Checklist" has its count and its bar on its own line. Priority, Start date and Due date share one row with the label above each field (two fields a row on a phone). Move to…, Archive and Delete card stay at the lower edge of the drawer while the card scrolls. A menu that has no room under its button opens above it (P2-FIX-40).
 
 ### Fixed
+- The MCP bridge loads the board again when the server compacted events it had not seen, or was restored from
+  a backup, also when the restored board has grown since, and never stores a snapshot over missing history
+  (pre-v1 audit)
+- The MCP bridge uses the snapshot behind an unreadable one and answers with an error instead of an empty
+  board when history is missing (pre-v1 audit)
+- One unreadable event no longer stops the bridge from writing snapshots (pre-v1 audit)
+- A change whose answer is late or cut off is sent again with the same id, so it is not stored twice; when the
+  outcome is unknown the tool says so (pre-v1 audit)
+- The bridge does not follow redirects and says that the token's server address has changed (pre-v1 audit)
+- Rooms with many large events open in the bridge (pre-v1 audit)
+- Agent tools report success only when the change took effect, and an error inside one tool no longer ends the
+  session (pre-v1 audit)
+- A description that is too large for one change is refused before the card is created (pre-v1 audit)
+- The card limit message for agents says that archived cards count and that a person must delete cards for
+  good (pre-v1 audit)
+- Set_labels and create_card pick the label with exactly the given name (pre-v1 audit)
+- Titles, names and checklist items stay on one line in the text an agent reads, and marks that separate its
+  facts are escaped; a text sent back as shown is stored without the escapes (pre-v1 audit)
+- Kanished no longer repeats misplaced arguments, which could hold a token, on stderr (pre-v1 audit)
+- Kanished healthcheck works when KANISHED_ADDR names one address other than 127.0.0.1 (pre-v1 audit)
+- A room with many large events, stalled connections or many large uploads can no longer push the server over
+  its 128 MB. Pages, uploads, open streams, connections and open room files have fixed limits (pre-v1 audit)
+- Slow or unfinished uploads and silent connections no longer keep other people from opening or changing their
+  boards. A late upload ends when others need its memory, and a full server closes the connection it has
+  waited for longest (pre-v1 audit)
+- Resetting a link or revoking a token now also ends a live connection that is just opening or still loading
+  older changes (pre-v1 audit)
+- A reconnect no longer leaves the board offline for up to 25 seconds in browsers that wait for the first
+  byte, such as Firefox (pre-v1 audit)
+- A HEAD request to the live stream no longer stays open (pre-v1 audit)
+- IPv4-mapped addresses in KANISHED_TRUSTED_PROXIES now work; the warning about an untrusted proxy repeats
+  every hour and explains the effect (pre-v1 audit)
+- Creating and revoking API tokens again and again can no longer grow a room or the server past its storage
+  limits. A revoked token's encrypted name is deleted from the server (pre-v1 audit)
+- When the answer to a link reset got lost, 'Try again' now works and still revokes the API tokens you chose.
+  After a reset on another device, Reload revokes them too (pre-v1 audit)
+- With a small KANISHED_MAX_ROOM_SIZE (about 4 MB or less) a room is no longer full after a few dozen changes
+  (pre-v1 audit)
+- Boards that were not open stay readable when the server's disk is full; changes answer 'storage full'
+  instead of an internal error (pre-v1 audit)
+- A data directory whose name contains #, ? or % works. If you already used such a name, your first room is in
+  a file beside the data directory (the part of the path before the character); move it to rooms/<roomId>.db
+  (pre-v1 audit)
+- Sending the same snapshot again no longer makes the server look full for a few seconds (pre-v1 audit)
+- The room info shows the new expiry on the visit that resets the timer (pre-v1 audit)
+- A long run of spaces in a card text, a name, a Markdown heading or a list item no longer freezes or slows
+  the page (pre-v1 audit)
+- The browser and AI agents now read unusual event texts the same way (duplicate keys, a byte order mark,
+  broken UTF-8, lone surrogates, very deep nesting), so their boards no longer differ (pre-v1 audit)
+- A snapshot with a time outside the range of a browser date is refused, and a card, its history or the
+  activity list no longer fails to open because of such a time (pre-v1 audit)
+- A change the server refuses (for example because the room is full) gives its text back to its field, and the
+  message also shows over an open card (pre-v1 audit)
+- A change that could not be applied because someone else changed the board first is no longer shown as
+  "Saved"; its text is given back (pre-v1 audit)
+- Leaving a room with "Rooms" or the browser's Back button asks first while changes are not saved yet, typed
+  text is still in its field, or the server refuses the last change; closing or reloading the tab asks for
+  typed text too (pre-v1 audit)
+- When a link is reset while someone is writing, the unsaved text stays on the page with a Copy button (pre-v1
+  audit)
+- Opening an old or wrong link no longer removes or hides a different link to the same room that this device
+  remembers; a member who gets the view link after a reset keeps the room after a reload (pre-v1 audit)
+- A link that is reset while the name prompt is open shows its page instead of a board that saves nothing
+  (pre-v1 audit)
+- An error page from a proxy no longer closes the board or drops a change; the app retries (pre-v1 audit)
+- Waiting changes are sent as soon as the connection is back (pre-v1 audit)
+- Large rooms load on slow connections (pre-v1 audit)
+- A board that is too large for a snapshot, or for a proxy's body limit, is no longer uploaded again with
+  every change, by the web app or the MCP bridge, and the board says so (pre-v1 audit)
+- Rooms can be created and opened at IPv6 addresses and at host names with an underscore (pre-v1 audit)
+- Room links to which a messenger added a query open normally (pre-v1 audit)
+- Dragging a card follows the pointer after the board or a column scrolls, a quick drop lands where the
+  pointer is, and releasing outside the board ends the drag (pre-v1 audit)
+- A date typed or changed with the keyboard is saved once, when you leave the field (also with Tab) or press
+  Enter, and a half-typed date is refused with a message (pre-v1 audit)
+- Text typed with an input method (for example Japanese or Chinese) is no longer interrupted by changes of
+  other people, and Enter during a conversion does not submit (pre-v1 audit)
+- When the browser refuses the clipboard, the owner link is shown and selected so you can copy it by hand
+  (pre-v1 audit)
+- Someone with a view link is always shown as a viewer in the online list (pre-v1 audit)
+- A change that is too large to store is refused at once and your text stays in the editor (pre-v1 audit)
+- Leaving a card title or column name you did not edit no longer brings back the old name after someone else
+  renamed it (pre-v1 audit)
+- When someone changes a title, description, comment, checklist item or column name while you edit it, the app
+  shows the new text and asks before yours replaces it (pre-v1 audit)
+- Share always shows the current links after a reset, also on another device of the owner, and a reset from a
+  page that missed an earlier one resets the current link instead of failing (pre-v1 audit)
+- After the operator restores an older backup, open tabs load the board again instead of missing new changes
+  (pre-v1 audit)
+- The message about a refused change stays until you dismiss it, or, when no typed text depends on it, until a
+  newer change is saved (pre-v1 audit)
+- The labels list, the row that shows the owner key on a phone and the last line of a card fit on the screen
+  with a wide system font (pre-v1 audit)
 - The first click or keyboard activation after dragging a card or column now works even if the browser skipped the drop click (P2-FIX-47).
 - The web unit tests no longer fail on a busy machine: they wait for the result they check or drive the code's timers with a fake clock instead of waiting a fixed time, the room session tests seal and decrypt hundreds of identical events once, and the browser tests wait until a layer or layout check holds instead of reading it once (P2-FIX-26)
 - Phone: the column tabs bar no longer shows through or takes taps from the card sheet, the side panels or dialogs (P2-FIX-18)
@@ -244,6 +346,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Share, owner key, start and error pages: every page that cannot open what was asked for (a link without its key, an incomplete link, a key that does not fit, a room that does not exist, a link that is not valid, an address that is no page) has the layout of "This link was replaced" — the Kanished name, a heading, one plain sentence and "Back to start", with "Try again" only where a retry can help; the start page puts the cursor in "Room name"; "Scan to open this room…" shows only while the owner key's QR code shows; "Reset link" has the danger style and a gap from Copy; the Share link fields are named "Join link" and "View link" for screen readers; what acts on the whole room says "room" ("Rename room", "Unnamed room", "created the room") (P2-FIX-37)
 - Connecting an AI agent: the board has a "Connect an AI agent" button for the owner and join links (also on an empty board) that opens the API tokens page; the page names one recommended way first (Claude Code with the local bridge) and says where the `kanished` program comes from; it has its own address in the room (`/r/<roomId>/tokens`; the key stays after `#`), so the browser's Back button returns to the board and a reload stays on the page; leaving while a new token is on screen ("Back to board", Esc, the browser's Back button, "All rooms") asks "Did you copy the token? It is not shown again."; the Docker setup block is hidden until the image exists; a wrapped line of the JSON config keeps its indent; "Create token" says "Creating…" while it works; the revoke question names the token once; the claude.ai block lists its steps and its Copy button takes only the connector address (P3-FIX-03)
 ### Security
+- The request log no longer contains the secrets of a room link whose # arrived escaped. Logged paths are cut
+  to 200 characters and unknown request methods are logged as "other" (pre-v1 audit)
+- A change whose request was still on its way when its link was reset or its API token was revoked is now
+  refused. Before, it could still be saved, and a removed member could create a new API token that way (pre-v1
+  audit)
+- 'Reset and revoke these' in Share also revokes API tokens the old link created while the question was open.
+  After 'Reset' or 'Reset only', Share names such tokens and offers to revoke them (pre-v1 audit)
 - Exclude duplicate room key downloads, SQLite side files, local properties and secret files from Git and Docker builds (P3-FIX-04).
 - A change that claims to come from an API token counts only when that token sent it (P3-13)
 - Kanished is built with Go 1.27.5 (was 1.27.4): it fixes four known flaws of the Go standard library in `net/http`, its HTTP/2 code and `encoding/json` (GO-2026-7052, GO-2026-7051, GO-2026-7049, GO-2026-7038). The Docker image builds with `golang:1.27.5-alpine3.24` (P2-FIX-41)
