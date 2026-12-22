@@ -104,6 +104,17 @@ function parseRoomMessage(raw: unknown): RoomMessage | null {
   };
 }
 
+// parseReset reads the data of a "reset" message, or returns null when it is malformed.
+function parseReset(data: string): number | null {
+  try {
+    const raw = JSON.parse(data) as { lastSeq?: unknown } | null;
+    const n = raw?.lastSeq;
+    return typeof n === "number" && Number.isInteger(n) && n >= 0 ? n : null;
+  } catch {
+    return null;
+  }
+}
+
 // StreamStatus is the connection status of the room stream.
 export type StreamStatus = "connecting" | "online" | "offline";
 
@@ -115,6 +126,7 @@ export interface EventStreamOptions {
   onEvent: (env: Envelope) => void;
   onPresence: (msg: { actor: string; blob: string }) => void;
   onRoom?: (msg: RoomMessage) => void; // the room's timer and web connector state changed (P3-02)
+  onReset?: (lastSeq: number) => void; // the server's log ends at lastSeq, before this client's
   onStatus: (s: StreamStatus) => void;
   onFatal: (code: string) => void; // "unauthorized" | "room_not_found" | "forbidden"
   watchdogMs?: number; // default 60_000; keep-alive is 25 s (PROTOCOL.md §7)
@@ -139,6 +151,7 @@ export class EventStream {
   private readonly onEvent: (env: Envelope) => void;
   private readonly onPresence: (msg: { actor: string; blob: string }) => void;
   private readonly onRoom: ((msg: RoomMessage) => void) | null;
+  private readonly onReset: ((lastSeq: number) => void) | null;
   private readonly onStatus: (s: StreamStatus) => void;
   private readonly onFatal: (code: string) => void;
   private readonly watchdogMs: number;
@@ -182,6 +195,7 @@ export class EventStream {
     this.onEvent = o.onEvent;
     this.onPresence = o.onPresence;
     this.onRoom = o.onRoom ?? null;
+    this.onReset = o.onReset ?? null;
     this.onStatus = o.onStatus;
     this.onFatal = o.onFatal;
     this.watchdogMs = o.watchdogMs ?? 60_000;
@@ -429,6 +443,15 @@ export class EventStream {
         return;
       }
       this.onRoom?.(msg);
+      return;
+    }
+    if (m.event === "reset") {
+      const lastSeq = parseReset(m.data);
+      if (lastSeq === null) {
+        this._dropped += 1;
+        return;
+      }
+      this.onReset?.(lastSeq);
       return;
     }
     // Other event names (Phase 4 adds burned) are ignored.

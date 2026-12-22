@@ -828,6 +828,63 @@ describe("RoomSession live updates (P2-02)", () => {
     expect(s.pendingCount).toBe(1); // ours is seq 4: it stays queued, the server decides
   });
 
+  // After the operator restored an older backup, the server gives out seqs again that this page has
+  // seen for other events (PROTOCOL.md §7).
+  for (const how of ["the stream's reset message", "a catch-up"] as const) {
+    for (const withSnapshot of [false, true]) {
+      it(`restored backup: ${how} reloads the board (${withSnapshot ? "with" : "without"} a snapshot)`, async () => {
+        const keyBytes = newKey();
+        const fake = fakeApi("edit");
+        const { s, streams, key } = await openStreamWithCard(keyBytes, fake);
+        await s.start();
+        const atTwo = serializeState(s.confirmedState);
+        for (const name of ["r3", "r4", "r5"]) {
+          await pushEvent(key, fake.events, payload("room.renamed", MEMBER, { name }), { actor: "link:owner" });
+        }
+        await s.receive(fake.events[4]!);
+        expect(s.lastSeq).toBe(5);
+        expect(s.state.name).toBe("r5");
+        fake.events.length = 2; // the backup ends at seq 2
+        await pushEvent(key, fake.events, payload("card.updated", MEMBER, { cardId: CARD, title: "Other" }), { seq: 3 });
+        if (withSnapshot) fake.setSnapshot(await sealSnapshot(keyBytes, 2, { raw: atTwo }));
+        if (how === "a catch-up") await s.retrySync();
+        else {
+          streams[0]!.onReset?.(3);
+          await waitUntil(() => s.lastSeq === 3, "the reload");
+        }
+        expect(s.lastSeq).toBe(3);
+        expect(s.state.name).toBe("T");
+        expect(s.state.cards[CARD]?.title).toBe("Other");
+        expect(s.syncError).toBeNull();
+        // An own change is stored under a seq this page had already seen, and it is shown.
+        await s.send("card.updated", { cardId: CARD, title: "Mine" });
+        await s.flush();
+        await s.receive(fake.events[3]!);
+        expect(s.state.cards[CARD]?.title).toBe("Mine");
+        expect(s.pendingCount).toBe(0);
+      });
+    }
+  }
+
+  it("a page the server cut short is followed until lastSeq", async () => {
+    const keyBytes = newKey();
+    const fake = fakeApi("edit");
+    const key = await importKey(keyBytes);
+    await pushN(key, fake.events, 8);
+    // The server ends a page after 1 MiB, long before the limit the page asked for (PROTOCOL.md §6.1).
+    const cut = (after: number) =>
+      Promise.resolve({ events: fake.events.filter((e) => e.seq > after).slice(0, 3), lastSeq: fake.events.length });
+    fake.mocks.getEvents.mockImplementation(async (_r: string, after: number) => cut(after));
+    const s = await openWith(keyBytes, fake);
+    await s.load();
+    expect(s.lastSeq).toBe(8);
+    await pushEvent(key, fake.events, payload("room.renamed", MEMBER, { name: "x9" }), { actor: "link:owner" });
+    for (let i = 10; i <= 16; i++) await pushEvent(key, fake.events, payload("room.renamed", MEMBER, { name: `x${i}` }), { actor: "link:owner" });
+    await s.receive(fake.events[15]!); // a gap: the catch-up reads three pages
+    expect(s.lastSeq).toBe(16);
+    expect(s.state.name).toBe("x16");
+  });
+
   it("duplicate envelope (seq <= lastSeq) is ignored", async () => {
     const keyBytes = newKey();
     const fake = fakeApi("edit");

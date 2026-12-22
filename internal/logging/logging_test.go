@@ -40,6 +40,16 @@ func TestRedact(t *testing.T) {
 			"[redacted] was passed",
 		},
 		{
+			"link without a host",
+			"open /r/abc123#k=roomkey&t=accesstoken failed",
+			"open /r/abc123#[redacted] failed",
+		},
+		{
+			"link with an escaped hash",
+			"/r/abc123%23k=roomkey&t=accesstoken and /r/abc123%2523k%253Droomkey",
+			"/r/abc123%23[redacted] and /r/abc123%2523[redacted]",
+		},
+		{
 			"nothing to redact",
 			"GET /healthz 200 3ms",
 			"GET /healthz 200 3ms",
@@ -51,6 +61,33 @@ func TestRedact(t *testing.T) {
 				t.Errorf("Redact(%q) = %q, want %q", c.in, got, c.want)
 			}
 		})
+	}
+}
+
+func TestPath(t *testing.T) {
+	const id, key, secret = "oLSpip8r6fTKfm0qWD_4LQ", "JGvIb4N0YQX6W_9bklgSBxEUSFvrfoF6HSqXOGkvPSY", "MSxlppeGbLdOm9atvzjX0WQtqrezI-rkRbNdQBqwpio"
+	for _, p := range []string{
+		"/r/" + id + "#k=" + key + "&t=" + secret,
+		"/r/" + id + "%23k=" + key + "&t=" + secret,
+		"/r/" + id + "%2523k%253D" + key + "%2526t%253D" + secret,
+		"/r/" + id + "?k=" + key + "&t=" + secret,
+		"/r/" + id + "k=" + key + "/t=" + secret,
+		"/r/" + id + "/" + key + "/" + secret,
+		"/r/" + id + "/tokens#t=" + secret + "&k=" + key,
+		strings.Repeat("/x", 95) + key,
+	} {
+		got := Path(p)
+		if strings.Contains(got, key[:8]) || strings.Contains(got, secret[:8]) {
+			t.Errorf("Path(%q) = %q keeps a secret", p, got)
+		}
+	}
+	for _, p := range []string{"/", "/healthz", "/app.js", "/r/" + id + "/tokens", "/api/v1/rooms/" + id + "/tokens/AAAAAAAAAAA", "/api/v1/rooms/" + id + "/links/view"} {
+		if got := Path(p); got != p {
+			t.Errorf("Path(%q) = %q, want it unchanged", p, got)
+		}
+	}
+	if got := Path("/" + strings.Repeat("\x01", 100_000)); len(got) > 210 || strings.ContainsRune(got, 1) {
+		t.Errorf("a long path of control bytes is logged with %d bytes", len(got))
 	}
 }
 

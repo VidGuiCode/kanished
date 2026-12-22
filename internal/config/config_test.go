@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -116,6 +117,7 @@ func TestLoadInvalid(t *testing.T) {
 		{"zero duration", map[string]string{"KANISHED_UNUSED_ROOM_TTL": "0s"}},
 		{"invalid CIDR", map[string]string{"KANISHED_TRUSTED_PROXIES": "10.0.0.0/99"}},
 		{"invalid IP", map[string]string{"KANISHED_TRUSTED_PROXIES": "not-an-ip"}},
+		{"mapped CIDR shorter than /96", map[string]string{"KANISHED_TRUSTED_PROXIES": "::ffff:0.0.0.0/90"}},
 		{"invalid log level", map[string]string{"KANISHED_LOG_LEVEL": "shout"}},
 	}
 	for _, c := range cases {
@@ -130,6 +132,17 @@ func TestLoadInvalid(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestLoadTrustedProxiesMapped writes IPv4 addresses the way some dual-stack logs show them.
+func TestLoadTrustedProxiesMapped(t *testing.T) {
+	cfg, err := Load(envMap(map[string]string{"KANISHED_TRUSTED_PROXIES": "::ffff:172.18.0.1,::ffff:172.18.0.0/112"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(cfg.TrustedProxies); got != "[172.18.0.1/32 172.18.0.0/16]" {
+		t.Errorf("trusted proxies = %s, want the IPv4 forms", got)
 	}
 }
 

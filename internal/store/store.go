@@ -114,6 +114,8 @@ type Store struct {
 	rooms  map[string]*roomDB
 	closed bool
 
+	maxOpen int // rooms kept open at once; tests set it
+
 	stop chan struct{}
 	wg   sync.WaitGroup
 }
@@ -143,6 +145,7 @@ func Open(dataDir string, log *slog.Logger) (*Store, error) {
 		dataDir: abs,
 		log:     log,
 		rooms:   map[string]*roomDB{},
+		maxOpen: defaultMaxOpenRooms,
 		stop:    make(chan struct{}),
 	}
 	st.wg.Add(1)
@@ -202,36 +205,17 @@ func (st *Store) janitor() {
 // closeIdle closes cached rooms that have no operation in progress and have been idle for
 // maxIdle. Callers (janitor, tests) pass now explicitly.
 func (st *Store) closeIdle(now time.Time, maxIdle time.Duration) {
-	type entry struct {
-		id string
-		r  *roomDB
-	}
 	st.mu.Lock()
-	var idle []entry
+	var idle []idleRoom
 	for id, r := range st.rooms {
 		if r.refs == 0 && now.Sub(r.lastUsed) >= maxIdle {
-			idle = append(idle, entry{id, r})
+			idle = append(idle, idleRoom{id, r})
 			delete(st.rooms, id)
 		}
 	}
 	st.mu.Unlock()
 
-	for _, e := range idle {
-		e.r.mu.Lock()
-		if e.r.refs == 0 {
-			// Write the activity that Touch kept only in memory before the file is closed, so the
-			// room does not expire early (P2-FIX-07).
-			flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			if err := e.r.flushActivity(flushCtx); err != nil {
-				st.log.Warn("flush activity", "room", e.id, "err", err)
-			}
-			cancel()
-			if err := e.r.db.Close(); err != nil {
-				st.log.Warn("close idle room", "room", e.id, "err", err)
-			}
-		}
-		e.r.mu.Unlock()
-	}
+	st.closeRooms(idle)
 }
 
 // acquire validates the room id (before building any path — this blocks path traversal), opens
@@ -240,10 +224,15 @@ func (st *Store) closeIdle(now time.Time, maxIdle time.Duration) {
 // the second ALTER TABLE / CREATE TABLE would fail on the already migrated file. A room can be opened
 // on a full disk too (dsnFullDisk), except one of an older schema, which needs space to migrate →
 // ErrStorageFull.
+//
+// Opening a room over the cap of open rooms closes the least recently used idle one (D-030).
 func (st *Store) acquire(ctx context.Context, roomID string) (*roomDB, error) {
 	if !crypto.ValidRoomID(roomID) {
 		return nil, ErrRoomNotFound
 	}
+	var evicted []idleRoom
+	// Deferred first, so it runs after st.mu is free: closing a file must not stop other rooms.
+	defer func() { st.closeRooms(evicted) }()
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	if st.closed {
@@ -272,6 +261,7 @@ func (st *Store) acquire(ctx context.Context, roomID string) (*roomDB, error) {
 	if err := st.loadSize(ctx, r, roomID, db); err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
+	evicted = st.evictLocked()
 	st.rooms[roomID] = r
 	return r, nil
 }
@@ -310,7 +300,8 @@ func (st *Store) roomPath(roomID string) string {
 var uriPath = strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23")
 
 // dsn builds the SQLite DSN: busy timeout 5 s, synchronous FULL (an acknowledged event survives
-// power loss). mode=rw never creates a file; mode=rwc is used only when creating. WAL journal is
+// power loss), and a page cache of at most 128 KiB instead of SQLite's 2 MB, because every open room
+// has its own (D-030). mode=rw never creates a file; mode=rwc is used only when creating. WAL journal is
 // set in the DSN for existing rooms; a NEW room must not open in WAL yet: PRAGMA auto_vacuum is a
 // silent no-op in WAL mode, and createSchema sets it before switching the fresh file to WAL (P1-12).
 func dsn(path string, create bool) string {
@@ -321,7 +312,8 @@ func dsn(path string, create bool) string {
 	d := "file:" + uriPath.Replace(filepath.ToSlash(path)) +
 		"?mode=" + mode +
 		"&_pragma=busy_timeout(5000)" +
-		"&_pragma=synchronous(FULL)"
+		"&_pragma=synchronous(FULL)" +
+		"&_pragma=cache_size(-128)"
 	if !create {
 		d += "&_pragma=journal_mode(WAL)"
 	}
@@ -333,12 +325,14 @@ func dsn(path string, create bool) string {
 // locking it keeps that index in memory instead. Exclusive locking must be set before the file is
 // first read, so journal_mode is left out: the file is in WAL mode already. The room keeps this
 // mode until it is closed for being idle, also when there is space again; only other programs
-// notice, because they cannot open the file meanwhile.
+// notice, because they cannot open the file meanwhile. The page cache is as small
+// as in dsn. The driver runs the _pragma values in alphabetical order and cache_size reads the file, so
+// it stands in one value with the locking mode.
 func dsnFullDisk(path string) string {
 	return "file:" + uriPath.Replace(filepath.ToSlash(path)) +
 		"?mode=rw" +
 		"&_pragma=busy_timeout(5000)" +
-		"&_pragma=locking_mode(EXCLUSIVE)" +
+		"&_pragma=locking_mode(EXCLUSIVE)%3BPRAGMA%20cache_size(-128)" +
 		"&_pragma=synchronous(FULL)"
 }
 

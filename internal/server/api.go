@@ -24,17 +24,26 @@ const apiBodyLimit = 128 * 1024
 // decodeJSON decodes one JSON request body into v with a size limit. Content-Type must be
 // application/json (parameters allowed), unknown fields and trailing data are rejected. It
 // writes the error response itself and returns false on failure; errors never echo values, only
-// field names.
+// field names. A large body takes memory as it arrives; without it the answer is 429 (D-030).
 func decodeJSON(w http.ResponseWriter, r *http.Request, limit int64, v any) bool {
 	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mt != "application/json" {
 		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "Content-Type must be application/json")
 		return false
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, limit)
-	dec := json.NewDecoder(r.Body)
+	body := limitBody(w, r, limit)
+	dec := json.NewDecoder(body)
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil {
+	err = dec.Decode(v)
+	var trailing error
+	if err == nil {
+		trailing = dec.Decode(new(any)) // io.EOF: nothing after the one JSON value
+	}
+	if body.arrived() {
+		writeBusy(w)
+		return false
+	}
+	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
 			httpx.WriteError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body is too large")
@@ -47,12 +56,25 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, limit int64, v any) bool
 		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "malformed JSON body")
 		return false
 	}
-	// No trailing data after the one JSON value.
-	if err := dec.Decode(new(any)); err != io.EOF {
+	if trailing != io.EOF {
 		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "unexpected data after JSON body")
 		return false
 	}
 	return true
+}
+
+// bearerHash returns the hash of the access secret in the Authorization header, or false when the
+// header is missing or malformed.
+func bearerHash(r *http.Request) (string, bool) {
+	scheme, token, found := strings.Cut(r.Header.Get("Authorization"), " ")
+	if !found || !strings.EqualFold(scheme, "Bearer") || token == "" || strings.ContainsAny(token, " \t") {
+		return "", false
+	}
+	secret, err := crypto.DecodeB64U(token)
+	if err != nil || len(secret) != 32 {
+		return "", false
+	}
+	return crypto.HashSecret(secret), true
 }
 
 // authenticate checks the bearer access secret of a room request against the credential's role
@@ -70,24 +92,15 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, need store
 		httpx.WriteError(w, http.StatusNotFound, "room_not_found", "room not found")
 		return "", store.Credential{}, false
 	}
-	h := r.Header.Get("Authorization")
-	scheme, token, found := strings.Cut(h, " ")
-	if !found || !strings.EqualFold(scheme, "Bearer") || token == "" || strings.ContainsAny(token, " \t") {
+	hash, found := bearerHash(r)
+	if !found {
 		if !s.chargeFailedAuth(w, r) {
 			return "", store.Credential{}, false
 		}
 		httpx.WriteError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid credential")
 		return "", store.Credential{}, false
 	}
-	secret, err := crypto.DecodeB64U(token)
-	if err != nil || len(secret) != 32 {
-		if !s.chargeFailedAuth(w, r) {
-			return "", store.Credential{}, false
-		}
-		httpx.WriteError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid credential")
-		return "", store.Credential{}, false
-	}
-	cred, err = s.st.Authenticate(r.Context(), roomID, crypto.HashSecret(secret))
+	cred, err := s.st.Authenticate(r.Context(), roomID, hash)
 	if err != nil {
 		if errors.Is(err, store.ErrUnauthorized) || errors.Is(err, store.ErrRoomNotFound) {
 			if !s.chargeFailedAuth(w, r) {
@@ -169,9 +182,15 @@ func validEventID(s string) bool {
 // checkBlobFormat checks only the outer blob format (base64url, ≥ 29 bytes, version 0x01) — the
 // server cannot and does not decrypt (PROTOCOL.md §3).
 func checkBlobFormat(blob string) error {
-	raw, err := crypto.DecodeB64U(blob)
-	if err != nil || len(raw) < 1+12+16 || raw[0] != 0x01 {
-		return errors.New("not a valid encrypted blob")
+	bad := errors.New("not a valid encrypted blob")
+	const part = 4096 // decoded in parts of whole groups, so a large snapshot is not copied
+	for first := true; first || blob != ""; first = false {
+		n := min(part, len(blob))
+		raw, err := crypto.DecodeB64U(blob[:n])
+		if err != nil || first && (len(raw) < 1+12+16 || raw[0] != 0x01) {
+			return bad
+		}
+		blob = blob[n:]
 	}
 	return nil
 }

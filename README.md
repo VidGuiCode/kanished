@@ -43,7 +43,27 @@ docker compose up -d --build
 
 Then open http://localhost:8080.
 Point your reverse proxy (Caddy, Traefik, nginx) at `127.0.0.1:8080` — the compose file binds
-the port to localhost only — open your domain, create a room, share the join link.
+the port to localhost only.
+
+**Behind the proxy, tell Kanished to trust it.** Until you do, the server sees every visitor at
+the proxy's address, and all of them share one set of limits: ten new rooms use up the day for
+everybody, and one busy person can lock out the rest. Set `KANISHED_TRUSTED_PROXIES` in
+`docker-compose.yml` to the address the proxy's requests come from, then run
+`docker compose up -d` again. For a proxy on the same host that is the gateway of the compose
+network:
+
+```bash
+docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' "$(docker compose ps -q kanished)"
+```
+
+For a proxy in a container of its own, use the subnet of the network it shares with Kanished. The
+proxy must set `X-Forwarded-For` (Caddy and Traefik do; in nginx add
+`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`). To check, open the site through
+the proxy: `docker compose logs kanished | grep "X-Forwarded-For ignored"` prints nothing. When it
+prints a line, `peer` in it is the address to set. The gateway can change when the network is
+created again; the compose file shows how to fix it.
+
+Then open your domain, create a room, share the join link.
 
 To run without Docker: `KANISHED_DATA_DIR=./data go run ./cmd/kanished serve`.
 

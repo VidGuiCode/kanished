@@ -116,6 +116,8 @@ func (st *Store) CreateRoom(ctx context.Context, roomID string, hashes map[Role]
 		return fail(err)
 	}
 	// Keep the new room open in the cache.
+	var evicted []idleRoom
+	defer func() { st.closeRooms(evicted) }() // runs after st.mu is free
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	if st.closed {
@@ -124,6 +126,7 @@ func (st *Store) CreateRoom(ctx context.Context, roomID string, hashes map[Role]
 		return ErrClosed
 	}
 	r.memAct.Store(now)
+	evicted = st.evictLocked()
 	st.rooms[roomID] = r
 	return nil
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -172,6 +173,45 @@ func TestLoaderPaging(t *testing.T) {
 	}
 	if st.LastSeq != 2500 {
 		t.Fatalf("lastSeq %d", st.LastSeq)
+	}
+}
+
+// TestLoaderRestoredBackup loads a room, then cuts its log back as a restored backup does and adds
+// other events under the same seqs: the state must be that of a fresh load, with and without a
+// snapshot in the backup.
+func TestLoaderRestoredBackup(t *testing.T) {
+	k := testKey(t)
+	all := seal(t, k, 1, payloads(10))
+	for name, snapSeq := range map[string]int64{"no snapshot": 0, "snapshot": 4} {
+		t.Run(name, func(t *testing.T) {
+			src := &fakeSource{envs: all}
+			var buf bytes.Buffer
+			l := newTestLoader(src, k, &buf)
+			if _, err := l.Refresh(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			other := events.Payload{V: 1, Type: events.TypeCardCreated, By: "memberAna01", At: 1,
+				Data: []byte(`{"cardId":"cardOther01","columnId":"colTodo0001","title":"Other","after":null}`)}
+			src.envs = append(slices.Clone(all[:5]), seal(t, k, 6, []events.Payload{other})...)
+			if snapSeq > 0 {
+				src.snapSeq, src.snapBlob = snapSeq, snapshotOf(t, k, all[:snapSeq], k)
+			}
+			src.snapErr = errors.New("connection reset")
+			if _, err := l.Refresh(t.Context()); err == nil {
+				t.Fatal("a failed reload reported no error")
+			}
+			src.snapErr = nil
+			st, err := l.Refresh(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := canon(t, st), canon(t, replay(t, src.envs, k)); got != want {
+				t.Errorf("state after the restore:\n%s\nwant\n%s", got, want)
+			}
+			if l.snapUpTo != snapSeq {
+				t.Errorf("snapUpTo = %d, want %d", l.snapUpTo, snapSeq)
+			}
+		})
 	}
 }
 

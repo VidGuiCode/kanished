@@ -189,6 +189,29 @@ describe("EventStream", () => {
     stream.stop();
   });
 
+  it("reset message → onReset with the server's lastSeq; a malformed one is dropped", async () => {
+    const resets: number[] = [];
+    const bad = ["not json", "null", "{}", `{"lastSeq":"5"}`, `{"lastSeq":-1}`, `{"lastSeq":1.5}`];
+    const api = fakeApiWith(async () =>
+      res200(sseBody([...bad.map((d) => `event: reset\ndata: ${d}\n\n`), `event: reset\ndata: {"lastSeq":5}\n\n`])),
+    );
+    const stream = new EventStream({
+      api: api as unknown as ApiClient,
+      roomId: "AAAAAAAAAAAAAAAAAAAAAA",
+      after: () => 10,
+      onEvent: () => {},
+      onPresence: () => {},
+      onReset: (n) => resets.push(n),
+      onStatus: () => {},
+      onFatal: () => {},
+    });
+    stream.start();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(resets).toEqual([5]);
+    expect(stream.droppedMessages).toBe(bad.length);
+    stream.stop();
+  });
+
   it("malformed room message is dropped without an error; the stream goes on (P3-02)", async () => {
     const rooms: unknown[] = [];
     const bad = [

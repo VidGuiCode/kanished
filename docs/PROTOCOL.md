@@ -382,7 +382,7 @@ kept in memory in between).
 | `DELETE /rooms/{id}` | owner | → `204` (burn, §8) |
 | `POST /rooms/{id}/events` | edit | `{id, blob}` → `201 {seq, ts}` (or `200` same if `id` exists) |
 | `POST /rooms/{id}/events/batch` | edit | `{events:[{id, blob}]}` (1–500 events, body limit 4 MiB) → `201 {results:[{seq, ts}]}` (one result per event, in order) |
-| `GET /rooms/{id}/events?after=<seq>&limit=<n>` | view | → `{events:[envelope…], lastSeq}` (`limit` 1–1000, default 500) |
+| `GET /rooms/{id}/events?after=<seq>&limit=<n>` | view | → `{events:[envelope…], lastSeq}` (`limit` 1–1000, default 500). A page ends at `limit` events or at 1 MiB of blobs, whichever comes first, but holds at least one event when there is one: a short page is **not** the end of the log. The client reads on with `after` = the last `seq` it got until that reaches `lastSeq` |
 | `GET /rooms/{id}/snapshot?before=<seq>` | view | optional `before` (integer ≥ 1, else `400 bad_request` "before must be a positive integer") → `200 {upToSeq, blob, formatVersion}`: without `before` the newest snapshot, with `before` the newest one whose `upToSeq` is below it; when none exists `200 {"upToSeq":0,"blob":null,"formatVersion":0}` |
 | `PUT /rooms/{id}/snapshot` | edit | `{upToSeq, blob, formatVersion?}` (body limit 8 MiB; `formatVersion` missing = 1, below 1 → `400`, newer than the server → `400`, older than the server → `409 outdated_client`) → `204`; an `upToSeq` that is stored already keeps the stored snapshot and answers `204`; below the newest stored one or above `lastSeq` → `409 conflict` |
 | `GET /rooms/{id}/stream?after=<seq>` | view | Server-Sent Events (§7) |
@@ -430,6 +430,8 @@ while the body was still on its way, the answer is `401 unauthorized` and nothin
   below `oldestKept - 1000` (the oldest kept snapshot minus the 1 000-event overlap for clients
   that are catching up) **and** it is older than 7 days. A new snapshot at an `upToSeq` that is
   stored already is not written: the stored snapshot stays.
+- A `lastSeq` below the client's own position means that the operator restored an older backup of
+  the room. The client drops its state and loads the room again (§7, `reset`).
 - Loading a room: `GET snapshot` (`blob: null` = none) → `GET events?after=upToSeq` until
   `lastSeq` → apply.
 - A snapshot that fails to decrypt or parse is ignored; the client then loads
@@ -470,16 +472,26 @@ data: {"actor":"link:edit","blob":"…"}
 event: room
 data: {"expiresAt":…,"inactivityDays":30,"webConnectorActive":false,"webConnectorSince":null}
 
+event: reset
+data: {"lastSeq":500}
+
 event: burned
 data: {}
 
 : keep-alive
 ```
 
+- The stream starts with the comment `: ok`, right after the headers: a browser may hand the
+  response to the page only when the first body byte arrives. Clients ignore comments.
 - First the server sends every stored event with `seq > after`, then live ones.
 - `after` missing = 0; an invalid `after` returns `400 bad_request`.
-- A client that cannot keep up (more than 256 queued messages) is disconnected; it reconnects
-  with `after=lastSeq` and loses nothing.
+- **Reset** (`event: reset`): sent first when `after` is above the room's `lastSeq`. The room was
+  restored from an older backup, so what the client has after `lastSeq` is gone and those numbers
+  are given out again. The client loads the room again like the first time; the stream goes on
+  with the events after `lastSeq`. A client that does not know the message ignores it.
+- A client that cannot keep up (more than 256 queued messages, or the furthest behind when all
+  streams together hold too much) is disconnected; it reconnects with `after=lastSeq` and loses
+  nothing.
 - **Presence** (`event: presence`): the blob is encrypted with purpose `presence` and holds
   `{"v":1,"memberId","name","at"}` (`memberId` 11 b64u characters; `name` 0–40 code points after
   trimming, empty for viewers, who are shown as "Viewer"; `at` a number; extra keys ignored).
@@ -490,9 +502,14 @@ data: {}
   never stores it. `POST presence` body ≤ 2 KiB, blob ≤ 1 024 characters.
 - Presence posts count against their own budget per link and room. Token requests count
   against the token budget. Each stream connection counts once when opened.
+- The number of open streams is limited: 150 per client address, 200 per credential of a room, 350
+  for the whole server. Above it `429 rate_limited` with `Retry-After`. Only `GET` opens a stream;
+  `HEAD` is `405 method_not_allowed`.
 - Keep-alive comment every 25 s. Headers: `Content-Type: text/event-stream`, `Cache-Control:
   no-cache`, `X-Accel-Buffering: no`; flush after each message.
 - On `burned` or `404`, the client stops reconnecting and shows the burned/expired page.
+- A link reset or a token revoke ends the credential's streams at once, also one that is just being
+  opened (`401`) or still sends stored events: nothing stored afterwards reaches it.
 - A link reset (§6.1) closes every stream of that link role; its client reconnects, gets `401`,
   stops and shows "This link was replaced". Every other role's streams stay open.
 - Reconnect: exponential backoff 1 s → 30 s with jitter, resume with `after=lastSeq`.
@@ -549,11 +566,12 @@ kan_web_<b64u(JSON)>        same JSON
 | 403 | `token_limit_reached` | `KANISHED_MAX_TOKENS_PER_ROOM` reached |
 | 404 | `room_not_found` | unknown, burned or expired room |
 | 404 | `not_found` | other resources (`no_snapshot` is not used: a missing snapshot is `200` with `blob: null`, §6.1) |
+| 405 | `method_not_allowed` | `HEAD` on the stream (§7) |
 | 409 | `conflict` | e.g. snapshot `upToSeq` greater than `lastSeq` or below the newest stored snapshot, or a link reset whose `version` is not the stored one + 1 |
 | 409 | `outdated_client` | a snapshot from an older format version (§4.6); message "This page is out of date. Reload to continue." |
 | 413 | `payload_too_large` | body or blob over its limit |
 | 415 | `unsupported_media_type` | `POST /oauth/consent` without `Content-Type: application/json` |
-| 429 | `rate_limited` | any rate or daily creation limit in DESIGN.md §Limits. `Retry-After` gives the seconds to wait |
+| 429 | `rate_limited` | any rate or daily creation limit in DESIGN.md §Limits, too many open streams (§7), or an upload over 8 KiB that finds no free memory or arrives too slowly while others need it. `Retry-After` gives the seconds to wait |
 | 507 | `room_full` / `storage_full` | room size or total storage limit |
 | 500 | `internal` | anything else (message never contains details) |
 | 503 | `storage_unavailable` / `web_not_built` | |

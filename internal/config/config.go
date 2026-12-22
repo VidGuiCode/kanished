@@ -324,7 +324,9 @@ func parseDuration(name, v string) (time.Duration, error) {
 	return d, nil
 }
 
-// parsePrefixes parses a comma-separated list of CIDRs or plain IPs into netip prefixes.
+// parsePrefixes parses a comma-separated list of CIDRs or plain IPs into netip prefixes. An
+// IPv4-mapped entry (::ffff:172.18.0.1) becomes the IPv4 one: client addresses are compared in
+// that form.
 func parsePrefixes(name, v string) ([]netip.Prefix, error) {
 	var out []netip.Prefix
 	for _, part := range strings.Split(v, ",") {
@@ -337,6 +339,12 @@ func parsePrefixes(name, v string) ([]netip.Prefix, error) {
 			if err != nil {
 				return nil, fmt.Errorf("%s: invalid CIDR %q", name, part)
 			}
+			if p.Addr().Is4In6() {
+				if p.Bits() < 96 {
+					return nil, fmt.Errorf("%s: write the IPv4 form of %q", name, part)
+				}
+				p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+			}
 			out = append(out, p)
 			continue
 		}
@@ -344,6 +352,7 @@ func parsePrefixes(name, v string) ([]netip.Prefix, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: invalid CIDR or IP %q", name, part)
 		}
+		addr = addr.Unmap()
 		out = append(out, netip.PrefixFrom(addr, addr.BitLen()))
 	}
 	return out, nil

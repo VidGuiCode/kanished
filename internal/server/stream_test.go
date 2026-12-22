@@ -172,7 +172,13 @@ func openStreamCtx(t *testing.T, ts *httptest.Server, roomID string, secret []by
 		resp.Body.Close()
 		t.Fatalf("stream: status %d, body %s", resp.StatusCode, b)
 	}
-	return resp, newSSEConn(resp)
+	c := newSSEConn(resp)
+	// Every stream starts with a comment, so a browser that waits for the first body byte sees the
+	// open stream at once (PROTOCOL.md §7).
+	if m := c.next(t, 2*time.Second); m != (sseMsg{data: ": ok"}) {
+		t.Fatalf("first message = %+v, want the comment \": ok\"", m)
+	}
+	return resp, c
 }
 
 // postEvent posts one event over HTTP and returns (status, seq).
@@ -395,8 +401,8 @@ func TestStreamKeepAlive(t *testing.T) {
 
 	_, c := openStream(t, ts, roomID, secrets[store.RoleView], "0")
 	m := c.next(t, 200*time.Millisecond)
-	if m.event != "" || !strings.HasPrefix(m.data, ":") {
-		t.Fatalf("first message = %+v, want a keep-alive comment", m)
+	if m != (sseMsg{data: ": keep-alive"}) {
+		t.Fatalf("message after the first comment = %+v, want a keep-alive comment", m)
 	}
 }
 

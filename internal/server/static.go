@@ -1,12 +1,16 @@
 package server
 
 import (
-	"io"
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
 	"io/fs"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 
+	"github.com/VidGuiCode/kanished/internal/crypto"
 	"github.com/VidGuiCode/kanished/internal/httpx"
 )
 
@@ -37,7 +41,7 @@ func (s *Server) serveWeb(w http.ResponseWriter, r *http.Request) {
 	p := strings.TrimPrefix(r.URL.Path, "/")
 	if p == "" || !strings.Contains(path.Base(p), ".") {
 		// "/" and client-side routes (no file extension) get the app shell.
-		s.serveFile(w, "dist/index.html", "text/html; charset=utf-8", "no-cache")
+		s.serveFile(w, r, "dist/index.html", "text/html; charset=utf-8", "no-cache")
 		return
 	}
 	if !fs.ValidPath(p) {
@@ -50,15 +54,88 @@ func (s *Server) serveWeb(w http.ResponseWriter, r *http.Request) {
 		ct = "application/octet-stream"
 	}
 	// Asset names are not content-hashed, so they must not be cached: after a redeploy a browser
-	// could otherwise run a stale bundle for up to an hour while index.html is no-cache.
-	s.serveFile(w, "dist/"+p, ct, "no-cache")
+	// could otherwise run a stale bundle for up to an hour while index.html is no-cache. The browser
+	// asks every time and gets 304 while the file is the same.
+	s.serveFile(w, r, "dist/"+p, ct, "no-cache")
 }
 
-// serveFile writes one file from the web FS. A missing index.html means the web app was not built
-// into this binary → 503 web_not_built; any other missing file is a plain 404.
-func (s *Server) serveFile(w http.ResponseWriter, name, contentType, cacheControl string) {
-	f, err := s.webFS.Open(name)
+// asset is one file of the web app, prepared when the server starts.
+type asset struct {
+	data, gzipped []byte // gzipped is nil when it saves nothing
+	tag           string // hash of data; the ETag of the gzipped form ends in "-gz"
+}
+
+// loadAssets reads the web app's files, hashes them for the ETag and compresses them once. A file
+// that cannot be read is left out and answers 404.
+func loadAssets(webFS fs.FS) map[string]*asset {
+	out := map[string]*asset{}
+	// The callback never returns an error, so WalkDir does not either.
+	_ = fs.WalkDir(webFS, "dist", func(name string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		data, err := fs.ReadFile(webFS, name)
+		if err != nil {
+			return nil
+		}
+		sum := sha256.Sum256(data)
+		out[name] = &asset{data: data, gzipped: compress(data), tag: crypto.B64U(sum[:16])}
+		return nil
+	})
+	return out
+}
+
+// compress returns data as gzip, or nil when that is not at least a tenth smaller.
+func compress(data []byte) []byte {
+	var buf bytes.Buffer
+	zw, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
 	if err != nil {
+		return nil
+	}
+	if _, err := zw.Write(data); err != nil {
+		return nil
+	}
+	if err := zw.Close(); err != nil || buf.Len() > len(data)*9/10 {
+		return nil
+	}
+	return bytes.Clone(buf.Bytes())
+}
+
+// acceptsGzip reports whether the request names gzip in Accept-Encoding without refusing it (q=0).
+func acceptsGzip(r *http.Request) bool {
+	for _, v := range strings.Split(strings.Join(r.Header.Values("Accept-Encoding"), ","), ",") {
+		name, params, _ := strings.Cut(v, ";")
+		if !strings.EqualFold(strings.TrimSpace(name), "gzip") {
+			continue
+		}
+		q, found := strings.CutPrefix(strings.ReplaceAll(strings.ToLower(params), " ", ""), "q=")
+		if !found {
+			return true
+		}
+		f, err := strconv.ParseFloat(q, 64)
+		return err == nil && f > 0
+	}
+	return false
+}
+
+// hasTag reports whether If-None-Match names the file's hash, in either form. A proxy that
+// compresses by itself makes the tag weak (W/), which is still the same file.
+func hasTag(r *http.Request, tag string) bool {
+	for _, v := range strings.Split(strings.Join(r.Header.Values("If-None-Match"), ","), ",") {
+		v = strings.Trim(strings.TrimPrefix(strings.TrimSpace(v), "W/"), `"`)
+		if v == "*" || strings.TrimSuffix(v, "-gz") == tag {
+			return true
+		}
+	}
+	return false
+}
+
+// serveFile answers with one file of the web app: 304 when the browser has it already, else the
+// file, compressed when the browser accepts that. A missing index.html means the web app was not
+// built into this binary → 503 web_not_built; any other missing file is a plain 404.
+func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, name, contentType, cacheControl string) {
+	a, ok := s.assets[name]
+	if !ok {
 		if name == "dist/index.html" {
 			httpx.WriteError(w, http.StatusServiceUnavailable, "web_not_built", "web app is not built into this binary")
 			return
@@ -66,10 +143,26 @@ func (s *Server) serveFile(w http.ResponseWriter, name, contentType, cacheContro
 		httpx.WriteError(w, http.StatusNotFound, "not_found", "not found")
 		return
 	}
-	defer f.Close()
-	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Cache-Control", cacheControl)
+	h := w.Header()
+	h.Set("Cache-Control", cacheControl)
+	body, tag := a.data, a.tag
+	if a.gzipped != nil {
+		h.Set("Vary", "Accept-Encoding")
+		if acceptsGzip(r) {
+			body, tag = a.gzipped, a.tag+"-gz"
+		}
+	}
+	h.Set("ETag", `"`+tag+`"`)
+	if hasTag(r, a.tag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	if tag != a.tag {
+		h.Set("Content-Encoding", "gzip")
+	}
+	h.Set("Content-Type", contentType)
+	h.Set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(http.StatusOK)
-	// A short copy means the client went away mid-response; the header is already sent.
-	_, _ = io.Copy(w, f)
+	// A short write means the client went away mid-response; the header is already sent.
+	_, _ = w.Write(body)
 }

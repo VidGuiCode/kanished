@@ -150,6 +150,14 @@ with a separate, loose limit per address. Page files are free. Presence posts ha
 budget for links. All token requests use only the token budget. The route determines which
 limits apply, regardless of request headers. These counters reset on restart.
 
+**Behind a reverse proxy** set `KANISHED_TRUSTED_PROXIES` (comma-separated IPs or CIDRs) to the
+address the server sees the proxy at. Without it all visitors share the proxy's address, so one
+person's 10 new rooms or failed logins lock out everybody.
+
+**Fixed limits** (not settings) keep the server inside its 128 MB: the size of a page of events,
+the memory uploads hold together, the number of open streams (150 per address, 350 in all)
+and connections, and the number of room files open at once (DECISIONS.md D-030).
+
 **Other settings**
 
 | Variable | Default | What it does | Added to `internal/config` by |

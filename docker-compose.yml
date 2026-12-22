@@ -15,10 +15,17 @@ services:
     tmpfs: ["/tmp:size=16m"]
     environment:
       KANISHED_LOG_LEVEL: info
+      # Go frees memory before the container limit below is reached. Raise both together
+      # (half of the limit; the rest is for SQLite, network buffers and cached files).
+      GOMEMLIMIT: 64MiB
+      # Behind a reverse proxy set this, or all visitors share one address and its limits: one
+      # person can then use up the rate limits and the daily new rooms of everybody. It is the
+      # address the proxy's requests come from: for a proxy on this host the gateway of the
+      # network below, for a proxy in Docker its container network. See README.md "Quickstart".
+      # KANISHED_TRUSTED_PROXIES: 172.30.80.1     # comma-separated CIDRs/IPs allowed to send X-Forwarded-For
       # Every setting with its default — see docs/DESIGN.md "Limits & anti-spam".
       # KANISHED_ADDR: ":8080"
       # KANISHED_DATA_DIR: /data
-      # KANISHED_TRUSTED_PROXIES: ""     # comma-separated CIDRs/IPs allowed to send X-Forwarded-For
       # KANISHED_MAX_ROOMS: "500"
       # KANISHED_ROOMS_PER_IP_PER_DAY: "10"
       # counted in memory; resets when the container restarts
@@ -39,6 +46,21 @@ services:
       resources:
         limits:
           memory: 128m
+    logging:
+      # Every request writes a line; without this Docker keeps them all.
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+# Optional: a fixed network, so the gateway address above never changes. Pick a free subnet, then
+# run "docker compose down" once before "up".
+# networks:
+#   default:
+#     ipam:
+#       config:
+#         - subnet: 172.30.80.0/24
+#           gateway: 172.30.80.1
 
 volumes:
   kanished-data:
