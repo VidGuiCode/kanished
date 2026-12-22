@@ -4,16 +4,19 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/VidGuiCode/kanished/internal/crypto"
+	"github.com/VidGuiCode/kanished/internal/events"
 	"github.com/VidGuiCode/kanished/internal/logging"
 	"github.com/VidGuiCode/kanished/internal/mcp"
 )
@@ -422,4 +425,173 @@ func TestBridge429(t *testing.T) {
 			t.Fatalf("err %v, ctx %v, requests %d", err, ctx.Err(), h.count())
 		}
 	})
+}
+
+// boardFor returns a fake API with a one-column board and the tools of an edit token whose client
+// has a short timeout. wrap may replace the handler.
+func boardFor(t *testing.T, timeout time.Duration, wrap func(*fakeAPI) http.Handler) (*fakeAPI, *mcp.Tools) {
+	t.Helper()
+	f := newFakeAPI("edit")
+	srv := httptest.NewServer(wrap(f))
+	t.Cleanup(srv.Close)
+	tok := testToken(t, srv.URL)
+	f.seed(t, tok.Key, 1)
+	client := srv.Client()
+	client.Timeout = timeout
+	r, err := New(tok, Options{HTTPClient: client, Sleep: (&sleeps{}).sleep, BaseDelay: time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f, mcp.NewTools(r, mcp.Identity{RoomID: tok.RoomID, TokenID: tok.TokenID, Rights: "edit"}, nil, nil)
+}
+
+// TestLateOrCutAnswerIsRetried: the server stores the event but its first answers come too late, cut
+// off or from a proxy. The same event id is sent again, so there is one card; when no good answer
+// ever comes, the agent hears that the change may have been saved.
+func TestLateOrCutAnswerIsRetried(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	for _, tc := range []struct {
+		name  string
+		spoil func(w http.ResponseWriter, r *http.Request)
+		posts int // POSTs sent when every answer is spoiled
+	}{
+		{"late", func(_ http.ResponseWriter, r *http.Request) {
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+		}, 2},
+		{"late body", func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, `{"seq":`)
+			w.(http.Flusher).Flush()
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+		}, 2},
+		{"cut body", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "100")
+			w.WriteHeader(201)
+			_, _ = io.WriteString(w, `{"seq":2`)
+		}, 4},
+		{"no seq", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `{}`) }, 1},
+		{"proxy error", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(504)
+			_, _ = io.WriteString(w, `<html>`)
+		}, 4},
+	} {
+		for _, spoiled := range []int{1, 100} {
+			t.Run(fmt.Sprintf("%s %d times", tc.name, spoiled), func(t *testing.T) {
+				var posts atomic.Int32
+				f, tools := boardFor(t, 700*time.Millisecond, func(f *fakeAPI) http.Handler {
+					return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if r.Method == http.MethodPost && int(posts.Add(1)) <= spoiled {
+							f.ServeHTTP(httptest.NewRecorder(), r) // stored, but the answer is lost
+							tc.spoil(w, r)
+							return
+						}
+						f.ServeHTTP(w, r)
+					})
+				})
+				text, err := tools.CreateCard(t.Context(), mcp.CreateCardInput{Title: "Pay invoice", Column: "To do"})
+				if spoiled == 1 && tc.posts > 1 {
+					if err != nil || !strings.HasPrefix(text, "Created card ") || posts.Load() != 2 {
+						t.Fatalf("%q, %v after %d posts", text, err, posts.Load())
+					}
+				} else if !errors.Is(err, mcp.ErrUnconfirmed) || int(posts.Load()) != tc.posts {
+					t.Fatalf("%q, %v after %d posts, want ErrUnconfirmed after %d", text, err, posts.Load(), tc.posts)
+				}
+				f.mu.Lock()
+				defer f.mu.Unlock()
+				if len(f.envs) != 2 {
+					t.Fatalf("%d events stored, want the board and one card", len(f.envs))
+				}
+			})
+		}
+	}
+}
+
+// TestDefiniteRefusalIsNotUnconfirmed: a refusal by the server itself keeps its own sentence.
+func TestDefiniteRefusalIsNotUnconfirmed(t *testing.T) {
+	_, tools := boardFor(t, 5*time.Second, func(f *fakeAPI) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				f.ServeHTTP(w, r)
+				return
+			}
+			w.WriteHeader(507)
+			_, _ = io.WriteString(w, `{"error":{"code":"room_full","message":"x"}}`)
+		})
+	})
+	_, err := tools.CreateCard(t.Context(), mcp.CreateCardInput{Title: "x", Column: "To do"})
+	if err == nil || err.Error() != "The room has reached its size limit. No more changes can be saved." {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// TestRedirectsAreRefused: a redirect is never followed, so the bearer stays with the token's own
+// address and a write never turns into a read that looks like success.
+func TestRedirectsAreRefused(t *testing.T) {
+	var followed atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		followed.Add(1)
+		_, _ = io.WriteString(w, `{"seq":7,"rights":"edit"}`)
+	}))
+	defer target.Close()
+	for _, status := range []int{301, 302, 303, 307, 308} {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, target.URL+r.URL.Path, status)
+		}))
+		client := srv.Client()
+		r, _ := newTestRoom(t, srv, testToken(t, srv.URL), nil)
+		if _, err := r.Identity(t.Context()); !errors.Is(err, mcp.ErrServerMoved) {
+			t.Errorf("%d: Identity: %v", status, err)
+		}
+		if _, err := r.Append(t.Context(), testPayload("x")); !errors.Is(err, mcp.ErrServerMoved) {
+			t.Errorf("%d: Append: %v", status, err)
+		}
+		if client.CheckRedirect != nil {
+			t.Error("the caller's client was changed")
+		}
+		srv.Close()
+	}
+	if followed.Load() != 0 {
+		t.Fatalf("%d redirects were followed", followed.Load())
+	}
+}
+
+// TestLargePages: a page over the read limit is asked again in smaller pages.
+func TestLargePages(t *testing.T) {
+	f := newFakeAPI("read")
+	var limits []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if l := r.URL.Query().Get("limit"); l != "" {
+			limits = append(limits, l)
+		}
+		f.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	tok := testToken(t, srv.URL)
+	f.seed(t, tok.Key, 2)
+	text := strings.Repeat("d", 19_000)
+	for seq := int64(3); seq <= 702; seq++ {
+		blob, err := events.Encrypt(tok.Key, testRoomID, events.Payload{V: 1, Type: events.TypeCardUpdated, By: "memberAna01", At: 1,
+			Data: fmt.Appendf(nil, `{"cardId":"card0000002","description":%q}`, text)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.envs = append(f.envs, events.Envelope{Seq: seq, ID: fmt.Sprintf("evt%019d", seq), Actor: events.ActorLinkOwner, TS: seq, Blob: blob})
+	}
+	r, _ := newTestRoom(t, srv, tok, nil)
+	st, err := r.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.LastSeq != 702 || st.Cards["card0000002"].Description != text {
+		t.Fatalf("lastSeq %d", st.LastSeq)
+	}
+	if strings.Join(limits, ",") != "1000,500,500" {
+		t.Fatalf("limits asked: %v", limits)
+	}
 }

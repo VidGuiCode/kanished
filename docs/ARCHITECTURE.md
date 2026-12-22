@@ -222,7 +222,9 @@ func New(tok crypto.Token, opts Options) (*Room, error)        // local token, h
 type Room struct{ … }                                          // implements mcp.RoomClient and mcp.EventSource; no Burn (OQ-10)
 func (r *Room) Identity(ctx context.Context) (mcp.Identity, error) // rights from GET /rooms/{id}
 // On 429, read tools retry once for waits up to 10 seconds (missing or invalid Retry-After defaults to 5 seconds).
-// Writes report the wait immediately. API.do retries network errors and 500/502/503/504 responses. errors → ErrTokenInvalid, ErrRoomNotFound, *mcp.APIError
+// Writes report the wait immediately. API.do repeats the same request after network errors, 500/502/503/504 responses, an answer that was
+// cut off, and once after a timeout; it never follows a redirect. errors → ErrTokenInvalid, ErrRoomNotFound, ErrServerMoved, *mcp.APIError;
+// Append → ErrUnconfirmed when it stays open whether the event was stored
 // cmd/kanished/mcp.go — runMCP(args, stdin, stdout, stderr, getenv) int: --token or KANISHED_TOKEN, SDK IOTransport on stdin/stdout, logs on stderr
 ```
 
