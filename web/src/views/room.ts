@@ -281,19 +281,27 @@ function stripFragment(root: HTMLElement, roomId: string): void {
 // record holds the join link. The join link may be dead: resetting it and sending the view link is
 // how an owner makes somebody a viewer. The server is asked once. A join link that still works
 // stays, and the address loses its fragment. A dead one is replaced by the link that just worked.
-// Without an answer both stay as they are: a reload then still has the link in the address.
+// Without an answer both stay as they are: a reload then still has the link in the address. The
+// same holds when the record changed meanwhile (a new join link was opened here or in another
+// tab): the answer is about a link this device does not remember any more.
 function checkStoredLink(root: HTMLElement, link: Link, session: RoomSession, hadFragment: boolean, cancelled: () => boolean): void {
   const record = getRoom(link.roomId);
   if (!hadFragment || record === null || !mayBeDead(record, session.role)) return;
-  const done = (): void => {
+  const isCurrent = (): boolean => getRoom(link.roomId)?.link === record.link;
+  const strip = (): void => {
     if (!cancelled()) stripFragment(root, link.roomId);
   };
   Promise.resolve()
     .then(() => new ApiClient({ secret: parseLink(record.link).secret }).getRoom(link.roomId))
-    .then(done, (err: unknown) => {
-      if (permanentCode(err) !== "unauthorized") return;
-      if (updateRoom(link.roomId, { link: formatLink(link), role: session.role })) done();
-    });
+    .then(
+      () => {
+        if (isCurrent()) strip();
+      },
+      (err: unknown) => {
+        if (permanentCode(err) !== "unauthorized" || !isCurrent()) return;
+        if (updateRoom(link.roomId, { link: formatLink(link), role: session.role })) strip();
+      },
+    );
 }
 
 // mayBeDead says whether the record's link outranks the opened one but can have been reset. The

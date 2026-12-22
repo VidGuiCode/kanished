@@ -424,6 +424,43 @@ describe("a remembered link that no longer works", () => {
     expect(getRoom(TEST_ROOM)?.link).toContain(`t=${SECRET}`);
   });
 
+  it("a late answer about the old link never replaces a join link that was opened meanwhile", async () => {
+    const newJoin = formatLink({ host: HOST, roomId: TEST_ROOM, key: new Uint8Array(32).fill(1), secret: new Uint8Array(32).fill(4) });
+    const frag = newJoin.slice(newJoin.indexOf("#") + 1);
+    let release = (): void => {};
+    const fetchMock = answer(() => new Promise((resolve) => (release = () => void refused().then(resolve))));
+    const root = await openViewLink();
+    await waitUntil(() => fetchMock.mock.calls.length === 1, "the check of the old link");
+    history.replaceState(null, "", `/r/${TEST_ROOM}#${frag}`);
+    openMock.mockResolvedValueOnce(makeFakeSession(makeState(), "edit"));
+    openRoom(root, TEST_ROOM, frag);
+    await waitUntil(() => getRoom(TEST_ROOM)?.link === newJoin, "the new join link in the record");
+    expect(address()).toBe(`/r/${TEST_ROOM}`);
+    release();
+    await flush();
+    await flush();
+    expect(getRoom(TEST_ROOM)?.link).toBe(newJoin);
+    expect(getRoom(TEST_ROOM)?.role).toBe("edit");
+  });
+
+  it("the address keeps the view link when the record went away before the answer", async () => {
+    const info = {
+      roomId: TEST_ROOM, role: "edit", createdAt: 1, lastActivityAt: 1, expiresAt: 2, inactivityDays: 30,
+      webConnectorActive: false, sizeBytes: 0,
+    };
+    let release = (): void => {};
+    const fetchMock = answer(
+      () => new Promise((resolve) => (release = () => resolve(new Response(JSON.stringify(info), { status: 200 })))),
+    );
+    await openViewLink();
+    await waitUntil(() => fetchMock.mock.calls.length === 1, "the check of the old link");
+    localStorage.clear(); // "Remove from this device" in another tab
+    release();
+    await flush();
+    await flush();
+    expect(address()).toBe(`/r/${TEST_ROOM}#${VIEW_FRAG}`);
+  });
+
   it("without an answer the record and the link in the address both stay", async () => {
     const fetchMock = answer(async () => new Response("404 page not found", { status: 404 }));
     await openViewLink();
