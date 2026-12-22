@@ -15,15 +15,34 @@ export interface RenderHold {
 const IME = "ime";
 const PRESS = "press";
 
+// Events of the pressed control itself that a press in progress never sends: its press is over,
+// although the browser may have sent no "pointerup" (the open list of a select can take it).
+const PRESS_OVER = ["change", "focusout", "keyup"];
+
+// isListOpen reports whether el is a select whose list is open: a rebuild would close it under the
+// person. A browser that does not know ":open" says no.
+function isListOpen(el: EventTarget | null): boolean {
+  if (!(el instanceof HTMLSelectElement)) return false;
+  try {
+    return el.matches(":open");
+  } catch {
+    return false;
+  }
+}
+
 // renderHold watches container for a running conversion and, with `press`, for a pressed mouse
 // button or finger: a rebuild between press and release takes the pressed button away, and the
-// browser then sends no click.
+// browser then sends no click. A press whose release the page never hears of ends with the next sign
+// that it is over: the pressed control changes, loses the focus or gets a key, the window loses the
+// focus, or the pointer moves with no button down.
 export function renderHold(container: HTMLElement, render: () => void, o: { press?: boolean } = {}): RenderHold {
   const reasons = new Set<string>();
   let missed = false;
   let destroyed = false;
   let imeTimer: ReturnType<typeof setTimeout> | undefined;
   let pressTimer: ReturnType<typeof setTimeout> | undefined;
+  let pressed: EventTarget | null = null;
+  let pressId: number | undefined;
 
   const flush = (): void => {
     if (destroyed || !missed || reasons.size > 0) return;
@@ -53,12 +72,26 @@ export function renderHold(container: HTMLElement, render: () => void, o: { pres
   const onPointerDown = (ev: Event): void => {
     if ((ev as PointerEvent).button !== 0) return;
     clearTimeout(pressTimer);
+    pressed = ev.target;
+    pressId = (ev as PointerEvent).pointerId;
     reasons.add(PRESS);
   };
   const onPointerEnd = (): void => {
     if (!reasons.has(PRESS)) return;
     clearTimeout(pressTimer);
     pressTimer = setTimeout(() => release(PRESS), 0); // after the click of this release
+  };
+  // Only the pressed control counts: a press on a button takes the focus out of the field that had
+  // it, and that field sends its "change" and "focusout" while the button is still down.
+  const onPressedEvent = (ev: Event): void => {
+    if (ev.target === pressed) onPointerEnd();
+  };
+  const onWindowBlur = (): void => {
+    if (!isListOpen(pressed)) onPointerEnd();
+  };
+  const onPointerMove = (ev: Event): void => {
+    const e = ev as PointerEvent;
+    if (reasons.has(PRESS) && e.pointerId === pressId && e.buttons === 0 && !isListOpen(pressed)) onPointerEnd();
   };
   // The click's own handlers render at once and look for the new elements; only the render that
   // waited runs after them.
@@ -72,7 +105,10 @@ export function renderHold(container: HTMLElement, render: () => void, o: { pres
   if (o.press === true) {
     container.addEventListener("pointerdown", onPointerDown);
     for (const type of ["pointerup", "pointercancel", "contextmenu"]) window.addEventListener(type, onPointerEnd, true);
+    for (const type of PRESS_OVER) container.addEventListener(type, onPressedEvent);
     window.addEventListener("click", onClick, true);
+    window.addEventListener("blur", onWindowBlur);
+    window.addEventListener("pointermove", onPointerMove, true);
   }
 
   return {
@@ -97,7 +133,10 @@ export function renderHold(container: HTMLElement, render: () => void, o: { pres
       container.removeEventListener("focusout", onFocusOut);
       container.removeEventListener("pointerdown", onPointerDown);
       for (const type of ["pointerup", "pointercancel", "contextmenu"]) window.removeEventListener(type, onPointerEnd, true);
+      for (const type of PRESS_OVER) container.removeEventListener(type, onPressedEvent);
       window.removeEventListener("click", onClick, true);
+      window.removeEventListener("blur", onWindowBlur);
+      window.removeEventListener("pointermove", onPointerMove, true);
     },
   };
 }

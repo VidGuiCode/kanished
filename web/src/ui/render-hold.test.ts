@@ -96,6 +96,79 @@ describe("renderHold", () => {
     expect(done).toHaveBeenCalledTimes(1);
   });
 
+  // The open list of a select can take the "pointerup", and a press can end in another window.
+  const select = (): HTMLSelectElement => {
+    const el = document.createElement("select");
+    box.append(el);
+    return el;
+  };
+  it.each<[string, (el: HTMLElement) => void]>([
+    ["the pressed select changes", (el) => fire(el, "change")],
+    ["the pressed control loses the focus", (el) => fire(el, "focusout")],
+    ["the list was closed with a key", (el) => fire(el, "keyup")],
+    ["the window loses the focus", () => void window.dispatchEvent(new Event("blur"))],
+    ["the press was taken over (a scroll, a drag)", () => fire(window, "pointercancel")],
+    ["the pointer moves with no button down", () => fire(document.body, "pointermove")],
+  ])("a press without a release ends when %s", (_name, end) => {
+    mount(true);
+    const el = select();
+    fire(el, "pointerdown");
+    render();
+    vi.advanceTimersByTime(60_000);
+    expect(done).not.toHaveBeenCalled(); // the press alone does not end
+    end(el);
+    expect(done).not.toHaveBeenCalled(); // the handlers of the event run first
+    vi.runAllTimers();
+    expect(done).toHaveBeenCalledTimes(1);
+    render();
+    expect(done).toHaveBeenCalledTimes(2); // live updates run again
+  });
+
+  it("a press goes on while another field changes or loses the focus, and while the pointer moves with the button down", () => {
+    mount(true);
+    const button = document.createElement("button");
+    box.append(button);
+    fire(button, "pointerdown");
+    render();
+    fire(field, "change"); // the press takes the focus out of the field
+    fire(field, "focusout");
+    window.dispatchEvent(new MouseEvent("pointermove", { buttons: 1 }));
+    vi.runAllTimers();
+    expect(done).not.toHaveBeenCalled();
+    fire(button, "pointerup");
+    vi.runAllTimers();
+    expect(done).toHaveBeenCalledTimes(1);
+  });
+
+  it("the open list of a select stays: a moving pointer ends the press only once the list is closed", () => {
+    mount(true);
+    const el = select();
+    let open = true;
+    vi.spyOn(el, "matches").mockImplementation((selector) => selector === ":open" && open);
+    fire(el, "pointerdown");
+    render();
+    fire(document.body, "pointermove");
+    window.dispatchEvent(new Event("blur"));
+    vi.runAllTimers();
+    expect(done).not.toHaveBeenCalled();
+    open = false;
+    fire(document.body, "pointermove");
+    vi.runAllTimers();
+    expect(done).toHaveBeenCalledTimes(1);
+  });
+
+  it("destroy takes every listener of a press away", () => {
+    mount(true);
+    const el = select();
+    fire(el, "pointerdown");
+    render();
+    hold.destroy();
+    for (const type of ["change", "focusout", "keyup"]) fire(el, type);
+    for (const type of ["blur", "pointermove", "pointerup"]) fire(window, type);
+    vi.runAllTimers();
+    expect(done).not.toHaveBeenCalled();
+  });
+
   it("two reasons: the render waits for the last one; destroy drops it", () => {
     mount(false);
     hold.hold("a");
