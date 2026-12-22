@@ -222,6 +222,21 @@ func TestUntrustedXFFWarnOnce(t *testing.T) {
 	}
 }
 
+// TestUntrustedXFFWarnRepeats keeps the wrong proxy setting visible: the warning says what it
+// does and comes again after an hour.
+func TestUntrustedXFFWarnRepeats(t *testing.T) {
+	var buf bytes.Buffer
+	s, clock := newLimitServer(t, nil, &buf)
+	for range 3 {
+		reqFrom(s, "GET", "/", "172.18.0.1:4000", "", "X-Forwarded-For: 1.2.3.4")
+	}
+	clock.add(proxyWarnEvery)
+	reqFrom(s, "GET", "/", "172.18.0.1:4000", "", "X-Forwarded-For: 1.2.3.4")
+	if n := strings.Count(buf.String(), "all visitors behind this proxy share one address and its limits"); n != 2 {
+		t.Fatalf("warn lines: %d, want 2\n%s", n, buf.String())
+	}
+}
+
 func TestTrustedProxyChain(t *testing.T) {
 	s, _ := newLimitServer(t, []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}, nil)
 	chain := "X-Forwarded-For: 6.6.6.6, 203.0.113.5, 10.0.0.3"

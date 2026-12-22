@@ -24,7 +24,22 @@ const pruneInterval = time.Minute
 type rateLimits struct {
 	ip, link, address, presence, token *limits.Limiter
 	trusted                            []netip.Prefix
-	warnOnce                           sync.Once
+	warnMu                             sync.Mutex
+	warnAt                             time.Time // when the next proxy warning is due
+}
+
+// proxyWarnEvery is how often the log repeats that X-Forwarded-For is ignored.
+const proxyWarnEvery = time.Hour
+
+// warnDue reports whether the proxy warning is due and, when it is, counts it as logged.
+func (l *rateLimits) warnDue(now time.Time) bool {
+	l.warnMu.Lock()
+	defer l.warnMu.Unlock()
+	if now.Before(l.warnAt) {
+		return false
+	}
+	l.warnAt = now.Add(proxyWarnEvery)
+	return true
 }
 
 // chargedByRoute reports whether the middleware charges a request. The decision is by route only,
@@ -36,20 +51,19 @@ func chargedByRoute(r *http.Request) bool {
 		strings.HasPrefix(p, "/.well-known/")
 }
 
-// clientKey returns the limiter key of the request and logs, once per process, that an
-// X-Forwarded-For header from an untrusted peer was ignored (it names the peer, the proxy's
-// address, so the operator knows what to set).
+// clientKey returns the limiter key of the request and logs, at most once per proxyWarnEvery, that
+// an X-Forwarded-For header from an untrusted peer was ignored (it names the peer, the proxy's
+// address, so the operator knows what to set, and says what happens until then).
 func (s *Server) clientKey(r *http.Request) string {
 	if r.Header.Get("X-Forwarded-For") != "" {
 		peer, err := netip.ParseAddrPort(r.RemoteAddr)
-		if err != nil || !limits.IsTrusted(peer.Addr().Unmap(), s.rl.trusted) {
-			s.rl.warnOnce.Do(func() {
-				p := r.RemoteAddr
-				if err == nil {
-					p = peer.Addr().Unmap().String()
-				}
-				s.log.Warn("X-Forwarded-For ignored: the peer is not in KANISHED_TRUSTED_PROXIES", "peer", p)
-			})
+		if (err != nil || !limits.IsTrusted(peer.Addr().Unmap(), s.rl.trusted)) && s.rl.warnDue(s.now()) {
+			p := r.RemoteAddr
+			if err == nil {
+				p = peer.Addr().Unmap().String()
+			}
+			s.log.Warn("X-Forwarded-For ignored: the peer is not in KANISHED_TRUSTED_PROXIES. "+
+				"Until it is, all visitors behind this proxy share one address and its limits.", "peer", p)
 		}
 	}
 	return limits.IPKey(limits.ClientIP(r, s.rl.trusted))
