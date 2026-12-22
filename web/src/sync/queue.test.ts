@@ -274,6 +274,65 @@ describe("PendingQueue", () => {
     q.stop();
   });
 
+  it("an earlier item that is put back during a wait goes before the waiting one", async () => {
+    const posts: string[] = [];
+    let down = false;
+    const { q } = makeQueue((id) => {
+      posts.push(id);
+      return down ? Promise.reject(new ApiError(0, "network", "x")) : Promise.resolve({ seq: posts.length });
+    });
+    q.enqueue(item("A"));
+    await vi.advanceTimersByTimeAsync(0);
+    down = true;
+    q.enqueue(item("B"));
+    await vi.advanceTimersByTimeAsync(0);
+    down = false;
+    q.sendAgain();
+    await vi.advanceTimersByTimeAsync(1300); // the wait after B's failed request
+    expect(posts).toEqual(["A", "B", "A", "B"]);
+    q.stop();
+  });
+
+  it("renew sends an item under a new id; a late answer to the old id does not count for it", async () => {
+    const posts: string[] = [];
+    let answer: () => void = () => {};
+    const { q } = makeQueue(async (id, blob) => {
+      posts.push(`${id} ${blob}`);
+      if (id === "A") await new Promise<void>((resolve) => (answer = resolve));
+      return { seq: posts.length };
+    });
+    q.enqueue(item("A"));
+    await vi.advanceTimersByTimeAsync(0);
+    q.renew("A", "A2");
+    q.renew("unknown", "X");
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(posts).toEqual(["A blob-A", "A2 blob-A"]);
+    expect(q.items().map((x) => [x.id, x.sentSeq])).toEqual([["A2", 2]]);
+    q.renew("A2", "A3"); // an answered item goes out again too
+    await vi.advanceTimersByTimeAsync(0);
+    expect(posts[2]).toBe("A3 blob-A");
+    q.stop();
+  });
+
+  it("batch sends nothing before its last change is made", async () => {
+    const posts: string[] = [];
+    const { q } = makeQueue((id) => {
+      posts.push(id);
+      return Promise.resolve({ seq: posts.length });
+    });
+    q.enqueue({ ...item("A"), sentSeq: 1 });
+    q.enqueue({ ...item("B"), sentSeq: 2 });
+    q.batch(() => {
+      q.enqueue(item("C"));
+      q.confirm("A");
+      q.sendAgain();
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(posts).toEqual(["B", "C"]);
+    q.stop();
+  });
+
   it("a fired wait timer leaves no stale waiter behind (P2-REVIEW)", async () => {
     const { q } = makeQueue(() => Promise.reject(new ApiError(503, "internal", "x")));
     // The waiters are private; read them through a cast, as the other tests do with session fields.

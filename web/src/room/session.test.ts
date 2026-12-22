@@ -1032,6 +1032,156 @@ describe("RoomSession live updates (P2-02)", () => {
     s.stop();
   });
 
+  // A person makes several changes; the server answered the first, none came back on the stream yet.
+  // The server goes away while the others wait and comes back with a backup that ends at backupEnd. The
+  // page has seen the events up to 4, someone else's 5 is on its way, and the first own change is 6.
+  type OwnChange = [type: string, data: Record<string, unknown>];
+  async function answeredThenWaiting(first: OwnChange, waiting: OwnChange[], backupEnd = 2) {
+    const fake = fakeApi("edit");
+    const { s, streams, key } = await openStreamWithCard(newKey(), fake);
+    await s.start();
+    const rejected: unknown[] = [];
+    s.subscribe((e) => {
+      if (e.kind === "rejected") rejected.push(e.code);
+    });
+    const store = fake.mocks.postEvent.getMockImplementation()!;
+    const ids: string[] = [];
+    const send = async ([type, data]: OwnChange): Promise<void> => {
+      const res = await s.send(type, data);
+      expect(res.ok).toBe(true);
+      ids.push((res as { id: string }).id);
+    };
+    const rename = (name: string): Promise<void> => pushEvent(key, fake.events, payload("room.renamed", MEMBER, { name }), { actor: "link:owner" });
+    for (const name of ["r3", "r4"]) await rename(name);
+    await s.receive(fake.events[3]!);
+    await rename("r5");
+    await send(first);
+    await s.flush();
+    expect([s.lastSeq, fake.events[5]?.id]).toEqual([4, ids[0]]);
+    fake.mocks.postEvent.mockRejectedValue(new ApiError(0, "network", "network request failed"));
+    for (const change of waiting) await send(change);
+    await waitUntil(() => fake.mocks.postEvent.mock.calls.length === 2, "the failed request");
+    fake.events.length = backupEnd;
+    fake.mocks.postEvent.mockImplementation(store); // the server is back
+    // names are the stored events after the backup, by the change they carry.
+    const names = (): string[] =>
+      fake.events.slice(backupEnd).map((e) => {
+        const at = fake.posted.find((p) => p.id === e.id)!.blob;
+        return String(fake.posted.findIndex((p) => p.blob === at) + 1);
+      });
+    // settled hands the stored events to the page until nothing waits any more.
+    const settled = async (): Promise<void> => {
+      await waitUntil(() => {
+        void s.receive(fake.events[fake.events.length - 1]!);
+        return s.pendingCount === 0;
+      }, "every change to be confirmed");
+    };
+    return { s, fake, streams, ids, rejected, rename, names, settled };
+  }
+  const OLDER: OwnChange = ["card.updated", { cardId: CARD, title: "Older" }];
+  const NEWER: OwnChange = ["card.updated", { cardId: CARD, title: "Newer" }];
+
+  it("restored backup: a missing change is sent again before the newer ones that wait", async () => {
+    const { s, fake, streams, ids, rejected, settled } = await answeredThenWaiting(OLDER, [NEWER]);
+    streams[0]!.onStatus("online"); // the stream says so before its reset message
+    streams[0]!.onReset?.(2);
+    await settled();
+    expect(fake.posted.map((p) => p.id)).toEqual([ids[0], ids[0], ids[1]]);
+    expect(fake.events.slice(2).map((e) => e.id)).toEqual(ids);
+    expect([s.state.cards[CARD]?.title, rejected]).toEqual(["Newer", []]);
+    s.stop();
+  });
+
+  // The newer change can be stored before the page knows of the backup: its own retry came first.
+  it.each(["the stream's reset message", "the event of the newer change", "a catch-up", "a reset message while its request runs"] as const)(
+    "restored backup: a missing change does not undo a newer one that is stored already (%s)",
+    async (how) => {
+      const { s, fake, streams, ids, rejected, names, settled } = await answeredThenWaiting(OLDER, [NEWER], how === "the event of the newer change" ? 4 : 2);
+      const stored = fake.events.length;
+      let answer: () => void = () => {};
+      if (how === "a reset message while its request runs") {
+        const store = fake.mocks.postEvent.getMockImplementation()!;
+        fake.mocks.postEvent.mockImplementationOnce(async (roomId, body) => {
+          const res = await store(roomId, body);
+          await new Promise<void>((resolve) => (answer = resolve));
+          return res;
+        });
+      }
+      s.retryPending();
+      await waitUntil(() => fake.events.length > stored, "the newer change to be stored");
+      expect(fake.events[stored]?.id).toBe(ids[1]);
+      if (how === "the event of the newer change") await s.receive(fake.events[stored]!);
+      else if (how === "a catch-up") await s.retrySync();
+      else {
+        streams[0]!.onReset?.(2);
+        if (how === "a reset message while its request runs") {
+          await waitUntil(() => s.unsentCount === 2, "the reload");
+          answer();
+        }
+      }
+      expect(s.state.cards[CARD]?.title).toBe("Newer"); // never the older one, also not for a moment
+      await settled();
+      expect(names()).toEqual(["2", "1", "2"]);
+      expect(s.confirmedState.cards[CARD]?.title).toBe("Newer");
+      expect(rejected).toEqual([]);
+      s.stop();
+    },
+  );
+
+  it("restored backup: the order is also put right when both changes arrive at once", async () => {
+    const { s, fake, streams, names, settled } = await answeredThenWaiting(OLDER, [NEWER]);
+    s.retryPending();
+    await waitUntil(() => fake.events.length === 3, "the newer change to be stored");
+    const load = fake.mocks.getEvents.getMockImplementation()!;
+    // The first reload misses the newer change; the next page brings both, in the wrong order.
+    fake.mocks.getEvents.mockImplementationOnce(async () => ({ events: fake.events.slice(0, 2), lastSeq: 2 }));
+    streams[0]!.onReset?.(2);
+    await waitUntil(() => fake.events.length === 4 && s.unsentCount === 0, "the older change to be stored again");
+    fake.mocks.getEvents.mockImplementation(load);
+    await s.receive(fake.events[3]!);
+    await settled();
+    expect(names()).toEqual(["2", "1", "2"]);
+    expect(s.confirmedState.cards[CARD]?.title).toBe("Newer");
+    s.stop();
+  });
+
+  const CARD_2 = "DDDDDDDDDDD";
+  const COL_2 = "EEEEEEEEEEE";
+  it.each<[string, OwnChange, OwnChange, number]>([
+    ["the text of a new card", ["card.created", { cardId: CARD_2, columnId: COL, title: "New", after: null }], ["card.updated", { cardId: CARD_2, description: "Its text" }], 0],
+    ["the text of a new card, and the log has grown since", ["card.created", { cardId: CARD_2, columnId: COL, title: "New", after: null }], ["card.updated", { cardId: CARD_2, description: "Its text" }], 5],
+    // The last column cannot be deleted, so the board ignores it until the new one is there.
+    ["the old column after a new one", ["column.created", { columnId: COL_2, title: "Doing", after: null }], ["column.deleted", { columnId: COL }], 0],
+  ])("restored backup: a change that needed the missing one is sent again after it, not reported as lost (%s)", async (_name, first, second, others) => {
+    const { s, fake, streams, rejected, rename, settled } = await answeredThenWaiting(first, [second]);
+    const wanted = JSON.stringify([s.state.columns, s.state.cards[CARD_2]?.description]);
+    s.retryPending();
+    await waitUntil(() => fake.events.length === 3, "the second change to be stored");
+    for (let i = 0; i < others; i++) await rename(`other ${i}`);
+    streams[0]!.onReset?.(2);
+    await settled();
+    expect(fake.events.length).toBe(5 + others);
+    expect(JSON.stringify([s.confirmedState.columns, s.confirmedState.cards[CARD_2]?.description])).toBe(wanted);
+    expect(rejected).toEqual([]);
+    s.stop();
+  });
+
+  it("restored backup: a stored change that the missing one does not touch is not sent twice", async () => {
+    const comment: OwnChange = ["comment.added", { cardId: CARD, commentId: "FFFFFFFFFFF", text: "Hello" }];
+    const column: OwnChange = ["column.renamed", { columnId: COL, title: "Doing" }];
+    const { s, fake, streams, rejected, names, settled } = await answeredThenWaiting(OLDER, [comment, column]);
+    s.retryPending();
+    await waitUntil(() => fake.events.length === 4, "both changes to be stored");
+    streams[0]!.onReset?.(2);
+    await settled();
+    // The comment is on the same card, but it is there already. The column has nothing to do with it.
+    expect(names()).toEqual(["2", "3", "1"]);
+    expect(s.confirmedState.cards[CARD]).toMatchObject({ title: "Older", comments: [{ text: "Hello" }] });
+    expect(s.confirmedState.columns.map((c) => c.title)).toEqual(["Doing"]);
+    expect(rejected).toEqual([]);
+    s.stop();
+  });
+
   it("a page the server cut short is followed until lastSeq", async () => {
     const keyBytes = newKey();
     const fake = fakeApi("edit");

@@ -27,7 +27,7 @@ import { EventStream } from "../sync/stream";
 import type { EventStreamOptions, RoomMessage, StreamStatus } from "../sync/stream";
 import { PendingQueue } from "../sync/queue";
 import type { PendingItem, QueueOutcome } from "../sync/queue";
-import { isDone, replacedTexts, seenTexts } from "./change";
+import { isDone, isRelated, replacedTexts, seenTexts } from "./change";
 import type { Change } from "./change";
 import { backoffDelay } from "../sync/backoff";
 import { decodePresence, encodePresence, PresenceSender } from "../sync/presence";
@@ -82,7 +82,7 @@ type FetchResult = {
   gapFrom: number | null;
   details: Map<number, EntryDetail>;
   ignored: string[];
-  seen: string[]; // the ids of the fetched events
+  seen: Map<string, number>; // the fetched events: id to seq
 };
 
 // applyRecording applies one event to a draft (draftOf) and, when the reducer applied it, records
@@ -410,8 +410,7 @@ export class RoomSession {
       },
       onStatus: (s) => {
         this._status = s;
-        // The connection is back: queued changes do not wait out the backoff of the time without it.
-        if (s === "online") this.queue.retryNow();
+        if (s === "online") this.sendWaiting();
         this.emit({ kind: "status", status: s });
       },
       onFatal: (code) => this.fatal(code),
@@ -419,6 +418,15 @@ export class RoomSession {
     this.stream.start();
     this.startPresence();
     void this.checkTokens();
+  }
+
+  // sendWaiting sends the queued changes when the connection is back: they do not wait out the backoff
+  // of the time without it. The server can have come back with an older backup that lacks a change it
+  // had answered (PROTOCOL.md §7). While one is not confirmed yet the log is read first, so that such
+  // a change is sent again before the ones made after it.
+  private sendWaiting(): void {
+    if (this.unsentCount === 0 || this.unsentCount === this.pendingCount) this.queue.retryNow();
+    else void this.retrySync().then(() => this.queue.retryNow());
   }
 
   // handlePresence forwards one stream presence message to the subscribers; the view decodes it with
@@ -575,7 +583,7 @@ export class RoomSession {
     let unreadable = 0;
     const details = new Map<number, EntryDetail>();
     const ignored: string[] = [];
-    const seen: string[] = [];
+    const seen = new Map<string, number>();
     for (;;) {
       const page = await this.api.getEvents(this.roomId, cur, 500);
       for (const env of page.events) {
@@ -583,7 +591,7 @@ export class RoomSession {
         if (env.seq > cur + 1 && gap === null) gap = env.seq;
         cur = env.seq;
         fetched += 1;
-        seen.push(env.id);
+        seen.set(env.id, env.seq);
         try {
           const payload = await decryptEnvelope(this.key, this.roomId, env);
           applyRecording(state, env, payload, details, ignored);
@@ -647,7 +655,7 @@ export class RoomSession {
       this.onUnreadable(err);
     }
     this.cursor = Math.max(this.cursor, env.seq);
-    this.settle(ignored, [env.id]);
+    this.settle(ignored, new Map([[env.id, env.seq]]));
     this.maybeWriteSnapshot();
   }
 
@@ -658,10 +666,13 @@ export class RoomSession {
     if (lastSeq < this.lastSeq) await this.reloadFromSnapshot(true);
   }
 
-  // isReplaced says whether another event stands where the server stored a change of this page: the
-  // log was replaced by an older backup and has grown again since (PROTOCOL.md §7).
+  // isReplaced says whether the event shows that the log was replaced by an older backup and has grown
+  // again since (PROTOCOL.md §7): another event stands where the server stored a change of this page,
+  // or an own change stands below one that was sent before it.
   private isReplaced(env: Envelope): boolean {
-    return this.queue.items().some((x) => x.sentSeq === env.seq && x.id !== env.id);
+    const items = this.queue.items();
+    const own = items.findIndex((x) => x.id === env.id);
+    return items.some((x, i) => x.sentSeq !== null && i !== own && (x.sentSeq === env.seq || (i < own && x.sentSeq > env.seq)));
   }
 
   // catchUpNow fetches the missed events after lastSeq and applies them through the same rules as
@@ -687,7 +698,7 @@ export class RoomSession {
       // The page goes into one draft, which becomes the confirmed state when it is complete.
       const next = draftOf(this._confirmed);
       const ignored: string[] = [];
-      const seen: string[] = [];
+      const seen = new Map<string, number>();
       for (const env of page.events) {
         if (env.seq <= next.lastSeq) continue;
         try {
@@ -698,7 +709,7 @@ export class RoomSession {
           next.lastSeq = env.seq;
           this.onUnreadable(err);
         }
-        seen.push(env.id);
+        seen.set(env.id, env.seq);
       }
       this._confirmed = next;
       this.cursor = Math.max(this.cursor, next.lastSeq);
@@ -737,24 +748,60 @@ export class RoomSession {
   }
 
   // settle ends the apply of confirmed events: the own events among them leave the queue, the
-  // displayed state is built again and the subscribers are told. seen are the ids of the events
-  // that arrived, ignored the ids of those the reducer did not apply. An own change among the
+  // displayed state is built again and the subscribers are told. seen are the events that arrived (id
+  // to seq), ignored the ids of those the reducer did not apply. An own change among the
   // ignored ones lost against a change that was stored first (its column was deleted, say): it is
   // reported as rejected, not as saved, unless the board is as it wanted anyway. sendAgain sends the
   // own events that are not among seen once more: their seqs belong to a log that is gone.
-  private settle(ignored: string[], seen: string[] = [], sendAgain = false): void {
-    const items = this.queue.items();
-    const lost = ignored.length === 0 ? [] : items.filter((x) => ignored.includes(x.id) && !isDone(this._confirmed, x.payload));
-    for (const id of items.map((x) => x.id)) {
-      if (!seen.includes(id)) continue;
-      this.queue.confirm(id);
-      this.clearConfirmTimer(id);
-    }
-    if (sendAgain) this.queue.sendAgain();
-    this.confirmApplied();
+  private settle(ignored: string[], seen: ReadonlyMap<string, number> = new Map(), sendAgain = false): void {
+    let lost: PendingItem[] = [];
+    this.queue.batch(() => {
+      this.renewOvertaken(ignored, seen, sendAgain);
+      const items = this.queue.items();
+      lost = items.filter((x) => ignored.includes(x.id) && !isDone(this._confirmed, x.payload));
+      for (const id of items.map((x) => x.id)) {
+        if (!seen.has(id)) continue;
+        this.queue.confirm(id);
+        this.clearConfirmTimer(id);
+      }
+      if (sendAgain) this.queue.sendAgain();
+      this.confirmApplied();
+    });
     this.recompute();
     this.emit(lost.length > 0 ? { kind: "state", rollback: true } : { kind: "state" });
     for (const item of lost) this.reject(item, "not_applied", messageFor("not_applied"));
+  }
+
+  // renewOvertaken keeps the order in which this person made their changes. After a restored backup an
+  // own change can be in the log already while one that was made before it is missing, or stands after
+  // it. The earlier one would undo it (an older title over the newer one), or was needed by it (a new
+  // card and its description). Such a change is sent once more, as a new event after the earlier one.
+  // A change that has nothing to do with the earlier one, or that would change nothing any more,
+  // stays as it is.
+  private renewOvertaken(ignored: string[], seen: ReadonlyMap<string, number>, restoredLog: boolean): void {
+    const earlier: { payload: Payload; seq: number | null }[] = []; // seq null: not in the log
+    for (const { id, payload, sentSeq } of [...this.queue.items()]) {
+      const answered = restoredLog || sentSeq === null || sentSeq > this.lastSeq ? null : sentSeq;
+      let seq = seen.get(id) ?? answered;
+      const at = seq;
+      const late = at === null ? [] : earlier.filter((e) => e.seq === null || e.seq > at);
+      if (late.length > 0 && (ignored.includes(id) || late.some((e) => isRelated(e.payload, payload)))) {
+        const waiting = earlier.filter((e) => e.seq === null).map((e) => e.payload);
+        if (this.appliesAfter(waiting, payload)) {
+          this.queue.renew(id, newId(16));
+          this.clearConfirmTimer(id);
+          seq = null;
+        }
+      }
+      earlier.push({ payload, seq });
+    }
+  }
+
+  // appliesAfter says whether the reducer would apply a change once the waiting ones are stored.
+  private appliesAfter(waiting: Payload[], payload: Payload): boolean {
+    const s = draftOf(this._confirmed);
+    waiting.forEach((p, i) => applyToDraft(s, this.pendingEnvelope("", p, i), p));
+    return applyToDraft(s, this.pendingEnvelope("", payload, waiting.length), payload);
   }
 
   // reject tells the subscribers that an own change did not come to the board.

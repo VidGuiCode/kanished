@@ -1,6 +1,9 @@
 // offline.spec.ts (P2-20, FR-SYNC-03, FR-SYNC-01): the app shows "offline", keeps working, reconnects
 // by itself and catches up on what it missed. Three failures are tested: the browser goes offline,
 // one POST fails at the network layer, and the server itself goes away and comes back.
+import { cp, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { Browser, BrowserContext, Page } from "@playwright/test";
 import { b64u } from "../src/crypto/b64u";
@@ -144,6 +147,76 @@ test.describe("offline and catch-up (P2-20)", () => {
       expect(await titlesOf(page, "To do")).toEqual(await titlesOf(b, "To do"));
     } finally {
       await ctx.close();
+    }
+  });
+
+  // The backup lacks a title that the server had answered; the person corrected it meanwhile.
+  test("after an older backup was restored, a corrected title stays the last one for everyone", async ({ page, browser }) => {
+    test.setTimeout(120_000);
+    const dataDir = process.env.KANISHED_E2E_DATA ?? "";
+    expect(dataDir).not.toBe("");
+    const tmp = await mkdtemp(join(tmpdir(), "kanished-backup-"));
+    // While muted, the page gets nothing from its stream, so it does not see its own change come back.
+    await page.addInitScript(() => {
+      const w = window as unknown as { muted?: boolean };
+      const real = window.fetch;
+      window.fetch = async (...args) => {
+        const res = await real(...args);
+        const url = args[0] instanceof Request ? args[0].url : String(args[0]);
+        if (!url.includes("/stream") || res.body === null) return res;
+        const body = res.body.pipeThrough(new TransformStream({ transform: (chunk, out) => (w.muted === true ? undefined : out.enqueue(chunk)) }));
+        return new Response(body, { status: res.status, headers: res.headers });
+      };
+    });
+    const { b, ctx } = await twoUsers(page, browser);
+    const setTitle = async (title: string): Promise<void> => {
+      await page.locator(".card-panel .card-panel-edit-title").click();
+      await page.locator(".card-panel-title-input").fill(title);
+      await page.keyboard.press("Enter");
+    };
+    try {
+      const first = `First title ${mark()}`;
+      await addCard(page, "To do", first);
+      await waitForStoredChanges(page);
+      await restartServer(() => cp(dataDir, tmp, { recursive: true }));
+      for (const p of [page, b]) await expect(p.locator(".banner-offline")).toHaveCount(0, { timeout: 30_000 });
+      const extra = `Lost card ${mark()}`; // the page is ahead of the backup
+      await expect(page.locator(".add-card").first()).toBeEnabled({ timeout: 30_000 });
+      await addCard(page, "To do", extra);
+      await waitForStoredChanges(page);
+
+      const posts: string[] = [];
+      page.on("response", (res) => {
+        if (res.request().method() === "POST" && res.url().endsWith("/events") && res.ok()) posts.push(res.request().postData() ?? "");
+      });
+      await page.evaluate(() => ((window as unknown as { muted?: boolean }).muted = true));
+      await card(page, first).click();
+      await setTitle(`Older title ${mark()}`);
+      await expect.poll(() => posts.length, { timeout: 5000 }).toBe(1);
+      // The correction does not reach the server any more.
+      const newer = `Newer title ${mark()}`;
+      const events = "**/api/v1/rooms/*/events";
+      await page.route(events, (route) => (route.request().method() === "POST" ? route.abort("failed") : route.continue()));
+      await setTitle(newer);
+      await expect(page.locator('main.board[data-pending="2"]')).toBeAttached({ timeout: 5000 });
+      await restartServer(async () => {
+        await page.unroute(events);
+        await rm(dataDir, { recursive: true });
+        await cp(tmp, dataDir, { recursive: true });
+        await page.evaluate(() => ((window as unknown as { muted?: boolean }).muted = false));
+      });
+      await waitForStoredChanges(page);
+      await expect(page.locator(".card-panel")).toContainText(newer);
+      await expect(card(page, extra)).toHaveCount(0); // the backup is what the server has now
+      await expect(page.locator(".toast-alert, .msg-bar")).toHaveCount(0);
+      await b.reload(); // what the server has for everyone who opens the room
+      await expect(card(b, newer)).toBeVisible({ timeout: 10_000 });
+      // The missing change was sent again as it was, and the correction after it. When the correction's
+      // own retry ran before the stream was back, the correction is there twice.
+      expect(posts.lastIndexOf(posts[0]!)).toBe(posts.length - 2);
+    } finally {
+      await ctx.close();
+      await rm(tmp, { recursive: true, force: true });
     }
   });
 });

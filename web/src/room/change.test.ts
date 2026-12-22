@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { makeCard, makeState } from "../testutil/fakes";
-import { replacedTexts, seenTexts } from "./change";
+import { isRelated, replacedTexts, seenTexts } from "./change";
 import type { Change } from "./change";
 
 function board() {
@@ -36,5 +36,22 @@ describe("what the author of a change knew of the texts it replaces", () => {
     const earlier = [own("first", ["Card one"]), own("other card", ["x"], "c2"), { type: "card.updated", data: { cardId: "c1", description: "text" }, seen: { description: ["about"] } }];
     expect(seenTexts({ title: "first" }, own("second", []), earlier)).toEqual({ title: ["first", "first", "Card one"] });
     expect(seenTexts({}, { type: "card.moved", data: { cardId: "c1" } }, earlier)).toBeUndefined();
+  });
+});
+
+describe("isRelated", () => {
+  it.each<[boolean, string, Record<string, unknown>, string, Record<string, unknown>]>([
+    [true, "card.updated", { cardId: "c1", title: "a" }, "card.updated", { cardId: "c1", title: "b" }],
+    [false, "card.updated", { cardId: "c1", title: "a" }, "card.updated", { cardId: "c2", title: "a" }],
+    [true, "column.created", { columnId: "k", title: "a", after: null }, "card.created", { cardId: "c1", columnId: "k", title: "a", after: null }],
+    [true, "label.created", { labelId: "l" }, "card.labeled", { cardId: "c1", labelId: "l" }],
+    [true, "card.created", { cardId: "c1", columnId: "k" }, "dependency.added", { cardId: "c2", blockedBy: "c1" }],
+    [true, "member.joined", { memberId: "m" }, "card.assigned", { cardId: "c1", memberId: "m" }],
+    [false, "column.created", { columnId: "k", after: null }, "column.created", { columnId: "l", after: null }],
+    [true, "room.renamed", { name: "a" }, "room.renamed", { name: "b" }],
+    [false, "room.renamed", { name: "a" }, "card.updated", { cardId: "c1" }],
+    [false, "card.updated", { cardId: "c1" }, "room.renamed", { name: "a" }],
+  ])("%s: %s %j and %s %j", (related, type, data, type2, data2) => {
+    expect(isRelated({ type, data }, { type: type2, data: data2 })).toBe(related);
   });
 });

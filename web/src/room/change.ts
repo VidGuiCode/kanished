@@ -48,6 +48,18 @@ export function seenTexts(replaced: Record<string, string>, change: Change, earl
   return out;
 }
 
+// REFERENCES are the keys of a change's data that name a thing of the board. An item, comment or link
+// always comes with its card.
+const REFERENCES = ["cardId", "columnId", "labelId", "memberId", "blockedBy", "after"];
+
+// isRelated says whether two changes name the same thing of the board, so that their order can matter.
+// Changes that name nothing (the room's name) are related to those of the same type.
+export function isRelated(a: Change, b: Change): boolean {
+  const named = (c: Change): unknown[] => REFERENCES.map((key) => c.data[key]).filter((id) => typeof id === "string");
+  const ids = named(a);
+  return ids.length === 0 ? a.type === b.type : named(b).some((id) => ids.includes(id));
+}
+
 // isDone says whether the board already is the way an ignored change wanted it: two people
 // archived the same card, or deleted the same comment, at once. The second event changes nothing
 // (PROTOCOL.md §4.5), and its author got what they asked for.
