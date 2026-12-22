@@ -98,8 +98,9 @@ without a prototype; `constructor` is a valid id, `__proto__` is not).
 value and must be an object; anything else makes the event invalid.
 - Key names are compared exactly, with case. A key that differs only in case (`Type`,
   `CARDID`) is an unknown key and is ignored. This holds at every level.
-- A key that occurs twice in one object: the **last** occurrence counts (as `JSON.parse`).
-  This holds at every level.
+- A key that occurs twice in one object: the **last** occurrence counts (as `JSON.parse`), and the
+  earlier ones count for nothing, also when their value has the wrong type. This holds at every
+  level.
 - Unknown keys are ignored at every level.
 - `v`: a JSON number equal to 1 (`1`, `1.0`, `1e0` are the same). Anything else, also a
   missing `v`, makes the event invalid.

@@ -162,7 +162,8 @@ compaction to delete old events and reclaim space. New events must fit the room 
 ### D-026 Event data decoded with encoding/json/v2
 - **Date:** 2026-12-03 · **Task:** P2-FIX-01 · **Status:** accepted
 - **Decision:** Go decodes event payload data with the standard library `encoding/json/v2`
-  (exact key names, `AllowDuplicateNames`, `AllowInvalidUTF8`) through `decodeData`, and the
+  (exact key names, `AllowInvalidUTF8`) through `decodeData`, which first drops every occurrence of
+  a duplicate key but the last, and the
   top-level payload through a map in `DecodePayload`; v1 `json.Unmarshal` into a struct is never
   used for payload text.
 - **Reason:** v1 matches struct keys without case, TypeScript does not; the two reducers must read

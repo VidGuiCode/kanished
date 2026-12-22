@@ -569,6 +569,68 @@
           "card0000002": {"title": "B", "archived": false}
         }
       }
+    },
+    {
+      "name": "a duplicate data key whose first value has the wrong type: the last one counts",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"A\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000002\",\"columnId\":\"colTodo0001\",\"title\":\"B\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.deleted\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":5,\"cardId\":\"card0000001\"}}"
+      ],
+      "expect": {
+        "lastSeq": 4,
+        "ignored": 0,
+        "cards": {
+          "card0000002": {"title": "B", "archived": false}
+        }
+      }
+    },
+    {
+      "name": "a duplicate data key whose last value has the wrong type: the event is invalid",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"A\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.deleted\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"cardId\":5}}"
+      ],
+      "expect": {
+        "lastSeq": 3,
+        "ignored": 1,
+        "cards": {
+          "card0000001": {"title": "A", "archived": false}
+        }
+      }
+    },
+    {
+      "name": "duplicate keys in room.created and inside its columns, the first ones with the wrong type",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":null,\"name\":\"R\",\"columns\":[{\"columnId\":\"colOld00001\",\"title\":\"Old\",\"done\":true},7],\"columns\":[{\"columnId\":7,\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":\"no\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"A\",\"after\":null}}"
+      ],
+      "expect": {
+        "lastSeq": 2,
+        "ignored": 0,
+        "name": "R",
+        "columns": ["colTodo0001"],
+        "cards": {
+          "card0000001": {"title": "A", "archived": false}
+        }
+      }
+    },
+    {
+      "name": "a duplicate data key with an object first",
+      "events": [
+        "{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"R\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"To do\",\"done\":false}]}}",
+        "{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"A\",\"after\":null}}",
+        "{\"v\":1,\"type\":\"card.updated\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"cardId\":\"card0000001\",\"title\":{\"x\":1},\"title\":\"New\",\"extra\":1e999}}"
+      ],
+      "expect": {
+        "lastSeq": 3,
+        "ignored": 0,
+        "cards": {
+          "card0000001": {"title": "New", "archived": false}
+        }
+      }
     }
   ]
 }
