@@ -50,8 +50,8 @@ const boardUrl = /\/r\/[A-Za-z0-9_-]{22}$/;
 async function wrappedLine(page: Page, token: string): Promise<{ box: number; rows: number[]; indent: string }> {
   return page.evaluate((value) => {
     const lines = Array.from(document.querySelectorAll<HTMLElement>(".token-snippet-line"));
-    const line = lines.filter((l) => (l.textContent ?? "").trim() === `"${value}"`).pop();
-    if (line === undefined) throw new Error("no line with the token alone");
+    const line = lines.filter((l) => (l.textContent ?? "").trim() === `"KANISHED_TOKEN": "${value}"`).pop();
+    if (line === undefined) throw new Error("no line with the token");
     const text = line.firstChild as Text;
     const range = document.createRange();
     const start = text.data.length - text.data.trimStart().length;
@@ -291,7 +291,7 @@ test.describe("connecting an AI agent (P3-FIX-03)", () => {
 
     // The recommended line first, then the JSON config. No Docker block before the image exists.
     await expect(page.locator(".token-snippet-title")).toHaveText(["Claude Code (bridge)", "Other MCP clients (JSON config)"]);
-    await expect(page.locator(".token-snippet-text").first()).toHaveText(`claude mcp add kanished -- kanished mcp --token "${token}"`);
+    await expect(page.locator(".token-snippet-text").first()).toHaveText(`claude mcp add kanished -e KANISHED_TOKEN="${token}" -- kanished mcp`);
     await expect(page.locator(".token-snippet-note")).toHaveText([
       "Needs the kanished program on this computer: see “The kanished program” in the README.",
     ]);
@@ -300,7 +300,7 @@ test.describe("connecting an AI agent (P3-FIX-03)", () => {
 
     // The JSON config: the text is the config, and the token's line wraps under its own start.
     const json = await page.locator(".token-snippet-text").nth(1).evaluate((el) => el.textContent ?? "");
-    expect(JSON.parse(json)).toEqual({ mcpServers: { kanished: { command: "kanished", args: ["mcp", "--token", token] } } });
+    expect(JSON.parse(json)).toEqual({ mcpServers: { kanished: { command: "kanished", args: ["mcp"], env: { KANISHED_TOKEN: token } } } });
     const line = await wrappedLine(page, token);
     expect(line.indent).toBe("8");
     expect(line.rows.length).toBeGreaterThanOrEqual(2); // the token is longer than the box

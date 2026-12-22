@@ -505,8 +505,9 @@ kan_local_<b64u(JSON)>      JSON = {"u":"https://host","r":"<roomId>","t":"<toke
 kan_web_<b64u(JSON)>        same JSON
 ```
 
-- **Local token** → bridge: `kanished mcp --token kan_local_…`. The bridge calls the HTTP API with
-  `Authorization: Bearer <b64u(S)>` and decrypts with `K` locally.
+- **Local token** → bridge: `kanished mcp` with the token in the environment variable
+  `KANISHED_TOKEN`, or as `--token kan_local_…` (which wins when both are set). The bridge calls
+  the HTTP API with `Authorization: Bearer <b64u(S)>` and decrypts with `K` locally.
 - **Web token** → `POST https://host/mcp` with `Authorization: Bearer kan_web_…`. The server parses
   it, checks `hash(S)` against token `t` of room `r` and that `kind == web`, decrypts in memory for
   this request, and forgets `K` when the request ends. `K` and the token are never logged, stored

@@ -400,7 +400,7 @@ describe("renderTokensView: the token, shown once", () => {
     expect(need(".token-once-lead").textContent).toBe("It is shown only once. Anyone with this token can read and change this board.");
     expect(need<HTMLInputElement>(".token-value").readOnly).toBe(true);
     expect(texts(".token-snippet-title")).toEqual(["Claude Code (bridge)", "Other MCP clients (JSON config)"]);
-    expect(texts(".token-snippet-text")[0]).toBe(`claude mcp add kanished -- kanished mcp --token "${token}"`);
+    expect(texts(".token-snippet-text")[0]).toBe(`claude mcp add kanished -e KANISHED_TOKEN="${token}" -- kanished mcp`);
     expect(texts(".token-snippet-note")).toEqual(["Needs the kanished program on this computer: see “The kanished program” in the README."]);
     // The form is away while the token shows, and the one filled button is Done.
     expect(q(".token-form")).toBeNull();
@@ -477,7 +477,7 @@ describe("renderTokensView: the token, shown once", () => {
     buttons[1]?.click();
     await waitUntil(() => buttons[1]?.textContent === "Copied", "Copied on the second block");
     expect(JSON.parse(writeText.mock.calls[0]?.[0] ?? "")).toEqual({
-      mcpServers: { kanished: { command: "kanished", args: ["mcp", "--token", token] } },
+      mcpServers: { kanished: { command: "kanished", args: ["mcp"], env: { KANISHED_TOKEN: token } } },
     });
     expect(buttons[0]?.textContent).toBe("Copy");
   });
@@ -786,13 +786,13 @@ describe("renderTokensView: connecting an agent (P3-FIX-03)", () => {
     mount(session(), api);
     const token = await createInUi("Agent A");
     const pres = Array.from(document.querySelectorAll<HTMLElement>(".token-snippet-text"));
-    const json = JSON.stringify({ mcpServers: { kanished: { command: "kanished", args: ["mcp", "--token", token] } } }, null, 2);
+    const json = JSON.stringify({ mcpServers: { kanished: { command: "kanished", args: ["mcp"], env: { KANISHED_TOKEN: token } } } }, null, 2);
     // The text of the box is the text of the snippet, spaces and line breaks included.
     expect(pres[1]?.textContent).toBe(json);
     const lines = Array.from(pres[1]?.querySelectorAll<HTMLElement>(".token-snippet-line") ?? []);
     expect(lines.length).toBe(json.split("\n").length);
     const tokenLine = lines.find((l) => (l.textContent ?? "").includes(token));
-    expect(tokenLine?.textContent).toBe(`        "${token}"\n`); // 8 spaces: the fourth level of the JSON
+    expect(tokenLine?.textContent).toBe(`        "KANISHED_TOKEN": "${token}"\n`); // 8 spaces: the fourth level of the JSON
     expect(tokenLine?.classList.contains("is-indented")).toBe(true);
     expect(tokenLine?.style.getPropertyValue("--indent")).toBe("8");
     // The first and the last line start at the edge: no indent to keep.

@@ -70,10 +70,13 @@ page.
 on the agent's machine and decrypts locally. The server never sees the key.
 
 ```bash
-claude mcp add kanished -- kanished mcp --token "kan_local_..."
+claude mcp add kanished -e KANISHED_TOKEN="kan_local_..." -- kanished mcp
 # or, without installing the binary:
-claude mcp add kanished -- docker run -i --rm ghcr.io/<you>/kanished mcp --token "kan_local_..."
+claude mcp add kanished -e KANISHED_TOKEN="kan_local_..." -- docker run -i --rm -e KANISHED_TOKEN ghcr.io/<you>/kanished mcp
 ```
+
+The token goes into the environment, not into the arguments: every account on a computer can read the
+arguments of a running program. `--token` still works.
 
 Transport: stdio (Claude Code, Cursor and other MCP clients that run local commands).
 
