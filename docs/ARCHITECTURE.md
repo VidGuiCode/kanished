@@ -128,6 +128,8 @@ func (st *Store) Authenticate(ctx context.Context, roomID, secretHash string) (C
 func (st *Store) ReplaceLink(ctx context.Context, roomID string, role Role, secretHash string, version int) error // view/edit only; version must be stored+1, else ErrConflict (P2-18)
 func (st *Store) AppendEvent(ctx context.Context, roomID, eventID, actor, blob string, now int64) (seq, ts int64, existed bool, err error)
 func (st *Store) Events(ctx context.Context, roomID string, after int64, limit int) ([]events.Envelope, int64, error)
+func (st *Store) EventsPage(ctx context.Context, roomID string, after int64, limit int, maxBytes int64) ([]events.Envelope, int64, error) // Events bounded by bytes too, at least one event (D-030)
+func (st *Store) SnapshotSize(ctx context.Context, roomID string, before int64) (int64, error) // blob length without reading it
 func (st *Store) Snapshot(ctx context.Context, roomID string, before int64) (SnapshotRow, error) // before <= 0: newest (P2-FIX-09a)
 func (st *Store) PutSnapshot(ctx context.Context, roomID string, upToSeq int64, blob string, formatVersion int, now int64) error
 func (st *Store) Touch(ctx context.Context, roomID string, now int64) error
@@ -160,6 +162,8 @@ func IPKey(a netip.Addr) string                           // IPv4 full address, 
 // internal/server/ratelimit.go (P3-12): rateLimitIP middleware decided by route only (POST /api/v1/rooms,
 // /oauth/*, /.well-known/*), chargeFailedAuth (called by authenticate on every failure), writeRateLimited (429 + Retry-After)
 // allowCredential charges authenticated callers by token, link and address, or presence before the role check.
+// internal/limits.Budget (D-030): a total and a share per key, with or without waiting; used for the memory of
+// large requests (server/memory.go) and for open streams (server/stream.go).
 // internal/room — Hub (P2-01): per-room SSE subscribers and fan-out (PROTOCOL.md §7). Data arrives as
 // ready JSON, so the package imports only the standard library.
 type Message struct{ Event string; Seq int64; Data []byte } // Event: "event" | "presence" | "room" (P3-01; Phase 4 adds "burned")
@@ -171,6 +175,8 @@ func (h *Hub) Subscribe(roomID, actor string) *Subscription
 func (s *Subscription) C() <-chan Message                     // closed when the hub drops the subscription
 func (s *Subscription) Actor() string
 func (h *Hub) Unsubscribe(s *Subscription)                    // idempotent; the channel is closed exactly once
+func (s *Subscription) Ended() bool                           // dropped by the hub; catch-up checks it before every write
+func (s *Subscription) Done(m Message)                        // the reader finished with m; its bytes leave the hub's queue (D-030)
 func (h *Hub) DisconnectActor(roomID, actor string) int       // closes every subscription of that actor in that room (P2-18 link reset)
 func (h *Hub) Publish(roomID string, m Message)               // never blocks; a full buffer drops the subscriber
 type RoomEvent struct{ ExpiresAt int64; InactivityDays int; WebConnectorActive bool; WebConnectorSince int64 } // "room" message data (P3-01)
@@ -305,7 +311,10 @@ func (r *Room) Identity(ctx context.Context) (mcp.Identity, error) // rights fro
 
 - Plain HTTP on `KANISHED_ADDR` behind a TLS reverse proxy. Client IP from `X-Forwarded-For` only
   when the peer is in `KANISHED_TRUSTED_PROXIES`.
-- Server timeouts: ReadHeader 5 s, Read 30 s, Idle 120 s, no write timeout (SSE).
+- Server timeouts: ReadHeader 5 s, Read 30 s, Idle 120 s. No write timeout for a whole response
+  (SSE); `statusWriter` sets a deadline of 30 s for every 32 KiB of any response instead.
+- Bounds on memory, streams and connections: DECISIONS.md D-030 (`internal/server/memory.go`,
+  `stream.go`, `listener.go`, `internal/room`).
 - The server makes no outgoing connections.
 
 ## 8. Security and privacy

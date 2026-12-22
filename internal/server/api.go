@@ -24,11 +24,19 @@ const apiBodyLimit = 128 * 1024
 // decodeJSON decodes one JSON request body into v with a size limit. Content-Type must be
 // application/json (parameters allowed), unknown fields and trailing data are rejected. It
 // writes the error response itself and returns false on failure; errors never echo values, only
-// field names.
+// field names. A large body needs a share of the server's memory before it is read (D-030).
 func decodeJSON(w http.ResponseWriter, r *http.Request, limit int64, v any) bool {
 	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mt != "application/json" {
 		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "Content-Type must be application/json")
+		return false
+	}
+	size := r.ContentLength
+	if size < 0 || size > limit {
+		size = limit
+	}
+	if size > smallBody && !shareOf(r).take(r.Context(), bodyCost*size) {
+		writeBusy(w)
 		return false
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, limit)
@@ -55,6 +63,20 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, limit int64, v any) bool
 	return true
 }
 
+// bearerHash returns the hash of the access secret in the Authorization header, or false when the
+// header is missing or malformed.
+func bearerHash(r *http.Request) (string, bool) {
+	scheme, token, found := strings.Cut(r.Header.Get("Authorization"), " ")
+	if !found || !strings.EqualFold(scheme, "Bearer") || token == "" || strings.ContainsAny(token, " \t") {
+		return "", false
+	}
+	secret, err := crypto.DecodeB64U(token)
+	if err != nil || len(secret) != 32 {
+		return "", false
+	}
+	return crypto.HashSecret(secret), true
+}
+
 // authenticate checks the bearer access secret of a room request against the credential's role
 // (PROTOCOL.md §2, §6.2). It writes the error response itself and returns ok=false on failure.
 // It does not record room activity; for an API token it records the token's last use. A token's
@@ -70,24 +92,15 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, need store
 		httpx.WriteError(w, http.StatusNotFound, "room_not_found", "room not found")
 		return "", store.Credential{}, false
 	}
-	h := r.Header.Get("Authorization")
-	scheme, token, found := strings.Cut(h, " ")
-	if !found || !strings.EqualFold(scheme, "Bearer") || token == "" || strings.ContainsAny(token, " \t") {
+	hash, found := bearerHash(r)
+	if !found {
 		if !s.chargeFailedAuth(w, r) {
 			return "", store.Credential{}, false
 		}
 		httpx.WriteError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid credential")
 		return "", store.Credential{}, false
 	}
-	secret, err := crypto.DecodeB64U(token)
-	if err != nil || len(secret) != 32 {
-		if !s.chargeFailedAuth(w, r) {
-			return "", store.Credential{}, false
-		}
-		httpx.WriteError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid credential")
-		return "", store.Credential{}, false
-	}
-	cred, err = s.st.Authenticate(r.Context(), roomID, crypto.HashSecret(secret))
+	cred, err := s.st.Authenticate(r.Context(), roomID, hash)
 	if err != nil {
 		if errors.Is(err, store.ErrUnauthorized) || errors.Is(err, store.ErrRoomNotFound) {
 			if !s.chargeFailedAuth(w, r) {
@@ -169,9 +182,15 @@ func validEventID(s string) bool {
 // checkBlobFormat checks only the outer blob format (base64url, ≥ 29 bytes, version 0x01) — the
 // server cannot and does not decrypt (PROTOCOL.md §3).
 func checkBlobFormat(blob string) error {
-	raw, err := crypto.DecodeB64U(blob)
-	if err != nil || len(raw) < 1+12+16 || raw[0] != 0x01 {
-		return errors.New("not a valid encrypted blob")
+	bad := errors.New("not a valid encrypted blob")
+	const part = 4096 // decoded in parts of whole groups, so a large snapshot is not copied
+	for first := true; first || blob != ""; first = false {
+		n := min(part, len(blob))
+		raw, err := crypto.DecodeB64U(blob[:n])
+		if err != nil || first && (len(raw) < 1+12+16 || raw[0] != 0x01) {
+			return bad
+		}
+		blob = blob[n:]
 	}
 	return nil
 }

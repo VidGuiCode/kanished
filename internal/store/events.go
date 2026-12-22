@@ -106,42 +106,7 @@ func (st *Store) AppendEvent(ctx context.Context, roomID, eventID, actor, blob s
 // The slice is empty and non-nil when there are none. after < 0 or limit outside 1–1000 →
 // ErrBadInput.
 func (st *Store) Events(ctx context.Context, roomID string, after int64, limit int) ([]events.Envelope, int64, error) {
-	if after < 0 || limit < 1 || limit > 1000 {
-		return nil, 0, ErrBadInput
-	}
-	r, err := st.acquire(ctx, roomID)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer st.release(r)
-
-	rows, err := r.db.QueryContext(ctx,
-		`SELECT seq, id, actor, ts, blob FROM events WHERE seq > ? ORDER BY seq LIMIT ?`, after, limit)
-	if err != nil {
-		return nil, 0, fmt.Errorf("read events: %w", err)
-	}
-	out := []events.Envelope{}
-	for rows.Next() {
-		var env events.Envelope
-		if err := rows.Scan(&env.Seq, &env.ID, &env.Actor, &env.TS, &env.Blob); err != nil {
-			_ = rows.Close()
-			return nil, 0, fmt.Errorf("scan event: %w", err)
-		}
-		out = append(out, env)
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return nil, 0, fmt.Errorf("iterate events: %w", err)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, 0, fmt.Errorf("close rows: %w", err)
-	}
-
-	var lastSeq int64
-	if err := r.db.QueryRowContext(ctx, `SELECT last_seq FROM room WHERE id = 1`).Scan(&lastSeq); err != nil {
-		return nil, 0, fmt.Errorf("read last_seq: %w", err)
-	}
-	return out, lastSeq, nil
+	return st.EventsPage(ctx, roomID, after, limit, 0)
 }
 
 // SnapshotRow is one stored snapshot (PROTOCOL.md §6.3).

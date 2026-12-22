@@ -182,6 +182,23 @@ compaction to delete old events and reclaim space. New events must fit the room 
   input was re-focused and re-selected after every remote change, and the caret jumped to the end.
   A diffing renderer would be far more code for the same result (P2-FIX-04b reuses the helper).
 
+### D-030 The server's memory is bounded, not only its request rate
+- **Date:** 2026-12-22 · **Task:** pre-v1 audit · **Status:** accepted
+- **Decision:** everything a client can make the server hold has a fixed bound, chosen for the
+  128 MB of `docker-compose.yml`:
+  - a page of events ends at 1 MiB of blobs (256 KiB in the stream's catch-up), at least one event;
+  - large bodies and pages take a share of 32 MiB, of which one client address gets at most
+    24 MiB; a request waits up to 5 s for its share, then gets `429`;
+  - at most 350 open streams, 150 per client address and 200 per credential of a room; queued live
+    messages of all streams together at most 8 MiB (the streams furthest behind are ended);
+  - every write of every response has a deadline of 30 s per 32 KiB; request headers at most
+    16 KiB; at most 450 connections, each with 32 KiB of socket buffer in either direction;
+- **Reason:** rate limits count requests, not what a request holds, or for how long. Any holder of
+  a room link could keep enough data in memory to have the container killed, for every room.
+- **Consequences:** the bounds are constants, not settings. A client must follow `lastSeq` and never
+  take a short page for the end of the log (all clients so far do). A new handler that holds
+  more than a few KB for a client takes its share with `shareOf(r).take`.
+
 ## Workflow
 
 ### D-010 One worktree per task, autonomous merge

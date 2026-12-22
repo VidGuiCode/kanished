@@ -337,3 +337,53 @@ func TestHubPublishRoom(t *testing.T) {
 	default:
 	}
 }
+
+// TestHubQueuedBytes fills the hub's queue: a message that several subscriptions hold counts once,
+// Done frees it, and over the bound the subscription furthest behind is dropped, in any room.
+func TestHubQueuedBytes(t *testing.T) {
+	h := NewHub(DefaultBuffer)
+	h.maxQueued = 100
+	data := func(n int) Message { return Message{Event: "event", Data: make([]byte, n)} }
+	queued := func() int64 {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return h.queued
+	}
+	a1, a2 := h.Subscribe("A", "link:view"), h.Subscribe("A", "link:edit")
+	h.Publish("A", data(60))
+	if got := queued(); got != 60 {
+		t.Fatalf("queued = %d for one message with two readers, want 60", got)
+	}
+	a1.Done(recv(t, a1))
+	if got := queued(); got != 60 {
+		t.Errorf("queued = %d while one reader still has the message, want 60", got)
+	}
+	a2.Done(recv(t, a2))
+	if got := queued(); got != 0 {
+		t.Errorf("queued = %d after both finished, want 0", got)
+	}
+
+	b := h.Subscribe("B", "link:view")
+	h.Publish("B", data(70)) // b is furthest behind
+	h.Publish("A", data(40))
+	if !b.Ended() {
+		t.Error("the subscription furthest behind was kept")
+	}
+	closedWithin(t, b, time.Second)
+	if a1.Ended() || a2.Ended() {
+		t.Error("a subscription with less data was dropped")
+	}
+	if got := queued(); got != 40 {
+		t.Errorf("queued = %d, want 40", got)
+	}
+	held := recv(t, a1)
+	h.Unsubscribe(a1)
+	h.Unsubscribe(a2)
+	if got := queued(); got != 40 {
+		t.Errorf("queued = %d while a reader still writes the message, want 40", got)
+	}
+	a1.Done(held)
+	if got := queued(); got != 0 {
+		t.Errorf("queued = %d at the end, want 0", got)
+	}
+}

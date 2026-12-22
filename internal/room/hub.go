@@ -4,8 +4,11 @@
 package room
 
 import (
+	"cmp"
 	"encoding/json"
+	"slices"
 	"sync"
+	"sync/atomic"
 )
 
 // Message is one Server-Sent Events message for a room (PROTOCOL.md §7).
@@ -13,11 +16,24 @@ type Message struct {
 	Event string // "event" | "presence" | "room" (P3-01; Phase 4 adds "burned")
 	Seq   int64  // the envelope seq when Event == "event"; 0 otherwise
 	Data  []byte // one line of JSON, no newline
+
+	queued *queuedData // set by Publish: the message's share of the hub's queue
+}
+
+// queuedData counts the subscriptions that still hold one published message. They share its data,
+// so the hub counts the bytes once. Guarded by Hub.mu.
+type queuedData struct {
+	size int64
+	refs int
 }
 
 // DefaultBuffer is the per-subscriber channel size used by the server (PROTOCOL.md §7: more than
 // 256 queued messages disconnect the client, which reconnects with after=lastSeq).
 const DefaultBuffer = 256
+
+// maxQueuedBytes bounds the message data that all subscriptions together have not finished with
+// (D-030). Above it the hub drops the subscriptions that are furthest behind.
+const maxQueuedBytes = 8 << 20
 
 // Hub fans live messages out to the open streams of each room. Publish never blocks: a subscriber
 // whose buffer is full is dropped (its channel is closed) and reconnects with catch-up.
@@ -27,6 +43,9 @@ type Hub struct {
 	locks  map[string]*roomLock
 	buffer int
 	closed bool
+
+	queued    int64 // data bytes held by subscriptions, every message counted once
+	maxQueued int64
 }
 
 // roomLock is the per-room mutex serialising append-and-publish (WithRoomLock).
@@ -39,10 +58,15 @@ type roomLock struct {
 // removes it from the hub's map while holding h.mu (Unsubscribe, the slow-drop in Publish,
 // CloseAll); a subscription that was never added (Subscribe after CloseAll) is closed at
 // creation. Readers must treat a closed channel as "stream ended".
+//
+// A reader calls Done for every message it received, once it no longer needs the data.
 type Subscription struct {
-	roomID string
-	actor  string
-	ch     chan Message
+	hub     *Hub
+	roomID  string
+	actor   string
+	ch      chan Message
+	backlog int64       // data bytes received by Publish and not Done yet; guarded by hub.mu
+	ended   atomic.Bool // set before ch is closed
 }
 
 // NewHub returns a Hub with the given per-subscriber buffer size; buffer < 1 becomes 1.
@@ -54,17 +78,20 @@ func NewHub(buffer int) *Hub {
 		subs:   map[string]map[*Subscription]struct{}{},
 		locks:  map[string]*roomLock{},
 		buffer: buffer,
+
+		maxQueued: maxQueuedBytes,
 	}
 }
 
 // Subscribe adds a subscription for roomID and returns it. After CloseAll the returned
 // subscription's channel is already closed.
 func (h *Hub) Subscribe(roomID, actor string) *Subscription {
-	s := &Subscription{roomID: roomID, actor: actor, ch: make(chan Message, h.buffer)}
+	s := &Subscription{hub: h, roomID: roomID, actor: actor, ch: make(chan Message, h.buffer)}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed {
 		// Never added to the map, so nobody else can close it: close it here, once.
+		s.ended.Store(true)
 		close(s.ch)
 		return s
 	}
@@ -80,6 +107,30 @@ func (h *Hub) Subscribe(roomID, actor string) *Subscription {
 // C returns the subscription's channel; it is closed when the hub drops the subscription.
 func (s *Subscription) C() <-chan Message { return s.ch }
 
+// Ended reports whether the hub dropped the subscription. A stream that is still sending stored
+// events checks it, because it does not read the channel yet: a revoked credential must not
+// receive anything more (PROTOCOL.md §6.1).
+func (s *Subscription) Ended() bool { return s.ended.Load() }
+
+// Done tells the hub that the reader finished with a message it received from C.
+func (s *Subscription) Done(m Message) {
+	s.hub.mu.Lock()
+	defer s.hub.mu.Unlock()
+	s.hub.doneLocked(s, m)
+}
+
+// doneLocked takes m out of the backlog of s and, when s was the last holder, out of the hub's
+// queue. The caller holds h.mu.
+func (h *Hub) doneLocked(s *Subscription, m Message) {
+	if m.queued == nil {
+		return
+	}
+	s.backlog -= m.queued.size
+	if m.queued.refs--; m.queued.refs == 0 {
+		h.queued -= m.queued.size
+	}
+}
+
 // Actor returns the credential id of the stream's owner.
 func (s *Subscription) Actor() string { return s.actor }
 
@@ -91,8 +142,9 @@ func (h *Hub) Unsubscribe(s *Subscription) {
 	h.removeLocked(s)
 }
 
-// removeLocked removes s from its room's map and closes its channel while holding h.mu. It is a
-// no-op when s is not in the map — this is what makes double-close impossible.
+// removeLocked removes s from its room's map, drops the messages it did not read and closes its
+// channel while holding h.mu. It is a no-op when s is not in the map — this is what makes
+// double-close impossible.
 func (h *Hub) removeLocked(s *Subscription) {
 	m, ok := h.subs[s.roomID]
 	if !ok {
@@ -105,11 +157,27 @@ func (h *Hub) removeLocked(s *Subscription) {
 	if len(m) == 0 {
 		delete(h.subs, s.roomID)
 	}
-	close(s.ch)
+	h.endLocked(s)
+}
+
+// endLocked marks s as ended, empties its queue and closes its channel. The caller holds h.mu and
+// has taken s out of the map.
+func (h *Hub) endLocked(s *Subscription) {
+	s.ended.Store(true)
+	for {
+		select {
+		case m := <-s.ch:
+			h.doneLocked(s, m)
+		default:
+			close(s.ch)
+			return
+		}
+	}
 }
 
 // Publish sends m to every subscription of roomID without blocking. A subscription whose buffer
-// is full is dropped (removed and its channel closed): the client sees its stream end and
+// is full is dropped (removed and its channel closed), and so are the furthest behind when all
+// subscriptions together hold more than maxQueued bytes: the client sees its stream end and
 // reconnects with after=<its lastSeq>, so nothing is lost (PROTOCOL.md §7). Publishing to a room
 // with no subscribers is a no-op.
 func (h *Hub) Publish(roomID string, m Message) {
@@ -118,12 +186,41 @@ func (h *Hub) Publish(roomID string, m Message) {
 	if h.closed {
 		return
 	}
+	m.queued = &queuedData{size: int64(len(m.Data))}
 	for s := range h.subs[roomID] {
 		select {
 		case s.ch <- m:
+			m.queued.refs++
+			s.backlog += m.queued.size
 		default:
 			h.removeLocked(s) // slow subscriber: drop
 		}
+	}
+	if m.queued.refs > 0 {
+		h.queued += m.queued.size
+	}
+	if h.queued > h.maxQueued {
+		h.dropFurthestBehindLocked()
+	}
+}
+
+// dropFurthestBehindLocked drops the subscriptions with the most unfinished data, in any room,
+// until the hub is under its bound again. The caller holds h.mu.
+func (h *Hub) dropFurthestBehindLocked() {
+	var behind []*Subscription
+	for _, m := range h.subs {
+		for s := range m {
+			if s.backlog > 0 {
+				behind = append(behind, s)
+			}
+		}
+	}
+	slices.SortFunc(behind, func(a, b *Subscription) int { return cmp.Compare(b.backlog, a.backlog) })
+	for _, s := range behind {
+		if h.queued <= h.maxQueued {
+			return
+		}
+		h.removeLocked(s)
 	}
 }
 
@@ -223,7 +320,7 @@ func (h *Hub) CloseAll() {
 	h.closed = true
 	for roomID, m := range h.subs {
 		for s := range m {
-			close(s.ch)
+			h.endLocked(s)
 		}
 		delete(h.subs, roomID)
 	}

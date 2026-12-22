@@ -11,19 +11,74 @@ import (
 	"time"
 
 	"github.com/VidGuiCode/kanished/internal/httpx"
+	"github.com/VidGuiCode/kanished/internal/limits"
+	"github.com/VidGuiCode/kanished/internal/room"
 	"github.com/VidGuiCode/kanished/internal/store"
 )
 
-// catchUpPage is how many stored events the stream reads per page during catch-up.
-const catchUpPage = 500
+// catchUpPage and catchUpBytes bound how many stored events the stream reads per page during
+// catch-up. A page stays in memory until the client took it, so it is small.
+const (
+	catchUpPage  = 500
+	catchUpBytes = 256 << 10
+)
+
+// Open streams are bounded for the whole server, per client address and per credential of a room
+// (PROTOCOL.md §7, D-030).
+const (
+	maxStreams              = 350
+	maxStreamsPerAddress    = 150
+	maxStreamsPerCredential = 200
+)
+
+// streamRetryAfter is the Retry-After of a stream refused because too many are open.
+const streamRetryAfter = 10
+
+// streamLimits counts the open streams.
+type streamLimits struct {
+	address, credential *limits.Budget
+}
+
+func newStreamLimits(total, perAddress, perCredential int64) *streamLimits {
+	return &streamLimits{
+		address:    limits.NewBudget(total, perAddress),
+		credential: limits.NewBudget(total, perCredential),
+	}
+}
+
+// open takes a slot for one stream. release is nil when there is none.
+func (l *streamLimits) open(address, credential string) (release func()) {
+	if !l.address.TryAcquire(address, 1) {
+		return nil
+	}
+	if !l.credential.TryAcquire(credential, 1) {
+		l.address.Release(address, 1)
+		return nil
+	}
+	return func() {
+		l.credential.Release(credential, 1)
+		l.address.Release(address, 1)
+	}
+}
+
+// stream is one open SSE response.
+type stream struct {
+	s        *Server
+	w        http.ResponseWriter
+	rc       *http.ResponseController
+	r        *http.Request
+	roomID   string
+	sub      *room.Subscription
+	lastSent int64 // seq of the newest event the client has
+}
 
 // handleStream answers GET /api/v1/rooms/{id}/stream?after=<seq> (view role and up,
 // PROTOCOL.md §7): first every stored event with seq > after, then live ones, with a keep-alive
 // comment every s.keepAlive. The stream is not room activity (PROTOCOL.md §6): an idle open tab
 // must not keep a room alive. The handler starts no goroutine of its own; it ends when the
-// request context ends, the subscription channel closes (slow client or shutdown) or a write
-// fails. Every write and flush has a deadline of s.writeTimeout, so a client that stops reading
-// ends the handler.
+// request context ends, the subscription ends (slow client, revoked credential or shutdown) or a
+// write fails. Every write and flush has a deadline (statusWriter), so a client that stops
+// reading ends the handler.
 func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	roomID, cred, ok := s.authenticate(w, r, store.RoleView)
 	if !ok {
@@ -38,17 +93,19 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		}
 		after = n
 	}
+	release := s.streamLimits.open(s.clientKey(r), "cred:"+roomID+":"+cred.ID)
+	if release == nil {
+		w.Header().Set("Retry-After", strconv.Itoa(streamRetryAfter))
+		httpx.WriteError(w, http.StatusTooManyRequests, "rate_limited",
+			fmt.Sprintf("Too many open connections. Try again in %d seconds.", streamRetryAfter))
+		return
+	}
+	defer release()
 	// The server's ReadTimeout (30 s) would cancel the request context and end every stream after
-	// 30 s; long-lived responses clear the read deadline (AGENTS.md §10 gotcha). The write deadline
-	// is re-armed before every write instead of being cleared.
+	// 30 s; long-lived responses clear the read deadline (AGENTS.md §10 gotcha).
 	rc := http.NewResponseController(w)
 	if err := rc.SetReadDeadline(time.Time{}); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		s.log.Error("stream: clear read deadline", "room", roomID, "error", err)
-		httpx.WriteError(w, http.StatusInternalServerError, "internal", "internal server error")
-		return
-	}
-	if err := s.armWrite(rc); err != nil {
-		s.log.Error("stream: set write deadline", "room", roomID, "error", err)
 		httpx.WriteError(w, http.StatusInternalServerError, "internal", "internal server error")
 		return
 	}
@@ -58,115 +115,118 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	s.streams.Add(1)
 	defer s.streams.Add(-1)
 
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("X-Accel-Buffering", "no")
-	w.Header().Set("Connection", "keep-alive")
-	w.WriteHeader(http.StatusOK)
-	if err := s.armWrite(rc); err != nil {
-		return
+	st := &stream{s: s, w: w, rc: rc, r: r, roomID: roomID, sub: sub, lastSent: after}
+	if st.start() && st.catchUp() {
+		st.live()
 	}
-	if err := rc.Flush(); err != nil {
-		return
-	}
+}
 
-	// Catch-up: pages of stored events with seq > lastSent.
-	lastSent := after
+// start sends the headers.
+func (st *stream) start() bool {
+	h := st.w.Header()
+	h.Set("Content-Type", "text/event-stream")
+	h.Set("Cache-Control", "no-cache")
+	h.Set("X-Accel-Buffering", "no")
+	h.Set("Connection", "keep-alive")
+	st.w.WriteHeader(http.StatusOK)
+	return st.rc.Flush() == nil
+}
+
+// comment sends an SSE comment, which clients ignore.
+func (st *stream) comment(text string) bool {
+	if _, err := io.WriteString(st.w, ": "+text+"\n\n"); err != nil {
+		return false
+	}
+	return st.rc.Flush() == nil
+}
+
+// catchUp sends the stored events with seq > lastSent in pages. It returns false when the stream
+// has to end; the client then reconnects and continues where it was.
+func (st *stream) catchUp() bool {
+	share := shareOf(st.r)
 	for {
-		evs, lastSeq, err := s.st.Events(r.Context(), roomID, lastSent, catchUpPage)
+		if !share.take(st.r.Context(), readCost*catchUpBytes) {
+			return false
+		}
+		evs, lastSeq, err := st.s.st.EventsPage(st.r.Context(), st.roomID, st.lastSent, catchUpPage, catchUpBytes)
 		if err != nil {
 			// Headers are already sent; the client reconnects and catches up.
-			s.log.Warn("stream catch-up failed", "room", roomID, "error", err)
-			return
+			st.s.log.Warn("stream catch-up failed", "room", st.roomID, "error", err)
+			return false
 		}
+		share.shrink(pageSize(evs))
 		for _, env := range evs {
 			b, err := json.Marshal(env)
 			if err != nil {
-				s.log.Error("stream: marshal envelope", "room", roomID, "error", err)
-				return
+				st.s.log.Error("stream: marshal envelope", "room", st.roomID, "error", err)
+				return false
 			}
-			if err := s.armWrite(rc); err != nil {
-				return
+			if writeSSE(st.w, "event", b) != nil {
+				return false
 			}
-			if err := writeSSE(w, "event", b); err != nil {
-				return
-			}
-			lastSent = env.Seq
+			st.lastSent = env.Seq
 		}
-		if err := s.armWrite(rc); err != nil {
-			return
+		if st.rc.Flush() != nil {
+			return false
 		}
-		if err := rc.Flush(); err != nil {
-			return
+		if len(evs) == 0 || st.lastSent >= lastSeq {
+			share.shrink(0)
+			return true
 		}
-		if len(evs) == 0 || lastSent >= lastSeq {
-			break
-		}
+		evs = nil // the next page may wait for its share; this one must not stay in memory
+		share.shrink(0)
 	}
+}
 
-	// Live loop.
-	ticker := time.NewTicker(s.keepAlive)
+// live sends what the hub publishes until the stream ends.
+func (st *stream) live() {
+	ticker := time.NewTicker(st.s.keepAlive)
 	defer ticker.Stop()
 	for {
 		select {
-		case <-r.Context().Done():
+		case <-st.r.Context().Done():
 			return
-		case m, ok := <-sub.C():
+		case m, ok := <-st.sub.C():
 			if !ok {
-				return // dropped as slow, or shutdown
+				return // dropped as slow, credential revoked, or shutdown
 			}
-			if m.Event == "event" && m.Seq <= lastSent {
-				continue // already sent during catch-up
-			}
-			if err := s.armWrite(rc); err != nil {
+			sent := st.send(m)
+			st.sub.Done(m)
+			if !sent {
 				return
-			}
-			if err := writeSSE(w, m.Event, m.Data); err != nil {
-				return
-			}
-			if err := s.armWrite(rc); err != nil {
-				return
-			}
-			if err := rc.Flush(); err != nil {
-				return
-			}
-			if m.Event == "event" {
-				lastSent = m.Seq
 			}
 		case <-ticker.C:
-			if err := s.armWrite(rc); err != nil {
-				return
-			}
-			if _, err := io.WriteString(w, ": keep-alive\n\n"); err != nil {
-				return
-			}
-			if err := s.armWrite(rc); err != nil {
-				return
-			}
-			if err := rc.Flush(); err != nil {
+			if !st.comment("keep-alive") {
 				return
 			}
 		}
 	}
 }
 
-// armWrite sets the write deadline to now + s.writeTimeout before an SSE write or flush.
-// A writer without deadline support (http.ErrNotSupported, e.g. httptest.ResponseRecorder)
-// is not an error.
-func (s *Server) armWrite(rc *http.ResponseController) error {
-	if err := rc.SetWriteDeadline(time.Now().Add(s.writeTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		return fmt.Errorf("set write deadline: %w", err)
+// send writes one live message, unless catch-up already sent it.
+func (st *stream) send(m room.Message) bool {
+	if m.Event == "event" {
+		if m.Seq <= st.lastSent {
+			return true
+		}
+		st.lastSent = m.Seq
 	}
-	return nil
+	return writeSSE(st.w, m.Event, m.Data) == nil && st.rc.Flush() == nil
 }
 
 // writeSSE writes exactly one SSE message: "event: <event>\ndata: <data>\n\n". It refuses data
 // containing a newline or carriage return — JSON from json.Marshal never does, so this only
-// guards against misuse.
+// guards against misuse. The data is not copied: many streams can wait on the same large message.
 func writeSSE(w io.Writer, event string, data []byte) error {
 	if bytes.ContainsAny(data, "\n\r") {
 		return errors.New("sse data must be a single line")
 	}
-	_, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, data)
+	if _, err := io.WriteString(w, "event: "+event+"\ndata: "); err != nil {
+		return err
+	}
+	if _, err := w.Write(data); err != nil {
+		return err
+	}
+	_, err := io.WriteString(w, "\n\n")
 	return err
 }

@@ -150,6 +150,10 @@ with a separate, loose limit per address. Page files are free. Presence posts ha
 budget for links. All token requests use only the token budget. The route determines which
 limits apply, regardless of request headers. These counters reset on restart.
 
+**Fixed limits** (not settings) keep the server inside its 128 MB: the size of a page of events,
+the memory large requests hold together, the number of open streams (150 per address, 350 in all)
+and connections, and the number of room files open at once (DECISIONS.md D-030).
+
 **Other settings**
 
 | Variable | Default | What it does | Added to `internal/config` by |
