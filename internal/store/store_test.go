@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -1411,5 +1412,50 @@ func TestMigrationAddsTokenColumns(t *testing.T) {
 	var tables int
 	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'tokens'`).Scan(&tables); err != nil || tables != 0 {
 		t.Errorf("tokens table count = %d, %v; want 0", tables, err)
+	}
+}
+
+// TestDataDirNames: rooms live inside the data directory whatever characters its name has.
+func TestDataDirNames(t *testing.T) {
+	ctx := t.Context()
+	rooms := []string{testRoomID, "AQIDBAUGBwgJCgsMDQ4PEA"}
+	for _, name := range []string{"a b", "a#b", "a?b", "a%41b", "a%zz", "a&mode=ro"} {
+		t.Run(name, func(t *testing.T) {
+			if runtime.GOOS == "windows" && strings.Contains(name, "?") {
+				t.Skip("not a file name on Windows")
+			}
+			parent := t.TempDir()
+			dir := filepath.Join(parent, name)
+			hashes := map[string]map[Role]string{}
+			for _, step := range []string{"create", "reopen"} {
+				st, err := Open(dir, slog.New(slog.NewTextHandler(io.Discard, nil)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, id := range rooms {
+					if step == "create" {
+						hashes[id] = createTestRoom(t, st, id)
+					}
+					if _, err := st.Authenticate(ctx, id, hashes[id][RoleOwner]); err != nil {
+						t.Errorf("%s: room %s: %v", step, id, err)
+					}
+				}
+				if err := st.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, id := range rooms {
+				if n := sumFiles(t, filepath.Join(dir, "rooms"), id+".db"); n == 0 {
+					t.Errorf("room file %s.db is empty", id)
+				}
+			}
+			entries, err := os.ReadDir(parent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 1 {
+				t.Errorf("files beside the data directory: %v", entries)
+			}
+		})
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -289,6 +290,10 @@ func (st *Store) roomPath(roomID string) string {
 	return filepath.Join(st.dataDir, "rooms", roomID+".db")
 }
 
+// uriPath escapes the characters that end or change the path of a SQLite file: URI, so a data
+// directory whose name has one of them is opened as it is written.
+var uriPath = strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23")
+
 // dsn builds the SQLite DSN: busy timeout 5 s, synchronous FULL (an acknowledged event survives
 // power loss). mode=rw never creates a file; mode=rwc is used only when creating. WAL journal is
 // set in the DSN for existing rooms; a NEW room must not open in WAL yet: PRAGMA auto_vacuum is a
@@ -298,7 +303,7 @@ func dsn(path string, create bool) string {
 	if create {
 		mode = "rwc"
 	}
-	d := "file:" + filepath.ToSlash(path) +
+	d := "file:" + uriPath.Replace(filepath.ToSlash(path)) +
 		"?mode=" + mode +
 		"&_pragma=busy_timeout(5000)" +
 		"&_pragma=synchronous(FULL)"
