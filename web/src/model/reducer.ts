@@ -1,6 +1,8 @@
-// The pure board reducer (PROTOCOL.md §4.5), a port of Go internal/events/apply.go. It never
-// mutates its input: every apply returns a new state that shares only the unchanged parts
-// (copy-on-write). Never throws — a caught exception counts as ignored.
+// The pure board reducer (PROTOCOL.md §4.5), a port of Go internal/events/apply.go. apply never
+// mutates its input: it returns a new state that shares only the unchanged parts (copy-on-write).
+// A replay of many events copies the board once (draftOf) and applies them to that copy
+// (applyToDraft); a copy per event would make loading a room cost the square of its cards.
+// Never throws — a caught exception counts as ignored.
 import type {
   AuditEntry,
   BoardState,
@@ -109,9 +111,11 @@ function normalizeLimits(l?: Partial<Limits>): Limits {
   };
 }
 
-// copyState copies the top level and every collection, sharing only unchanged cards. The board
-// records are copied with copyRecord: a spread would give them Object.prototype again.
-function copyState(s: BoardState): BoardState {
+// draftOf returns a copy of the state for applyToDraft: its top level and its collections (members,
+// columns, cards, labels, audit) are its own, while the cards, members and labels in them are
+// shared and therefore replaced, never changed. The board records are copied with copyRecord: a
+// spread would give them Object.prototype again.
+export function draftOf(s: BoardState): BoardState {
   const next: BoardState = {
     ...s,
     members: copyRecord(s.members),
@@ -206,17 +210,25 @@ export function apply(
   payload: unknown,
 ): { state: BoardState; applied: boolean } {
   if (env.seq <= state.lastSeq) return { state, applied: false };
-  const next = copyState(state);
+  const next = draftOf(state);
+  return { applied: applyToDraft(next, env, payload), state: next };
+}
+
+// applyToDraft is apply on a state from draftOf that nobody else holds yet: it changes next itself
+// and reports whether the event was applied. The caller must not show or keep next before its last
+// event is applied.
+export function applyToDraft(next: BoardState, env: Envelope, payload: unknown): boolean {
+  if (env.seq <= next.lastSeq) return false;
   next.lastSeq = env.seq;
   const v = validatePayload(payload);
   if (!v.ok) {
     next.ignored += 1;
-    return { state: next, applied: false };
+    return false;
   }
   const p = v.payload;
   if (!actorAllowed(env, p)) {
     next.ignored += 1;
-    return { state: next, applied: false };
+    return false;
   }
   let cardID: string | undefined;
   let columnID: string | undefined;
@@ -328,17 +340,18 @@ export function apply(
   }
   if (!ok) {
     next.ignored += 1;
-    return { state: next, applied: false };
+    return false;
   }
-  next.audit = pushCapped(next.audit, auditEntry(env, p, cardID, columnID), MAX_AUDIT);
-  return { state: next, applied: true };
+  next.audit.push(auditEntry(env, p, cardID, columnID));
+  if (next.audit.length > MAX_AUDIT) next.audit.splice(0, next.audit.length - MAX_AUDIT);
+  return true;
 }
 
 // advanceSeq returns the state with lastSeq moved to seq, for an event that could not be read.
 // It keeps the room limits. A seq <= state.lastSeq returns the same state: lastSeq never goes back.
 export function advanceSeq(state: BoardState, seq: number): BoardState {
   if (seq <= state.lastSeq) return state;
-  const next = copyState(state);
+  const next = draftOf(state);
   next.lastSeq = seq;
   return next;
 }
@@ -615,15 +628,13 @@ function applyCardDeleted(s: BoardState, p: Payload): { ok: boolean; cardID?: st
     const old = at(s.columns, oldI);
     s.columns[oldI] = { ...old, cards: removeID(old.cards, cardID) };
   }
-  const cards = copyRecord(s.cards);
-  delete cards[cardID];
-  for (const id of Object.keys(cards)) {
-    const c = cards[id];
+  delete s.cards[cardID];
+  for (const id of Object.keys(s.cards)) {
+    const c = s.cards[id];
     if (c !== undefined && c.blockedBy.includes(cardID)) {
-      cards[id] = { ...c, blockedBy: removeID(c.blockedBy, cardID) };
+      s.cards[id] = { ...c, blockedBy: removeID(c.blockedBy, cardID) };
     }
   }
-  s.cards = cards;
   return { ok: true, cardID };
 }
 
@@ -651,9 +662,7 @@ function applyLabelCreated(s: BoardState, p: Payload): boolean {
   for (const l of Object.values(s.labels)) {
     if (labelKey(l.name) === key) return false;
   }
-  const labels = copyRecord(s.labels);
-  labels[labelID] = { name, color: p.data.color as Label["color"] };
-  s.labels = labels;
+  s.labels[labelID] = { name, color: p.data.color as Label["color"] };
   return true;
 }
 
@@ -672,9 +681,7 @@ function applyLabelUpdated(s: BoardState, p: Payload): boolean {
     }
   }
   const color = p.data.color !== undefined ? (p.data.color as Label["color"]) : cur.color;
-  const next = copyRecord(s.labels);
-  next[labelID] = { name, color };
-  s.labels = next;
+  s.labels[labelID] = { name, color };
   return true;
 }
 
@@ -683,14 +690,10 @@ function applyLabelUpdated(s: BoardState, p: Payload): boolean {
 function applyLabelDeleted(s: BoardState, p: Payload): boolean {
   const labelID = p.data.labelId as string;
   if (getOwn(s.labels, labelID) === undefined) return false;
-  const labels = copyRecord(s.labels);
-  delete labels[labelID];
-  s.labels = labels;
-  const cards = copyRecord(s.cards);
-  for (const [id, c] of Object.entries(cards)) {
-    if (c.labels.includes(labelID)) cards[id] = { ...c, labels: c.labels.filter((l) => l !== labelID) };
+  delete s.labels[labelID];
+  for (const [id, c] of Object.entries(s.cards)) {
+    if (c.labels.includes(labelID)) s.cards[id] = { ...c, labels: c.labels.filter((l) => l !== labelID) };
   }
-  s.cards = cards;
   return true;
 }
 

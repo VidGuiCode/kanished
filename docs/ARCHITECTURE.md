@@ -233,7 +233,7 @@ func (r *Room) Identity(ctx context.Context) (mcp.Identity, error) // rights fro
 | `crypto/link.ts` | `type Link`, `parseLink(url)`, `formatLink(link)` |
 | `crypto/token.ts` | `type ApiToken`, `parseToken(s)`, `formatToken(t)` |
 | `model/types.ts` | `Envelope`, `Payload`, `BoardState`, `Card`, `Column`, … (PROTOCOL.md §5) |
-| `model/reducer.ts` | `initialState(limits)`, `apply(state, env, payload): { state, applied }` (pure, no mutation of the input) |
+| `model/reducer.ts` | `initialState(limits)`, `apply(state, env, payload): { state, applied }` (pure, no mutation of the input); `draftOf(state)` and `applyToDraft(draft, env, payload): applied` for a replay of many events on one private copy |
 | `model/derived.ts` | `isBlocked(state, cardId)`, `isOverdue(state, cardId, today)`, `visibleCards(state, filter, sort, today?)` — the filter bar's per-column visible card ids in display order (P2-14), `checklistProgress(card)` (done/total for the badge and the section), `memberLabel(state, memberId)` ("Any agent"/member name/"Agent"/"Unknown member"), `columnCount(state, columnId)`, `isColumnFull(state, columnId)`, `archivedCards(state)` — newest archive first (P2-13) |
 | `model/order.ts` | `afterForIndex(ids, movingId, targetIndex)` — the `after` value of a move (PROTOCOL.md §4.5 rule 5); shared by the checklist buttons (P2-06) and drag and drop |
 | `model/moves.ts` | `keyboardMoveTarget(state, from, cardId, dir)` — the position one arrow step takes a picked-up card to (`null` at the edges), `positionToAfter(state, cardId, pos)` — its `after` value, `positionOf(state, cardId)` — where a card is now (P2-16) |

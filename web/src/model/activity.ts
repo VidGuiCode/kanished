@@ -12,7 +12,7 @@ import { codePoints } from "./validate";
 import { memberLabel } from "./derived";
 import type { RevokedLookup } from "./derived";
 import { linkHost } from "./links";
-import { getOwn } from "./records";
+import { emptyRecord, getOwn } from "./records";
 
 export type Scope = "card" | "room";
 
@@ -75,6 +75,28 @@ export interface EntryDetail {
 
 // DetailLookup returns the detail recorded for the event with that seq, if any.
 export type DetailLookup = (seq: number) => EntryDetail | undefined;
+
+// entryBefore keeps what entryDetail reads of the state before an event, for a replay that applies
+// the event to the state itself: the columns and the one member, label and card the event names. It
+// costs the same for every size of board.
+export function entryBefore(state: BoardState, payload: unknown): BoardState {
+  const data = isObject(payload) && isObject(payload.data) ? payload.data : {};
+  return {
+    ...state,
+    members: onlyRecord(state.members, data.memberId),
+    labels: onlyRecord(state.labels, data.labelId),
+    cards: onlyRecord(state.cards, data.cardId),
+    columns: [...state.columns],
+  };
+}
+
+// onlyRecord returns a record with the entry id of r, or an empty one.
+function onlyRecord<T>(r: Readonly<Record<string, T>>, id: unknown): Record<string, T> {
+  const out = emptyRecord<T>();
+  const entry = typeof id === "string" ? getOwn(r, id) : undefined;
+  if (typeof id === "string" && entry !== undefined) out[id] = entry;
+  return out;
+}
 
 // entryDetail builds the detail of one event that the reducer applied: before is the state just
 // before the event, after the state it produced, payload the decrypted event. Values come from

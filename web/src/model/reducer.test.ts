@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { advanceSeq, apply, DEFAULT_LIMITS, initialState, insertAfter, limitsOf, MAX_AUDIT, MAX_HISTORY_PER_CARD } from "./reducer";
+import { advanceSeq, apply, applyToDraft, DEFAULT_LIMITS, draftOf, initialState, insertAfter, limitsOf, MAX_AUDIT, MAX_HISTORY_PER_CARD } from "./reducer";
 import { getOwn } from "./records";
 import type { BoardState, Envelope, Payload } from "./types";
 
@@ -351,4 +351,53 @@ describe("token authorship rule", () => {
       expect(r.state.lastSeq).toBe(2);
     });
   }
+});
+
+describe("replay into a draft", () => {
+  // Loading a room applies every event of the log (reducer-10): the cost must follow the number of
+  // events, not the events times the cards.
+  it("7000 events on 5000 cards take no copy of the board per event", () => {
+    const cardId = (i: number): string => `card${String(i).padStart(7, "0")}`;
+    const events = [payload("room.created", roomData), payload("label.created", { labelId: "lab00000001", name: "bug", color: "red" })];
+    for (let i = 0; i < 5000; i++) {
+      events.push(payload("card.created", { cardId: cardId(i), columnId: "colTodo0001", title: `Card ${i}`, after: null }));
+    }
+    for (let i = 0; i < 1000; i++) {
+      events.push(payload("card.labeled", { cardId: cardId(i), labelId: "lab00000001" }));
+      events.push(payload("card.moved", { cardId: cardId(i), columnId: "colDone0001", after: null }));
+    }
+    // The best of up to 3 runs: a busy machine only adds time.
+    let draft = initialState();
+    let elapsed = Infinity;
+    for (let k = 0; k < 3 && elapsed >= 4000; k++) {
+      const start = performance.now();
+      draft = draftOf(initialState());
+      for (const [i, p] of events.entries()) applyToDraft(draft, env(i + 1), p);
+      elapsed = Math.min(elapsed, performance.now() - start);
+    }
+    expect(Object.keys(draft.cards)).toHaveLength(5000);
+    expect(draft.ignored).toBe(0);
+    expect(draft.audit).toHaveLength(MAX_AUDIT);
+    expect(elapsed).toBeLessThan(4000); // under 1 s; one copy per event takes many seconds
+  }, 60_000);
+
+  it("changes only the draft, also when it deletes cards and labels", () => {
+    let s = stateWithRoom();
+    s = applyOK(s, 2, payload("label.created", { labelId: "lab00000001", name: "bug", color: "red" }));
+    s = applyOK(s, 3, payload("card.created", { cardId: "card0000001", columnId: "colTodo0001", title: "A", after: null }));
+    s = applyOK(s, 4, payload("card.created", { cardId: "card0000002", columnId: "colTodo0001", title: "B", after: null }));
+    s = applyOK(s, 5, payload("card.labeled", { cardId: "card0000001", labelId: "lab00000001" }));
+    s = applyOK(s, 6, payload("dependency.added", { cardId: "card0000001", blockedBy: "card0000002" }));
+    const text = JSON.stringify(s);
+    const draft = draftOf(s);
+    expect(limitsOf(draft)).toEqual(limitsOf(s));
+    expect(applyToDraft(draft, env(7), payload("label.deleted", { labelId: "lab00000001" }))).toBe(true);
+    expect(applyToDraft(draft, env(8), payload("card.deleted", { cardId: "card0000002" }))).toBe(true);
+    expect(applyToDraft(draft, env(9), payload("card.deleted", { cardId: "card0000002" }))).toBe(false);
+    expect(applyToDraft(draft, env(9), payload("room.renamed", { name: "skipped: seq 9 is used" }))).toBe(false);
+    expect(draft.ignored).toBe(1);
+    expect(draft.name).toBe("R");
+    expect(draft.cards["card0000001"]).toMatchObject({ labels: [], blockedBy: [] });
+    expect(JSON.stringify(s)).toBe(text);
+  });
 });

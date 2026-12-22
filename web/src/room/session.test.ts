@@ -497,6 +497,44 @@ describe("RoomSession snapshots", () => {
     expect(fake.putSnapshotCalls.length).toBe(1);
   }, 120_000);
 
+  it("loading a room copies the board once, not once per event (reducer-10)", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("view");
+    await pushN(key, fake.events, 1);
+    for (let i = 0; i < 100; i++) {
+      await pushEvent(key, fake.events, payload("card.created", MEMBER, { cardId: `card${String(i).padStart(7, "0")}`, columnId: "AAAAAAAAAAA", title: "T", after: null }));
+    }
+    // copyRecord (model/records.ts) copies the members, cards and labels of a board with
+    // Object.assign. Counting the copies gives the same answer on a busy machine; a clock does not.
+    const assign = vi.spyOn(Object, "assign");
+    const s = await openWith(keyBytes, fake);
+    const cardCopies = assign.mock.calls.filter(([, from]) => typeof from === "object" && from !== null && "card0000000" in from).length;
+    const copies = assign.mock.calls.length;
+    assign.mockRestore();
+    expect(Object.keys(s.state.cards)).toHaveLength(100);
+    expect(copies).toBeGreaterThan(0); // the board is still copied this way, so the count means something
+    expect(cardCopies).toBeLessThan(3);
+  });
+
+  it("a page of missed events is one step for the reader: the old state object never changes", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("edit");
+    await pushN(key, fake.events, 3);
+    const s = await openWith(keyBytes, fake);
+    const before = s.state;
+    const text = serializeState(before);
+    await pushEvent(key, fake.events, payload("member.joined", MEMBER, { memberId: MEMBER, name: "Ana", kind: "human" }), { seq: 4 });
+    await pushEvent(key, fake.events, payload("room.renamed", MEMBER, { name: "after" }), { seq: 5, actor: "link:owner" });
+    await pushEvent(key, fake.events, payload("room.renamed", MEMBER, { name: "last" }), { seq: 6, actor: "link:owner" });
+    await s.receive(fake.events[5]!); // 4 and 5 are missing: a catch-up fetches them
+    expect(s.state.lastSeq).toBe(6);
+    expect(s.state.name).toBe("last");
+    expect(s.entryDetail(6)).toEqual({ from: "after", to: "last" });
+    expect(serializeState(before)).toBe(text);
+  });
+
   it("a board without a snapshot loads from events without an error", async () => {
     const keyBytes = newKey();
     const key = await importKey(keyBytes);

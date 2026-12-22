@@ -3,7 +3,7 @@
 // PROTOCOL.md §13) against this reducer. The input state is deep-frozen before each apply, so a
 // reducer that mutates its input throws in strict mode and the vector comparison catches it.
 import { describe, expect, it } from "vitest";
-import { apply, initialState } from "./reducer";
+import { apply, applyToDraft, draftOf, initialState } from "./reducer";
 import { isBlocked, isOverdue } from "./derived";
 import { fromB64u } from "../crypto/b64u";
 import { parsePayload } from "./codec";
@@ -92,6 +92,13 @@ describe("event vectors (testdata/vectors/events)", () => {
           expect(Object.getPrototypeOf(state.labels)).toBeNull();
           // JSON.stringify drops the non-enumerable limits symbol, like Go's unexported field.
           expect(JSON.parse(JSON.stringify(state))).toEqual(c.expectedState);
+          // A replay into one draft reaches the same state and leaves its start state alone.
+          const start = deepFreeze(initialState(c.limits));
+          const draft = draftOf(start);
+          for (const e of c.events) {
+            applyToDraft(draft, { seq: e.seq, id: e.id, actor: e.actor, ts: e.ts, blob: "" }, e.payload);
+          }
+          expect(draft).toEqual(state);
           // PROTOCOL.md §13: when the case has expectedDerived, compute the derived flags for
           // every card and compare the sorted id lists (same as Go's checkDerived).
           if (c.expectedDerived !== undefined) {
