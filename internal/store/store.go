@@ -237,7 +237,9 @@ func (st *Store) closeIdle(now time.Time, maxIdle time.Duration) {
 // acquire validates the room id (before building any path — this blocks path traversal), opens
 // the room file if needed and takes a reference. release drops it. Opening and the schema check
 // run under st.mu: two concurrent first opens of an old room would otherwise both migrate it, and
-// the second ALTER TABLE / CREATE TABLE would fail on the already migrated file.
+// the second ALTER TABLE / CREATE TABLE would fail on the already migrated file. A room can be opened
+// on a full disk too (dsnFullDisk), except one of an older schema, which needs space to migrate →
+// ErrStorageFull.
 func (st *Store) acquire(ctx context.Context, roomID string) (*roomDB, error) {
 	if !crypto.ValidRoomID(roomID) {
 		return nil, ErrRoomNotFound
@@ -258,13 +260,12 @@ func (st *Store) acquire(ctx context.Context, roomID string) (*roomDB, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, ErrRoomNotFound
 	}
-	db, err := sql.Open("sqlite", dsn(path, false))
-	if err != nil {
-		return nil, fmt.Errorf("open room: %w", err)
+	db, err := openRoomFile(ctx, dsn(path, false))
+	if err = mapDiskFull(err); errors.Is(err, ErrStorageFull) {
+		db, err = openRoomFile(ctx, dsnFullDisk(path))
+		err = mapDiskFull(err)
 	}
-	db.SetMaxOpenConns(1)
-	if err := checkSchema(ctx, db); err != nil {
-		_ = db.Close()
+	if err != nil {
 		return nil, err
 	}
 	r := &roomDB{db: db, refs: 1, lastUsed: time.Now()}
@@ -273,6 +274,20 @@ func (st *Store) acquire(ctx context.Context, roomID string) (*roomDB, error) {
 	}
 	st.rooms[roomID] = r
 	return r, nil
+}
+
+// openRoomFile opens an existing room file with one connection and checks its schema.
+func openRoomFile(ctx context.Context, dsn string) (*sql.DB, error) {
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open room: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	if err := checkSchema(ctx, db); err != nil {
+		_ = db.Close() // the schema error says more
+		return nil, err
+	}
+	return db, nil
 }
 
 // release drops a reference taken by acquire.
@@ -311,6 +326,20 @@ func dsn(path string, create bool) string {
 		d += "&_pragma=journal_mode(WAL)"
 	}
 	return d
+}
+
+// dsnFullDisk is the DSN for an existing room on a full disk. SQLite normally needs a new -shm file
+// before it can read a room in WAL mode, and a full disk has no space for it; with exclusive
+// locking it keeps that index in memory instead. Exclusive locking must be set before the file is
+// first read, so journal_mode is left out: the file is in WAL mode already. The room keeps this
+// mode until it is closed for being idle, also when there is space again; only other programs
+// notice, because they cannot open the file meanwhile.
+func dsnFullDisk(path string) string {
+	return "file:" + uriPath.Replace(filepath.ToSlash(path)) +
+		"?mode=rw" +
+		"&_pragma=busy_timeout(5000)" +
+		"&_pragma=locking_mode(EXCLUSIVE)" +
+		"&_pragma=synchronous(FULL)"
 }
 
 // removeRoomFiles removes the room's .db, -wal and -shm; missing files are fine (PROTOCOL.md §8).

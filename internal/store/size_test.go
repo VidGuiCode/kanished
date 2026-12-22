@@ -200,6 +200,22 @@ func TestMapDiskFull(t *testing.T) {
 	}
 }
 
+func TestDiskFullCode(t *testing.T) {
+	for code, want := range map[int]bool{
+		13:         true,  // SQLITE_FULL
+		13 | 1<<8:  true,  // an extended code of it
+		10 | 19<<8: true,  // SQLITE_IOERR_SHMSIZE
+		10:         false, // SQLITE_IOERR
+		10 | 3<<8:  false, // SQLITE_IOERR_WRITE
+		14:         false, // SQLITE_CANTOPEN
+		0:          false,
+	} {
+		if got := diskFullCode(code); got != want {
+			t.Errorf("diskFullCode(%d) = %t, want %t", code, got, want)
+		}
+	}
+}
+
 // capRoom limits the room's open connection to its current page count, so the next write that
 // needs a new page fails with SQLITE_FULL — a disk-full simulation through the real store path.
 func capRoom(t *testing.T, st *Store, roomID string) {

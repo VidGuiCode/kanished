@@ -18,21 +18,31 @@ import (
 // stays readable: the failed transaction is rolled back (FR-LIMIT-01).
 var ErrStorageFull = errors.New("storage full")
 
-// sqliteFull is the primary result code SQLITE_FULL.
-const sqliteFull = 13
+const (
+	// sqliteFull is the primary result code SQLITE_FULL.
+	sqliteFull = 13
+	// sqliteShmSize is the extended code SQLITE_IOERR_SHMSIZE: the -shm file could not grow, which
+	// is how a full disk shows when a closed room is opened.
+	sqliteShmSize = 4874
+)
+
+// diskFullCode reports whether a SQLite result code means that the disk is full.
+func diskFullCode(code int) bool {
+	return code&0xff == sqliteFull || code == sqliteShmSize
+}
 
 // roomFileRe matches a room database file name: a 22-character room id plus ".db".
 var roomFileRe = regexp.MustCompile(`^[A-Za-z0-9_-]{22}\.db$`)
 
 // mapDiskFull turns a disk-full error into ErrStorageFull: a SQLite error with the result code
-// SQLITE_FULL (also as the primary part of an extended code) or the message "database or disk is
+// SQLITE_FULL (also as the primary part of an extended code) or SQLITE_IOERR_SHMSIZE, the message "database or disk is
 // full", and ENOSPC from a file operation. Every other error is returned unchanged.
 func mapDiskFull(err error) error {
 	if err == nil {
 		return nil
 	}
 	var se *sqlite.Error
-	if errors.As(err, &se) && se.Code()&0xff == sqliteFull {
+	if errors.As(err, &se) && diskFullCode(se.Code()) {
 		return fmt.Errorf("%w: %w", ErrStorageFull, err)
 	}
 	if errors.Is(err, syscall.ENOSPC) || strings.Contains(err.Error(), "database or disk is full") {

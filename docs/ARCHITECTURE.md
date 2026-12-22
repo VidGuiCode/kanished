@@ -145,7 +145,8 @@ func (st *Store) CountRooms(ctx context.Context) (int, error)  // number of room
 func (st *Store) Close() error
 var ErrRoomNotFound, ErrUnauthorized, ErrConflict, ErrRoomFull, ErrStorageFull, ErrTokenNotFound, ErrTokenLimit error
 // ErrStorageFull: CreateRoom, AppendEvent and PutSnapshot map SQLITE_FULL, "database or disk is full"
-// and ENOSPC to it (mapDiskFull); the transaction is rolled back and the room stays readable (P3-15).
+// and ENOSPC to it (mapDiskFull); the transaction is rolled back and the room stays readable (P3-15). A room that
+// is not open is then opened with exclusive locking, which needs no -shm file (dsnFullDisk).
 // The server checks KANISHED_MAX_ROOMS and KANISHED_MAX_TOTAL_STORAGE before a creation (under one
 // mutex) and the total size before a new event or API token, through a 10 s cache of TotalSize (storagecache.go).
 // Phase 3 adds: Instance, OpenInstance, OAuthClient (P3-08).
