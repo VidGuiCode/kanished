@@ -314,7 +314,7 @@ func (r *Room) Identity(ctx context.Context) (mcp.Identity, error) // rights fro
 - Server timeouts: ReadHeader 5 s, Read 30 s, Idle 120 s. No write timeout for a whole response
   (SSE); `statusWriter` sets a deadline of 30 s for every 32 KiB of any response instead.
 - Bounds on memory, streams and connections: DECISIONS.md D-030 (`internal/server/memory.go`,
-  `stream.go`, `listener.go`, `internal/room`).
+  `stream.go`, `listener.go`, `internal/room`, `internal/store/openrooms.go`).
 - The server makes no outgoing connections.
 
 ## 8. Security and privacy
@@ -327,4 +327,5 @@ func (r *Room) Identity(ctx context.Context) (mcp.Identity, error) // rights fro
 ## 9. Concurrency
 
 - One goroutine per request (net/http). Each open room has one writer lock; events are appended in
-  order under it. Idle rooms are closed. SSE subscribers per room get events through a channel.
+  order under it. Idle rooms are closed, and at most 50 stay open (D-030). SSE subscribers per room
+  get events through a channel.

@@ -193,6 +193,8 @@ compaction to delete old events and reclaim space. New events must fit the room 
     messages of all streams together at most 8 MiB (the streams furthest behind are ended);
   - every write of every response has a deadline of 30 s per 32 KiB; request headers at most
     16 KiB; at most 450 connections, each with 32 KiB of socket buffer in either direction;
+  - at most 50 room files open at once, each with a page cache of 128 KiB; the least recently used
+    idle one is closed. Opening a room again takes about half a millisecond;
 - **Reason:** rate limits count requests, not what a request holds, or for how long. Any holder of
   a room link could keep enough data in memory to have the container killed, for every room.
 - **Consequences:** the bounds are constants, not settings. A client must follow `lastSeq` and never
