@@ -5,6 +5,7 @@
 import { ApiError, permanentCode } from "../api/client";
 import { messageFor } from "../api/messages";
 import type { Payload } from "../model/types";
+import type { SeenTexts } from "../room/change";
 import { backoffDelay } from "./backoff";
 
 // PendingItem is one queued event. sentSeq is set once the server answered 200/201; the item stays
@@ -15,6 +16,7 @@ export type PendingItem = {
   blob: string;
   attempts: number;
   sentSeq: number | null;
+  seen?: SeenTexts; // what its author knew of the texts it replaces (room/change.ts)
 };
 
 // QueueOutcome is what the queue reports per item.
@@ -99,6 +101,17 @@ export class PendingQueue {
       this.timer = null;
     }
     for (const w of this.waiters.splice(0)) w();
+    this.pump();
+  }
+
+  // sendAgain takes the server's answers back and sends every item once more, with the same id and
+  // blob: the log was replaced by an older backup, so what an answer said about it no longer holds.
+  // An event the backup does hold is not stored twice, because the server knows its id.
+  sendAgain(): void {
+    for (const item of this.items_) {
+      item.sentSeq = null;
+      item.attempts = 0;
+    }
     this.pump();
   }
 

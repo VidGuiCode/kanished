@@ -255,6 +255,25 @@ describe("PendingQueue", () => {
     q.stop();
   });
 
+  it("sendAgain posts the answered items once more, in order and with the same id and blob", async () => {
+    const posts: string[] = [];
+    let seq = 5;
+    const { q } = makeQueue((id, blob) => {
+      posts.push(`${id} ${blob}`);
+      return Promise.resolve({ seq: ++seq });
+    });
+    q.enqueue(item("A"));
+    q.enqueue(item("B"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(q.unsentCount).toBe(0);
+    q.sendAgain();
+    expect(q.unsentCount).toBe(2);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(posts).toEqual(["A blob-A", "B blob-B", "A blob-A", "B blob-B"]);
+    expect(q.items().map((x) => x.sentSeq)).toEqual([8, 9]);
+    q.stop();
+  });
+
   it("a fired wait timer leaves no stale waiter behind (P2-REVIEW)", async () => {
     const { q } = makeQueue(() => Promise.reject(new ApiError(503, "internal", "x")));
     // The waiters are private; read them through a cast, as the other tests do with session fields.

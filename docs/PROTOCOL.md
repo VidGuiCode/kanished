@@ -514,6 +514,11 @@ data: {}
   restored from an older backup, so what the client has after `lastSeq` is gone and those numbers
   are given out again. The client loads the room again like the first time; the stream goes on
   with the events after `lastSeq`. A client that does not know the message ignores it.
+- A change the server had answered can be missing from such a backup before its sender saw it on the
+  stream. The web app takes the log for a restored one also when it ends below the `seq` of an
+  answered change, or when an event with another `id` stands at that `seq`. It loads the room again and
+  sends every own change that is not among the loaded events once more, with the same `id` and blob;
+  the server stores no `id` twice.
 - A client that cannot keep up (more than 256 queued messages, or the furthest behind when all
   streams together hold too much) is disconnected; it reconnects with `after=lastSeq` and loses
   nothing.

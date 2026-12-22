@@ -962,6 +962,76 @@ describe("RoomSession live updates (P2-02)", () => {
     }
   }
 
+  // A change that the server had answered and that this page had not seen on the stream yet is not in
+  // an older backup. Its seq belongs to a log that is gone, so it is sent again.
+  it.each([
+    "the stream's reset message",
+    "the stream's reset message, and the log has grown past this page since",
+    "a catch-up",
+    "a catch-up, and the log ends where this page is",
+    "a stream event under the seq of the own change",
+    "a catch-up page with that event",
+  ] as const)(
+    "restored backup: an own change that was only answered is sent again (%s)",
+    async (how) => {
+      const keyBytes = newKey();
+      const fake = fakeApi("edit");
+      const { s, streams, key } = await openStreamWithCard(keyBytes, fake);
+      await s.start();
+      const rejected = vi.fn();
+      s.subscribe((e) => {
+        if (e.kind === "rejected") rejected();
+      });
+      for (const name of ["r3", "r4"]) await pushEvent(key, fake.events, payload("room.renamed", MEMBER, { name }), { actor: "link:owner" });
+      await s.receive(fake.events[3]!);
+      const sent = await s.send("card.updated", { cardId: CARD, title: "Mine" });
+      await s.flush();
+      expect(fake.events[4]?.id).toBe((sent as { id: string }).id); // stored as seq 5
+      expect([s.lastSeq, s.pendingCount, s.unsentCount]).toEqual([4, 1, 0]);
+
+      const other = (name: string): Promise<void> => pushEvent(key, fake.events, payload("room.renamed", MEMBER, { name }), { actor: "link:owner" });
+      if (how.startsWith("the stream's reset message") || how === "a catch-up") {
+        fake.events.length = 2; // the backup ends at seq 2
+        if (how.endsWith("since")) for (const name of ["n3", "n4", "n5"]) await other(name);
+        if (how === "a catch-up") await s.retrySync();
+        else streams[0]!.onReset?.(2);
+      } else {
+        fake.events.length = 4; // the backup lacks nothing but the own change
+        if (how === "a catch-up, and the log ends where this page is") await s.retrySync();
+        else {
+          await other("r5"); // stored under the seq of the own change
+          if (how === "a stream event under the seq of the own change") await s.receive(fake.events[4]!);
+          else {
+            await other("r6");
+            await s.receive(fake.events[5]!);
+          }
+        }
+      }
+      const mine = (): Envelope | undefined => fake.events.find((e) => e.id === (sent as { id: string }).id);
+      await waitUntil(() => mine() !== undefined && s.unsentCount === 0, "the change to be stored again");
+      expect(fake.posted.map((p) => p.id)).toEqual([fake.posted[0]!.id, fake.posted[0]!.id]);
+      await s.receive(mine()!);
+      expect(s.pendingCount).toBe(0); // "Saving…" ends
+      expect(s.confirmedState.cards[CARD]?.title).toBe("Mine");
+      expect(rejected).not.toHaveBeenCalled();
+      s.stop();
+    },
+  );
+
+  it("restored backup: an own change that the backup holds is not sent again", async () => {
+    const keyBytes = newKey();
+    const fake = fakeApi("edit");
+    const { s, streams } = await openStreamWithCard(keyBytes, fake);
+    await s.start();
+    await s.send("card.updated", { cardId: CARD, title: "Mine" }); // seq 3, not seen on the stream yet
+    await s.flush();
+    streams[0]!.onReset?.(1);
+    await waitUntil(() => s.pendingCount === 0, "the own change to be found in the log");
+    expect(fake.posted).toHaveLength(1);
+    expect(s.state.cards[CARD]?.title).toBe("Mine");
+    s.stop();
+  });
+
   it("a page the server cut short is followed until lastSeq", async () => {
     const keyBytes = newKey();
     const fake = fakeApi("edit");
@@ -1062,6 +1132,49 @@ describe("RoomSession live updates (P2-02)", () => {
       type: "card.created",
       data: { cardId: "DDDDDDDDDDD", columnId: COL, title: "New", after: null },
     });
+  });
+
+  it("a refused change says which stored text its author knew, not the one that came while it waited", async () => {
+    const fake = fakeApi("edit");
+    const { s, key } = await openRoomWithCard(newKey(), fake);
+    const before = s.state.cards[CARD]?.title ?? "";
+    const changes: unknown[] = [];
+    s.subscribe((e) => {
+      if (e.kind === "rejected") changes.push(e.change?.seen);
+    });
+    let refuse: () => void = () => {};
+    fake.mocks.postEvent.mockImplementation(async () => {
+      await new Promise<void>((resolve) => (refuse = resolve));
+      throw new ApiError(507, "room_full", "This room is full (50 MB).");
+    });
+    await s.send("card.updated", { cardId: CARD, title: "Mine" });
+    await s.receive(await remoteEnv(key, 3, payload("card.updated", MEMBER, { cardId: CARD, title: "Hers" })));
+    expect(s.state.cards[CARD]?.title).toBe("Mine"); // the waiting change covers it
+    await s.send("card.updated", { cardId: CARD, title: "Mine 2" });
+    refuse();
+    await waitUntil(() => fake.mocks.postEvent.mock.calls.length === 2, "the second request");
+    refuse();
+    await waitUntil(() => changes.length === 2, "both refusals");
+    expect(changes).toEqual([{ title: [before] }, { title: ["Mine", "Mine", before] }]);
+    expect(s.state.cards[CARD]?.title).toBe("Hers");
+    s.stop();
+  });
+
+  it("a change by someone else that arrives while an own one is encrypted counts as not seen", async () => {
+    const fake = fakeApi("edit");
+    const { s, key } = await openRoomWithCard(newKey(), fake);
+    const before = s.state.cards[CARD]?.title ?? "";
+    const seen: unknown[] = [];
+    s.subscribe((e) => {
+      if (e.kind === "rejected") seen.push(e.change?.seen);
+    });
+    fake.mocks.postEvent.mockRejectedValue(new ApiError(507, "room_full", "full"));
+    const hers = s.receive(await remoteEnv(key, 3, payload("card.updated", MEMBER, { cardId: CARD, title: "Hers" })));
+    const mine = s.send("card.updated", { cardId: CARD, title: "Mine" });
+    await Promise.all([hers, mine]);
+    await waitUntil(() => seen.length === 1, "the refusal");
+    expect(seen).toEqual([{ title: [before] }]);
+    s.stop();
   });
 
   // An own change that the server stored after a change that made it impossible (PROTOCOL.md §4.5).
