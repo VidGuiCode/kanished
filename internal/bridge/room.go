@@ -268,6 +268,17 @@ func (r *Room) Append(ctx context.Context, p events.Payload) (int64, error) {
 	return out.Seq, nil
 }
 
+// Applied reports whether the reducer applied the event with that seq. Append refreshed the state for
+// the snapshot check, so no request is needed.
+func (r *Room) Applied(seq int64) (applied, known bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.loader == nil {
+		return false, false
+	}
+	return r.loader.Applied(seq)
+}
+
 // snapshotIfDue runs the P3-11 snapshot writer for an edit token.
 func (r *Room) snapshotIfDue(ctx context.Context) {
 	if !r.canEdit() {

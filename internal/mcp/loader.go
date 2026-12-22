@@ -115,6 +115,33 @@ func (l *Loader) Refresh(ctx context.Context) (*events.State, error) {
 	return l.state, nil
 }
 
+// Applied reports whether the reducer applied the event with that seq to the present state, which
+// must not have changed much since: only the newest audit entries are kept. known is false when the
+// state does not reach the event.
+func (l *Loader) Applied(seq int64) (applied, known bool) {
+	if !l.started || l.cursor < seq {
+		return false, false
+	}
+	return appliedIn(l.state, seq)
+}
+
+// appliedIn is Applied for a state: every applied event has an audit entry (PROTOCOL.md §4.5
+// rule 6), an ignored one has none.
+func appliedIn(st *events.State, seq int64) (applied, known bool) {
+	if st.LastSeq < seq {
+		return false, false
+	}
+	for i := len(st.Audit) - 1; i >= 0; i-- {
+		switch at := st.Audit[i].Seq; {
+		case at == seq:
+			return true, true
+		case at < seq:
+			return false, true
+		}
+	}
+	return false, len(st.Audit) < events.MaxAudit
+}
+
 // start drops the state and begins again from the newest readable snapshot, or from nothing. A
 // failed start leaves the Loader unstarted, so the next Refresh starts over.
 func (l *Loader) start(ctx context.Context) error {

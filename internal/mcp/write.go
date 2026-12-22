@@ -1,8 +1,10 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -23,24 +25,98 @@ func newID() (string, error) {
 	return crypto.B64U(b), nil
 }
 
-// post builds one payload with by = the token's member id, checks it with events.Validate and
-// appends it. An invalid payload is a bug of the tool and is never sent.
-func (t *Tools) post(ctx context.Context, typ string, data any) (int64, error) {
-	raw, err := json.Marshal(data)
+// maxEventBlob is the server's limit of one encrypted event (PROTOCOL.md §4.1).
+const maxEventBlob = 64 << 10
+
+// blobOverhead is what a blob adds to its plaintext: version byte, nonce and tag (PROTOCOL.md §3).
+const blobOverhead = 1 + 12 + 16
+
+// marshalPlain encodes v without HTML escaping, as events.Encrypt does: "<" takes one byte, not six.
+func marshalPlain(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimRight(buf.Bytes(), "\n"), nil
+}
+
+// build makes one payload with by = the token's member id and checks it with events.Validate and
+// against the size of one event. An invalid payload is a bug of the tool and is never sent. A tool
+// that posts several events builds the large one before it posts the first.
+func (t *Tools) build(typ string, data any) (events.Payload, error) {
+	raw, err := marshalPlain(data)
 	if err != nil {
 		t.log.Error("invalid event built", "type", typ, "error", err)
-		return 0, toolErrorf("Internal error: the tool built an invalid %s event.", typ)
+		return events.Payload{}, toolErrorf("Internal error: the tool built an invalid %s event.", typ)
 	}
 	p := events.Payload{V: 1, Type: typ, By: t.id.MemberID(), At: t.now().UnixMilli(), Data: raw}
 	if err := events.Validate(p); err != nil {
 		t.log.Error("invalid event built", "type", typ, "error", err)
-		return 0, toolErrorf("Internal error: the tool built an invalid %s event.", typ)
+		return events.Payload{}, toolErrorf("Internal error: the tool built an invalid %s event.", typ)
+	}
+	whole, err := marshalPlain(p)
+	if err != nil {
+		return events.Payload{}, toolErrorf("Internal error: the tool built an invalid %s event.", typ)
+	}
+	if size := base64.RawURLEncoding.EncodedLen(len(whole) + blobOverhead); size > maxEventBlob {
+		return events.Payload{}, toolErrorf("The text is too large to save: it needs %d KB and one change can hold %d KB. "+
+			"Characters outside plain English letters take more room. Shorten the text.", (size+1023)/1024, maxEventBlob/1024)
+	}
+	return p, nil
+}
+
+// post builds one payload and appends it. An event that the reducer ignored, because the board
+// changed at the same moment, is ErrNotApplied, except when the board already is as wanted.
+func (t *Tools) post(ctx context.Context, typ string, data any) (int64, error) {
+	p, err := t.build(typ, data)
+	if err != nil {
+		return 0, err
 	}
 	seq, err := t.rc.Append(ctx, p)
 	if err != nil {
 		return 0, clientError(err, t.log)
 	}
+	if applied, known := t.rc.Applied(seq); known && !applied {
+		if st, err := t.rc.Load(ctx); err == nil && alreadySo(st, data) {
+			return seq, nil
+		}
+		return 0, ErrNotApplied
+	}
 	return seq, nil
+}
+
+// alreadySo reports whether the board already is as an ignored event wanted it: someone else made
+// the same change first.
+func alreadySo(st *events.State, data any) bool {
+	card := func(id string) *events.Card {
+		if c := st.Cards[id]; c != nil {
+			return c
+		}
+		return &events.Card{}
+	}
+	switch d := data.(type) {
+	case events.CardLabeled:
+		return containsID(card(d.CardID).Labels, d.LabelID)
+	case events.CardAssigned:
+		return containsID(card(d.CardID).Assignees, d.MemberID)
+	case events.DependencyAdded:
+		return containsID(card(d.CardID).BlockedBy, d.BlockedBy)
+	case events.CardArchived:
+		return card(d.CardID).Archived
+	case events.CardUnlabeled:
+		return st.Cards[d.CardID] != nil && !containsID(card(d.CardID).Labels, d.LabelID)
+	case events.CardUnassigned:
+		return st.Cards[d.CardID] != nil && !containsID(card(d.CardID).Assignees, d.MemberID)
+	case events.DependencyRemoved:
+		return st.Cards[d.CardID] != nil && !containsID(card(d.CardID).BlockedBy, d.BlockedBy)
+	case events.CardRestored:
+		return st.Cards[d.CardID] != nil && !card(d.CardID).Archived
+	case events.ChecklistDeleted:
+		return st.Cards[d.CardID] != nil && !hasItem(card(d.CardID), d.ItemID)
+	}
+	return false
 }
 
 // requireEdit refuses a read token. Every write tool calls it first, before Load.

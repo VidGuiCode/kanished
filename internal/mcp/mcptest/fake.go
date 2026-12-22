@@ -33,15 +33,20 @@ type FakeRoom struct {
 	FailAppendN   int
 	FailAppendErr error
 
+	// BeforeAppend, when set, runs before the Append call with number n (1-based) takes the room's
+	// lock, so a test can Seed a change that another client posted at the same moment.
+	BeforeAppend func(n int)
+
 	mu      sync.Mutex
 	state   *events.State
 	seq     int64
 	appends int
+	applied map[int64]bool // whether the reducer applied each appended event
 }
 
 // NewFakeRoom returns an empty room whose appended events carry actor.
 func NewFakeRoom(actor string, l events.Limits) *FakeRoom {
-	return &FakeRoom{Actor: actor, Lim: l, state: events.NewState(l)}
+	return &FakeRoom{Actor: actor, Lim: l, state: events.NewState(l), applied: map[int64]bool{}}
 }
 
 // Seed applies payloads as the room's people would post them: under "link:owner", except a
@@ -91,6 +96,12 @@ func (f *FakeRoom) Load(_ context.Context) (*events.State, error) {
 // invalid payload is an error, so tests catch a tool that posts a bad event.
 func (f *FakeRoom) Append(_ context.Context, p events.Payload) (int64, error) {
 	f.mu.Lock()
+	n := f.appends + 1
+	f.mu.Unlock()
+	if f.BeforeAppend != nil {
+		f.BeforeAppend(n)
+	}
+	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.Err != nil {
 		return 0, f.Err
@@ -107,9 +118,17 @@ func (f *FakeRoom) Append(_ context.Context, p events.Payload) (int64, error) {
 	}
 	f.seq++
 	env := events.Envelope{Seq: f.seq, ID: fmt.Sprintf("evt%019d", f.seq), Actor: f.Actor, TS: baseTS + f.seq}
-	f.state.Apply(env, p)
+	f.applied[f.seq] = f.state.Apply(env, p)
 	f.Payloads = append(f.Payloads, p)
 	return f.seq, nil
+}
+
+// Applied reports whether the reducer applied the appended event with that seq.
+func (f *FakeRoom) Applied(seq int64) (applied, known bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	applied, known = f.applied[seq]
+	return applied, known
 }
 
 // Info returns Meta with LastSeq set to the room's last seq.

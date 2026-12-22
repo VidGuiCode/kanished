@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"time"
@@ -42,7 +43,7 @@ const (
 	descAddDependency    = "Mark a card as blocked by another card."
 	descRemoveDependency = "Remove a blocked-by link between two cards."
 	descArchiveCard      = "Archive a card, or restore it with restore=true."
-	descDeleteCard       = "Remove a card from the board. The card is archived, not deleted: people can restore it from the Archived list."
+	descDeleteCard       = "Remove a card from the board. The card is archived, not deleted: people can restore it from the Archived list. It still counts towards the card limit of the room."
 )
 
 // ptr returns a pointer to v (for the optional fields of ToolAnnotations).
@@ -61,41 +62,53 @@ func NewServer(rc RoomClient, id Identity, opts Options) *mcpsdk.Server {
 	})
 	t := NewTools(rc, id, opts.Now, log)
 	read := &mcpsdk.ToolAnnotations{ReadOnlyHint: true}
-	addTool(s, "list_boards", descListBoards, read, nil, t.ListBoards)
-	addTool(s, "get_board", descGetBoard, read, nil, t.GetBoard)
-	addTool(s, "get_card", descGetCard, read, nil, t.GetCard)
-	addTool(s, "next_task", descNextTask, read, nil, t.NextTask)
+	addTool(s, log, "list_boards", descListBoards, read, nil, t.ListBoards)
+	addTool(s, log, "get_board", descGetBoard, read, nil, t.GetBoard)
+	addTool(s, log, "get_card", descGetCard, read, nil, t.GetCard)
+	addTool(s, log, "next_task", descNextTask, read, nil, t.NextTask)
 	// Every write tool, delete_card included (it only archives, OQ-10), is not destructive.
 	write := &mcpsdk.ToolAnnotations{DestructiveHint: ptr(false)}
-	addTool(s, "create_card", descCreateCard, write, inputSchema[CreateCardInput](withPriorityEnum), t.CreateCard)
-	addTool(s, "move_card", descMoveCard, write, nil, t.MoveCard)
-	addTool(s, "update_card", descUpdateCard, write, nil, t.UpdateCard)
-	addTool(s, "set_priority", descSetPriority, write, inputSchema[SetPriorityInput](withPriorityEnum), t.SetPriority)
-	addTool(s, "set_dates", descSetDates, write, inputSchema[SetDatesInput](withNullableDates), t.SetDates)
-	addTool(s, "assign_card", descAssignCard, write, nil, t.AssignCard)
-	addTool(s, "set_labels", descSetLabels, write, nil, t.SetLabels)
-	addTool(s, "update_checklist", descUpdateChecklist, write, nil, t.UpdateChecklist)
-	addTool(s, "add_comment", descAddComment, write, nil, t.AddComment)
-	addTool(s, "add_dependency", descAddDependency, write, nil, t.AddDependency)
-	addTool(s, "remove_dependency", descRemoveDependency, write, nil, t.RemoveDependency)
-	addTool(s, "archive_card", descArchiveCard, write, nil, t.ArchiveCard)
-	addTool(s, "delete_card", descDeleteCard, write, nil, t.DeleteCard)
+	addTool(s, log, "create_card", descCreateCard, write, inputSchema[CreateCardInput](withPriorityEnum), t.CreateCard)
+	addTool(s, log, "move_card", descMoveCard, write, nil, t.MoveCard)
+	addTool(s, log, "update_card", descUpdateCard, write, nil, t.UpdateCard)
+	addTool(s, log, "set_priority", descSetPriority, write, inputSchema[SetPriorityInput](withPriorityEnum), t.SetPriority)
+	addTool(s, log, "set_dates", descSetDates, write, inputSchema[SetDatesInput](withNullableDates), t.SetDates)
+	addTool(s, log, "assign_card", descAssignCard, write, nil, t.AssignCard)
+	addTool(s, log, "set_labels", descSetLabels, write, nil, t.SetLabels)
+	addTool(s, log, "update_checklist", descUpdateChecklist, write, nil, t.UpdateChecklist)
+	addTool(s, log, "add_comment", descAddComment, write, nil, t.AddComment)
+	addTool(s, log, "add_dependency", descAddDependency, write, nil, t.AddDependency)
+	addTool(s, log, "remove_dependency", descRemoveDependency, write, nil, t.RemoveDependency)
+	addTool(s, log, "archive_card", descArchiveCard, write, nil, t.ArchiveCard)
+	addTool(s, log, "delete_card", descDeleteCard, write, nil, t.DeleteCard)
 	return s
 }
 
 // addTool registers one tool whose handler returns a text. A returned error becomes a tool result
 // with IsError and the error text (the SDK does that), never a protocol error. schema nil lets the
 // SDK infer the input schema from In.
-func addTool[In any](s *mcpsdk.Server, name, desc string, ann *mcpsdk.ToolAnnotations, schema *jsonschema.Schema, fn func(context.Context, In) (string, error)) {
+func addTool[In any](s *mcpsdk.Server, log *slog.Logger, name, desc string, ann *mcpsdk.ToolAnnotations, schema *jsonschema.Schema, fn func(context.Context, In) (string, error)) {
 	tool := &mcpsdk.Tool{Name: name, Description: desc, Annotations: ann}
 	if schema != nil {
 		tool.InputSchema = schema
 	}
 	mcpsdk.AddTool(s, tool, func(ctx context.Context, _ *mcpsdk.CallToolRequest, in In) (*mcpsdk.CallToolResult, any, error) {
-		text, err := fn(ctx, in)
+		text, err := noPanic(ctx, name, log, in, fn)
 		if err != nil {
 			return nil, nil, err
 		}
 		return &mcpsdk.CallToolResult{Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: text}}}, nil, nil
 	})
+}
+
+// noPanic runs a tool and turns a panic into a tool error: the SDK does not recover, so a bug in one
+// call would end the session. The panic value is never logged, only its type (it may hold content).
+func noPanic[In any](ctx context.Context, name string, log *slog.Logger, in In, fn func(context.Context, In) (string, error)) (text string, err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			log.Error("tool panicked", "tool", name, "panic_type", fmt.Sprintf("%T", v))
+			text, err = "", toolErrorf("Internal error in %s. Part of the change may have been saved: check with get_board.", name)
+		}
+	}()
+	return fn(ctx, in)
 }

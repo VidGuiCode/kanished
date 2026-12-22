@@ -427,6 +427,35 @@ func TestAppendAfterCompaction(t *testing.T) {
 	}
 }
 
+// TestApplied: after an Append the Room knows whether the reducer applied the event or ignored it
+// because of another client's change.
+func TestApplied(t *testing.T) {
+	f := newFakeAPI("edit")
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	tok := testToken(t, srv.URL)
+	f.seed(t, tok.Key, 2)
+	r, _ := newTestRoom(t, srv, tok, nil)
+	if _, known := r.Applied(1); known {
+		t.Fatal("known before the first Load")
+	}
+	if _, err := r.Load(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []bool{true, false} { // the second card has the same id
+		seq, err := r.Append(t.Context(), testPayload("Card"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if applied, known := r.Applied(seq); applied != want || !known {
+			t.Fatalf("Applied(%d) = %v, %v; want %v, true", seq, applied, known, want)
+		}
+		if _, known := r.Applied(seq + 1); known {
+			t.Fatal("an event after the state is known")
+		}
+	}
+}
+
 func TestFormatVersion(t *testing.T) {
 	f := newFakeAPI("edit")
 	srv := httptest.NewServer(f)

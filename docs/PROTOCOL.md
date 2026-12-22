@@ -119,7 +119,9 @@ envelope's server `ts`, never the payload `at` (a client clock may be wrong or f
 Text limits (Unicode code points, after trimming; empty is refused where marked *):
 room name* 100 · member name* 40 · column title* 60 · card title* 200 · description 20 000 ·
 checklist item* 500 · comment* 5 000 · label name* 40 · link URL* 2 000 (rule below) ·
-link title 200.
+link title 200. The encoded blob limit of §4.1 (64 KiB) applies as well and can be reached first: a
+description of 20 000 characters fits when most of them are ASCII, not when most are CJK or emoji.
+A client that posts several events for one action checks the size before it posts the first.
 
 **Null:** a typed field never accepts JSON `null` — `null` is not a value, and an absent field is
 not the same as one set to `null`. The only exception is a field this document marks as nullable
@@ -568,7 +570,10 @@ events with `by = tok_<tokenId>`. Other `by` values from a token are ignored (§
 | `delete_card` | `cardId` | archives the card (`card.archived`); restorable | edit |
 
 `me` = the calling token's member. Tool errors are plain sentences: "Card abc not found.",
-"Column limit reached (5/5) in Doing.", "This token is read-only."
+"Column limit reached (5/5) in Doing.", "This token is read-only." A tool reports success only when
+the reducer applied its events, or the board already is as wanted. When it stays open whether the
+server stored a change, the tool says so.
+Archived cards count towards the card limit, so `delete_card` makes no room.
 
 ## 12. OAuth for `/mcp` (FR-MCP-10)
 

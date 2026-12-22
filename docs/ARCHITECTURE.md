@@ -189,10 +189,11 @@ func (id Identity) CanEdit() bool
 type RoomClient interface {                                 // no Burn: agents cannot burn a room (OQ-10)
     Load(ctx context.Context) (*events.State, error)       // snapshot + events, decrypted; the caller must not modify it
     Append(ctx context.Context, p events.Payload) (int64, error) // encrypts, posts, returns seq; retry-safe (same event id)
+    Applied(seq int64) (applied, known bool)                // did the reducer apply the event just appended? no request
     Info(ctx context.Context) (store.RoomMeta, error)
     Limits() events.Limits                                  // card and column limits of the room
 }
-var ErrTokenInvalid, ErrRoomNotFound, ErrWrongKey, ErrOutdated error // *ToolError values
+var ErrTokenInvalid, ErrRoomNotFound, ErrWrongKey, ErrOutdated, ErrServerMoved, ErrUnconfirmed, ErrNotApplied error // *ToolError values
 type APIError struct{ Status int; Code, Message string; RetryAfter int }    // a JSON error of the HTTP API (PROTOCOL.md §10)
 type ToolError struct{ Msg string }                         // text shown to the agent as-is (one sentence)
 type EventSource interface {                                // ciphertext of one room: HTTP API (bridge) or store (/mcp)
