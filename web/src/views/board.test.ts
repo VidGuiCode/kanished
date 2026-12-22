@@ -16,6 +16,7 @@ import type { DeviceRoom } from "../device/rooms";
 import * as datesModule from "../model/dates";
 import { memoryAddress } from "./page-address";
 import type { PageAddress } from "./page-address";
+import type { Change } from "../room/change";
 import { waitUntil } from "../testutil/wait";
 
 // The board reads its local date from model/dates (P2-10). Control it in the interval test.
@@ -1207,6 +1208,32 @@ describe("leaving a room with something unsaved", () => {
     await flush();
     expect(dialog()).toBeNull();
     expect(go).toHaveBeenCalledTimes(1);
+  });
+
+  it("a change that is refused during that moment asks: its text is back, and Stay keeps it", async () => {
+    const { root, guard, fake, session } = mount();
+    const refuse = (change: Change): void => {
+      fake.unsentCount = 1;
+      fake.flush.mockImplementation(async () => {
+        fake.unsentCount = 0;
+        session.notify({ kind: "rejected", code: "room_full", message: "This room is full.", change });
+        return true; // a refusal is an answer: nothing is left to send
+      });
+    };
+    const go = vi.fn();
+    refuse({ type: "card.moved", data: { cardId: "card1", columnId: "colB", after: null } });
+    guard.leave(go);
+    await flush();
+    expect(dialog()?.textContent).toContain("Some of your changes could not be saved.");
+    await answer(".dialog-cancel");
+
+    refuse({ type: "card.created", data: { cardId: "cardNew", columnId: "colA", title: "Refused card", after: null } });
+    guard.leave(go);
+    await flush();
+    expect(dialog()?.textContent).toContain("You typed text that is not saved.");
+    await answer(".dialog-cancel");
+    expect(go).not.toHaveBeenCalled();
+    expect((root.querySelector(".add-card-input") as HTMLTextAreaElement).value).toBe("Refused card");
   });
 
   it("typed text asks too", async () => {

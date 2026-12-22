@@ -826,12 +826,14 @@ export function renderBoard(
   let refusal: string | null = null;
   const kept = new Set<string>();
   let refused: UnsavedText[] = [];
+  let refusals = 0; // how many changes were refused; the step out of the room compares it
 
   // showRejected puts the typed text of a refused change back where it was and shows the message.
   // The bar is plain text and the message is spoken once, here, through the page's alert region
   // (P2-FIX-28), like every other error line. A card or a side panel covers the bar, so over an
   // open panel a toast says it, on top of everything.
   function showRejected(text: string, change?: Change): void {
+    refusals += 1;
     let spoken = text;
     let cardId: string | null = null;
     if (change !== undefined) {
@@ -1160,7 +1162,8 @@ export function renderBoard(
 
   // The guard of every way out. A new token on screen asks its own question (P3-FIX-03); changes
   // without an answer and typed text ask one question. Changes that are only on their way get a
-  // moment to arrive first, so that a quick step away right after a save asks nothing.
+  // moment to arrive first, so that a quick step away right after a save asks nothing. A refusal is
+  // an answer too: it gave the text back and took the change off the board, so it asks as well.
   let closed = false;
   let leaving = false;
   const holdsToken = (): boolean => tokensView !== null && tokensView.holdsToken();
@@ -1180,12 +1183,19 @@ export function renderBoard(
     if (leaving) return;
     leaving = true;
     const agreed = async (): Promise<boolean> => {
-      const texts = unsavedTexts().length > 0;
-      if (!texts && !offline && !session.rateLimitMessage && (await session.flush(LEAVE_FLUSH_MS))) return true;
+      const before = refusals;
+      const wait = unsavedTexts().length === 0 && !offline && !session.rateLimitMessage;
+      if (wait && (await session.flush(LEAVE_FLUSH_MS)) && refusals === before && !holdsWork()) return true;
       if (closed) return false;
       return confirmDialog({
         title: "Leave this room?",
-        message: texts ? "You typed text that is not saved. It is lost when you leave." : "Some of your changes are not saved yet. They are lost when you leave.",
+        // Read after the wait: a refusal may have given typed text back.
+        message:
+          unsavedTexts().length > 0
+            ? "You typed text that is not saved. It is lost when you leave."
+            : session.unsentCount > 0
+              ? "Some of your changes are not saved yet. They are lost when you leave."
+              : "Some of your changes could not be saved. They are lost when you leave.",
         confirmLabel: "Leave",
         cancelLabel: "Stay",
         danger: true, // starts on "Stay": one Enter loses nothing

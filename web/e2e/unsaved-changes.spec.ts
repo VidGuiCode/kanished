@@ -55,6 +55,57 @@ test("“Rooms” and Back ask while a change is waiting, and Stay keeps the cha
   expect(new URL(page.url()).pathname).toBe("/");
 });
 
+test("a save that is refused after the click on “Rooms” or Back: the room stays, asks, and the text is there", async ({ page }) => {
+  await createRoom(page, { roomName: `Refused ${mark()}` });
+  const title = `Card ${mark()}`;
+  await addCard(page, "To do", title);
+  await waitForStoredChanges(page);
+  const room = page.url();
+  await page.goto(`${baseUrl()}/`);
+  await page.locator(".device-rooms-open").first().click();
+  await expect(page.locator("main.board")).toBeVisible({ timeout: T });
+  // The server refuses every change, each one only after the person has stepped away.
+  let arrived = (): void => {};
+  let refuse = (): void => {};
+  await page.route("**/api/v1/rooms/*/events", async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    const stepped = new Promise<void>((resolve) => (refuse = resolve));
+    arrived();
+    await stepped;
+    await route.fulfill({
+      status: 507,
+      contentType: "application/json",
+      body: JSON.stringify({ error: { code: "room_full", message: "This room is full (50 MB)." } }),
+    });
+  });
+  const nextPost = (): Promise<void> => new Promise((resolve) => (arrived = resolve));
+
+  let posted = nextPost();
+  const refused = `Refused card ${mark()}`;
+  await addCard(page, "To do", refused);
+  await posted;
+  await page.locator(".all-rooms-button").click();
+  refuse();
+  await expect(question(page)).toContainText("You typed text that is not saved.", { timeout: T });
+  await question(page).getByRole("button", { name: "Stay" }).click();
+  await expect(page.locator(".add-card-input")).toHaveValue(refused);
+  await page.locator(".add-card-cancel").click();
+
+  const desc = `Refused description ${mark()}`;
+  await typeDescription(page, title, desc);
+  posted = nextPost();
+  await page.locator(".card-panel-save").click();
+  await posted;
+  await page.goBack();
+  refuse();
+  await expect(question(page)).toContainText("You typed text that is not saved.", { timeout: T });
+  expect(page.url()).toBe(room);
+  await question(page).getByRole("button", { name: "Stay" }).click();
+  await expect(page.locator(".toast-alert")).toContainText("This room is full");
+  await page.locator(".toast-alert").getByRole("button", { name: "Show text" }).click();
+  await expect(page.locator(".card-panel-desc-input")).toHaveValue(desc);
+});
+
 test("a reload asks while a description is not saved, and asks nothing without one", async ({ page }) => {
   await createRoom(page, { roomName: `Reload ${mark()}` });
   const title = `Card ${mark()}`;
