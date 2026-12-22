@@ -195,6 +195,7 @@ compaction to delete old events and reclaim space. New events must fit the room 
     16 KiB; at most 450 connections, each with 32 KiB of socket buffer in either direction;
   - at most 50 room files open at once, each with a page cache of 128 KiB; the least recently used
     idle one is closed. Opening a room again takes about half a millisecond;
+  - `GOMEMLIMIT` in the compose file makes Go collect garbage before the container limit is near.
 - **Reason:** rate limits count requests, not what a request holds, or for how long. Any holder of
   a room link could keep enough data in memory to have the container killed, for every room.
 - **Consequences:** the bounds are constants, not settings. A client must follow `lastSeq` and never
