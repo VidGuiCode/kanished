@@ -8,9 +8,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
@@ -25,23 +26,31 @@ import (
 var version = "dev"
 
 func main() {
-	if len(os.Args) < 2 {
-		usage(os.Stderr)
-		os.Exit(2)
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, os.Getenv))
+}
+
+// run runs the subcommand named by the first argument and returns the exit code. An argument that
+// does not belong there is never printed as it is: a misplaced API token could be among them, and
+// MCP clients keep stderr in log files.
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) int {
+	if len(args) == 0 {
+		usage(stderr)
+		return 2
 	}
-	switch os.Args[1] {
+	switch args[0] {
 	case "serve":
-		os.Exit(serve(os.Args[2:]))
+		return serve(args[1:], stderr)
 	case "mcp":
-		os.Exit(runMCP(os.Args[2:], os.Stdin, os.Stdout, os.Stderr, os.Getenv))
+		return runMCP(args[1:], stdin, stdout, stderr, getenv)
 	case "healthcheck":
-		os.Exit(healthcheck())
+		return healthcheck(getenv("KANISHED_ADDR"), stderr)
 	case "version":
-		fmt.Printf("kanished %s\n", version)
+		fmt.Fprintf(stdout, "kanished %s\n", version)
+		return 0
 	default:
-		fmt.Fprintf(os.Stderr, "kanished: unknown command %q\n", os.Args[1])
-		usage(os.Stderr)
-		os.Exit(2)
+		fmt.Fprintln(stderr, "kanished: unknown command")
+		usage(stderr)
+		return 2
 	}
 }
 
@@ -50,7 +59,7 @@ func usage(w io.Writer) {
 
 commands:
   serve        start the HTTP server (KANISHED_ADDR, default :8080)
-  mcp          run the MCP bridge on stdin/stdout (--token or KANISHED_TOKEN)
+  mcp          run the MCP bridge on stdin/stdout (KANISHED_TOKEN or --token)
   healthcheck  GET /healthz on the local server; exit 0 when healthy, 1 otherwise
   version      print the version
 `)
@@ -58,15 +67,15 @@ commands:
 
 // serve loads the config, prepares the data directory, logs the startup line and runs the server
 // until SIGINT or SIGTERM.
-func serve(args []string) int {
+func serve(args []string, stderr io.Writer) int {
 	if len(args) > 0 {
-		fmt.Fprintf(os.Stderr, "kanished serve: unexpected arguments: %s\n", strings.Join(args, " "))
-		usage(os.Stderr)
+		fmt.Fprintln(stderr, "kanished serve: unexpected arguments; it is configured with KANISHED_ variables only")
+		usage(stderr)
 		return 2
 	}
 	cfg, err := config.Load(os.Getenv)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "kanished: %v\n", err)
+		fmt.Fprintf(stderr, "kanished: %v\n", err)
 		return 2
 	}
 	log := logging.New(os.Stdout, cfg.LogLevel)
@@ -99,24 +108,29 @@ func serve(args []string) int {
 	return 0
 }
 
-// healthcheck GETs /healthz on the local server (port from KANISHED_ADDR) and exits 0 on a 200
-// response, 1 otherwise. Used as the Docker HEALTHCHECK (the image has no curl).
-func healthcheck() int {
-	port := "8080"
-	addr := os.Getenv("KANISHED_ADDR")
-	if addr == "" {
-		addr = ":8080"
-	}
-	if strings.HasPrefix(addr, ":") {
-		port = addr[1:]
-	} else if _, p, err := net.SplitHostPort(addr); err == nil {
+// healthURL is the /healthz address of the local server that listens on addr (KANISHED_ADDR). A
+// server bound to one address is asked there; one bound to every address, on the loopback address.
+func healthURL(addr string) string {
+	host, port := "127.0.0.1", "8080"
+	if h, p, err := net.SplitHostPort(addr); err == nil {
 		port = p
+		if ip, err := netip.ParseAddr(h); h != "" && (err != nil || !ip.Unmap().IsUnspecified()) {
+			host = h
+		}
 	}
-	url := "http://127.0.0.1:" + port + "/healthz"
-	client := &http.Client{Timeout: 3 * time.Second}
-	resp, err := client.Get(url)
+	u := url.URL{Scheme: "http", Host: net.JoinHostPort(host, port), Path: "/healthz"}
+	return u.String()
+}
+
+// healthcheck GETs /healthz on the local server (address from KANISHED_ADDR) and returns 0 on a 200
+// response, 1 otherwise. Used as the Docker HEALTHCHECK (the image has no curl).
+func healthcheck(addr string, stderr io.Writer) int {
+	target := healthURL(addr)
+	// An empty transport: HTTP_PROXY is not for a request to this machine's own server.
+	client := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{}}
+	resp, err := client.Get(target)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "kanished healthcheck: %v\n", err)
+		fmt.Fprintf(stderr, "kanished healthcheck: %v\n", err)
 		return 1
 	}
 	defer resp.Body.Close()
@@ -125,6 +139,6 @@ func healthcheck() int {
 	if resp.StatusCode == http.StatusOK {
 		return 0
 	}
-	fmt.Fprintf(os.Stderr, "kanished healthcheck: %s returned %d\n", url, resp.StatusCode)
+	fmt.Fprintf(stderr, "kanished healthcheck: %s returned %d\n", target, resp.StatusCode)
 	return 1
 }
