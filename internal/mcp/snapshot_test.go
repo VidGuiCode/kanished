@@ -183,8 +183,10 @@ func TestSnapshotUnknownEvent(t *testing.T) {
 	t.Run("newer server", func(t *testing.T) {
 		src, l, sink, buf := setup(t)
 		src.format = events.FormatVersion + 1
-		if snapshotDue(t, l, sink) || snapshotDue(t, l, sink) || len(sink.puts) != 0 {
-			t.Fatal("a snapshot without the unknown event was written")
+		for range 2 {
+			if snapshotDue(t, l, sink) || len(sink.puts) != 0 {
+				t.Fatal("a snapshot without the unknown event was written")
+			}
 		}
 		if src.formats != 1 || !strings.Contains(buf.String(), "snapshots stopped") {
 			t.Fatalf("format requests %d, log %s", src.formats, buf.String())
@@ -318,9 +320,9 @@ func writtenState(t *testing.T, k crypto.Key, sink *fakeSink) *events.State {
 // seen loads the board again, and the snapshot it writes holds every card.
 func TestIdleLoaderAfterCompaction(t *testing.T) {
 	k := testKey(t)
-	src, all := compacted(t, k, 2600, 1101, 2100)
+	src, all := compacted(t, k, 1100, 101, 600)
 	kept := src.envs
-	src.envs = all[:100]
+	src.envs = all[:50]
 	snapBlob := src.snapBlob
 	src.snapBlob = ""
 	l := newTestLoader(src, k, &bytes.Buffer{})
@@ -328,15 +330,16 @@ func TestIdleLoaderAfterCompaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	src.envs, src.snapBlob = kept, snapBlob
+	want := canon(t, replay(t, all, k))
 	st, err := l.Refresh(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if canon(t, st) != canon(t, replay(t, all, k)) {
+	if canon(t, st) != want {
 		t.Fatalf("%d cards after the gap, want the full board", len(st.Cards))
 	}
 	sink := &fakeSink{}
-	if !snapshotDue(t, l, sink) || canon(t, writtenState(t, k, sink)) != canon(t, replay(t, all, k)) {
+	if !snapshotDue(t, l, sink) || canon(t, writtenState(t, k, sink)) != want {
 		t.Fatal("the written snapshot is not the full board")
 	}
 }
@@ -344,21 +347,21 @@ func TestIdleLoaderAfterCompaction(t *testing.T) {
 // TestUnreadableNewestSnapshot: the snapshot behind the unreadable one is used (PROTOCOL.md §6.3).
 func TestUnreadableNewestSnapshot(t *testing.T) {
 	k := testKey(t)
-	room, all := compacted(t, k, 1500, 201, 1000, 600)
+	room, all := compacted(t, k, 1000, 101, 600, 500)
 	want := canon(t, replay(t, all, k))
 	for name, blob := range map[string]string{
 		"junk":        mustSeal(t, k, crypto.PurposeSnapshot, []byte(`[1,2]`)),
-		"other key":   snapshotOf(t, testKey(t), all[:1000], k),
-		"wrong place": snapshotOf(t, k, all[:900], k),
+		"other key":   snapshotOf(t, testKey(t), all[:600], k),
+		"wrong place": snapshotOf(t, k, all[:550], k),
 	} {
 		t.Run(name, func(t *testing.T) {
-			src := &fakeSource{envs: room.envs, snapSeq: 1000, snapBlob: blob, older: room.older}
+			src := &fakeSource{envs: room.envs, snapSeq: 600, snapBlob: blob, older: room.older}
 			l := newTestLoader(src, k, &bytes.Buffer{})
 			st, err := l.Refresh(context.Background())
 			if err != nil {
 				t.Fatal(err)
 			}
-			if fmt.Sprint(src.befores) != "[0 1000]" || src.calls[0] != 600 {
+			if fmt.Sprint(src.befores) != "[0 600]" || src.calls[0] != 500 {
 				t.Fatalf("snapshots asked before %v, events after %v", src.befores, src.calls)
 			}
 			if canon(t, st) != want {
@@ -376,7 +379,7 @@ func TestUnreadableNewestSnapshot(t *testing.T) {
 // A later good snapshot heals the Loader.
 func TestHistoryMissing(t *testing.T) {
 	k := testKey(t)
-	src, all := compacted(t, k, 2600, 601, 2100, 1600)
+	src, all := compacted(t, k, 700, 101, 600, 500)
 	good := src.snapBlob
 	junk := mustSeal(t, k, crypto.PurposeSnapshot, []byte(`{}`))
 	src.snapBlob, src.older.Blob = junk, junk
@@ -386,7 +389,7 @@ func TestHistoryMissing(t *testing.T) {
 	for range 2 {
 		_, err := l.Refresh(context.Background())
 		var te *ToolError
-		if !errors.As(err, &te) || !strings.Contains(te.Msg, "the history before #601 is not available") {
+		if !errors.As(err, &te) || !strings.Contains(te.Msg, "the history before #101 is not available") {
 			t.Fatalf("err = %v", err)
 		}
 		if ok, err := l.SnapshotIfDue(context.Background(), sink); ok || err == nil || len(sink.puts) != 0 {
@@ -401,8 +404,8 @@ func TestHistoryMissing(t *testing.T) {
 	}
 	// The end of the log is missing: nothing stored after the snapshot although lastSeq is higher.
 	src.envs = nil
-	src.lastSeq = 2700
-	if _, err := newTestLoader(src, k, &buf).Refresh(context.Background()); err == nil || !strings.Contains(err.Error(), "before #2701") {
+	src.lastSeq = 800
+	if _, err := newTestLoader(src, k, &buf).Refresh(context.Background()); err == nil || !strings.Contains(err.Error(), "before #801") {
 		t.Fatalf("missing end of the log: %v", err)
 	}
 }
