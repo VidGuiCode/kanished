@@ -128,8 +128,8 @@ where a string, a bool or a number is typed; the refusal is `ignored`, like any 
 payload.
 
 **Trimming:** only ASCII whitespace (space, `\t`, `\n`, `\v`, `\f`, `\r`) is removed, on both
-sides. Go uses `strings.Trim(s, " \t\n\v\f\r")` (not `strings.TrimSpace`); TypeScript uses an
-equivalent regex (not `String.prototype.trim`, which also removes U+0085, U+00A0, U+FEFF and
+sides. Go uses `strings.Trim(s, " \t\n\v\f\r")` (not `strings.TrimSpace`); TypeScript scans
+from both ends (not `String.prototype.trim`, which also removes U+0085, U+00A0, U+FEFF and
 others). Length limits are checked after trimming. Titles, names (room, member, label), label
 names, checklist items, link URLs and link titles are **stored trimmed**; card descriptions and
 comments are **stored unchanged** (limits and the non-empty check of comments still use the

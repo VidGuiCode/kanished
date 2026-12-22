@@ -29,9 +29,20 @@ export const SHORT_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 
 // trimAscii trims only ASCII whitespace (space, \t, \n, \v, \f, \r) on both sides
 // (PROTOCOL.md §4.3 "Trimming") — not String.prototype.trim, which also removes U+0085, U+00A0,
-// U+FEFF and others.
+// U+FEFF and others. Two scans from the ends, not a regex: a regex anchored at the end starts again
+// at every space of an inner run, and this runs before any length check, on every event and on every
+// text of a snapshot.
 export function trimAscii(s: string): string {
-  return s.replace(/^[\t\n\v\f\r ]+|[\t\n\v\f\r ]+$/g, "");
+  let start = 0;
+  let end = s.length;
+  while (start < end && isAsciiSpace(s.charCodeAt(start))) start++;
+  while (end > start && isAsciiSpace(s.charCodeAt(end - 1))) end--;
+  return s.slice(start, end);
+}
+
+// isAsciiSpace reports whether the UTF-16 unit is a space or one of \t, \n, \v, \f, \r.
+function isAsciiSpace(unit: number): boolean {
+  return unit === 0x20 || (unit >= 0x09 && unit <= 0x0d);
 }
 
 // codePoints is the length limit unit: Unicode code points (PROTOCOL.md §4.3).

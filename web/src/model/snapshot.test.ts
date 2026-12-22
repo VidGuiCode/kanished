@@ -573,6 +573,27 @@ describe("snapshot content rules (PROTOCOL.md §6.3)", () => {
   });
 });
 
+describe("parse cost", () => {
+  // Every open of a room checks every stored text again (websec-02).
+  it("20 cards with a long inner run of spaces parse in linear time", () => {
+    const s = validState();
+    for (let i = 0; i < 20; i++) {
+      const id = `slow${String(i).padStart(7, "0")}`;
+      s.cards[id] = { ...newCard(COL_A, "Slow"), description: `a${" ".repeat(19_998)}b` };
+      s.columns[0]!.cards.push(id);
+    }
+    const text = serializeState(s);
+    let elapsed = Infinity;
+    for (let k = 0; k < 5; k++) {
+      const start = performance.now();
+      expect(parseSnapshotState(text, LIMITS)).not.toBeNull();
+      elapsed = Math.min(elapsed, performance.now() - start);
+      if (elapsed > 1000) break; // already failed: do not wait for the other runs
+    }
+    expect(elapsed).toBeLessThan(200);
+  });
+});
+
 // The shared snapshot vectors (P3-11): Go events.LoadState runs the same file. Each case carries
 // the snapshot plaintext and the hand-written answer of PROTOCOL.md §5/§6.3.
 type ContentCase = { name: string; snapshot: string; valid: boolean };
