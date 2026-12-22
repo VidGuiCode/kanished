@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import type { ApiClient } from "../api/client";
-import { renderBoard } from "./board";
+import { renderBoard as render } from "./board";
+import type { LeaveGuard } from "./board";
+import { clearDraft, setDraft } from "./card/drafts";
 import { closeAllDialogs, confirmDialog } from "../ui/dialog";
 import { rebuilding } from "../ui/focus-keep";
 import { closeMenu } from "../ui/menu";
@@ -27,6 +29,23 @@ vi.mock("../model/dates", async (importOriginal) => {
       today = v;
     },
   };
+});
+
+// Every board is taken down after its test: a board that stays keeps its listeners on the window,
+// and its unsaved text would answer the "beforeunload" of the next test.
+const openBoards: Array<() => void> = [];
+function renderBoard(...args: Parameters<typeof render>): () => void {
+  const cleanup = render(...args);
+  let open = true;
+  const once = (): void => {
+    if (open) cleanup();
+    open = false;
+  };
+  openBoards.push(once);
+  return once;
+}
+afterEach(() => {
+  for (const cleanup of openBoards.splice(0)) cleanup();
 });
 
 // roomMenu opens the header's Room menu and presses one of its items, the way a person does
@@ -1098,6 +1117,132 @@ describe("renderBoard sync banner and beforeunload (P2-FIX-03b)", () => {
     (session as unknown as { unsentCount: number }).unsentCount = 3;
     expect(prevented()).toBe(false); // the board's listener is gone
     (session as unknown as { unsentCount: number }).unsentCount = 0;
+  });
+
+  it("beforeunload is prevented while typed text is not saved, in a card or in a form of the board", () => {
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState());
+    renderBoard(root, session);
+    const prevented = (): boolean => {
+      const ev = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    };
+    const cardId = Object.keys(session.state.cards)[0] ?? "";
+    setDraft(session, cardId, "description", "half a sentence");
+    expect(prevented()).toBe(true);
+    clearDraft(session, cardId, "description");
+    expect(prevented()).toBe(false);
+
+    root.querySelector<HTMLButtonElement>(".add-card")?.click();
+    expect(prevented()).toBe(false); // an open form alone holds nothing
+    const input = root.querySelector(".add-card-input") as HTMLTextAreaElement;
+    input.value = "A new card";
+    input.dispatchEvent(new Event("input"));
+    expect(prevented()).toBe(true);
+    root.querySelector<HTMLButtonElement>(".add-card-cancel")?.click();
+    expect(prevented()).toBe(false);
+
+    root.querySelector<HTMLElement>(".column-title")?.click(); // a rename with the name as it is
+    expect(prevented()).toBe(false);
+  });
+});
+
+describe("leaving a room with something unsaved", () => {
+  afterEach(() => document.body.replaceChildren());
+
+  function mount() {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState());
+    let guard: LeaveGuard | null = null;
+    renderBoard(root, session, { onGuard: (g) => (guard = g) });
+    const fake = session as unknown as { unsentCount: number; rateLimitMessage: string | null; flush: ReturnType<typeof vi.fn> };
+    return { root, session, fake, guard: guard as unknown as LeaveGuard };
+  }
+  const dialog = (): HTMLElement | null => document.querySelector(".dialog");
+  const answer = async (selector: string): Promise<void> => {
+    document.querySelector<HTMLButtonElement>(`.dialog ${selector}`)?.click();
+    await flush();
+  };
+
+  it("nothing unsaved: it goes at once and asks nothing", () => {
+    const { guard } = mount();
+    const go = vi.fn();
+    expect(guard.needed()).toBe(false);
+    guard.leave(go);
+    expect(go).toHaveBeenCalledTimes(1);
+  });
+
+  it("“Rooms” with a change that waits asks; Stay keeps the board, Leave leaves", async () => {
+    const { root, fake } = mount();
+    history.replaceState(null, "", `/r/${TEST_ROOM}`);
+    fake.unsentCount = 1;
+    fake.rateLimitMessage = "Saving again in 30 s."; // no use in waiting for it
+    const rooms = root.querySelector(".all-rooms-button") as HTMLButtonElement;
+    rooms.click();
+    rooms.click(); // one question at a time
+    await flush();
+    expect(document.querySelectorAll(".dialog")).toHaveLength(1);
+    expect(dialog()?.textContent).toContain("Some of your changes are not saved yet.");
+    expect(document.activeElement?.textContent).toBe("Stay");
+    await answer(".dialog-cancel");
+    expect(location.pathname).toBe(`/r/${TEST_ROOM}`);
+    rooms.click();
+    await flush();
+    await answer(".dialog-confirm");
+    expect(location.pathname).toBe("/");
+    expect(fake.flush).not.toHaveBeenCalled();
+  });
+
+  it("a change that is only on its way gets a moment to arrive, and nothing is asked", async () => {
+    const { guard, fake } = mount();
+    fake.unsentCount = 1;
+    fake.flush.mockImplementation(async () => {
+      fake.unsentCount = 0;
+      return true;
+    });
+    const go = vi.fn();
+    guard.leave(go);
+    await flush();
+    expect(dialog()).toBeNull();
+    expect(go).toHaveBeenCalledTimes(1);
+  });
+
+  it("typed text asks too", async () => {
+    const { guard, session } = mount();
+    setDraft(session, Object.keys(session.state.cards)[0] ?? "", "comment-add", "typed");
+    const go = vi.fn();
+    guard.leave(go);
+    await flush();
+    expect(dialog()?.textContent).toContain("You typed text that is not saved.");
+    await answer(".dialog-cancel");
+    expect(go).not.toHaveBeenCalled();
+  });
+
+  it("a room that closes shows what was typed and what was not sent, and holds the tab no longer", () => {
+    const { root, session } = mount();
+    const cardId = Object.keys(session.state.cards)[0] ?? "";
+    setDraft(session, cardId, "description", "Typed description");
+    (session as unknown as { unsentChanges: unknown }).unsentChanges = [
+      { type: "comment.added", data: { cardId, commentId: "n", text: "Waiting comment" } },
+      { type: "card.moved", data: { cardId, columnId: "colB", after: null } },
+    ];
+    session.notify({ kind: "fatal", code: "unauthorized" });
+    expect(root.querySelector(".board")).toBeNull();
+    expect(Array.from(root.querySelectorAll<HTMLTextAreaElement>(".unsaved-text-value")).map((t) => t.value)).toEqual([
+      "Typed description",
+      "Waiting comment",
+    ]);
+    const ev = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(false);
+  });
+
+  it("a room that closes with nothing unsaved shows its page alone", () => {
+    const { root, session } = mount();
+    session.notify({ kind: "fatal", code: "unauthorized" });
+    expect(root.querySelector(".unsaved-texts")).toBeNull();
   });
 });
 

@@ -2,7 +2,7 @@
 // read by parseLink and never leaves the page: navigation uses history.pushState with the full
 // URL, never a reload.
 import { canEncrypt, renderInsecurePage } from "./views/error-page";
-import { leaveRoom, renderRoomView } from "./views/room";
+import { holdRoom, leaveRoom, renderRoomView } from "./views/room";
 import { renderNotFound } from "./views/not-found";
 import { renderStartView } from "./views/start";
 
@@ -29,6 +29,12 @@ function render(): void {
   renderNotFound(root, () => navigate("/"));
 }
 
+// moved renders after the browser changed the address (Back, Forward, a new part after #), unless
+// the room on screen has something unsaved and asks first.
+function moved(): void {
+  if (currentRoot !== null && !holdRoom(currentRoot)) render();
+}
+
 // navigate pushes a new URL (fragment included) and renders it without a reload.
 export function navigate(url: string): void {
   history.pushState(null, "", url);
@@ -43,7 +49,7 @@ export function startRouter(root: HTMLElement): void {
     return;
   }
   currentRoot = root;
-  window.addEventListener("popstate", render);
-  window.addEventListener("hashchange", render);
+  window.addEventListener("popstate", moved);
+  window.addEventListener("hashchange", moved);
   render();
 }

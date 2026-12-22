@@ -20,7 +20,7 @@ import type { BoardState, Card } from "../model/types";
 import type { Change } from "../room/change";
 import type { RoomSession } from "../room/session";
 import { h } from "../ui/dom";
-import { getDraft, setDraft } from "./card/drafts";
+import { draftFields, getDraft, setDraft } from "./card/drafts";
 
 // UnsavedText is one text with the words that say what it was meant for.
 export type UnsavedText = { label: string; text: string };
@@ -92,7 +92,29 @@ function places(state: BoardState, change: Change): Place[] {
       out.push({ label: "Label name", text: text("name") });
       break;
   }
-  return out.filter((p) => p.text.trim() !== "" && p.text !== p.stored);
+  return out.filter((p) => p.text.trim() !== "");
+}
+
+// The words for the fields of a card, by the name of their draft up to the ":".
+const FIELD_NAMES: Record<string, string> = {
+  title: "Title",
+  description: "Description",
+  "comment-add": "Comment",
+  "comment-edit": "Comment",
+  "checklist-add": "Checklist item",
+  "checklist-edit": "Checklist item",
+  "link-url": "Link",
+  "link-title": "Link title",
+};
+
+// cardDrafts lists everything that is typed into the cards of a room and not saved.
+export function cardDrafts(session: RoomSession): UnsavedText[] {
+  return Object.entries(session.state.cards).flatMap(([cardId, card]) =>
+    draftFields(session, cardId, "").map((field) => ({
+      label: `${FIELD_NAMES[field.split(":")[0] ?? ""] ?? "Text"}: “${card.title}”`,
+      text: getDraft(session, cardId, field) ?? "",
+    })),
+  );
 }
 
 // changeTexts lists the typed texts of a change that is not on the board.
@@ -106,7 +128,7 @@ export function changeTexts(state: BoardState, change: Change): UnsavedText[] {
 export function placeBack(session: RoomSession, change: Change, forms: BoardForms): { kept: string | null; left: UnsavedText[] } {
   const state = session.state;
   const waiting = session.unsentChanges.flatMap((c) => (isEdit(c.type) ? places(state, c) : []));
-  const all = places(state, change).filter((p) => !isEdit(change.type) || !waiting.some((w) => sameField(w, p)));
+  const all = places(state, change).filter((p) => p.text !== p.stored && !(isEdit(change.type) && waiting.some((w) => sameField(w, p))));
   const free = all.every((p) => fits(session, p));
   const left: UnsavedText[] = [];
   let kept: string | null = null;

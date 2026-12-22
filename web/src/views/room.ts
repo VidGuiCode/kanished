@@ -16,11 +16,12 @@ import type { DeviceRoom } from "../device/rooms";
 import { clear, h } from "../ui/dom";
 import { renderLoading } from "../ui/states";
 import { renderBoard } from "./board";
+import type { LeaveGuard } from "./board";
 import { renderJoin } from "./join";
 import { renderRoomProblem } from "./error-page";
 import { renderNotFound } from "./not-found";
 import { historyAddress, pageOfPath, roomPath } from "./page-address";
-import type { HistoryAddress } from "./page-address";
+import type { HistoryAddress, RoomPage } from "./page-address";
 import { renderRoomClosed } from "./room-closed";
 
 // cleanups remembers the cleanup of the currently rendered room view.
@@ -35,12 +36,17 @@ const openTokens = new WeakMap<HTMLElement, number>();
 // had then, and the address its board follows. A step in the browser's history that stays in this
 // room (the board and its API tokens page, P3-FIX-03) changes the page and never opens the room
 // again.
-const shown = new WeakMap<HTMLElement, { roomId: string; fragment: string; address: HistoryAddress }>();
+const shown = new WeakMap<HTMLElement, { roomId: string; fragment: string; address: HistoryAddress; page: RoomPage }>();
+
+// guards holds the question the board on screen asks before it is left (views/board.ts).
+const guards = new WeakMap<HTMLElement, LeaveGuard>();
 
 // boardAddress makes the address the board of roomId follows and remembers the room as shown.
 function boardAddress(root: HTMLElement, roomId: string): HistoryAddress {
   const address = historyAddress(roomId);
-  shown.set(root, { roomId, fragment: location.hash.replace(/^#/, ""), address });
+  const entry = { roomId, fragment: location.hash.replace(/^#/, ""), address, page: address.current() };
+  address.onChange((page) => (entry.page = page)); // for holdRoom, which finds the address changed already
+  shown.set(root, entry);
   return address;
 }
 
@@ -50,6 +56,7 @@ function showBoard(root: HTMLElement, content: HTMLElement, session: RoomSession
     address: boardAddress(root, session.roomId),
     // The room is no longer on screen, so its address opens it again ("Open the saved room").
     onClosed: () => shown.delete(root),
+    onGuard: (guard) => guards.set(root, guard),
   });
   cleanups.set(root, () => {
     cleanupBoard();
@@ -61,10 +68,29 @@ function showBoard(root: HTMLElement, content: HTMLElement, session: RoomSession
 // and runs the cleanup (which stops the session and closes the board's panels, menus and dialogs).
 export function leaveRoom(root: HTMLElement): void {
   shown.delete(root);
+  guards.delete(root);
   openTokens.set(root, (openTokens.get(root) ?? 0) + 1);
   const cleanup = cleanups.get(root);
   cleanups.delete(root);
   cleanup?.();
+}
+
+// holdRoom is asked when the browser moved in its history (Back, Forward) or the address changed
+// by hand. When that leaves a room with something to lose, the room stays: its address comes back,
+// the board asks, and after "Leave" the browser makes the step again. It returns true then, and
+// the caller renders nothing.
+export function holdRoom(root: HTMLElement): boolean {
+  const guard = guards.get(root);
+  const now = shown.get(root);
+  if (guard === undefined || now === undefined || !guard.needed()) return false;
+  const m = roomHrefRe.exec(location.href);
+  if (m !== null && m[1] === now.roomId && (m[2] ?? "") === now.fragment) return false; // a page inside the room
+  history.pushState(null, "", roomPath(now.roomId, now.page) + (now.fragment === "" ? "" : `#${now.fragment}`));
+  guard.leave(() => {
+    guards.delete(root);
+    history.back();
+  });
+  return true;
 }
 
 // A query is skipped: messengers and social sites add one to the links they show ("?fbclid=…").

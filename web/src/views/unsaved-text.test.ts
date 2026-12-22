@@ -52,6 +52,7 @@ describe("text of a change that is not on the board", () => {
 
   it("a text the person replaced since is not brought back, and a change without text has none", () => {
     const { state, session } = room();
+    if (state.cards.c1) state.cards.c1.description = "second"; // shown already, as the board does
     const first = { type: "card.updated", data: { cardId: "c1", description: "first" } };
     (session as unknown as { unsentChanges: Change[] }).unsentChanges = [{ type: "card.updated", data: { cardId: "c1", description: "second" } }];
     expect(placeBack(session, first, noForms)).toEqual({ kept: null, left: [] });

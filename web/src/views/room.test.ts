@@ -19,7 +19,7 @@ vi.mock("../room/session", () => ({
   SessionError: MockSessionError,
 }));
 
-import { leaveRoom, openRoom, renderRoomView, showCreatedRoom } from "./room";
+import { holdRoom, leaveRoom, openRoom, renderRoomView, showCreatedRoom } from "./room";
 import { SessionError } from "../room/session";
 import { ApiError } from "../api/client";
 import { getRoom, saveRoom } from "../device/rooms";
@@ -690,6 +690,49 @@ describe("renderRoomView: the page inside the room (P3-FIX-03)", () => {
     expect(root.querySelector(".tokens-page .tokens-title")?.textContent).toBe("API tokens");
     expect((root.querySelector(".board") as HTMLElement).hidden).toBe(true);
     expect(location.pathname).toBe(`/r/${TEST_ROOM}/tokens`);
+  });
+
+  it("Back out of a room with something unsaved: the room stays, asks, and goes only after Leave", async () => {
+    history.replaceState(null, "", "/before");
+    history.pushState(null, "", "/room");
+    const { root, session } = await open(`/r/${TEST_ROOM}`);
+    // The address is somewhere else by the time the router hears of the step.
+    const goBack = async (): Promise<boolean> => {
+      const back = popped();
+      history.back();
+      await back;
+      return holdRoom(root);
+    };
+    const count = session as unknown as { unsentCount: number; rateLimitMessage: string };
+    count.unsentCount = 1;
+    count.rateLimitMessage = "Saving again in 30 s.";
+    expect(await goBack()).toBe(true);
+    expect(location.pathname).toBe(`/r/${TEST_ROOM}`);
+    expect(root.querySelector(".board")).not.toBeNull();
+    await flush();
+    document.querySelector<HTMLButtonElement>(".dialog .dialog-cancel")?.click();
+    await flush();
+    expect(location.pathname).toBe(`/r/${TEST_ROOM}`);
+    expect(session.stop).not.toHaveBeenCalled();
+
+    expect(await goBack()).toBe(true);
+    await flush();
+    const left = popped();
+    document.querySelector<HTMLButtonElement>(".dialog .dialog-confirm")?.click();
+    await left;
+    expect(location.pathname).toBe("/before");
+    expect(holdRoom(root)).toBe(false); // agreed: the router renders the page
+  });
+
+  it("nothing unsaved, or a step inside the room: nothing is held", async () => {
+    const { root, session } = await open(`/r/${TEST_ROOM}`);
+    (session as unknown as { unsentCount: number }).unsentCount = 1;
+    history.pushState(null, "", `/r/${TEST_ROOM}/tokens`);
+    expect(holdRoom(root)).toBe(false);
+    (session as unknown as { unsentCount: number }).unsentCount = 0;
+    history.pushState(null, "", "/");
+    expect(holdRoom(root)).toBe(false);
+    expect(location.pathname).toBe("/");
   });
 
   it("the trailing slash is the same page, and another word after the room is no page", async () => {
