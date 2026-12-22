@@ -36,6 +36,14 @@ export function followStored(edit: TextEdit, stored: string, what: string): bool
   return true;
 }
 
+// missesDraft reports whether an open editor does not show the unsaved text its field holds. What is
+// typed is always kept as the draft, so another text there is a refused one that came back while the
+// editor was open with nothing typed in it (views/unsaved-text.ts). Every render of an open editor
+// asks before followStored and then opens the editor again, with that text.
+export function missesDraft(edit: TextEdit, draft: string | undefined): boolean {
+  return draft !== undefined && (edit.value === edit.base || edit.value !== draft);
+}
+
 function changedText(what: string): string {
   return `This ${what} changed while you were editing.`;
 }
@@ -61,10 +69,11 @@ export function renderChangedNote(field: string, what: string, stored: string, o
   );
 }
 
-// inEditorNote reports whether the focus goes to a button of the editor's own notes: a field that
-// saves on blur must not save then.
+// inEditorNote reports whether the focus goes to a button of the editor's own notes or into a dialog:
+// a field that saves on blur must not save then. A dialog is a question, and "Leave this room?" says
+// that the typed text is lost; the focus comes back to the field when the dialog closes.
 export function inEditorNote(to: EventTarget | null): boolean {
-  return to instanceof Element && to.closest(".draft-note, .changed-note") !== null;
+  return to instanceof Element && to.closest(".draft-note, .changed-note, .dialog") !== null;
 }
 
 // askOverwrite asks before edit replaces stored. After a yes the editor counts as started from

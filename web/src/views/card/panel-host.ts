@@ -28,9 +28,14 @@ const FOCUS_RENDERS = 4;
 const resets: Array<() => void> = [];
 
 // onPanelClose registers a section's reset; it runs when the panel closes (setPanelHost(null)),
-// in registration order.
-export function onPanelClose(reset: () => void): void {
+// in registration order. The board registers here too, whoever opened the card. The returned
+// function takes the registration back; a section stays registered for good.
+export function onPanelClose(reset: () => void): () => void {
   resets.push(reset);
+  return () => {
+    const i = resets.indexOf(reset);
+    if (i >= 0) resets.splice(i, 1);
+  };
 }
 
 // setPanelHost installs the open panel's host, or clears it on close and runs every reset.
@@ -38,7 +43,7 @@ export function setPanelHost(next: PanelHost | null): void {
   host = next;
   pendingFocus = null;
   if (next !== null) return;
-  for (const reset of resets) reset();
+  for (const reset of Array.from(resets)) reset();
 }
 
 // rerenderPanel asks the panel to re-render; a no-op while no panel is open.

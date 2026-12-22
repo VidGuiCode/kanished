@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeCard, makeFakeSession, makeState } from "../testutil/fakes";
 import type { Change } from "../room/change";
-import { getDraft, setDraft } from "./card/drafts";
+import { getDraft, getDraftBase, setDraft } from "./card/drafts";
 import { changeTexts, placeBack, renderUnsavedTexts } from "./unsaved-text";
 
 const noForms = { open: () => false };
@@ -48,6 +48,24 @@ describe("text of a change that is not on the board", () => {
     expect(left({ type: "card.created", data: { cardId: "n", columnId: "gone", title: "c", after: null } })).toEqual(["c"]);
     expect(left({ type: "room.renamed", data: { name: "d" } })).toEqual(["d"]);
 
+  });
+
+  it("a stored text that someone else wrote while the change waited is not the one it was typed over", () => {
+    const refuse = (seen: string[]): string | undefined => {
+      const { session } = room(); // the board holds "stored"
+      placeBack(session, { type: "card.updated", data: { cardId: "c1", description: "typed" }, seen: { description: seen } }, noForms);
+      return getDraftBase(session, "c1", "description");
+    };
+    expect(refuse(["stored"])).toBe("stored"); // nobody else changed it
+    expect(refuse(["before"])).toBe("before"); // the editor says so, and Save asks
+    expect(refuse(["own first text", "own first text", "stored"])).toBe("stored"); // an own waiting change stood over it
+    // Typed back to a text it had replaced before: the base is never the typed text itself.
+    expect(refuse(["typed", "before"])).toBe("before");
+
+    const open = vi.fn(() => true);
+    const { session } = room();
+    placeBack(session, { type: "column.renamed", data: { columnId: "colA", title: "typed" }, seen: { title: ["before"] } }, { open });
+    expect(open).toHaveBeenCalledWith("rename:colA", "typed", "before");
   });
 
   it("a text the person replaced since is not brought back, and a change without text has none", () => {

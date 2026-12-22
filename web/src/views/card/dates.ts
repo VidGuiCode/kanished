@@ -10,7 +10,9 @@ import type { FieldError } from "../../ui/field-error";
 import type { CardSectionContext } from "./context";
 import { renderSection } from "./context";
 import { isRebuilding } from "../../ui/focus-keep";
+import { inEditorNote } from "./overwrite";
 import { holdPanel, onPanelClose, releasePanel, rerenderPanel } from "./panel-host";
+import type { UnsavedText } from "../unsaved-text";
 
 type DateField = "startDate" | "dueDate";
 
@@ -31,9 +33,19 @@ function forget(field: DateField): void {
   refused[field].value = null;
 }
 
+// unsaved says, per date field of the open panel, which date stands in it without being saved.
+const unsaved = new Map<DateField, () => UnsavedText | null>();
+
+// unsavedDates lists the dates of the open card that are in their field and not saved: one that is
+// being typed (saved on leaving the field) and one that was refused. Half a date has no text yet.
+export function unsavedDates(): UnsavedText[] {
+  return Array.from(unsaved.values()).flatMap((read) => read() ?? []);
+}
+
 onPanelClose(() => {
   forget("startDate");
   forget("dueDate");
+  unsaved.clear();
 });
 
 // The ids tie each visible label to its field, so a click on "Start date" puts the cursor in the
@@ -63,6 +75,7 @@ export function renderPriorityDatesSection(ctx: CardSectionContext, today: strin
   }
   const body: Node[] = [];
 
+  unsaved.clear(); // the fields below register again
   if (ctx.editable) {
     const priorityRow = h("div", { class: "date-row" }, h("label", { class: "date-label", for: FIELD_ID.priority }, "Priority"));
     const select = h("select", {
@@ -220,6 +233,11 @@ function dateInput(ctx: CardSectionContext, label: string, field: DateField): HT
   let typing = false;
   let byKey = false;
   const hold = `date:${field}`;
+  unsaved.set(field, () => {
+    const value = input.value;
+    if (typing ? value === (saved(field) ?? "") && !input.validity.badInput : refused[field].value === null) return null;
+    return { label: `${label}: “${(ctx.session.state.cards[ctx.cardId] ?? ctx.card).title}”`, text: value };
+  });
   // The panel is drawn one task after the save. The save can be done before the focus that leaves the
   // field has reached the next control, and a rebuild in between takes that control away: the person
   // then starts again at the top of the page.
@@ -255,8 +273,9 @@ function dateInput(ctx: CardSectionContext, label: string, field: DateField): HT
     else if (typing) finishTyping();
     else void commit();
   });
-  input.addEventListener("blur", () => {
+  input.addEventListener("blur", (ev) => {
     if (!typing || isRebuilding()) return;
+    if (inEditorNote((ev as FocusEvent).relatedTarget)) return; // "Leave this room?": it comes back
     // Another window took the focus and the field has it back later. A year below 1000 is then a
     // year that is still being typed.
     if (document.activeElement === input && (input.value === "" || input.value < "1000")) return;

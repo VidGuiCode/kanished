@@ -44,7 +44,9 @@ import { renderLabelManager } from "./labels";
 import { renderArchivedPanel } from "./archived";
 import { renderActivityPanel } from "./activity";
 import { openCardPanel } from "./card-panel";
+import { unsavedDates } from "./card/dates";
 import { draftFields } from "./card/drafts";
+import { onPanelClose } from "./card/panel-host";
 import { cardDrafts, changeTexts, placeBack, renderUnsavedTexts } from "./unsaved-text";
 import type { UnsavedText } from "./unsaved-text";
 import { confirmColumnLimit } from "./column-limit";
@@ -823,11 +825,13 @@ export function renderBoard(
   }
 
   // The message bar of a refused change. refusal is its message, kept are the cards that got typed
-  // text back, refused the typed texts without a field. The bar stays while text depends on it:
-  // until "Dismiss", or until the kept texts were saved or discarded. Without text it goes when the
-  // person's next change is saved.
+  // text back, keptForm is the form of the board that got the text of the last refusal, refused the
+  // typed texts without a field. The bar stays while text depends on it: until "Dismiss", or until
+  // the kept texts were saved or discarded. Without text it goes when the person's next change is
+  // saved.
   let refusal: string | null = null;
   const kept = new Set<string>();
+  let keptForm: string | null = null;
   let refused: UnsavedText[] = [];
   let refusals = 0; // how many changes were refused; the step out of the room compares it
 
@@ -853,19 +857,20 @@ export function renderBoard(
     newerChange = false;
     let spoken = text;
     let cardId: string | null = null;
+    keptForm = null;
     if (change !== undefined) {
-      let inForm = false;
       const back = placeBack(session, change, {
-        open: (key, value, stored) => {
-          const now = drafts.get(key) ?? "";
-          if (forms.has(key) && now.trim() !== "" && now !== stored && now !== value) return false;
+        open: (key, value, base) => {
+          if (forms.has(key) && typedInForm(key) !== "" && drafts.get(key) !== value) return false;
           drafts.set(key, value);
-          drafts.set(`base:${key}`, stored); // the text is typed over the name the board has now
+          drafts.set(`base:${key}`, base);
+          drafts.delete(`told:${key}`);
           forms.add(key);
-          inForm = true;
+          keptForm = key;
           return true;
         },
       });
+      const inForm = keptForm !== null;
       cardId = back.kept;
       if (cardId !== null) kept.add(cardId);
       refused = refused.concat(back.left);
@@ -873,19 +878,51 @@ export function renderBoard(
       if (back.left.length > 0) spoken += " Your text is on the board, above the columns.";
       else if (cardId !== null || inForm) spoken += " Your text is back in its field.";
     }
-    refusal = spoken;
+    showRefusal(spoken, cardId);
+  }
+
+  // showRefusal shows and speaks the message; cardId is the card that holds the text.
+  function showRefusal(text: string, cardId: string | null): void {
+    refusal = text;
     renderRefusal();
     if (topPanel() === null) {
-      announceAlert(spoken);
+      announceAlert(text);
       return;
     }
-    const id = cardId;
     showToast({
-      text: spoken,
+      text,
       alert: true,
       ms: 12_000,
-      ...(id === null ? {} : { action: { label: "Show text", onSelect: () => openCard(id) } }),
+      ...(cardId === null ? {} : { action: { label: "Show text", onSelect: () => openCard(cardId) } }),
     });
+  }
+
+  // typedInForm is the text that is typed into a form of the board and not saved, "" for none. key
+  // can be any key of drafts: what a form keeps beside its text (its error, its base) is no text.
+  function typedInForm(key: string): string {
+    const [form = "", columnId = ""] = key.split(":");
+    const text = drafts.get(key) ?? "";
+    if (FORM_NAMES[form] === undefined || text.trim() === "") return "";
+    if (form === "rename" && (text === drafts.get(`base:${key}`) || text === columnTitleOf(columnId))) return ""; // opened, nothing typed
+    return text;
+  }
+
+  // dropDeadForms gives up the forms of a column that is gone, with the render that takes them off
+  // the page. What was typed in them is shown above the columns.
+  function dropDeadForms(): void {
+    let found = false;
+    for (const key of Array.from(drafts.keys())) {
+      const [form = "", columnId = ""] = key.split(":");
+      if ((form !== "rename" && form !== "addcard") || session.state.columns.some((c) => c.columnId === columnId)) continue;
+      const text = typedInForm(key);
+      if (text !== "") {
+        refused = refused.concat({ label: FORM_NAMES[form] ?? "", text });
+        found = true;
+      }
+      forms.delete(key);
+      for (const k of [key, `base:${key}`, `told:${key}`, `error:${key}`]) drafts.delete(k);
+    }
+    if (found) showRefusal("The column was deleted. Your text is on the board, above the columns.", null);
   }
 
   // openCard opens a card that holds text given back; its editors open with that text.
@@ -900,19 +937,23 @@ export function renderBoard(
   function hideRefusal(): void {
     refusal = null;
     kept.clear();
+    keptForm = null;
     refused = [];
     clear(msgSlot);
   }
 
-  // updateRefusal drops the cards whose text was saved or discarded meanwhile, and the bar with
-  // the last of them.
+  // updateRefusal drops the cards and the form whose text was saved or discarded meanwhile, and the
+  // bar with the last of them. It runs with every change of the board and when a card closes,
+  // because "Discard" in a card changes nothing on the board.
   function updateRefusal(): void {
     const before = kept.size;
+    const formDone = keptForm !== null && typedInForm(keptForm) === "";
+    if (formDone) keptForm = null;
     for (const id of Array.from(kept)) {
       if (session.state.cards[id] === undefined || draftFields(session, id, "").length === 0) kept.delete(id);
     }
-    if (kept.size === before) return;
-    if (kept.size === 0 && refused.length === 0) hideRefusal();
+    if (kept.size === before && !formDone) return;
+    if (kept.size === 0 && keptForm === null && refused.length === 0) hideRefusal();
     else renderRefusal();
   }
 
@@ -1010,6 +1051,8 @@ export function renderBoard(
 
   function renderContent(): void {
     if (contentHold.skip()) return;
+    dropDeadForms();
+    updateRefusal();
     // Remember the focused field (key, caret, scroll) and the scroll positions, restore them after
     // the re-render so remote changes never move the user's place (D-027).
     const snap = captureFocus(main);
@@ -1171,17 +1214,15 @@ export function renderBoard(
   }
 
   // unsavedTexts lists what the person typed on this board and did not save: in its forms, in the
-  // cards, and the refused texts that wait to be copied.
+  // cards (a date that is only half typed has an empty text), and the refused texts that wait to be
+  // copied.
   function unsavedTexts(): UnsavedText[] {
     const out = refused.slice();
-    for (const [key, text] of drafts) {
-      const [form = "", columnId = ""] = key.split(":");
-      const label = FORM_NAMES[form]; // none for what a form keeps beside its text (its error, its base)
-      if (label === undefined || text.trim() === "") continue;
-      if (form === "rename" && text === columnTitleOf(columnId)) continue; // opened, nothing typed
-      out.push({ label, text });
+    for (const key of drafts.keys()) {
+      const text = typedInForm(key);
+      if (text !== "") out.push({ label: FORM_NAMES[key.split(":")[0] ?? ""] ?? "", text });
     }
-    return out.concat(cardDrafts(session));
+    return out.concat(cardDrafts(session), unsavedDates());
   }
 
   // The guard of every way out. A new token on screen asks its own question (P3-FIX-03); changes
@@ -1257,6 +1298,7 @@ export function renderBoard(
     ev.returnValue = "";
   };
   window.addEventListener("beforeunload", onBeforeUnload);
+  const stopPanelWatch = onPanelClose(updateRefusal);
   const unsub = session.subscribe((e) => {
     // A rejection rolls back the optimistic state before its error is shown.
     syncPending();
@@ -1296,7 +1338,7 @@ export function renderBoard(
     } else if (e.kind === "fatal") {
       // Nothing can be saved in this room any more. What was typed and what was still waiting is
       // shown below the page, to be copied.
-      const texts = unsavedTexts().concat(session.unsentChanges.flatMap((c) => changeTexts(session.state, c)));
+      const texts = unsavedTexts().filter((t) => t.text !== "").concat(session.unsentChanges.flatMap((c) => changeTexts(session.state, c)));
       closed = true;
       window.removeEventListener("beforeunload", onBeforeUnload);
       // Nothing of the board may stay open over the error state (P2-FIX-05).
@@ -1380,6 +1422,7 @@ export function renderBoard(
     closeAllPanels();
     closeToast(); // "Card archived" with Undo belongs to this board
     unsub();
+    stopPanelWatch();
     disableDrag();
     window.removeEventListener("beforeunload", onBeforeUnload);
     main.removeEventListener("keydown", onBoardKeydown);

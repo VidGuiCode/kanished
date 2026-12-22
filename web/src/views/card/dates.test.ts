@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { renderPriorityDatesSection } from "./dates";
+import { renderPriorityDatesSection, unsavedDates } from "./dates";
 import { buildSectionContext } from "./context";
 import { setPanelHost } from "./panel-host";
 import { makeCard, makeFakeSession, makeState } from "../../testutil/fakes";
@@ -268,6 +268,68 @@ describe("renderPriorityDatesSection", () => {
     const root = mount(sessionWith({}, "view"));
     expect(root.textContent).toContain("Priority: None");
     expect(root.textContent).toContain("No dates");
+  });
+});
+
+describe("the dates that are not saved", () => {
+  const key = (el: HTMLElement, k: string): void => void el.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+  const due = (root: HTMLElement): HTMLInputElement => root.querySelector('input[aria-label="Due date"]') as HTMLInputElement;
+
+  it("a date is one from the first key that changes it until it is saved, given up or the panel closes", async () => {
+    const session = sessionWith({ dueDate: "2026-12-05" });
+    const root = mount(session);
+    expect(unsavedDates()).toEqual([]);
+    key(due(root), "ArrowUp");
+    expect(unsavedDates()).toEqual([]); // still the saved one
+    due(root).value = "2026-12-25";
+    expect(unsavedDates()).toEqual([{ label: "Due date: “First”", text: "2026-12-25" }]);
+    key(due(root), "Escape");
+    expect(unsavedDates()).toEqual([]);
+
+    key(due(root), "2");
+    due(root).value = "2026-12-26";
+    key(due(root), "Enter");
+    await settle();
+    expect(session.state.cards[CARD_ID]?.dueDate).toBe("2026-12-26");
+    expect(unsavedDates()).toEqual([]);
+
+    key(due(root), "2");
+    due(root).value = "2026-12-27";
+    setPanelHost(null);
+    expect(unsavedDates()).toEqual([]);
+  });
+
+  it("half a date has no text yet and counts", () => {
+    const root = mount(sessionWith());
+    key(due(root), "1");
+    expect(unsavedDates()).toEqual([]);
+    vi.spyOn(due(root).validity, "badInput", "get").mockReturnValue(true);
+    expect(unsavedDates()).toEqual([{ label: "Due date: “First”", text: "" }]);
+  });
+
+  it("a refused date that stays in its field counts until it is cleared", async () => {
+    const root = mount(sessionWith({ startDate: "2026-12-10" }));
+    due(root).value = "2026-12-05";
+    due(root).dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect(unsavedDates()).toEqual([{ label: "Due date: “First”", text: "2026-12-05" }]);
+    (root.querySelector('button[aria-label="Clear due date"]') as HTMLElement).click();
+    expect(unsavedDates()).toEqual([]);
+  });
+
+  it("a blur into a dialog saves nothing", async () => {
+    const session = sessionWith();
+    const root = mount(session);
+    const dialog = h("div", { class: "dialog" }, h("button", {}, "Stay"));
+    document.body.append(dialog);
+    key(due(root), "2");
+    due(root).value = "2026-12-25";
+    due(root).dispatchEvent(new FocusEvent("blur", { relatedTarget: dialog.firstChild }));
+    await settle();
+    expect(session.send).not.toHaveBeenCalled();
+    due(root).dispatchEvent(new FocusEvent("blur"));
+    await settle();
+    expect(session.send).toHaveBeenCalledTimes(1);
   });
 });
 
