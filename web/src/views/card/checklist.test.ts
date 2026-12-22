@@ -546,3 +546,41 @@ describe("the checklist item editor's layout (P2-FIX-24)", () => {
     ]);
   });
 });
+
+describe("a checklist item that changes while it is being edited", () => {
+  const ITEM = "item0000001";
+  const wait = async () => {
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  };
+
+  it("shows the new text and asks before the typed one replaces it", async () => {
+    const session = sessionWith([{ itemId: ITEM, text: "Old" }]);
+    const root = mount(session);
+    pick(root, "Edit");
+    const field = () => root.querySelector<HTMLTextAreaElement>(".checklist-edit-input")!;
+    field().value = "Mine";
+    field().dispatchEvent(new Event("input", { bubbles: true }));
+    session.state.cards[CARD_ID]!.checklist[0]!.text = "Theirs";
+    session.notify({ kind: "state" });
+    expect(root.querySelector(".changed-note-text")?.textContent).toBe("Theirs");
+    field().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await wait();
+    expect(session.send).not.toHaveBeenCalled();
+    document.querySelector<HTMLElement>(".dialog-confirm")!.click();
+    await wait();
+    expect(session.send.mock.calls.map((c) => c[1])).toEqual([expect.objectContaining({ itemId: ITEM, text: "Mine" })]);
+  });
+
+  it("an untouched editor follows the new text and saves nothing", async () => {
+    const session = sessionWith([{ itemId: ITEM, text: "Old" }]);
+    const root = mount(session);
+    pick(root, "Edit");
+    session.state.cards[CARD_ID]!.checklist[0]!.text = "Theirs";
+    session.notify({ kind: "state" });
+    const field = root.querySelector<HTMLTextAreaElement>(".checklist-edit-input")!;
+    expect(field.value).toBe("Theirs");
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await wait();
+    expect(session.send).not.toHaveBeenCalled();
+  });
+});

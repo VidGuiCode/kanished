@@ -3,6 +3,7 @@ import { renderColumn } from "./column";
 import type { ColumnCtx } from "./column";
 import { makeFakeSession, makeState } from "../testutil/fakes";
 import { closeToast } from "../ui/toast";
+import { closeAllDialogs } from "../ui/dialog";
 
 function makeCtx(role: "owner" | "edit" | "view" = "edit") {
   const session = makeFakeSession(makeState(), role);
@@ -804,5 +805,71 @@ describe("a click on the column name renames it (P2-FIX-35)", () => {
     const error = root.querySelector(".column-header > .field-error") as HTMLElement;
     expect(error.textContent).toBe("Enter a column title.");
     expect(error.previousElementSibling).toBe(input);
+  });
+});
+
+describe("a column that someone else renames while its rename field is open", () => {
+  afterEach(() => {
+    closeAllDialogs();
+    document.body.replaceChildren();
+  });
+
+  function openRename() {
+    const made = makeCtx();
+    const root = document.createElement("div");
+    document.body.append(root);
+    const draw = () => rerenderInto(root, made.ctx, made.ctx.state.columns[0]!);
+    made.ctx.rerender = draw;
+    draw();
+    root.querySelector<HTMLElement>(".column-title")!.click();
+    const input = () => root.querySelector<HTMLInputElement>(".column-rename")!;
+    const renameRemotely = (title: string) => {
+      made.ctx.state.columns[0]!.title = title;
+      draw();
+    };
+    const type = (text: string) => {
+      input().value = text;
+      input().dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    return { ...made, root, input, renameRemotely, type };
+  }
+
+  it("an untouched field takes the new name over and leaving it sends nothing", async () => {
+    const { session, root, input, renameRemotely } = openRename();
+    renameRemotely("Theirs");
+    expect(input().value).toBe("Theirs");
+    input().dispatchEvent(new FocusEvent("blur"));
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+    expect(root.querySelector(".column-rename")).toBeNull();
+  });
+
+  it("a typed name is not saved over the new one on blur; Enter asks first", async () => {
+    const { session, root, input, renameRemotely, type } = openRename();
+    type("Mine");
+    renameRemotely("Theirs");
+    expect(root.querySelector(".changed-note-text")?.textContent).toBe("Theirs");
+    input().dispatchEvent(new FocusEvent("blur"));
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+    expect(input().value).toBe("Mine");
+    key(input(), "Enter");
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+    document.querySelector<HTMLElement>(".dialog-confirm")!.click();
+    await flush();
+    expect(session.send).toHaveBeenCalledTimes(1);
+    expect(session.send.mock.calls[0]!.slice(0, 2)).toEqual(["column.renamed", { columnId: "colA", title: "Mine" }]);
+  });
+
+  it("“Use this name” drops the typed name", async () => {
+    const { session, root, input, renameRemotely, type } = openRename();
+    type("Mine");
+    renameRemotely("Theirs");
+    root.querySelector<HTMLElement>(".changed-note-take")!.click();
+    expect(input().value).toBe("Theirs");
+    key(input(), "Enter");
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
   });
 });
