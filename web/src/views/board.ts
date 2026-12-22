@@ -865,6 +865,14 @@ export function renderBoard(
       st.append(h("span", { class: "outdated-note" }, text), reload);
     }
 
+    // The board is too large for a snapshot, so the server cannot drop old changes and the room
+    // fills up (PROTOCOL.md §6.3). Deleting cards is what helps, while it is still possible.
+    if (session.snapshotTooLarge) {
+      const text = "This board is very large, so the room cannot clear its old changes. Delete cards you no longer need before the room is full.";
+      notes.push(text);
+      st.append(h("span", { class: "room-size-note" }, text));
+    }
+
     // History gap note: older events were compacted on the server and no snapshot covers them
     // (PROTOCOL.md §6.3).
     if (session.historyGapFrom !== null) {
@@ -1095,7 +1103,7 @@ export function renderBoard(
       setOffline(e.status === "offline");
     } else if (e.kind === "sync") {
       renderBanner();
-    } else if (e.kind === "outdated") {
+    } else if (e.kind === "outdated" || e.kind === "size") {
       renderStatus();
     } else if (e.kind === "rejected") {
       awaitingSave = false;

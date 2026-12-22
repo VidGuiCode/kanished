@@ -347,6 +347,19 @@ describe("renderBoard live status (P2-02)", () => {
     expect(root.querySelector(".banner-offline")?.textContent).toContain("1 change waiting to be sent.");
   });
 
+  it("a board too large to be compacted says so, and the note goes when it fits again", () => {
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState());
+    renderBoard(root, session);
+    expect(root.querySelector(".room-size-note")).toBeNull();
+    (session as { snapshotTooLarge: boolean }).snapshotTooLarge = true;
+    session.notify({ kind: "size" });
+    expect(root.querySelector(".room-size-note")?.textContent).toContain("Delete cards you no longer need");
+    (session as { snapshotTooLarge: boolean }).snapshotTooLarge = false;
+    session.notify({ kind: "size" });
+    expect(root.querySelector(".room-size-note")).toBeNull();
+  });
+
   it("a rejected event shows a dismissible message bar", () => {
     const root = document.createElement("div");
     const session = makeFakeSession(makeState());

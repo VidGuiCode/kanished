@@ -408,6 +408,9 @@ an agent cannot create or revoke tokens.
 
 - A client with edit role writes a snapshot when `lastSeq - upToSeq ≥ 500`: the full board state
   (§5) encrypted with purpose `snapshot`, `upToSeq` = the last applied `seq`.
+- A board whose encrypted state is over the 8 MiB body limit cannot be stored as a snapshot: the
+  writer waits for 500 more events before it tries again, and the web app tells the people on the
+  board. Nothing is compacted until content was deleted.
 - The server keeps the **3 newest** snapshots (by `upToSeq`), so one wrong snapshot cannot
   destroy the one behind it. It then deletes an event only when **both** hold: its `seq` is at or
   below `oldestKept - 1000` (the oldest kept snapshot minus the 1 000-event overlap for clients

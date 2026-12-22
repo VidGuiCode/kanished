@@ -38,7 +38,7 @@ type Loader struct {
 	cursor    int64
 	started   bool
 	skipped   int
-	snapUpTo  int64 // upToSeq of the snapshot the state started from (0: none or unreadable), then of the last one written
+	snapUpTo  int64 // upToSeq of the snapshot the state started from (0: none or unreadable), then of the last one written or refused as too large
 	decrypted int   // snapshot or events that opened with the key, over the Loader's life
 	failed    int   // snapshot or events that did not open (authentication failed)
 }

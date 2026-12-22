@@ -50,7 +50,9 @@ func (l *Loader) SnapshotIfDue(ctx context.Context, sink SnapshotSink) (bool, er
 		return false, fmt.Errorf("snapshot: %w", err)
 	}
 	if len(blob) > maxSnapshotBlob {
+		// Each attempt encodes and encrypts the whole board: wait for 500 more events.
 		l.log.Warn("snapshot too large", "bytes", len(blob))
+		l.snapUpTo = st.LastSeq
 		return false, nil
 	}
 	switch err := sink.PutSnapshot(ctx, st.LastSeq, blob); {

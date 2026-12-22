@@ -1065,7 +1065,8 @@ form button[type="submit"] {
   font-size: 0.85rem;
 }
 
-.outdated-note {
+.outdated-note,
+.room-size-note {
   color: var(--danger);
   font-size: 0.85rem;
 }

@@ -673,6 +673,74 @@ describe("RoomSession snapshots", () => {
     expect(fake.putSnapshotCalls.length).toBe(2);
     expect(fake.putSnapshotCalls[1]?.upToSeq).toBe(600);
   }, 60_000);
+
+  // renamed is a received room.renamed event with a blob of its own.
+  async function renamed(key: CryptoKey, seq: number): Promise<Envelope> {
+    const blob = await encryptPayload(key, ROOM, payload("room.renamed", MEMBER, { name: `r${seq}` }));
+    return { seq, id: newId(16), actor: "link:owner", ts: 50, blob };
+  }
+
+  it("a board too large for a snapshot is not tried again with every event, and the session says so", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("edit");
+    await pushN(key, fake.events, 300);
+    // 100 cards with the longest description, four bytes a character: about 8 MB of state.
+    const description = "😀".repeat(20_000);
+    for (let i = 0; i < 100; i++) {
+      const cardId = `card${String(i).padStart(7, "0")}`;
+      await pushEvent(key, fake.events, payload("card.created", MEMBER, { cardId, columnId: "AAAAAAAAAAA", title: "x", after: null }));
+      await pushEvent(key, fake.events, payload("card.updated", MEMBER, { cardId, description }));
+    }
+    const s = await openWith(keyBytes, fake);
+    expect(s.lastSeq).toBe(500);
+    const sizes: boolean[] = [];
+    s.subscribe((e) => {
+      if (e.kind === "size") sizes.push(s.snapshotTooLarge);
+    });
+    await s.pendingSnapshot;
+    expect(fake.putSnapshotCalls.length).toBe(0);
+    expect(s.snapshotTooLarge).toBe(true);
+
+    for (let seq = 501; seq <= 503; seq++) {
+      await s.receive(await renamed(key, seq));
+      expect(s.pendingSnapshot).toBeNull(); // no attempt
+    }
+    // The next attempt comes after 500 more events; the smaller board then fits and the note goes.
+    const internal = s as unknown as { _confirmed: { cards: unknown; lastSeq: number }; cursor: number };
+    internal._confirmed = { ...internal._confirmed, cards: Object.create(null) as unknown, lastSeq: 999 };
+    const at1000 = await renamed(key, 1000);
+    fake.events.push(at1000);
+    await s.receive(at1000);
+    expect(s.pendingSnapshot).not.toBeNull();
+    await s.pendingSnapshot;
+    expect(fake.putSnapshotCalls.map((c) => c.upToSeq)).toEqual([1000]);
+    expect(s.snapshotTooLarge).toBe(false);
+    expect(sizes).toEqual([true, false]);
+  }, 60_000);
+
+  it("a snapshot write that failed on the way is not repeated with the next event", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("edit");
+    await pushN(key, fake.events, 600);
+    fake.setPutSnapshotImpl(async () => {
+      throw new ApiError(0, "timeout", "request timed out");
+    });
+    const s = await openWith(keyBytes, fake);
+    await s.pendingSnapshot;
+    expect(fake.putSnapshotCalls.length).toBe(1);
+    await s.receive(await renamed(key, 601));
+    expect(s.pendingSnapshot).toBeNull();
+    const later = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 61_000);
+    try {
+      await s.receive(await renamed(key, 602));
+      await s.pendingSnapshot;
+    } finally {
+      later.mockRestore();
+    }
+    expect(fake.putSnapshotCalls.length).toBe(2);
+  }, 60_000);
 });
 
 // --- P2-02: live stream, pending queue, optimistic display (FR-SYNC-01/02/03) ---

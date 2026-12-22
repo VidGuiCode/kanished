@@ -35,8 +35,13 @@ import type { PresenceDoc, PresencePayload } from "../sync/presence";
 export const SNAPSHOT_WRITE_THRESHOLD = 500;
 
 // MAX_SNAPSHOT_BLOB is the skip guard for the write: the server accepts bodies up to 8 MiB (§6.1),
-// so a bigger blob can never be stored (P4-05 will report full rooms).
+// so a bigger blob can never be stored. Until the board gets smaller the room is not compacted;
+// snapshotTooLarge tells the board so.
 export const MAX_SNAPSHOT_BLOB = 8 * 1024 * 1024 - 1024;
+
+// snapshotRetryMs is the wait after a snapshot write that failed on the way (offline, a timeout, a
+// 5xx): the blob can be several megabytes, so it is not sent again with every event.
+const snapshotRetryMs = 60_000;
 
 // confirmTimeoutMs: after a stored outcome, if the event is not confirmed on the stream within
 // this time, the session catches up (the stream may be down or slow).
@@ -103,6 +108,7 @@ export type SessionEvent =
   | { kind: "rejected"; message: string; code?: string }
   | { kind: "sync" } // Catch-up error or pending-save countdown changed.
   | { kind: "outdated" } // this page is older than the server's format version
+  | { kind: "size" } // snapshotTooLarge changed
   | { kind: "room" } // info changed: the room's timer or its web connector state (P3-02)
   | { kind: "fatal"; code: string };
 
@@ -146,6 +152,11 @@ export class RoomSession {
   private decryptFailsTotal = 0;
   private snapshotSeq = 0;
   private snapshotWrite: Promise<void> | null = null;
+  // No snapshot is tried below this seq: the last one was too large to store, and each attempt
+  // serialises and encrypts the whole board.
+  private snapshotSkipUntil = 0;
+  private snapshotRetryAt = 0; // Date.now() before which a failed write is not repeated
+  private _snapshotTooLarge = false;
   private _historyGapFrom: number | null = null;
   private _snapshotFailed = false;
   private snapshotDecryptFailed = false;
@@ -334,6 +345,12 @@ export class RoomSession {
   // the board then loaded from the events.
   get snapshotFailed(): boolean {
     return this._snapshotFailed;
+  }
+
+  // snapshotTooLarge reports that this board is too large for a snapshot (PROTOCOL.md §6.3): the
+  // server then keeps every event and the room only grows until content is deleted.
+  get snapshotTooLarge(): boolean {
+    return this._snapshotTooLarge;
   }
 
   // pendingSnapshot is the background snapshot write started by the last load, or null. load()
@@ -557,6 +574,7 @@ export class RoomSession {
     this.confirmApplied();
     this.recompute();
     this.emit({ kind: "state" });
+    this.snapshotRetryAt = 0; // a load is a new start: it does not wait out an earlier failure
     this.maybeWriteSnapshot();
   }
 
@@ -885,8 +903,9 @@ export class RoomSession {
   // maybeWriteSnapshot starts a background snapshot write when this client may write one: role is
   // not view, no write is running, the log ran SNAPSHOT_WRITE_THRESHOLD ahead of the last written
   // snapshot and the history has no gap (never snapshot an incomplete state). Errors never reach
-  // the UI and are never logged with content; they are retried after the next load (PROTOCOL.md
-  // §6.3).
+  // the UI and are never logged with content; they are retried after the next load or, on an open
+  // board, with the first event after snapshotRetryMs. A board that is too large for a snapshot is
+  // tried again only after SNAPSHOT_WRITE_THRESHOLD more events (PROTOCOL.md §6.3).
   private maybeWriteSnapshot(): void {
     if (this._info.role === "view") return;
     if (this.snapshotWrite !== null) return;
@@ -895,14 +914,19 @@ export class RoomSession {
     // could lack a change this page skipped (PROTOCOL.md §4.6).
     if (this._outdated || this.futureSeen || this.formatCheck !== null) return;
     if (this._confirmed.lastSeq - this.snapshotSeq < SNAPSHOT_WRITE_THRESHOLD) return;
+    if (this._confirmed.lastSeq < this.snapshotSkipUntil || Date.now() < this.snapshotRetryAt) return;
     const state = this._confirmed;
     const upToSeq = state.lastSeq;
     const run = (async () => {
       try {
         const blob = await seal(this.key, this.roomId, "snapshot", new TextEncoder().encode(serializeState(state)));
-        if (blob.length > MAX_SNAPSHOT_BLOB) return; // too big to ever store; P4-05 reports full rooms
+        if (blob.length > MAX_SNAPSHOT_BLOB) {
+          this.setSnapshotTooLarge(upToSeq);
+          return;
+        }
         await this.api.putSnapshot(this.roomId, { upToSeq, blob, formatVersion: FORMAT_VERSION });
         this.snapshotSeq = upToSeq;
+        this.setSnapshotTooLarge(null);
       } catch (err) {
         if (err instanceof ApiError && err.status === 409) {
           // This page is older than the server's format version and must not write snapshots any
@@ -910,13 +934,27 @@ export class RoomSession {
           // ahead); either way this one is not retried.
           if (err.code === "outdated_client") this.markOutdated();
           this.snapshotSeq = upToSeq;
+        } else if (err instanceof ApiError && err.status === 413) {
+          this.setSnapshotTooLarge(upToSeq); // a proxy with a lower body limit than the server
+        } else {
+          // Any other error keeps snapshotSeq unchanged and is retried later.
+          this.snapshotRetryAt = Date.now() + snapshotRetryMs;
         }
-        // Any other error keeps snapshotSeq unchanged and is retried after the next load.
       } finally {
         this.snapshotWrite = null;
       }
     })();
     this.snapshotWrite = run;
+  }
+
+  // setSnapshotTooLarge records that the snapshot at upToSeq was too large to store, or with null
+  // that one was stored, and tells the board when that changed.
+  private setSnapshotTooLarge(upToSeq: number | null): void {
+    const tooLarge = upToSeq !== null;
+    this.snapshotSkipUntil = tooLarge ? upToSeq + SNAPSHOT_WRITE_THRESHOLD : 0;
+    if (this._snapshotTooLarge === tooLarge) return;
+    this._snapshotTooLarge = tooLarge;
+    this.emit({ kind: "size" });
   }
 
   // send applies one own change optimistically, then queues it for sending (serialised, so the
