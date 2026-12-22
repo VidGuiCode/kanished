@@ -245,10 +245,13 @@ func (s *Server) handlePutSnapshot(w http.ResponseWriter, r *http.Request) {
 // ahead of the log). Never refused for the total size: a snapshot lets the server drop old events
 // (P3-15); a full disk is still an error.
 func (s *Server) storeSnapshot(ctx context.Context, roomID string, cred store.Credential, upToSeq int64, blob string) error {
-	if err := s.writer.PutSnapshot(ctx, roomID, cred, upToSeq, blob, s.formatVersion, s.nowMillis()); err != nil {
+	stored, err := s.writer.PutSnapshot(ctx, roomID, cred, upToSeq, blob, s.formatVersion, s.nowMillis())
+	if err != nil {
 		return err
 	}
-	s.storage.Add(int64(len(blob)))
+	if stored { // a repeat of the newest snapshot adds no data
+		s.storage.Add(int64(len(blob)))
+	}
 	s.touch(ctx, roomID)
 	return nil
 }

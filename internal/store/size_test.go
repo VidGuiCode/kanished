@@ -250,7 +250,7 @@ func TestDiskFullStoreWrites(t *testing.T) {
 	if !errors.Is(err, ErrStorageFull) {
 		t.Fatalf("AppendEvent on a full disk: %v, want ErrStorageFull", err)
 	}
-	if err := st.PutSnapshot(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), 1, big, 1, 3); !errors.Is(err, ErrStorageFull) {
+	if _, err := st.PutSnapshot(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), 1, big, 1, 3); !errors.Is(err, ErrStorageFull) {
 		t.Fatalf("PutSnapshot on a full disk: %v, want ErrStorageFull", err)
 	}
 	evs, lastSeq, err := st.Events(ctx, testRoomID, 0, 100)
@@ -353,7 +353,7 @@ func TestStoreRoomSize(t *testing.T) {
 		if err != nil || !existed || seq != 1 || ts != 1 {
 			t.Fatalf("retry in full room: seq %d, ts %d, existed %t, err %v", seq, ts, existed, err)
 		}
-		if err := st.PutSnapshot(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), last, blob, 1, 1000); err != nil {
+		if _, err := st.PutSnapshot(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), last, blob, 1, 1000); err != nil {
 			t.Fatal(err)
 		}
 		if snap, err := st.Snapshot(ctx, testRoomID, 0); err != nil || snap.UpToSeq != last || snap.Blob != blob {

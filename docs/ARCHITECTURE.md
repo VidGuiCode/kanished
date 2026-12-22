@@ -132,7 +132,7 @@ func (st *Store) ReplaceLink(ctx context.Context, roomID string, by Credential, 
 func (st *Store) AppendEvent(ctx context.Context, roomID, eventID string, by Credential, blob string, now int64) (seq, ts int64, existed bool, err error)
 func (st *Store) Events(ctx context.Context, roomID string, after int64, limit int) ([]events.Envelope, int64, error)
 func (st *Store) Snapshot(ctx context.Context, roomID string, before int64) (SnapshotRow, error) // before <= 0: newest (P2-FIX-09a)
-func (st *Store) PutSnapshot(ctx context.Context, roomID string, by Credential, upToSeq int64, blob string, formatVersion int, now int64) error
+func (st *Store) PutSnapshot(ctx context.Context, roomID string, by Credential, upToSeq int64, blob string, formatVersion int, now int64) (stored bool, err error) // stored false: that position has a snapshot already
 func (st *Store) Touch(ctx context.Context, roomID string, now int64) error
 func (st *Store) CreateToken(ctx context.Context, roomID string, by Credential, t NewToken, maxTokens int, now int64) (tokenID string, err error) // ErrTokenLimit, ErrConflict (P3-01), ErrRoomFull
 func (st *Store) Tokens(ctx context.Context, roomID string) ([]TokenMeta, error)    // active tokens, never a hash

@@ -201,20 +201,20 @@ const eventMinAgeMillis = 7 * 24 * 60 * 60 * 1000
 // at or below the oldest kept snapshot minus snapshotOverlap and it is older than
 // eventMinAgeMillis at now. upToSeq < 1, an empty blob or formatVersion < 1 → ErrBadInput;
 // upToSeq > lastSeq or at or below the newest stored snapshot → ErrConflict; an upToSeq that is
-// already stored commits nothing and returns nil, so the stored snapshot always wins. now is the
-// server clock in milliseconds. After the commit it runs PRAGMA incremental_vacuum (outside the
+// already stored commits nothing and returns stored = false, so the stored snapshot always wins. now
+// is the server clock in milliseconds. After the commit it runs PRAGMA incremental_vacuum (outside the
 // transaction) to give the freed pages back to the file; a vacuum error is logged with the room id
 // and does not fail the request. last_seq and idempotency for recent event ids are unaffected —
 // note that an event id older than the compaction point may be appended again (accepted: clients
 // retry within seconds, not after 1 000 events). A full disk → ErrStorageFull.
-func (st *Store) PutSnapshot(ctx context.Context, roomID string, by Credential, upToSeq int64, blob string, formatVersion int, now int64) (err error) {
+func (st *Store) PutSnapshot(ctx context.Context, roomID string, by Credential, upToSeq int64, blob string, formatVersion int, now int64) (stored bool, err error) {
 	defer func() { err = mapDiskFull(err) }()
 	if upToSeq < 1 || blob == "" || formatVersion < 1 {
-		return ErrBadInput
+		return false, ErrBadInput
 	}
 	r, err := st.acquire(ctx, roomID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer st.release(r)
 
@@ -223,19 +223,19 @@ func (st *Store) PutSnapshot(ctx context.Context, roomID string, by Credential, 
 
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("begin snapshot tx: %w", err)
+		return false, fmt.Errorf("begin snapshot tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	if err := checkCredential(ctx, tx, by); err != nil {
-		return err
+		return false, err
 	}
 	var lastSeq int64
 	if err := tx.QueryRowContext(ctx, `SELECT last_seq FROM room WHERE id = 1`).Scan(&lastSeq); err != nil {
-		return fmt.Errorf("read last_seq: %w", err)
+		return false, fmt.Errorf("read last_seq: %w", err)
 	}
 	if upToSeq > lastSeq {
-		return ErrConflict
+		return false, ErrConflict
 	}
 	var newest int64
 	err = tx.QueryRowContext(ctx, `SELECT up_to_seq FROM snapshots ORDER BY up_to_seq DESC LIMIT 1`).Scan(&newest)
@@ -244,39 +244,39 @@ func (st *Store) PutSnapshot(ctx context.Context, roomID string, by Credential, 
 		// Older than the stored snapshot → refused. At the same position → the stored snapshot
 		// stays and nothing is written (a second writer at the same point may be wrong).
 		if upToSeq == newest {
-			return nil
+			return false, nil
 		}
-		return ErrConflict
+		return false, ErrConflict
 	case err != nil && !errors.Is(err, sql.ErrNoRows):
-		return fmt.Errorf("read snapshot: %w", err)
+		return false, fmt.Errorf("read snapshot: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO snapshots (up_to_seq, blob, ts, format_version) VALUES (?, ?, ?, ?)`,
 		upToSeq, blob, now, formatVersion); err != nil {
-		return fmt.Errorf("write snapshot: %w", err)
+		return false, fmt.Errorf("write snapshot: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM snapshots WHERE up_to_seq NOT IN (SELECT up_to_seq FROM snapshots ORDER BY up_to_seq DESC LIMIT ?)`,
 		snapshotsKept); err != nil {
-		return fmt.Errorf("prune snapshots: %w", err)
+		return false, fmt.Errorf("prune snapshots: %w", err)
 	}
 	var oldest int64
 	if err := tx.QueryRowContext(ctx, `SELECT MIN(up_to_seq) FROM snapshots`).Scan(&oldest); err != nil {
-		return fmt.Errorf("read oldest snapshot: %w", err)
+		return false, fmt.Errorf("read oldest snapshot: %w", err)
 	}
 	if cutoff := oldest - snapshotOverlap; cutoff > 0 {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM events WHERE seq <= ? AND ts < ?`,
 			cutoff, now-eventMinAgeMillis); err != nil {
-			return fmt.Errorf("compact events: %w", err)
+			return false, fmt.Errorf("compact events: %w", err)
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit snapshot tx: %w", err)
+		return false, fmt.Errorf("commit snapshot tx: %w", err)
 	}
 
 	if _, err := r.db.ExecContext(ctx, `PRAGMA incremental_vacuum`); err != nil {
 		st.log.Warn("incremental_vacuum after snapshot", "room", roomID, "err", err)
 	}
 	st.refreshSize(ctx, r, roomID)
-	return nil
+	return true, nil
 }

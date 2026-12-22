@@ -36,7 +36,7 @@ const streamWriteTimeout = 30 * time.Second
 type roomWriter interface {
 	CreateRoom(ctx context.Context, roomID string, hashes map[store.Role]string, linkVersion int, now int64) error
 	AppendEvent(ctx context.Context, roomID, eventID string, by store.Credential, blob string, now int64) (seq, ts int64, existed bool, err error)
-	PutSnapshot(ctx context.Context, roomID string, by store.Credential, upToSeq int64, blob string, formatVersion int, now int64) error
+	PutSnapshot(ctx context.Context, roomID string, by store.Credential, upToSeq int64, blob string, formatVersion int, now int64) (stored bool, err error)
 }
 
 // Server is the HTTP server. Build it with New, get the handler with Handler, run it with Run.

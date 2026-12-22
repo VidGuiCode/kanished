@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/VidGuiCode/kanished/internal/config"
+	"github.com/VidGuiCode/kanished/internal/crypto"
 	"github.com/VidGuiCode/kanished/internal/store"
 )
 
@@ -223,8 +224,8 @@ func (fullWriter) AppendEvent(context.Context, string, string, store.Credential,
 	return 0, 0, false, fmt.Errorf("insert event: %w", store.ErrStorageFull)
 }
 
-func (fullWriter) PutSnapshot(context.Context, string, store.Credential, int64, string, int, int64) error {
-	return fmt.Errorf("write snapshot: %w", store.ErrStorageFull)
+func (fullWriter) PutSnapshot(context.Context, string, store.Credential, int64, string, int, int64) (bool, error) {
+	return false, fmt.Errorf("write snapshot: %w", store.ErrStorageFull)
 }
 
 func TestDiskFullIs507(t *testing.T) {
@@ -274,5 +275,42 @@ func TestStorageCheckUsesCache(t *testing.T) {
 	}
 	if after <= before {
 		t.Errorf("cached size %d → %d: an accepted event must bump it", before, after)
+	}
+}
+
+// TestRepeatedSnapshotAddsNoStorage: a snapshot PUT at a position that is stored already writes
+// nothing, so it must not count toward the total storage and block other rooms.
+func TestRepeatedSnapshotAddsNoStorage(t *testing.T) {
+	s, _ := newCapServer(t, 500, 8<<20)
+	roomID, secrets := newTestRoom(t, s)
+	other, otherSecrets := newTestRoom(t, s)
+	edit := bearer(secrets[store.RoleEdit])
+	if rec := doReq(t, s, "POST", "/api/v1/rooms/"+roomID+"/events", eventBody(t, roomID, eventIDA), edit); rec.Code != 201 {
+		t.Fatalf("event: %d", rec.Code)
+	}
+	key, err := crypto.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob, err := crypto.Seal(key, roomID, crypto.PurposeSnapshot, make([]byte, 1<<20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	put := []byte(fmt.Sprintf(`{"upToSeq":1,"blob":%q}`, blob))
+	for i := 0; i < 8; i++ {
+		if rec := doReq(t, s, "PUT", "/api/v1/rooms/"+roomID+"/snapshot", put, edit); rec.Code != http.StatusNoContent {
+			t.Fatalf("snapshot %d: %d %s", i+1, rec.Code, rec.Body.String())
+		}
+	}
+	cached, err := s.storage.Get(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if limit := int64(3 << 20); cached > limit {
+		t.Errorf("cached total = %d bytes after one stored snapshot of %d, want at most %d", cached, len(blob), limit)
+	}
+	rec := doReq(t, s, "POST", "/api/v1/rooms/"+other+"/events", eventBody(t, other, eventIDA), bearer(otherSecrets[store.RoleEdit]))
+	if rec.Code != 201 {
+		t.Errorf("event in another room: %d %s, want 201", rec.Code, rec.Body.String())
 	}
 }

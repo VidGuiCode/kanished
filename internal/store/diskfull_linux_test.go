@@ -53,7 +53,7 @@ func closedRoomOnFullDisk(t *testing.T) {
 	t.Cleanup(func() { _ = st.Close() })
 	hashes := createTestRoom(t, st, testRoomID)
 	appendNEvents(t, st, testRoomID, 5, 400)
-	if err := st.PutSnapshot(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), 5, "snap", 1, 1); err != nil {
+	if _, err := st.PutSnapshot(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), 5, "snap", 1, 1); err != nil {
 		t.Fatal(err)
 	}
 	// A second room as a killed server leaves it: its changes are still in the -wal file.
