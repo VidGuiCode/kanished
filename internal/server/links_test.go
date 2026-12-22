@@ -95,9 +95,10 @@ func TestReplaceLink(t *testing.T) {
 		t.Fatalf("reset: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// The answer may get lost: the same reset again is answered like the first one.
-	if rec := doReq(t, s, "POST", base+"/links/edit", body, owner); rec.Code != http.StatusNoContent {
-		t.Errorf("the same reset again: %d %s, want 204", rec.Code, rec.Body.String())
+	// Another owner page that still has version 1 sends the very same body. It resets nothing, so it
+	// must not read as a success.
+	if status, code, _ := errorBody(t, doReq(t, s, "POST", base+"/links/edit", body, owner)); status != http.StatusConflict || code != "conflict" {
+		t.Errorf("the same reset from another page: %d %q, want 409 conflict", status, code)
 	}
 
 	// The old join secret is dead at once; the new one works with the same role.

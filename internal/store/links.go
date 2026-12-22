@@ -12,8 +12,9 @@ import (
 // ErrUnauthorized. The browser derives the next secret from the owner
 // secret, so only its hash arrives here. version must be exactly the stored version + 1: two owner
 // devices resetting at the same time then fail cleanly instead of overwriting silently. The stored
-// version with the stored hash is a repeat of a reset whose answer got lost: it succeeds and writes
-// nothing. A hash that
+// version with the stored hash is refused as well: every owner page derives the same secret for a
+// version, so a reset from a page that still has the version before it looks like a repeat, and a
+// success would hide that nothing was reset. A hash that
 // another credential of the room already uses is refused too (ErrConflict). The owner link cannot
 // be reset (ErrBadInput); an unknown room is ErrRoomNotFound. Only the link credential is read and
 // written: the API tokens of P3-01 carry the same role as the link they belong to, and their rows
@@ -45,17 +46,13 @@ func (st *Store) ReplaceLink(ctx context.Context, roomID string, by Credential, 
 	// their version and update their hash too (the UNIQUE hash then turns a reset into a 500).
 	linkID := linkActors[role]
 	var storedVersion int
-	var storedHash string
 	err = tx.QueryRowContext(ctx,
-		`SELECT link_version, hash FROM credentials WHERE id = ? AND revoked = 0`, linkID).Scan(&storedVersion, &storedHash)
+		`SELECT link_version FROM credentials WHERE id = ? AND revoked = 0`, linkID).Scan(&storedVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrUnauthorized
 	}
 	if err != nil {
 		return fmt.Errorf("read link version: %w", err)
-	}
-	if version == storedVersion && secretHash == storedHash {
-		return nil
 	}
 	if version != storedVersion+1 {
 		return ErrConflict

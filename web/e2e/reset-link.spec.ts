@@ -158,4 +158,48 @@ test.describe("reset the join or view link (P2-18)", () => {
     await page2.close();
     await ctx2.close();
   });
+
+  test("a reset from a page that missed the last one still removes everyone on the current link", async ({ page, browser }) => {
+    const { owner } = await createRoom(page, { roomName: `Reset4 ${mark()}` });
+    await linksOf(owner);
+    const ctx2 = await browser.newContext();
+    const page2 = await ctx2.newPage();
+    await page2.goto(owner);
+    await joinRoom(page2, `Owner2 ${mark()}`);
+    // The second owner device has Share open while the first one resets.
+    await page2.click(".share-button");
+    await expect(page2.locator('.share-row[data-role="edit"] .share-link')).toBeVisible();
+
+    const reset = async (p: typeof page): Promise<void> => {
+      await p.locator('.share-row[data-role="edit"] .share-reset').click();
+      await p.locator(".dialog", { hasText: "Reset the join link?" }).locator(".dialog-confirm").click();
+      await expect(p.locator(".share-reset-note")).toBeVisible();
+    };
+    // joined opens the join link of a version as a new member.
+    const joined = async (version: number) => {
+      const ctx = await browser.newContext();
+      const p = await ctx.newPage();
+      await p.goto(await linkAtVersion(owner, "edit", version));
+      await joinRoom(p, `Mem ${mark()}`);
+      await expect(p.locator(".role-badge")).toHaveText("Can edit");
+      return { ctx, p };
+    };
+
+    await page.click(".share-button");
+    await reset(page);
+    const carol = await joined(2);
+    await reset(page2);
+    await expect(carol.p.locator(".link-replaced")).toBeVisible({ timeout: 5000 });
+    await expect(page2.locator('.share-row[data-role="edit"] .share-link')).toHaveValue(await linkAtVersion(owner, "edit", 3));
+
+    // The first device missed version 3; Share closed and opened again in the same page.
+    const dan = await joined(3);
+    await page.locator(".share-close").click();
+    await page.click(".share-button");
+    await reset(page);
+    await expect(dan.p.locator(".link-replaced")).toBeVisible({ timeout: 5000 });
+    await expect(page.locator('.share-row[data-role="edit"] .share-link')).toHaveValue(await linkAtVersion(owner, "edit", 4));
+
+    for (const c of [carol.ctx, dan.ctx, ctx2]) await c.close();
+  });
 });

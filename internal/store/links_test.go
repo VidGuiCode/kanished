@@ -49,12 +49,12 @@ func TestReplaceLink(t *testing.T) {
 	if err := st.ReplaceLink(ctx, testRoomID, linkCred(st, testRoomID, RoleOwner), RoleEdit, newHash(t), 1); !errors.Is(err, ErrConflict) {
 		t.Errorf("ReplaceLink(version 1 again) = %v, want ErrConflict", err)
 	}
-	// The same reset again, as after a lost answer, succeeds and changes nothing.
-	if err := st.ReplaceLink(ctx, testRoomID, linkCred(st, testRoomID, RoleOwner), RoleEdit, hash, 1); err != nil {
-		t.Errorf("ReplaceLink(the same reset again) = %v, want nil", err)
+	// Another owner page derives the same secret for version 1: its reset changes nothing and says so.
+	if err := st.ReplaceLink(ctx, testRoomID, linkCred(st, testRoomID, RoleOwner), RoleEdit, hash, 1); !errors.Is(err, ErrConflict) {
+		t.Errorf("ReplaceLink(the same reset from another page) = %v, want ErrConflict", err)
 	}
 	if m, err := st.Room(ctx, testRoomID); err != nil || m.LinkVersions.Edit != 1 {
-		t.Errorf("after the repeat: version %d, %v; want 1", m.LinkVersions.Edit, err)
+		t.Errorf("after the refused reset: version %d, %v; want 1", m.LinkVersions.Edit, err)
 	}
 	second := newHash(t)
 	if err := st.ReplaceLink(ctx, testRoomID, linkCred(st, testRoomID, RoleOwner), RoleEdit, second, 2); err != nil {

@@ -3731,6 +3731,16 @@ body:has(main.board)::before {
   color: var(--muted);
 }
 
+/* The tokens the old link made while the reset question was open, and their Revoke button. */
+.share-revoke-named {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.share-revoke-left {
+  margin-left: var(--space);
+}
+
 /* Keyboard moves and accessibility (P2-16). */
 .sr-only {
   position: absolute;
