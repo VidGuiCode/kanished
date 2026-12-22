@@ -423,8 +423,15 @@ an agent cannot create or revoke tokens.
   with that error instead of an incomplete board.
 - A client that is already loaded and finds that the first stored event is beyond its
   `lastSeq + 1` (the events between were deleted while it was idle) drops its state and loads the
-  room again. The bridge does the same when the room's `lastSeq` is below its own (a restored
-  backup). A state with missing history is never written as a snapshot.
+  room again. A state with missing history is never written as a snapshot.
+- The bridge also loads the room again when the log is not the one it applied (a restored backup):
+  the room's `lastSeq` is below its own, or another event `id` stands at its `lastSeq`. A loaded
+  bridge therefore asks for the events after `lastSeq - 1`.
+- `GET events` may count an event in `lastSeq` that its page does not hold yet, because another
+  client stored it at that moment. A page without a new event is a gap only when the next request
+  has none either.
+- The bridge gives a snapshot upload 15 seconds, because it runs inside a write tool. After an upload
+  that took longer it lets 50 events pass before it tries again.
 - A snapshot is accepted only when its content follows the reducer rules (§4.3, §4.5). Any edit
   credential may store one, so a reader refuses a snapshot it could not have produced:
   - every record key is an id of §1 (`validMemberId` for members, `validShortId` for labels, cards

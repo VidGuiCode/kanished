@@ -30,6 +30,10 @@ type fakeSource struct {
 	failAfter int     // when > 0, the Events call with this number (1-based) fails once
 	snapErr   error
 	lastSeq   int64 // the room's lastSeq when envs is empty
+
+	// late is an event another client stores between the server's read of the events and its read of
+	// lastSeq: the next Events call counts it but does not return it.
+	late *events.Envelope
 }
 
 func (f *fakeSource) Snapshot(_ context.Context, before int64) (StoredSnapshot, error) {
@@ -61,8 +65,12 @@ func (f *fakeSource) Events(_ context.Context, after int64, limit int) ([]events
 	if n := len(f.envs); n > 0 {
 		last = f.envs[n-1].Seq
 	}
+	envs := f.envs
+	if f.late != nil {
+		last, f.envs, f.late = f.late.Seq, append(envs[:len(envs):len(envs)], *f.late), nil
+	}
 	var out []events.Envelope
-	for _, e := range f.envs {
+	for _, e := range envs {
 		if e.Seq > after && len(out) < limit {
 			out = append(out, e)
 		}
@@ -164,8 +172,9 @@ func TestLoaderFromEvents(t *testing.T) {
 	if st.LastSeq != 5 || len(st.Cards) != 4 {
 		t.Fatalf("after 5 events: lastSeq %d cards %d", st.LastSeq, len(st.Cards))
 	}
-	if len(src.calls) == 0 || src.calls[0] != 3 {
-		t.Fatalf("second refresh asked after=%v, want 3 first", src.calls)
+	// From the last applied event on, which comes again so that its id can be compared.
+	if fmt.Sprint(src.calls) != "[2]" {
+		t.Fatalf("second refresh asked after=%v, want [2]", src.calls)
 	}
 	if canon(t, st) != canon(t, replay(t, all, k)) {
 		t.Fatal("state differs from a full replay")
@@ -313,7 +322,7 @@ func TestLoaderDamagedEvent(t *testing.T) {
 	if _, err := l.Refresh(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if fmt.Sprint(src.calls) != "[5]" || l.Skipped() != 1 {
+	if fmt.Sprint(src.calls) != "[4]" || l.Skipped() != 1 {
 		t.Fatalf("refetched the damaged event: calls %v skipped %d", src.calls, l.Skipped())
 	}
 	if !strings.Contains(buf.String(), `"seq":3`) {
@@ -348,7 +357,7 @@ func TestLoaderSourceError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fmt.Sprint(src.calls) != "[0 1000 1000]" || st.LastSeq != 1500 {
+	if fmt.Sprint(src.calls) != "[0 1000 999]" || st.LastSeq != 1500 {
 		t.Fatalf("calls %v lastSeq %d", src.calls, st.LastSeq)
 	}
 	if canon(t, st) != canon(t, replay(t, all, k)) {
@@ -365,5 +374,28 @@ func TestLoaderSnapshotSourceError(t *testing.T) {
 	}
 	if NewLoader(src, k, loaderRoom, events.Limits{}, nil) == nil {
 		t.Fatal("nil logger")
+	}
+}
+
+// TestLoaderConcurrentAppend: an event stored while the server answers is counted in lastSeq and not
+// in the page yet. That is not missing history: the event is asked for once more.
+func TestLoaderConcurrentAppend(t *testing.T) {
+	k := testKey(t)
+	all := seal(t, k, 1, payloads(8))
+	src := &fakeSource{envs: all[:5], snapSeq: 5, snapBlob: snapshotOf(t, k, all[:5], k)}
+	var buf bytes.Buffer
+	l := newTestLoader(src, k, &buf)
+	for n := 6; n <= 8; n++ { // a fresh Loader at the end of its snapshot, then a loaded one
+		src.late = &all[n-1]
+		st, err := l.Refresh(context.Background())
+		if err != nil {
+			t.Fatalf("event %d: %v", n, err)
+		}
+		if canon(t, st) != canon(t, replay(t, all[:n], k)) {
+			t.Fatalf("event %d: the board differs from the full replay", n)
+		}
+	}
+	if len(src.befores) != 1 || strings.Contains(buf.String(), "loading it again") {
+		t.Fatalf("the board was loaded again: %d snapshot requests", len(src.befores))
 	}
 }

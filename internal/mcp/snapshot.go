@@ -12,6 +12,10 @@ import (
 // SnapshotEvery is the snapshot threshold of PROTOCOL.md §6.3.
 const SnapshotEvery = 500
 
+// snapshotPause is how many events the Loader lets pass after an upload that did not finish in time.
+// The snapshot stays due, and without a pause every write tool would wait for the same slow upload.
+const snapshotPause = 50
+
 // maxSnapshotBlob is the PUT body limit of PROTOCOL.md §6.1 minus room for the JSON wrapper. A
 // variable only so a test can lower it.
 var maxSnapshotBlob = 8<<20 - 1024
@@ -24,6 +28,9 @@ type SnapshotSink interface {
 // ErrSnapshotConflict is returned by a sink when the server answers 409 (a newer snapshot exists).
 var ErrSnapshotConflict = errors.New("snapshot conflict")
 
+// ErrSnapshotLate is returned by a sink when the upload did not finish in its time.
+var ErrSnapshotLate = errors.New("the snapshot upload took too long")
+
 // SnapshotIfDue refreshes the state and writes a snapshot through sink when
 // state.LastSeq - snapUpTo >= SnapshotEvery. It returns whether a snapshot was written.
 // Callers call it only for edit tokens, after a successful Append, under their own lock.
@@ -34,7 +41,7 @@ func (l *Loader) SnapshotIfDue(ctx context.Context, sink SnapshotSink) (bool, er
 	if err != nil {
 		return false, err
 	}
-	if st.LastSeq-l.snapUpTo < SnapshotEvery {
+	if st.LastSeq-l.snapUpTo < SnapshotEvery || st.LastSeq < l.putAfter {
 		return false, nil
 	}
 	if ok, err := l.sameFormat(ctx); err != nil || !ok {
@@ -61,6 +68,9 @@ func (l *Loader) SnapshotIfDue(ctx context.Context, sink SnapshotSink) (bool, er
 		// Another client stored a newer snapshot; wait for 500 more events.
 		l.snapUpTo = st.LastSeq
 		return false, nil
+	case errors.Is(err, ErrSnapshotLate):
+		l.putAfter = st.LastSeq + snapshotPause
+		return false, err
 	default:
 		return false, err
 	}

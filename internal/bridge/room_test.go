@@ -12,7 +12,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/VidGuiCode/kanished/internal/crypto"
 	"github.com/VidGuiCode/kanished/internal/events"
@@ -221,8 +223,9 @@ func TestLoadFreshEachCall(t *testing.T) {
 	if len(st.Cards) != 4 {
 		t.Fatalf("cards after the second load = %d, want 4", len(st.Cards))
 	}
-	if strings.Join(f.afters, ",") != "0,3" {
-		t.Fatalf("after values = %v, want 0,3", f.afters)
+	// The second load asks from the last applied event on, to compare its id.
+	if strings.Join(f.afters, ",") != "0,2" {
+		t.Fatalf("after values = %v, want 0,2", f.afters)
 	}
 	// Every Load asks for the room info first (room activity).
 	infos := 0
@@ -466,6 +469,58 @@ func TestFormatVersion(t *testing.T) {
 		if v, err := r.FormatVersion(t.Context()); err != nil || v != want {
 			t.Errorf("formatVersion %d: %d, %v; want %d", sent, v, err, want)
 		}
+	}
+}
+
+// TestSlowSnapshotUpload: a snapshot that cannot be uploaded in time holds one write tool for its own
+// short time only, without a repeat, and the next writes do not pay for it again at once.
+func TestSlowSnapshotUpload(t *testing.T) {
+	old := snapshotTimeout
+	snapshotTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { snapshotTimeout = old })
+	release := make(chan struct{})
+	var puts atomic.Int32
+	f := newFakeAPI("edit")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			puts.Add(1)
+			select {
+			case <-release:
+			case <-time.After(10 * time.Second):
+			}
+			w.WriteHeader(204)
+			return
+		}
+		f.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	defer close(release)
+	tok := testToken(t, srv.URL)
+	f.seed(t, tok.Key, mcp.SnapshotEvery-1)
+	r, _ := newTestRoom(t, srv, tok, nil)
+	if _, err := r.Load(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	add := func(n int) {
+		t.Helper()
+		for i := range n {
+			if _, err := r.Append(t.Context(), testPayload("x")); err != nil {
+				t.Fatalf("append %d: %v", i, err)
+			}
+		}
+	}
+	start := time.Now()
+	add(1)
+	if took := time.Since(start); puts.Load() != 1 || took > 5*time.Second {
+		t.Fatalf("%d uploads, %v; want one that ends early", puts.Load(), took)
+	}
+	add(49)
+	if puts.Load() != 1 {
+		t.Fatalf("%d uploads within 50 events of the slow one", puts.Load())
+	}
+	add(1)
+	if puts.Load() != 2 {
+		t.Fatalf("%d uploads, want a second try 50 events later", puts.Load())
 	}
 }
 

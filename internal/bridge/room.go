@@ -294,16 +294,27 @@ func (r *Room) snapshotIfDue(ctx context.Context) {
 	}
 }
 
+// snapshotTimeout is the time of a snapshot upload with all its repeats. The upload runs inside a
+// write tool whose change is stored already, so it must not hold the answer for long. A variable
+// only so a test can lower it.
+var snapshotTimeout = 15 * time.Second
+
 // snapshotSink stores a snapshot with PUT /rooms/{id}/snapshot.
 type snapshotSink struct{ r *Room }
 
-// PutSnapshot sends the snapshot; 409 → mcp.ErrSnapshotConflict.
+// PutSnapshot sends the snapshot; 409 → mcp.ErrSnapshotConflict, no answer within snapshotTimeout →
+// mcp.ErrSnapshotLate.
 func (s snapshotSink) PutSnapshot(ctx context.Context, upToSeq int64, blob string) error {
 	body := map[string]any{"upToSeq": upToSeq, "blob": blob, "formatVersion": events.FormatVersion}
-	err := s.r.api.do(ctx, http.MethodPut, s.r.roomPath("/snapshot"), body, nil)
+	limited, cancel := context.WithTimeout(ctx, snapshotTimeout)
+	defer cancel()
+	err := s.r.api.do(limited, http.MethodPut, s.r.roomPath("/snapshot"), body, nil)
 	var ae *mcp.APIError
 	if errors.As(err, &ae) && ae.Status == http.StatusConflict {
 		return mcp.ErrSnapshotConflict
+	}
+	if err != nil && ctx.Err() == nil && (limited.Err() != nil || isTimeout(err)) {
+		return mcp.ErrSnapshotLate
 	}
 	return err
 }
