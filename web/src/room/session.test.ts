@@ -1255,6 +1255,27 @@ describe("RoomSession serial apply and sync recovery (P2-FIX-03a)", () => {
     }
   });
 
+  it.each([
+    ["bad_response", false],
+    ["room_not_found", true],
+  ])("a 404 with code %s during a catch-up: fatal %s", async (code, fatal) => {
+    const keyBytes = newKey();
+    const fake = fakeApi("edit");
+    const { s, streams } = await openWithStream(keyBytes, fake);
+    const key = await importKey(keyBytes);
+    const fatals: string[] = [];
+    s.subscribe((e) => {
+      if (e.kind === "fatal") fatals.push(e.code);
+    });
+    await s.start();
+    fake.mocks.getEvents.mockRejectedValueOnce(new ApiError(404, code, "x"));
+    streams[0]!.onEvent(await remoteEnv(key, 4, payload("room.renamed", MEMBER, { name: "r4" })));
+    await waitUntil(() => fatals.length > 0 || s.syncError !== null, "the end of the catch-up");
+    expect(fatals).toEqual(fatal ? ["room_not_found"] : []);
+    expect(s.syncError).toBe(fatal ? null : "bad_response"); // retried with backoff
+    s.stop();
+  });
+
   it("an undecryptable event below lastSeq changes nothing", async () => {
     const keyBytes = newKey();
     const fake = fakeApi("edit");

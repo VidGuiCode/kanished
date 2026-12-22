@@ -221,6 +221,21 @@ describe("PendingQueue", () => {
     q.stop();
   });
 
+  it.each([401, 403, 404])("a %i that is a proxy's page keeps the change and retries it", async (status) => {
+    let calls = 0;
+    const { q, outcomes } = makeQueue(() => {
+      calls += 1;
+      return calls === 1 ? Promise.reject(new ApiError(status, "bad_response", "x")) : Promise.resolve({ seq: 7 });
+    });
+    q.enqueue(item("AAAAAAAAAAAAAAAAAAAAAA"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(outcomes).toEqual([]);
+    expect(q.items().length).toBe(1);
+    await vi.advanceTimersByTimeAsync(1300);
+    expect(outcomes).toEqual([{ kind: "stored", id: "AAAAAAAAAAAAAAAAAAAAAA", seq: 7 }]);
+    q.stop();
+  });
+
   it("confirm of an unknown id → false", () => {
     const { q } = makeQueue(() => Promise.resolve({ seq: 1 }));
     expect(q.confirm("zzzzzzzzzzzzzzzzzzzzzz")).toBe(false);

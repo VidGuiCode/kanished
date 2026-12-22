@@ -32,6 +32,22 @@ export class ApiError extends Error {
   }
 }
 
+// PermanentCode names a refusal that no retry can change: a link that was reset, a room that is
+// gone, an action the link may not do.
+export type PermanentCode = "unauthorized" | "forbidden" | "room_not_found";
+
+const permanentCodes: Record<number, PermanentCode> = { 401: "unauthorized", 403: "forbidden", 404: "room_not_found" };
+
+// permanentCode returns the permanent refusal an error stands for, or null when a retry can help.
+// The status alone does not decide: only an answer with Kanished's own error code is the
+// server's word about this link or room. A reverse proxy answers with a page of its own
+// ("404 page not found") while the server is replaced (PROTOCOL.md §7).
+export function permanentCode(err: unknown): PermanentCode | null {
+  if (!(err instanceof ApiError)) return null;
+  const code = permanentCodes[err.status];
+  return code !== undefined && err.code === code ? code : null;
+}
+
 // Role is the role of the access secret used for a request.
 export type Role = "view" | "edit" | "owner";
 
@@ -318,8 +334,8 @@ export class ApiClient {
   // openStream opens the Server-Sent Events stream of roomId (PROTOCOL.md §7) and resolves with
   // the raw 200 Response so the caller can read response.body as a stream. It has no timeout: the
   // stream lives until the server or the caller ends it. Any other status throws an ApiError with
-  // the server's error code (401/403/404 are fatal for the stream); a network failure throws
-  // status 0, code "network".
+  // the server's error code (permanentCode says which are fatal for the stream); a network failure
+  // throws status 0, code "network".
   async openStream(roomId: string, after: number, signal: AbortSignal): Promise<Response> {
     this.checkRoomId(roomId);
     if (!Number.isInteger(after) || after < 0) throw new ApiError(0, "bad_request", "after must be a non-negative integer");

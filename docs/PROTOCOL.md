@@ -471,7 +471,10 @@ data: {}
   against the token budget. Each stream connection counts once when opened.
 - Keep-alive comment every 25 s. Headers: `Content-Type: text/event-stream`, `Cache-Control:
   no-cache`, `X-Accel-Buffering: no`; flush after each message.
-- On `burned` or `404`, the client stops reconnecting and shows the burned/expired page.
+- On `burned` or `404 room_not_found`, the client stops reconnecting and shows the burned/expired
+  page. `401`, `403` and `404` are final only with the server's own error code (`unauthorized`,
+  `forbidden`, `room_not_found`, §10). Any other body with that status comes from a proxy in front
+  of the server, and the client reconnects with backoff.
 - A link reset (§6.1) closes every stream of that link role; its client reconnects, gets `401`,
   stops and shows "This link was replaced". Every other role's streams stay open.
 - Reconnect: exponential backoff 1 s → 30 s with jitter, resume with `after=lastSeq`.

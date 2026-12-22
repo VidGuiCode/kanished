@@ -8,7 +8,7 @@ import { CryptoError } from "../crypto/errors";
 import { getRoom, updateRoom } from "../device/rooms";
 import type { Link } from "../crypto/link";
 import { newId } from "../crypto/secrets";
-import { ApiClient, ApiError } from "../api/client";
+import { ApiClient, ApiError, permanentCode } from "../api/client";
 import type { RoomInfo, SnapshotBody } from "../api/client";
 import { messageFor } from "../api/messages";
 import { checkCanCreate } from "../model/limits";
@@ -799,19 +799,10 @@ export class RoomSession {
   // board shows the failure (hard rule 4). The error code is never content (FR-E2E-05).
   private onSyncFailure(err: unknown): void {
     if (this.stopped) return;
-    if (err instanceof ApiError) {
-      if (err.status === 401) {
-        this.fatal("unauthorized");
-        return;
-      }
-      if (err.status === 404) {
-        this.fatal("room_not_found");
-        return;
-      }
-      if (err.status === 403) {
-        this.fatal("forbidden");
-        return;
-      }
+    const permanent = permanentCode(err);
+    if (permanent !== null) {
+      this.fatal(permanent);
+      return;
     }
     this._syncError = err instanceof ApiError ? err.code : "network";
     this.emit({ kind: "sync" });

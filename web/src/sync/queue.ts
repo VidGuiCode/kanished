@@ -2,7 +2,7 @@
 // same event id and blob until the server stores them (the server dedupes by id), and stay visible
 // as "pending" until their event comes back on the stream. Offline editing is a non-goal (PRD §3):
 // the session refuses new sends while offline; queued ones go out when the connection returns.
-import { ApiError } from "../api/client";
+import { ApiError, permanentCode } from "../api/client";
 import { messageFor } from "../api/messages";
 import type { Payload } from "../model/types";
 import { backoffDelay } from "./backoff";
@@ -30,7 +30,8 @@ export type PendingQueueOptions = {
   onRateLimit: (message: string | null) => void;
 };
 
-// rejectedStatuses are permanent rejections: the item is dropped and reported.
+// rejectedStatuses are permanent rejections: the item is dropped and reported. A 403 counts only
+// with the server's own code: a proxy's 403 page says nothing about this change.
 const rejectedStatuses = new Set([400, 403, 409, 413, 507]);
 
 // PendingQueue sends queued events one at a time, in enqueue order.
@@ -198,12 +199,13 @@ export class PendingQueue {
           return;
         }
         if (err instanceof ApiError) {
-          if (err.status === 401 || (err.status === 404 && err.code === "room_not_found")) {
+          const permanent = permanentCode(err);
+          if (permanent === "unauthorized" || permanent === "room_not_found") {
             this.running = false;
-            this.o.onOutcome({ kind: "fatal", code: err.status === 401 ? "unauthorized" : "room_not_found" });
+            this.o.onOutcome({ kind: "fatal", code: permanent });
             return; // stop sending; items stay queued
           }
-          if (rejectedStatuses.has(err.status)) {
+          if (rejectedStatuses.has(err.status) && (err.status !== 403 || permanent !== null)) {
             this.running = false;
             this.remove(item.id);
             // The room-size refusal includes the configured number of MB.

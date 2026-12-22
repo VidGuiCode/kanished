@@ -350,6 +350,20 @@ describe("EventStream", () => {
     s2.stream.stop();
   });
 
+  it.each([401, 403, 404])("a %i that is not the server's own answer (a proxy's page) is retried, not fatal", async (status) => {
+    const api = fakeApiWith(async () => {
+      throw new ApiError(status, "bad_response", "unreadable error response");
+    });
+    const { stream, fatals } = makeStream({ api });
+    stream.start();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(api.openStream.mock.calls.length).toBe(1);
+    await vi.advanceTimersByTimeAsync(1300);
+    expect(api.openStream.mock.calls.length).toBe(2);
+    expect(fatals).toEqual([]);
+    stream.stop();
+  });
+
   it("watchdog fires after 60 s of silence and reconnects", async () => {
     const api = fakeApiWith(async () => res200(hangingBody()));
     const { stream } = makeStream({ api });

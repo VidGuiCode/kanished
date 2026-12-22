@@ -2,7 +2,7 @@
 // streaming body, not EventSource, because the stream needs the Authorization header. EventStream
 // reconnects with backoff, resumes with after=lastSeq, watches a keep-alive timeout and follows the
 // browser's online/offline events.
-import { ApiClient, ApiError } from "../api/client";
+import { ApiClient, ApiError, permanentCode } from "../api/client";
 import type { Envelope } from "../model/types";
 import { backoffDelay } from "./backoff";
 
@@ -361,20 +361,13 @@ export class EventStream {
             this.scheduleReconnect(err.retryAfter ?? 0);
             return;
           }
-          if (err.status === 401) {
-            this.fatal("unauthorized");
-            return;
-          }
-          if (err.status === 404) {
-            this.fatal("room_not_found");
-            return;
-          }
-          if (err.status === 403) {
-            this.fatal("forbidden");
+          const permanent = permanentCode(err);
+          if (permanent !== null) {
+            this.fatal(permanent);
             return;
           }
         }
-        // Abort (watchdog), network failure, 5xx: retry with backoff.
+        // Abort (watchdog), network failure, 5xx, a proxy's own error page: retry with backoff.
         this.scheduleReconnect();
       }
     })();
