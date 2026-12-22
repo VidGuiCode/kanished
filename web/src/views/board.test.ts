@@ -534,7 +534,7 @@ describe("renderBoard header + device record (P2-04)", () => {
 describe("renderBoard read-only view role (P2-05)", () => {
   // jsdom has no PointerEvent: MouseEvent + defined pointerType/pointerId (as in ui/drag.test.ts).
   function pe(type: string, x: number, y: number): Event {
-    const e = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 });
+    const e = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, buttons: type === "pointerup" ? 0 : 1 });
     Object.defineProperty(e, "pointerType", { value: "mouse" });
     Object.defineProperty(e, "pointerId", { value: 1 });
     return e;
@@ -616,7 +616,7 @@ describe("renderBoard read-only view role (P2-05)", () => {
 // P2-14: the filter bar on the board — filtered rendering, empty states, drag switch, storage.
 describe("renderBoard filter and sort (P2-14)", () => {
   function pe(type: string, x: number, y: number): Event {
-    const e = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 });
+    const e = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, buttons: type === "pointerup" ? 0 : 1 });
     Object.defineProperty(e, "pointerType", { value: "mouse" });
     Object.defineProperty(e, "pointerId", { value: 1 });
     return e;

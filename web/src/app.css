@@ -2086,6 +2086,12 @@ body:has(main.board)::before {
   cursor: grabbing;
 }
 
+/* The placeholder comes and goes above the cards in view. Without this the browser would scroll the
+   list to make up for it, and the list would move under a pointer that stands still. */
+.board.drag-active .cards {
+  overflow-anchor: none;
+}
+
 .card.dragging,
 .column-header.dragging {
   opacity: 0.4;
