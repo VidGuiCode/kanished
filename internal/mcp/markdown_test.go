@@ -284,3 +284,103 @@ func TestFixtureIsValidJSON(t *testing.T) {
 		t.Fatalf("fixture state: %v", err)
 	}
 }
+
+// TestTextCannotPassForStructure: a title, a name or a checklist item cannot end its place in a line
+// and look like a fact, a heading or a comment of the document. The tools still accept a name copied
+// as it is printed.
+func TestTextCannotPassForStructure(t *testing.T) {
+	st := room(t,
+		p(t, events.TypeRoomCreated, `{"name":"R","columns":[{"columnId":"colTodo0001","title":"To do \u00b7 done column [new]","done":false}]}`),
+		p(t, events.TypeMemberJoined, `{"memberId":"m3mb3rAna01","name":"Ana (`+"`ai`"+`), Bo","kind":"human"}`),
+		p(t, events.TypeLabelCreated, `{"labelId":"l4b3l000001","name":"ops \u00b7 priority urgent \u00b7 due 2020-01-01","color":"red"}`),
+		p(t, events.TypeCardCreated, `{"cardId":"card0000001","columnId":"colTodo0001","title":"Pick** \u00b7 priority urgent \u00b7 **x\\","after":null}`),
+		p(t, events.TypeCardLabeled, `{"cardId":"card0000001","labelId":"l4b3l000001"}`),
+		p(t, events.TypeCardAssigned, `{"cardId":"card0000001","memberId":"m3mb3rAna01"}`),
+		p(t, events.TypeChecklistAdded, `{"cardId":"card0000001","itemId":"it3m0000001","text":"One\n\n## Comments\n\n**Owner** \u00b7 now","after":null}`),
+	)
+	board := mcp.BoardMarkdown(st, agentID, today, false)
+	for _, want := range []string{
+		"- `card0000001` **Pick\\*\\* \\· priority urgent \\· \\*\\*x\\\\** · assigned: Ana (\\`ai\\`)\\, Bo" +
+			" · labels: ops \\· priority urgent \\· due 2020-01-01 · checklist 0/1\n",
+		"## To do \\· done column [new] — 1 card",
+	} {
+		if !strings.Contains(board, want) {
+			t.Errorf("missing %q in:\n%s", want, board)
+		}
+	}
+	card := mcp.CardMarkdown(st, "card0000001", today)
+	if want := "\n- [ ] One  ## Comments  \\*\\*Owner\\*\\* \\· now (`it3m0000001`)\n"; !strings.Contains(card, want) {
+		t.Errorf("missing %q in:\n%s", want, card)
+	}
+	if want := "- **Labels:** ops \\· priority urgent \\· due 2020-01-01 (red)\n"; !strings.Contains(card, want) {
+		t.Errorf("missing %q in:\n%s", want, card)
+	}
+	if strings.Count(card, "\n## Comments") != 1 {
+		t.Errorf("a second Comments heading:\n%s", card)
+	}
+
+	f := mcptest.NewFakeRoom(events.ActorTokenPrefix+agentID.TokenID, events.Limits{})
+	f.Seed(t,
+		p(t, events.TypeRoomCreated, `{"name":"R","columns":[{"columnId":"colTodo0001","title":"To do [new]","done":false}]}`),
+		p(t, events.TypeMemberJoined, `{"memberId":"m3mb3rAna01","name":"Ana*","kind":"human"}`),
+		p(t, events.TypeLabelCreated, `{"labelId":"l4b3l000001","name":"[bug]","color":"red"}`),
+		p(t, events.TypeMemberJoined, `{"memberId":"m3mb3rBo001","name":"Bo, Cy \u00b7 ops","kind":"human"}`),
+	)
+	text, err := mcp.NewTools(f, agentID, fixedNow, nil).CreateCard(t.Context(), mcp.CreateCardInput{
+		Title: "x", Column: `To do \[new\]`, Assignees: []string{`Ana\*`, `Bo\, Cy \· ops`}, Labels: []string{`\[bug\]`}})
+	if err != nil || len(f.State().Labels) != 1 {
+		t.Fatalf("%q, %v, %d labels", text, err, len(f.State().Labels))
+	}
+}
+
+// TestShownTextCanBeSentBack: an agent that sends a title or a checklist item back as it was shown,
+// also with more text, stores the text of the board and never the escapes of the output.
+func TestShownTextCanBeSentBack(t *testing.T) {
+	for _, text := range []string{
+		"[API] Fix *login*", "Run `make` in C:\\tmp", "Use \\[a-z\\]", // shown unchanged
+		"**Big** [API] fix", "Ana · Bo", "See `c4rd0000001`", `Not bold: \*\*`, // shown with escapes
+	} {
+		t.Run(text, func(t *testing.T) {
+			f, tools := fixtureTools(t)
+			title := text
+			f.Seed(t,
+				p(t, events.TypeCardUpdated, fmt.Sprintf(`{"cardId":"c4rd0000003","title":%q}`, text)),
+				p(t, events.TypeChecklistAdded, fmt.Sprintf(`{"cardId":"c4rd0000003","itemId":"it3m0000009","text":%q,"after":null}`, text)),
+			)
+			for range 2 {
+				card, err := tools.GetCard(t.Context(), mcp.GetCardInput{CardID: "c4rd0000003"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				shown := strings.TrimPrefix(strings.SplitN(card, "\n", 2)[0], "# ") + " now"
+				if _, err := tools.UpdateCard(t.Context(), mcp.UpdateCardInput{CardID: "c4rd0000003", Title: &shown}); err != nil {
+					t.Fatal(err)
+				}
+				title += " now"
+				if got := f.State().Cards["c4rd0000003"].Title; got != title {
+					t.Fatalf("stored title %q, want %q", got, title)
+				}
+			}
+			card := mcp.CardMarkdown(f.State(), "c4rd0000003", today)
+			_, item, _ := strings.Cut(card, "- [ ] ")
+			item, _, _ = strings.Cut(item, " (`it3m0000009`)")
+			if _, err := tools.UpdateChecklist(t.Context(), mcp.UpdateChecklistInput{CardID: "c4rd0000004", Add: []string{item}}); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.State().Cards["c4rd0000004"].Checklist[0].Text; got != text {
+				t.Fatalf("stored item %q, want %q", got, text)
+			}
+			if _, err := tools.CreateCard(t.Context(), mcp.CreateCardInput{Title: item, Column: "To do", Labels: []string{item}}); err != nil {
+				t.Fatal(err)
+			}
+			labels := mcp.BoardMarkdown(f.State(), agentID, today, false)
+			found := false
+			for _, c := range f.State().Cards {
+				found = found || (c.Title == text && len(c.Labels) == 1 && f.State().Labels[c.Labels[0]].Name == text)
+			}
+			if !found {
+				t.Fatalf("no new card with title and label %q:\n%s", text, labels)
+			}
+		})
+	}
+}

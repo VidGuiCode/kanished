@@ -203,23 +203,28 @@ func (id Identity) CanEdit() bool
 type RoomClient interface {                                 // no Burn: agents cannot burn a room (OQ-10)
     Load(ctx context.Context) (*events.State, error)       // snapshot + events, decrypted; the caller must not modify it
     Append(ctx context.Context, p events.Payload) (int64, error) // encrypts, posts, returns seq; retry-safe (same event id)
+    Applied(seq int64) (applied, known bool)                // did the reducer apply the event just appended? no request
     Info(ctx context.Context) (store.RoomMeta, error)
     Limits() events.Limits                                  // card and column limits of the room
 }
-var ErrTokenInvalid, ErrRoomNotFound, ErrWrongKey error     // *ToolError values
+var ErrTokenInvalid, ErrRoomNotFound, ErrWrongKey, ErrOutdated, ErrServerMoved, ErrUnconfirmed, ErrNotApplied error // *ToolError values
 type APIError struct{ Status int; Code, Message string; RetryAfter int }    // a JSON error of the HTTP API (PROTOCOL.md §10)
 type ToolError struct{ Msg string }                         // text shown to the agent as-is (one sentence)
 type EventSource interface {                                // ciphertext of one room: HTTP API (bridge) or store (/mcp)
-    Snapshot(ctx context.Context) (upToSeq int64, blob string, err error) // ErrNoSnapshot when none
+    Snapshot(ctx context.Context, before int64) (StoredSnapshot, error) // newest, or newest below before (> 0); ErrNoSnapshot when none
     Events(ctx context.Context, after int64, limit int) ([]events.Envelope, int64, error)
+    FormatVersion(ctx context.Context) (int, error)         // the server's format version now (PROTOCOL.md §4.6)
 }
-type Loader struct{ … }                                     // snapshot + events → state, keeps a cursor; ErrWrongKey when nothing opens
+type StoredSnapshot struct{ UpToSeq int64; Blob string; FormatVersion int }
+type Loader struct{ … }                                     // snapshot + events → state, keeps a cursor; ErrWrongKey when nothing opens;
+                                                            // loads again when the log does not continue its state, error when history is missing
 func NewLoader(src EventSource, key crypto.Key, roomID string, l events.Limits, log *slog.Logger) *Loader
 func (l *Loader) Refresh(ctx context.Context) (*events.State, error)
 const SnapshotEvery = 500                                   // PROTOCOL.md §6.3 threshold (P3-11)
 type SnapshotSink interface{ PutSnapshot(ctx context.Context, upToSeq int64, blob string) error } // bridge: HTTP PUT; /mcp: Server.storeSnapshot
 var ErrSnapshotConflict error                               // a sink's 409: a newer snapshot exists
-func (l *Loader) SnapshotIfDue(ctx context.Context, sink SnapshotSink) (bool, error) // edit tokens, after Append; never with skipped events
+var ErrSnapshotLate error                                   // a sink's upload took too long: the Loader waits some events before the next try
+func (l *Loader) SnapshotIfDue(ctx context.Context, sink SnapshotSink) (bool, error) // edit tokens, after Append; never over missing history (PROTOCOL.md §4.6, §6.3)
 type Tools struct{ … }                                      // tool methods; one call at a time per server
 func NewTools(rc RoomClient, id Identity, now func() time.Time, log *slog.Logger) *Tools
 type Options struct{ Version string; Now func() time.Time; Logger *slog.Logger; SchemaCache *mcpsdk.SchemaCache }
@@ -233,7 +238,9 @@ func New(tok crypto.Token, opts Options) (*Room, error)        // local token, h
 type Room struct{ … }                                          // implements mcp.RoomClient and mcp.EventSource; no Burn (OQ-10)
 func (r *Room) Identity(ctx context.Context) (mcp.Identity, error) // rights from GET /rooms/{id}
 // On 429, read tools retry once for waits up to 10 seconds (missing or invalid Retry-After defaults to 5 seconds).
-// Writes report the wait immediately. API.do retries network errors and 500/502/503/504 responses. errors → ErrTokenInvalid, ErrRoomNotFound, *mcp.APIError
+// Writes report the wait immediately. API.do repeats the same request after network errors, 500/502/503/504 responses, an answer that was
+// cut off, and once after a timeout; it never follows a redirect. errors → ErrTokenInvalid, ErrRoomNotFound, ErrServerMoved, *mcp.APIError;
+// Append → ErrUnconfirmed when it stays open whether the event was stored
 // cmd/kanished/mcp.go — runMCP(args, stdin, stdout, stderr, getenv) int: --token or KANISHED_TOKEN, SDK IOTransport on stdin/stdout, logs on stderr
 ```
 

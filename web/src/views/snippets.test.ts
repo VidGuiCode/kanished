@@ -11,10 +11,17 @@ describe("snippetsFor", () => {
   it("local: the bridge line first, then a JSON config", () => {
     const s = snippetsFor("local", LOCAL, ORIGIN);
     expect(s.map((x) => x.title)).toEqual(["Claude Code (bridge)", "Other MCP clients (JSON config)"]);
-    expect(s[0]?.text).toBe(`claude mcp add kanished -- kanished mcp --token "kan_local_abc-DEF_123"`);
+    expect(s[0]?.text).toBe(`claude mcp add kanished -e KANISHED_TOKEN="kan_local_abc-DEF_123" -- kanished mcp`);
     expect(JSON.parse(s[1]?.text ?? "")).toEqual({
-      mcpServers: { kanished: { command: "kanished", args: ["mcp", "--token", LOCAL] } },
+      mcpServers: { kanished: { command: "kanished", args: ["mcp"], env: { KANISHED_TOKEN: LOCAL } } },
     });
+  });
+
+  it("local: the token is never an argument of the bridge, which every account on the computer can read", () => {
+    const s = snippetsFor("local", LOCAL, ORIGIN);
+    expect(s[0]?.text.split(" -- ")[1]).toBe("kanished mcp");
+    const config = JSON.parse(s[1]?.text ?? "") as { mcpServers: { kanished: { command: string; args: string[] } } };
+    expect([config.mcpServers.kanished.command, ...config.mcpServers.kanished.args].join(" ")).not.toContain("kan_local_");
   });
 
   it("local: no Docker line while the image does not exist, and the bridge line says where the program comes from (P3-FIX-03)", () => {
@@ -75,7 +82,7 @@ describe("snippetsFor", () => {
       });
       expect(token).toMatch(/^kan_(local|web)_[A-Za-z0-9_-]+$/);
       const first = snippetsFor(kind, token, ORIGIN)[0]?.text ?? "";
-      expect(first.endsWith(`${token}"`)).toBe(true);
+      expect(first).toContain(kind === "local" ? ` -e KANISHED_TOKEN="${token}" -- ` : `Bearer ${token}"`);
     }
   });
 });

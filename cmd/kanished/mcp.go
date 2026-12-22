@@ -26,17 +26,20 @@ func (nopWriteCloser) Close() error { return nil }
 
 // runMCP is `kanished mcp`: the MCP bridge on stdin/stdout (PROTOCOL.md §9, FR-MCP-03). stdout is
 // the MCP channel, so everything else — usage, errors, logs — goes to stderr. The token comes from
-// --token or KANISHED_TOKEN and is never printed. Exit codes: 0 when the session ends (stdin
+// --token or KANISHED_TOKEN and is never printed. The variable is the better place: every account on
+// the machine can read the arguments of a running program, only its owner the environment. Exit codes: 0 when the session ends (stdin
 // closed), 1 on a runtime error, 2 on a usage or token error.
 func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) int {
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	flagToken := fs.String("token", "", "the local API token (kan_local_…); or set KANISHED_TOKEN")
-	if err := fs.Parse(args); err != nil {
+	fs.SetOutput(io.Discard) // its errors repeat the argument
+	flagToken := fs.String("token", "", "the local API token (kan_local_…); better set KANISHED_TOKEN")
+	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
+		fmt.Fprintln(stderr, "usage: kanished mcp")
+		fmt.Fprintln(stderr, "  KANISHED_TOKEN  the local API token (kan_local_...)")
+		fmt.Fprintln(stderr, "  --token string  the same as an argument, which other accounts on this computer can read")
 		return 2
-	}
-	if fs.NArg() > 0 {
-		// The extra arguments are not echoed: a pasted token could be among them.
+	} else if err != nil || fs.NArg() > 0 {
+		// The arguments are not echoed: a pasted token could be among them.
 		fmt.Fprintln(stderr, "kanished mcp: unexpected arguments; pass the token with --token or KANISHED_TOKEN")
 		return 2
 	}

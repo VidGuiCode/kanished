@@ -164,7 +164,7 @@ func TestCreateCard(t *testing.T) {
 		want  string
 	}{
 		{"card limit", func(_ *testing.T, f *mcptest.FakeRoom) { f.Lim = events.Limits{MaxCardsPerRoom: 7} },
-			mcp.CreateCardInput{Title: "x", Column: "To do"}, "Card limit reached (7/7) for this room. Delete cards to make room."},
+			mcp.CreateCardInput{Title: "x", Column: "To do"}, "Card limit reached (7/7) for this room, archived cards included. Agents cannot make room: a person must delete cards for good in the web app."},
 		{"column limit", func(t *testing.T, f *mcptest.FakeRoom) { setColumnLimit(t, f, "c0lTodo0001", 3) },
 			mcp.CreateCardInput{Title: "x", Column: "To do"}, "Column limit reached (3/3) in To do."},
 		{"unknown column", nil, mcp.CreateCardInput{Title: "x", Column: "Later"},
@@ -837,7 +837,7 @@ func TestLoweredLimit(t *testing.T) {
 		t.Fatalf("after replay: count %d, visible %d, error %v", st.CardCount(), len(st.Columns[0].Cards), st.CanCreateCard())
 	}
 	_, err := tools.CreateCard(t.Context(), mcp.CreateCardInput{Title: "Card 801", Column: "To do"})
-	wantErr(t, f, err, "Card limit reached (800/500) for this room. Delete cards to make room.")
+	wantErr(t, f, err, "Card limit reached (800/500) for this room, archived cards included. Agents cannot make room: a person must delete cards for good in the web app.")
 }
 
 func TestCreateCardToolLimit(t *testing.T) {
@@ -845,7 +845,15 @@ func TestCreateCardToolLimit(t *testing.T) {
 	f.Seed(t, mcptest.P(t, mcptest.FixtureAna, "", events.TypeCardArchived, `{"cardId":"card0000001"}`))
 	in := mcp.CreateCardInput{Title: "Next", Column: "To do"}
 	_, err := tools.CreateCard(t.Context(), in)
-	wantErr(t, f, err, "Card limit reached (3/3) for this room. Delete cards to make room.")
+	wantErr(t, f, err, "Card limit reached (3/3) for this room, archived cards included. Agents cannot make room: a person must delete cards for good in the web app.")
+	// delete_card only archives, so it makes no room and its description says so.
+	if _, err := tools.DeleteCard(t.Context(), mcp.DeleteCardInput{CardID: "card0000002"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, again := tools.CreateCard(t.Context(), in); again == nil || again.Error() != err.Error() {
+		t.Fatalf("after delete_card: %v", again)
+	}
+	f.Payloads = nil
 	// The same client sees a raised limit without rebuilding the board.
 	f.Lim.MaxCardsPerRoom = 4
 	if _, err := tools.CreateCard(t.Context(), in); err != nil {
@@ -853,5 +861,165 @@ func TestCreateCardToolLimit(t *testing.T) {
 	}
 	if len(f.Payloads) != 1 || f.Payloads[0].Type != events.TypeCardCreated || f.State().CardCount() != 4 {
 		t.Fatalf("posted %v, count %d", types(f), f.State().CardCount())
+	}
+}
+
+// TestDescriptionTooLargeForOneEvent: a description within the character limit whose encoded event is
+// too large is refused before the card is created (PROTOCOL.md §4.1, §4.3).
+func TestDescriptionTooLargeForOneEvent(t *testing.T) {
+	cjk := strings.Repeat("\u8a9e", 17_000)
+	want := "The text is too large to save: it needs 67 KB and one change can hold 64 KB. " +
+		"Characters outside plain English letters take more room. Shorten the text."
+	f, tools := fixtureTools(t)
+	_, err := tools.CreateCard(t.Context(), mcp.CreateCardInput{Title: "x", Column: "To do", Description: sp(cjk)})
+	wantErr(t, f, err, want)
+	_, err = tools.UpdateCard(t.Context(), mcp.UpdateCardInput{CardID: "c4rd0000002", Description: sp(cjk)})
+	wantErr(t, f, err, want)
+
+	// "<", ">" and "&" are not escaped, so 20,000 of them fit.
+	html := strings.Repeat("<&>&", 5_000)
+	if _, err := tools.CreateCard(t.Context(), mcp.CreateCardInput{Title: "x", Column: "To do", Description: sp(html)}); err != nil {
+		t.Fatal(err)
+	}
+	if data := string(f.Payloads[1].Data); strings.Contains(data, "u003c") || !strings.Contains(data, html) {
+		t.Fatal("the description was HTML-escaped")
+	}
+}
+
+// ana posts one event as another client.
+func ana(t *testing.T, f *mcptest.FakeRoom, typ, data string) {
+	t.Helper()
+	f.Seed(t, mcptest.P(t, mcptest.FixtureAna, "", typ, data))
+}
+
+// TestConcurrentChange: a tool never reports success for a change the reducer ignored because of
+// another client's event in the same moment.
+func TestConcurrentChange(t *testing.T) {
+	const c3 = `{"cardId":"c4rd0000003"}`
+	first := func(t *testing.T, f *mcptest.FakeRoom, typ, data string) {
+		f.BeforeAppend = func(n int) {
+			if n == 1 {
+				ana(t, f, typ, data)
+			}
+		}
+	}
+	t.Run("card archived before the move", func(t *testing.T) {
+		f, tools := fixtureTools(t)
+		first(t, f, events.TypeCardArchived, c3)
+		text, err := tools.MoveCard(t.Context(), mcp.MoveCardInput{CardID: "c4rd0000003", Column: "To do"})
+		if err != mcp.ErrNotApplied {
+			t.Fatalf("%q, %v", text, err)
+		}
+	})
+	t.Run("same label created before", func(t *testing.T) {
+		f, tools := fixtureTools(t)
+		first(t, f, events.TypeLabelCreated, `{"labelId":"l4b3l00000X","name":"Backend","color":"red"}`)
+		text, err := tools.SetLabels(t.Context(), mcp.SetLabelsInput{CardID: "c4rd0000003", Labels: []string{"backend"}})
+		if err != nil || !strings.HasPrefix(text, "Labels of card c4rd0000003: ") {
+			t.Fatalf("%q, %v", text, err)
+		}
+		if got := f.State().Cards["c4rd0000003"].Labels; !slices.Equal(got, []string{"l4b3l00000X"}) {
+			t.Fatalf("labels %v", got)
+		}
+	})
+	t.Run("the board already is as wanted", func(t *testing.T) {
+		f, tools := fixtureTools(t)
+		first(t, f, events.TypeCardArchived, c3)
+		if text, err := tools.DeleteCard(t.Context(), mcp.DeleteCardInput{CardID: "c4rd0000003"}); err != nil {
+			t.Fatalf("%q, %v", text, err)
+		}
+		f, tools = fixtureTools(t)
+		first(t, f, events.TypeCardAssigned, `{"cardId":"c4rd0000003","memberId":"ai"}`)
+		if text, err := tools.AssignCard(t.Context(), mcp.AssignCardInput{CardID: "c4rd0000003", Add: []string{"ai"}}); err != nil {
+			t.Fatalf("%q, %v", text, err)
+		}
+	})
+	t.Run("card deleted before the unassign", func(t *testing.T) {
+		f, tools := fixtureTools(t)
+		first(t, f, events.TypeCardDeleted, c3)
+		if _, err := tools.AssignCard(t.Context(), mcp.AssignCardInput{CardID: "c4rd0000003", Remove: []string{"me"}}); err != mcp.ErrNotApplied {
+			t.Fatalf("err = %v", err)
+		}
+	})
+}
+
+// panicRoom panics on Load, as a bug in a tool would.
+type panicRoom struct{ *mcptest.FakeRoom }
+
+func (panicRoom) Load(context.Context) (*events.State, error) { panic("Secret title") }
+
+// TestToolsSurviveSurprises: the target column deleted during the self-join is an error, and a panic
+// in a tool is a tool error; the session goes on in both cases.
+func TestToolsSurviveSurprises(t *testing.T) {
+	call := func(t *testing.T, cs *mcpsdk.ClientSession, name string, args map[string]any) (string, bool) {
+		t.Helper()
+		r, err := cs.CallTool(t.Context(), &mcpsdk.CallToolParams{Name: name, Arguments: args})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return textOf(t, r), r.IsError
+	}
+	t.Run("column deleted during the self-join", func(t *testing.T) {
+		f, _ := otherRoom(t)
+		f.BeforeAppend = func(n int) {
+			if n == 1 {
+				ana(t, f, events.TypeColumnDeleted, `{"columnId":"c0lDoing001"}`)
+			}
+		}
+		var log bytes.Buffer
+		cs := connect(t, f, otherToken, &log)
+		text, isErr := call(t, cs, "create_card", map[string]any{"title": "x", "column": "Doing", "assignees": []string{"me"}})
+		if want := `Added this token to the board as "Agent", but creating the card failed: ` + mcp.ErrNotApplied.Error(); !isErr || text != want {
+			t.Fatalf("%v %q", isErr, text)
+		}
+		if text, isErr := call(t, cs, "get_board", nil); isErr || strings.Contains(text, "Doing") {
+			t.Fatalf("%v %s", isErr, text)
+		}
+	})
+	t.Run("panic", func(t *testing.T) {
+		var log bytes.Buffer
+		cs := connect(t, panicRoom{mcptest.BoardFixture(t)}, agentID, &log)
+		for range 2 {
+			text, isErr := call(t, cs, "get_board", nil)
+			if !isErr || !strings.HasPrefix(text, "Internal error in get_board.") {
+				t.Fatalf("%v %q", isErr, text)
+			}
+		}
+		if !strings.Contains(log.String(), "tool panicked") || strings.Contains(log.String(), "Secret title") {
+			t.Fatalf("log: %s", log.String())
+		}
+	})
+}
+
+// TestLabelsDifferByNonASCIICase: label names are unique with ASCII case folding only (PROTOCOL.md
+// §4.3), so an exact name always wins over one that folds to it.
+func TestLabelsDifferByNonASCIICase(t *testing.T) {
+	const upper, lower = "\u00c9T\u00c9", "\u00e9t\u00e9"
+	for _, tc := range []struct {
+		names []string
+		want  string
+	}{
+		{[]string{lower}, "l4b3l00000B"},
+		{[]string{upper, lower}, "l4b3l00000A,l4b3l00000B"},
+		{[]string{upper, upper}, "l4b3l00000A"},
+	} {
+		f, tools := fixtureTools(t)
+		ana(t, f, events.TypeLabelCreated, `{"labelId":"l4b3l00000A","name":"`+upper+`","color":"red"}`)
+		ana(t, f, events.TypeLabelCreated, `{"labelId":"l4b3l00000B","name":"`+lower+`","color":"red"}`)
+		if _, err := tools.SetLabels(t.Context(), mcp.SetLabelsInput{CardID: "c4rd0000003", Labels: tc.names}); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(f.State().Cards["c4rd0000003"].Labels, ","); got != tc.want {
+			t.Errorf("%q: labels %s, want %s", tc.names, got, tc.want)
+		}
+	}
+	// With only one of them on the board the looser match still finds it.
+	f, tools := fixtureTools(t)
+	ana(t, f, events.TypeLabelCreated, `{"labelId":"l4b3l00000A","name":"`+upper+`","color":"red"}`)
+	if _, err := tools.SetLabels(t.Context(), mcp.SetLabelsInput{CardID: "c4rd0000003", Labels: []string{lower, upper}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.State().Cards["c4rd0000003"].Labels; !slices.Equal(got, []string{"l4b3l00000A"}) || len(f.State().Labels) != 3 {
+		t.Fatalf("labels %v of %d", got, len(f.State().Labels))
 	}
 }

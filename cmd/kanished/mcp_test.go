@@ -64,6 +64,7 @@ func TestRunMCPBadToken(t *testing.T) {
 		{"--token=kan_local_garbagevalue"},
 		{"kan_local_positionalvalue"},
 		{"--nope=secretvalue"},
+		{"--kan_local_secretvalue"},
 	} {
 		var out, errOut bytes.Buffer
 		if code := runMCP(args, strings.NewReader(""), &out, &errOut, noEnv); code != 2 {

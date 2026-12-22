@@ -79,10 +79,11 @@ Header: Authorization: Bearer kan_web_...
 Local token (fully encrypted, via the bridge):
 
 ```bash
-claude mcp add kanished -- kanished mcp --token "kan_local_..."
+claude mcp add kanished -e KANISHED_TOKEN="kan_local_..." -- kanished mcp
 ```
 
-(Use the equivalent `mcp add` command for your client.)
+(Use the equivalent `mcp add` command for your client.) `kanished mcp --token "kan_local_..."` works
+too, but other accounts on the same computer can read the arguments of a running program.
 
 ### The kanished program
 

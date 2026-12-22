@@ -2,6 +2,8 @@ package mcp
 
 import (
 	"encoding/json"
+	"math/rand/v2"
+	"strings"
 	"testing"
 
 	"github.com/VidGuiCode/kanished/internal/events"
@@ -96,6 +98,54 @@ func TestMemberName(t *testing.T) {
 	} {
 		if got := memberName(st, id); got != want {
 			t.Errorf("memberName(%q) = %q, want %q", id, got, want)
+		}
+	}
+}
+
+// TestInline: only a text with a mark of the output's own lines is escaped.
+func TestInline(t *testing.T) {
+	for in, want := range map[string]string{
+		"[API] Fix *login*, `code` and C:\\tmp": "[API] Fix *login*, `code` and C:\\tmp",
+		"Escape \\[a-z\\] and \\*":              "Escape \\[a-z\\] and \\*",
+		"col·legi":                              "col·legi",
+		"x** · due":                             `x\*\* \· due`,
+		"a · b [c] *d*":                         `a \· b [c] \*d\*`,
+		"· due":                                 `\· due`,
+		"x (`it3m0000001`)":                     "x (\\`it3m0000001\\`)",
+		"x (`tok_x1Yz9AbCdEf`)":                 "x (\\`tok_x1Yz9AbCdEf\\`)",
+		"ends with \\":                          `ends with \\`,
+		`\*\*`:                                  `\\\*\\\*`, // else it would read as an escaped "**"
+		"two\r\nlines":                          "two  lines",
+	} {
+		if got := inline(in); got != want {
+			t.Errorf("inline(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := listed("ops, bug · x"); got != `ops\, bug \· x` {
+		t.Errorf("listed: %q", got)
+	}
+}
+
+// TestInlineRoundTrip: what the output shows for any text gives that text back, and holds none of the
+// marks.
+func TestInlineRoundTrip(t *testing.T) {
+	parts := []string{`\`, `\`, "*", "*", "`", "·", " ", "[", "]", ",", "a", "`ai`", "`it3m0000001`", "é"}
+	r := rand.New(rand.NewPCG(1, 2))
+	for range 200_000 {
+		var b strings.Builder
+		for range r.IntN(9) {
+			b.WriteString(parts[r.IntN(len(parts))])
+		}
+		s := b.String()
+		shown := inline(s)
+		if got := fromInline(shown); got != s {
+			t.Fatalf("%q is shown as %q, which reads as %q", s, shown, got)
+		}
+		if forges(shown) {
+			t.Fatalf("%q is shown as %q", s, shown)
+		}
+		if got := unescapeInline(listed(s)); s != "" && forges(s) && got != s {
+			t.Fatalf("listed %q reads as %q", s, got)
 		}
 	}
 }

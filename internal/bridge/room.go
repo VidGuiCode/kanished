@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/VidGuiCode/kanished/internal/crypto"
@@ -24,7 +25,7 @@ import (
 
 // Options configure a Room. Zero values take the defaults.
 type Options struct {
-	HTTPClient *http.Client                                     // nil → &http.Client{Timeout: 15 * time.Second}
+	HTTPClient *http.Client                                     // nil → newHTTPClient; redirects are never followed
 	Log        *slog.Logger                                     // nil → discard
 	MaxRetries int                                              // 0 → 3
 	BaseDelay  time.Duration                                    // 0 → 500 * time.Millisecond
@@ -46,6 +47,8 @@ type Room struct {
 	metaMu sync.Mutex // guards the fields from the last room info
 	limits events.Limits
 	rights string
+
+	pageLimit atomic.Int64 // the events page size that fits into one answer (0: not reduced yet)
 }
 
 // New checks the token and returns a Room. It makes no network call. Errors are plain sentences
@@ -59,7 +62,7 @@ func New(tok crypto.Token, opts Options) (*Room, error) {
 		return nil, err
 	}
 	if opts.HTTPClient == nil {
-		opts.HTTPClient = &http.Client{Timeout: 15 * time.Second}
+		opts.HTTPClient = newHTTPClient()
 	}
 	if opts.Log == nil {
 		opts.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -76,7 +79,7 @@ func New(tok crypto.Token, opts Options) (*Room, error) {
 	if opts.Version == "" {
 		opts.Version = "dev"
 	}
-	api := &API{base: base, roomID: tok.RoomID, bearer: crypto.B64U(tok.Secret), client: opts.HTTPClient, opts: opts}
+	api := &API{base: base, roomID: tok.RoomID, bearer: crypto.B64U(tok.Secret), client: noRedirects(opts.HTTPClient), opts: opts}
 	return &Room{
 		api:     api,
 		key:     tok.Key,
@@ -153,8 +156,9 @@ type roomInfo struct {
 		MaxCardsPerRoom    int `json:"maxCardsPerRoom"`
 		MaxColumnsPerBoard int `json:"maxColumnsPerBoard"`
 	} `json:"limits"`
-	SizeBytes int64  `json:"sizeBytes"`
-	Rights    string `json:"rights"`
+	SizeBytes     int64  `json:"sizeBytes"`
+	Rights        string `json:"rights"`
+	FormatVersion int    `json:"formatVersion"`
 }
 
 // fetchInfo is GET /rooms/{id}: it keeps the limits and the rights and counts as room activity
@@ -233,7 +237,8 @@ func (r *Room) Load(ctx context.Context) (*events.State, error) {
 	return r.loader.Refresh(ctx)
 }
 
-// Append encrypts p and posts it with a fresh 16-byte event id; a retry sends the same id. After
+// Append encrypts p and posts it with a fresh 16-byte event id; a retry sends the same id. When it
+// stays open whether the server stored the event, the error is mcp.ErrUnconfirmed. After
 // a stored event an edit token writes a snapshot when one is due (P3-11); a failure there is
 // logged and never fails the append.
 func (r *Room) Append(ctx context.Context, p events.Payload) (int64, error) {
@@ -249,10 +254,29 @@ func (r *Room) Append(ctx context.Context, p events.Payload) (int64, error) {
 		Seq int64 `json:"seq"`
 	}
 	if err := r.api.do(ctx, http.MethodPost, r.roomPath("/events"), map[string]string{"id": id, "blob": blob}, &out); err != nil {
+		var ue *unsureError
+		if errors.As(err, &ue) && !errors.Is(err, mcp.ErrTokenInvalid) && !errors.Is(err, mcp.ErrRoomNotFound) {
+			r.log.Warn("the outcome of a write is not known", "error", err)
+			return 0, mcp.ErrUnconfirmed
+		}
 		return 0, err
+	}
+	if out.Seq < 1 {
+		return 0, mcp.ErrUnconfirmed // a 2xx answer that is not the server's
 	}
 	r.snapshotIfDue(ctx)
 	return out.Seq, nil
+}
+
+// Applied reports whether the reducer applied the event with that seq. Append refreshed the state for
+// the snapshot check, so no request is needed.
+func (r *Room) Applied(seq int64) (applied, known bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.loader == nil {
+		return false, false
+	}
+	return r.loader.Applied(seq)
 }
 
 // snapshotIfDue runs the P3-11 snapshot writer for an edit token.
@@ -270,44 +294,83 @@ func (r *Room) snapshotIfDue(ctx context.Context) {
 	}
 }
 
+// snapshotTimeout is the time of a snapshot upload with all its repeats. The upload runs inside a
+// write tool whose change is stored already, so it must not hold the answer for long. A variable
+// only so a test can lower it.
+var snapshotTimeout = 15 * time.Second
+
 // snapshotSink stores a snapshot with PUT /rooms/{id}/snapshot.
 type snapshotSink struct{ r *Room }
 
-// PutSnapshot sends the snapshot; 409 → mcp.ErrSnapshotConflict.
+// PutSnapshot sends the snapshot; 409 → mcp.ErrSnapshotConflict, no answer within snapshotTimeout →
+// mcp.ErrSnapshotLate.
 func (s snapshotSink) PutSnapshot(ctx context.Context, upToSeq int64, blob string) error {
 	body := map[string]any{"upToSeq": upToSeq, "blob": blob, "formatVersion": events.FormatVersion}
-	err := s.r.api.do(ctx, http.MethodPut, s.r.roomPath("/snapshot"), body, nil)
+	limited, cancel := context.WithTimeout(ctx, snapshotTimeout)
+	defer cancel()
+	err := s.r.api.do(limited, http.MethodPut, s.r.roomPath("/snapshot"), body, nil)
 	var ae *mcp.APIError
 	if errors.As(err, &ae) && ae.Status == http.StatusConflict {
 		return mcp.ErrSnapshotConflict
 	}
+	if err != nil && ctx.Err() == nil && (limited.Err() != nil || isTimeout(err)) {
+		return mcp.ErrSnapshotLate
+	}
 	return err
 }
 
-// Snapshot is GET /rooms/{id}/snapshot; blob null → mcp.ErrNoSnapshot (PROTOCOL.md §6.1).
-func (r *Room) Snapshot(ctx context.Context) (int64, string, error) {
+// Snapshot is GET /rooms/{id}/snapshot, with ?before= when before > 0; blob null →
+// mcp.ErrNoSnapshot (PROTOCOL.md §6.1).
+func (r *Room) Snapshot(ctx context.Context, before int64) (mcp.StoredSnapshot, error) {
 	var out struct {
-		UpToSeq int64   `json:"upToSeq"`
-		Blob    *string `json:"blob"`
+		UpToSeq       int64   `json:"upToSeq"`
+		Blob          *string `json:"blob"`
+		FormatVersion int     `json:"formatVersion"`
 	}
-	if err := r.api.do(ctx, http.MethodGet, r.roomPath("/snapshot"), nil, &out); err != nil {
-		return 0, "", err
+	path := r.roomPath("/snapshot")
+	if before > 0 {
+		path += "?before=" + strconv.FormatInt(before, 10)
+	}
+	if err := r.api.do(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return mcp.StoredSnapshot{}, err
 	}
 	if out.Blob == nil {
-		return 0, "", mcp.ErrNoSnapshot
+		return mcp.StoredSnapshot{}, mcp.ErrNoSnapshot
 	}
-	return out.UpToSeq, *out.Blob, nil
+	return mcp.StoredSnapshot{UpToSeq: out.UpToSeq, Blob: *out.Blob, FormatVersion: out.FormatVersion}, nil
 }
 
-// Events is GET /rooms/{id}/events?after=&limit=.
+// FormatVersion asks the server for its format version (PROTOCOL.md §4.6). A server from before the
+// field existed runs version 1.
+func (r *Room) FormatVersion(ctx context.Context) (int, error) {
+	info, err := r.fetchInfo(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return max(info.FormatVersion, 1), nil
+}
+
+// Events is GET /rooms/{id}/events?after=&limit=. A page over maxResponse is asked again with half
+// the limit, which then stays: 1000 events of 64 KiB do not fit into one answer.
 func (r *Room) Events(ctx context.Context, after int64, limit int) ([]events.Envelope, int64, error) {
-	var out struct {
-		Events  []events.Envelope `json:"events"`
-		LastSeq int64             `json:"lastSeq"`
+	if n := int(r.pageLimit.Load()); n > 0 {
+		limit = min(limit, n)
 	}
-	q := "?after=" + strconv.FormatInt(after, 10) + "&limit=" + strconv.Itoa(limit)
-	if err := r.api.do(ctx, http.MethodGet, r.roomPath("/events")+q, nil, &out); err != nil {
-		return nil, 0, err
+	for {
+		var out struct {
+			Events  []events.Envelope `json:"events"`
+			LastSeq int64             `json:"lastSeq"`
+		}
+		q := "?after=" + strconv.FormatInt(after, 10) + "&limit=" + strconv.Itoa(limit)
+		err := r.api.do(ctx, http.MethodGet, r.roomPath("/events")+q, nil, &out)
+		if errors.Is(err, errPageTooLarge) && limit > 1 {
+			limit /= 2
+			r.pageLimit.Store(int64(limit))
+			continue
+		}
+		if err != nil {
+			return nil, 0, err
+		}
+		return out.Events, out.LastSeq, nil
 	}
-	return out.Events, out.LastSeq, nil
 }

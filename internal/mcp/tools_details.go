@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -135,44 +136,83 @@ type labelPick struct {
 	new  bool
 }
 
-// pickLabels checks label names (1-40 after trimming), drops case-insensitive duplicates and
-// matches existing labels (strings.EqualFold; ASCII folding of the reducer is a subset). New
-// labels get a fresh id.
+// matchLabel finds the label for a name: the one with exactly this name by the room's own rule
+// (events.LabelKey), else the only one that differs just in the case of other letters.
+func matchLabel(st *events.State, name string) (string, bool) {
+	if lid, ok := matchLabelName(st, name); ok {
+		return lid, true
+	}
+	// An agent may copy the name as get_board prints it.
+	if plain := unescapeInline(name); plain != name {
+		return matchLabelName(st, plain)
+	}
+	return "", false
+}
+
+// matchLabelName is matchLabel for the name as it is.
+func matchLabelName(st *events.State, name string) (string, bool) {
+	key := events.LabelKey(name)
+	var folded []string
+	for _, lid := range sortedKeys(st.Labels) {
+		switch have := st.Labels[lid].Name; {
+		case events.LabelKey(have) == key:
+			return lid, true
+		case strings.EqualFold(have, name):
+			folded = append(folded, lid)
+		}
+	}
+	if len(folded) == 1 {
+		return folded[0], true
+	}
+	return "", false
+}
+
+// pickLabels checks label names (1-40 after trimming), matches existing labels and drops names
+// that mean the same label. New labels get a fresh id.
 func pickLabels(st *events.State, names []string) ([]labelPick, error) {
 	var out []labelPick
-	ids := sortedKeys(st.Labels)
+	newKeys := map[string]bool{}
 	for _, raw := range names {
 		name, err := checkText("label name", raw, events.MaxLabelName, true)
 		if err != nil {
 			return nil, err
 		}
-		dup := false
-		for _, p := range out {
-			if strings.EqualFold(p.name, name) {
-				dup = true
-				break
+		if lid, ok := matchLabel(st, name); ok {
+			if !pickHas(out, lid) {
+				out = append(out, labelPick{id: lid, name: st.Labels[lid].Name})
 			}
-		}
-		if dup {
 			continue
 		}
-		pick := labelPick{name: name}
-		for _, lid := range ids {
-			if strings.EqualFold(st.Labels[lid].Name, name) {
-				pick.id, pick.name = lid, st.Labels[lid].Name
-				break
-			}
+		name = fromInline(name)
+		key := events.LabelKey(name)
+		if newKeys[key] {
+			continue
 		}
-		if pick.id == "" {
-			id, err := newRandomID()
-			if err != nil {
-				return nil, err
-			}
-			pick.id, pick.new = id, true
+		newKeys[key] = true
+		id, err := newRandomID()
+		if err != nil {
+			return nil, err
 		}
-		out = append(out, pick)
+		out = append(out, labelPick{id: id, name: name, new: true})
 	}
 	return out, nil
+}
+
+// createLabel posts label.created for a new label and returns its id. When someone else created a
+// label with this name at the same moment, the event has no effect and that label's id is returned.
+func (t *Tools) createLabel(ctx context.Context, p labelPick) (string, error) {
+	_, err := t.post(ctx, events.TypeLabelCreated, events.LabelCreated{LabelID: p.id, Name: p.name, Color: "gray"})
+	if !errors.Is(err, ErrNotApplied) {
+		return p.id, err
+	}
+	st, lerr := t.rc.Load(ctx)
+	if lerr != nil {
+		return "", clientError(lerr, t.log)
+	}
+	if lid, ok := matchLabel(st, p.name); ok {
+		return lid, nil
+	}
+	return "", err
 }
 
 // applyLabels creates the new labels (gray), removes the card's labels that are not wanted and
@@ -184,11 +224,13 @@ func (t *Tools) applyLabels(ctx context.Context, cardID string, picks []labelPic
 			ok()
 		}
 	}
-	for _, p := range picks {
+	for i, p := range picks {
 		if p.new {
-			if _, err := t.post(ctx, events.TypeLabelCreated, events.LabelCreated{LabelID: p.id, Name: p.name, Color: "gray"}); err != nil {
+			id, err := t.createLabel(ctx, p)
+			if err != nil {
 				return "creating label " + p.id, err
 			}
+			picks[i].id = id
 			done()
 		}
 	}
@@ -303,7 +345,7 @@ type checklistPlan struct {
 func planChecklist(card *events.Card, cid string, in UpdateChecklistInput) (*checklistPlan, error) {
 	p := &checklistPlan{}
 	for _, raw := range in.Add {
-		text, err := checkText("checklist item", raw, events.MaxChecklist, true)
+		text, err := checkText("checklist item", fromInline(raw), events.MaxChecklist, true)
 		if err != nil {
 			return nil, err
 		}

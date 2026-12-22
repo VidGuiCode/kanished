@@ -174,7 +174,7 @@ test.describe("API tokens page (P3-02)", () => {
     const token = await createToken(memberPage, name, { read: true });
     expect(token).toMatch(/^kan_local_[A-Za-z0-9_-]+$/);
     await expect(memberPage.locator(".token-once-lead")).toHaveText("It is shown only once. Anyone with this token can read this board.");
-    await expect(memberPage.locator(".token-snippet-text").first()).toHaveText(`claude mcp add kanished -- kanished mcp --token "${token}"`);
+    await expect(memberPage.locator(".token-snippet-text").first()).toHaveText(`claude mcp add kanished -e KANISHED_TOKEN="${token}" -- kanished mcp`);
     await memberPage.click(".token-done");
     await expect(memberPage.locator(".token-row", { hasText: name }).locator(".token-row-rights")).toHaveText("Read only");
     // A local token never turns the connector badge on.

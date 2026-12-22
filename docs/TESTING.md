@@ -232,7 +232,7 @@ A failing item becomes a fix line in PROGRESS.md above the OWNER box
 
 #### Claude Code with the bridge (local token)
 
-- [ ] 5. Paste the copied line `claude mcp add kanished -- kanished mcp --token "kan_local_…"` in a
+- [ ] 5. Paste the copied line `claude mcp add kanished -e KANISHED_TOKEN="kan_local_…" -- kanished mcp` in a
       terminal, start `claude`, type `/mcp` → "kanished" is connected and lists 18 tools.
 - [ ] 6. Ask Claude: "Show me the Kanished board." → it lists the three columns and their cards
       exactly as the browser shows them.

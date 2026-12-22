@@ -45,6 +45,13 @@ func errColumnAmbiguous(ref string, ids []string) error {
 	return toolErrorf("More than one column is named %q; use a column id: %s.", ref, strings.Join(ids, ", "))
 }
 
+// errHistoryMissing says that the board cannot be shown: the events before seq are gone and no
+// snapshot replaces them (PROTOCOL.md §6.3).
+func errHistoryMissing(seq int64) error {
+	return toolErrorf("The board cannot be read: the history before #%d is not available and no saved board covers it. "+
+		"Ask a person to check the board in the browser.", seq)
+}
+
 // errMissing names a required input field.
 func errMissing(field string) error { return toolErrorf("%s is required.", field) }
 

@@ -19,24 +19,25 @@ export interface Snippet {
 export const PROGRAM_NOTE = "Needs the kanished program on this computer: see “The kanished program” in the README.";
 
 // snippetsFor returns the setup blocks of a token: for a local token the bridge lines, for a web
-// connector token the lines for apps that connect by URL. origin is the page's origin, for example
-// "https://board.example.com".
+// connector token the lines for apps that connect by URL. The bridge gets its token in the
+// environment: every account on the computer can read the arguments of a running program.
+// origin is the page's origin, for example "https://board.example.com".
 export function snippetsFor(kind: "local" | "web", token: string, origin: string): Snippet[] {
   if (kind === "local") {
     return [
       {
         title: "Claude Code (bridge)",
-        text: `claude mcp add kanished -- kanished mcp --token "${token}"`,
+        text: `claude mcp add kanished -e KANISHED_TOKEN="${token}" -- kanished mcp`,
         note: PROGRAM_NOTE,
       },
       // TODO(P5-05): add the "Claude Code (bridge in Docker)" block when the image is published
-      // (claude mcp add kanished -- docker run -i --rm <image> mcp --token "<token>", with the note
-      // that a bridge in Docker cannot reach a server at localhost). Until then the line cannot
+      // (claude mcp add kanished -e KANISHED_TOKEN="<token>" -- docker run -i --rm -e KANISHED_TOKEN
+      // <image> mcp, with the note that a bridge in Docker cannot reach a server at localhost). Until then the line cannot
       // work, so it is not offered (P3-FIX-03).
       {
         title: "Other MCP clients (JSON config)",
         text: JSON.stringify(
-          { mcpServers: { kanished: { command: "kanished", args: ["mcp", "--token", token] } } },
+          { mcpServers: { kanished: { command: "kanished", args: ["mcp"], env: { KANISHED_TOKEN: token } } } },
           null,
           2,
         ),

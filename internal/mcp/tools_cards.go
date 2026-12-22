@@ -83,14 +83,19 @@ func (t *Tools) checkCardLimit(st *events.State) error {
 		st = view
 	}
 	if err := st.CanCreateCard(); err != nil {
-		return toolErrorf("Card limit reached (%d/%d) for this room. Delete cards to make room.", st.CardCount(), st.Limits().MaxCardsPerRoom)
+		return toolErrorf("Card limit reached (%d/%d) for this room, archived cards included. "+
+			"Agents cannot make room: a person must delete cards for good in the web app.", st.CardCount(), st.Limits().MaxCardsPerRoom)
 	}
 	return nil
 }
 
+// sizeCheckID stands for a card id, which always has 11 characters, before the card has one.
+const sizeCheckID = "AAAAAAAAAAA"
+
 // createPlan is everything create_card checked before it posts.
 type createPlan struct {
 	title, colID, colTitle string
+	after                  *string // the last card of the column when the plan was made
 	update                 *events.CardUpdated
 	assignees              []string
 	self                   bool
@@ -117,7 +122,7 @@ func (t *Tools) planCreate(st *events.State, in CreateCardInput) (*createPlan, e
 	if in.Title == "" {
 		return nil, errMissing("title")
 	}
-	title, err := checkText("title", in.Title, events.MaxCardTitle, true)
+	title, err := checkText("title", fromInline(in.Title), events.MaxCardTitle, true)
 	if err != nil {
 		return nil, err
 	}
@@ -135,8 +140,8 @@ func (t *Tools) planCreate(st *events.State, in CreateCardInput) (*createPlan, e
 	if err := columnFull(st, col); err != nil {
 		return nil, err
 	}
-	plan := &createPlan{title: title, colID: colID, colTitle: oneLine(col.Title)}
-	if plan.update, err = createUpdate(in); err != nil {
+	plan := &createPlan{title: title, colID: colID, colTitle: oneLine(col.Title), after: lastCardID(col, "")}
+	if plan.update, err = t.createUpdate(in); err != nil {
 		return nil, err
 	}
 	for _, ref := range in.Assignees {
@@ -156,8 +161,9 @@ func (t *Tools) planCreate(st *events.State, in CreateCardInput) (*createPlan, e
 }
 
 // createUpdate checks the optional fields of create_card and returns the card.updated data, or
-// nil when none is given.
-func createUpdate(in CreateCardInput) (*events.CardUpdated, error) {
+// nil when none is given. It also checks that the event fits, so that no card is created whose
+// description is refused afterwards.
+func (t *Tools) createUpdate(in CreateCardInput) (*events.CardUpdated, error) {
 	u := &events.CardUpdated{}
 	set := false
 	if in.Description != nil {
@@ -190,6 +196,10 @@ func createUpdate(in CreateCardInput) (*events.CardUpdated, error) {
 	if !set {
 		return nil, nil
 	}
+	u.CardID = sizeCheckID
+	if _, err := t.build(events.TypeCardUpdated, u); err != nil {
+		return nil, err
+	}
 	return u, nil
 }
 
@@ -207,9 +217,8 @@ func (t *Tools) runCreate(ctx context.Context, st *events.State, plan *createPla
 		}
 		joined, s.done = true, joinedDone
 	}
-	after := lastCardID(columnOf(st, plan.colID), "")
 	if _, err := t.post(ctx, events.TypeCardCreated, events.CardCreated{
-		CardID: cardID, ColumnID: plan.colID, Title: plan.title, After: after,
+		CardID: cardID, ColumnID: plan.colID, Title: plan.title, After: plan.after,
 	}); err != nil {
 		return "", s.fail("creating the card", err)
 	}
@@ -320,7 +329,7 @@ func (t *Tools) UpdateCard(ctx context.Context, in UpdateCardInput) (string, err
 	}
 	u := events.CardUpdated{CardID: cid}
 	if in.Title != nil {
-		title, err := checkText("title", *in.Title, events.MaxCardTitle, true)
+		title, err := checkText("title", fromInline(*in.Title), events.MaxCardTitle, true)
 		if err != nil {
 			return "", err
 		}

@@ -131,7 +131,9 @@ envelope's server `ts`, never the payload `at` (a client clock may be wrong or f
 Text limits (Unicode code points, after trimming; empty is refused where marked *):
 room name* 100 · member name* 40 · column title* 60 · card title* 200 · description 20 000 ·
 checklist item* 500 · comment* 5 000 · label name* 40 · link URL* 2 000 (rule below) ·
-link title 200.
+link title 200. The encoded blob limit of §4.1 (64 KiB) applies as well and can be reached first: a
+description of 20 000 characters fits when most of them are ASCII, not when most are CJK or emoji.
+A client that posts several events for one action checks the size before it posts the first.
 
 **Null:** a typed field never accepts JSON `null` — `null` is not a value, and an absent field is
 not the same as one set to `null`. The only exception is a field this document marks as nullable
@@ -436,7 +438,19 @@ while the body was still on its way, the answer is `401 unauthorized` and nothin
   `lastSeq` → apply.
 - A snapshot that fails to decrypt or parse is ignored; the client then loads
   `GET snapshot?before=<its upToSeq>` once (the snapshot behind it) and falls back to the oldest
-  available event, reporting "history before #<seq> is not available".
+  available event, reporting "history before #<seq> is not available". The MCP tools then answer
+  with that error instead of an incomplete board.
+- A client that is already loaded and finds that the first stored event is beyond its
+  `lastSeq + 1` (the events between were deleted while it was idle) drops its state and loads the
+  room again. A state with missing history is never written as a snapshot.
+- The bridge also loads the room again when the log is not the one it applied (a restored backup):
+  the room's `lastSeq` is below its own, or another event `id` stands at its `lastSeq`. A loaded
+  bridge therefore asks for the events after `lastSeq - 1`.
+- `GET events` may count an event in `lastSeq` that its page does not hold yet, because another
+  client stored it at that moment. A page without a new event is a gap only when the next request
+  has none either.
+- The bridge gives a snapshot upload 15 seconds, because it runs inside a write tool. After an upload
+  that took longer it lets 50 events pass before it tries again.
 - A snapshot is accepted only when its content follows the reducer rules (§4.3, §4.5). Any edit
   credential may store one, so a reader refuses a snapshot it could not have produced:
   - every record key is an id of §1 (`validMemberId` for members, `validShortId` for labels, cards
@@ -536,8 +550,9 @@ kan_local_<b64u(JSON)>      JSON = {"u":"https://host","r":"<roomId>","t":"<toke
 kan_web_<b64u(JSON)>        same JSON
 ```
 
-- **Local token** → bridge: `kanished mcp --token kan_local_…`. The bridge calls the HTTP API with
-  `Authorization: Bearer <b64u(S)>` and decrypts with `K` locally.
+- **Local token** → bridge: `kanished mcp` with the token in the environment variable
+  `KANISHED_TOKEN`, or as `--token kan_local_…` (which wins when both are set). The bridge calls
+  the HTTP API with `Authorization: Bearer <b64u(S)>` and decrypts with `K` locally.
 - **Web token** → `POST https://host/mcp` with `Authorization: Bearer kan_web_…`. The server parses
   it, checks `hash(S)` against token `t` of room `r` and that `kind == web`, decrypts in memory for
   this request, and forgets `K` when the request ends. `K` and the token are never logged, stored
@@ -602,7 +617,16 @@ events with `by = tok_<tokenId>`. Other `by` values from a token are ignored (§
 | `delete_card` | `cardId` | archives the card (`card.archived`); restorable | edit |
 
 `me` = the calling token's member. Tool errors are plain sentences: "Card abc not found.",
-"Column limit reached (5/5) in Doing.", "This token is read-only."
+"Column limit reached (5/5) in Doing.", "This token is read-only." A tool reports success only when
+the reducer applied its events, or the board already is as wanted. When it stays open whether the
+server stored a change, the tool says so. Archived cards count towards the card limit, so
+`delete_card` makes no room.
+
+Titles, names and checklist items stand on one line in the output. A text that holds a mark of these
+lines (`**`, a separate `·`, an id in backticks, a backslash at the end), or that would itself read as
+an escaped one, is shown with a backslash before every `\`, `*`, `` ` `` and `·`; every other text is
+shown as it is. In a list of names a comma is escaped as well. The inputs take both forms: a title,
+a new label name or a checklist item sent back as shown is stored without the escapes.
 
 ## 12. OAuth for `/mcp` (FR-MCP-10)
 

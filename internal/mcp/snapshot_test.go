@@ -138,21 +138,60 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	}
 }
 
+// TestSnapshotSkippedEvents: an event that does not decrypt never stops snapshots, because every
+// client fails on it in the same way (PROTOCOL.md §4.6).
 func TestSnapshotSkippedEvents(t *testing.T) {
 	k := testKey(t)
 	src := &fakeSource{}
 	grow(t, k, src, 500)
 	src.envs[10].Blob = src.envs[10].Blob[:len(src.envs[10].Blob)-4] + "AAAA" // damaged
+	src.envs[11].Blob = "AAAA"                                                // not a blob at all
 	var buf bytes.Buffer
 	l := newTestLoader(src, k, &buf)
 	sink := &fakeSink{}
-	if snapshotDue(t, l, sink) || len(sink.puts) != 0 {
-		t.Fatal("a snapshot was written although an event was unreadable")
+	if !snapshotDue(t, l, sink) || len(sink.puts) != 1 || sink.puts[0] != 500 {
+		t.Fatalf("puts = %v, want [500]", sink.puts)
 	}
-	if !strings.Contains(buf.String(), "snapshot skipped: unreadable events") {
-		t.Fatalf("no warn line: %s", buf.String())
+	if l.Skipped() != 2 || src.formats != 0 {
+		t.Fatalf("skipped %d, format requests %d; want 2 and 0", l.Skipped(), src.formats)
 	}
 	noContent(t, &buf)
+}
+
+// TestSnapshotUnknownEvent: an event that opened but is unknown stops snapshots until the server
+// shows the same format version, and for good when it shows a newer one (PROTOCOL.md §4.6).
+func TestSnapshotUnknownEvent(t *testing.T) {
+	setup := func(t *testing.T) (*fakeSource, *Loader, *fakeSink, *bytes.Buffer) {
+		k := testKey(t)
+		src := &fakeSource{}
+		grow(t, k, src, 500)
+		src.envs[10].Blob = mustSeal(t, k, crypto.PurposeEvent, []byte(`{"v":1,"type":"card.painted","by":"memberAna01","at":1,"data":{}}`))
+		buf := &bytes.Buffer{}
+		return src, newTestLoader(src, k, buf), &fakeSink{}, buf
+	}
+	t.Run("same format", func(t *testing.T) {
+		src, l, sink, _ := setup(t)
+		src.formatErr = errors.New("connection reset")
+		if ok, err := l.SnapshotIfDue(context.Background(), sink); ok || err == nil || len(sink.puts) != 0 {
+			t.Fatalf("a snapshot was written before the server's format version was known: %v %v", ok, err)
+		}
+		src.formatErr = nil
+		if !snapshotDue(t, l, sink) || len(sink.puts) != 1 {
+			t.Fatalf("puts = %v, want one", sink.puts)
+		}
+	})
+	t.Run("newer server", func(t *testing.T) {
+		src, l, sink, buf := setup(t)
+		src.format = events.FormatVersion + 1
+		for range 2 {
+			if snapshotDue(t, l, sink) || len(sink.puts) != 0 {
+				t.Fatal("a snapshot without the unknown event was written")
+			}
+		}
+		if src.formats != 1 || !strings.Contains(buf.String(), "snapshots stopped") {
+			t.Fatalf("format requests %d, log %s", src.formats, buf.String())
+		}
+	})
 }
 
 func TestSnapshotConflict(t *testing.T) {
@@ -242,5 +281,253 @@ func TestSnapshotNoSecretsInLogs(t *testing.T) {
 		if strings.Contains(buf.String(), s) {
 			t.Fatal("log holds the key or a blob")
 		}
+	}
+}
+
+// compacted returns a source whose room has n events, of which only those from first on are still
+// stored, with a good snapshot at each given seq (at most two, newest first). It also returns the
+// full log for reference.
+func compacted(t *testing.T, k crypto.Key, n int, first int64, snaps ...int64) (*fakeSource, []events.Envelope) {
+	t.Helper()
+	src := &fakeSource{}
+	grow(t, k, src, n)
+	all := src.envs
+	src.envs = all[first-1:]
+	if len(snaps) > 0 {
+		src.snapSeq, src.snapBlob = snaps[0], snapshotOf(t, k, all[:snaps[0]], k)
+	}
+	if len(snaps) > 1 {
+		src.older = &StoredSnapshot{UpToSeq: snaps[1], Blob: snapshotOf(t, k, all[:snaps[1]], k), FormatVersion: 1}
+	}
+	return src, all
+}
+
+// writtenState opens the last snapshot a sink was given.
+func writtenState(t *testing.T, k crypto.Key, sink *fakeSink) *events.State {
+	t.Helper()
+	plain, err := crypto.Open(k, loaderRoom, crypto.PurposeSnapshot, sink.blobs[len(sink.blobs)-1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := events.LoadState(plain, events.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+// TestIdleLoaderAfterCompaction: a Loader that slept while the server compacted events it had not
+// seen loads the board again, and the snapshot it writes holds every card.
+func TestIdleLoaderAfterCompaction(t *testing.T) {
+	k := testKey(t)
+	src, all := compacted(t, k, 1100, 101, 600)
+	kept := src.envs
+	src.envs = all[:50]
+	snapBlob := src.snapBlob
+	src.snapBlob = ""
+	l := newTestLoader(src, k, &bytes.Buffer{})
+	if _, err := l.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	src.envs, src.snapBlob = kept, snapBlob
+	want := canon(t, replay(t, all, k))
+	st, err := l.Refresh(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if canon(t, st) != want {
+		t.Fatalf("%d cards after the gap, want the full board", len(st.Cards))
+	}
+	sink := &fakeSink{}
+	if !snapshotDue(t, l, sink) || canon(t, writtenState(t, k, sink)) != want {
+		t.Fatal("the written snapshot is not the full board")
+	}
+}
+
+// TestUnreadableNewestSnapshot: the snapshot behind the unreadable one is used (PROTOCOL.md §6.3).
+func TestUnreadableNewestSnapshot(t *testing.T) {
+	k := testKey(t)
+	room, all := compacted(t, k, 1000, 101, 600, 500)
+	want := canon(t, replay(t, all, k))
+	for name, blob := range map[string]string{
+		"junk":        mustSeal(t, k, crypto.PurposeSnapshot, []byte(`[1,2]`)),
+		"other key":   snapshotOf(t, testKey(t), all[:600], k),
+		"wrong place": snapshotOf(t, k, all[:550], k),
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := &fakeSource{envs: room.envs, snapSeq: 600, snapBlob: blob, older: room.older}
+			l := newTestLoader(src, k, &bytes.Buffer{})
+			st, err := l.Refresh(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fmt.Sprint(src.befores) != "[0 600]" || src.calls[0] != 500 {
+				t.Fatalf("snapshots asked before %v, events after %v", src.befores, src.calls)
+			}
+			if canon(t, st) != want {
+				t.Fatal("the board differs from the full replay")
+			}
+			sink := &fakeSink{}
+			if !snapshotDue(t, l, sink) || canon(t, writtenState(t, k, sink)) != want {
+				t.Fatal("the written snapshot is not the full board")
+			}
+		})
+	}
+}
+
+// TestHistoryMissing: with no readable snapshot over a hole there is an error and never a snapshot.
+// A later good snapshot heals the Loader.
+func TestHistoryMissing(t *testing.T) {
+	k := testKey(t)
+	src, all := compacted(t, k, 700, 101, 600, 500)
+	good := src.snapBlob
+	junk := mustSeal(t, k, crypto.PurposeSnapshot, []byte(`{}`))
+	src.snapBlob, src.older.Blob = junk, junk
+	var buf bytes.Buffer
+	l := newTestLoader(src, k, &buf)
+	sink := &fakeSink{}
+	for range 2 {
+		_, err := l.Refresh(context.Background())
+		var te *ToolError
+		if !errors.As(err, &te) || !strings.Contains(te.Msg, "the history before #101 is not available") {
+			t.Fatalf("err = %v", err)
+		}
+		if ok, err := l.SnapshotIfDue(context.Background(), sink); ok || err == nil || len(sink.puts) != 0 {
+			t.Fatalf("a snapshot was written over the hole: %v %v", ok, err)
+		}
+	}
+	noContent(t, &buf)
+	src.snapBlob = good
+	st, err := l.Refresh(context.Background())
+	if err != nil || canon(t, st) != canon(t, replay(t, all, k)) {
+		t.Fatalf("not healed by a good snapshot: %v", err)
+	}
+	// The end of the log is missing: nothing stored after the snapshot although lastSeq is higher.
+	src.envs = nil
+	src.lastSeq = 800
+	if _, err := newTestLoader(src, k, &buf).Refresh(context.Background()); err == nil || !strings.Contains(err.Error(), "before #801") {
+		t.Fatalf("missing end of the log: %v", err)
+	}
+}
+
+// TestNewerSnapshotFormat: a snapshot of a newer format version is refused with a clear sentence.
+func TestNewerSnapshotFormat(t *testing.T) {
+	k := testKey(t)
+	src, _ := compacted(t, k, 10, 1)
+	src.older = &StoredSnapshot{UpToSeq: 9, Blob: "AAAA", FormatVersion: events.FormatVersion + 1}
+	src.snapSeq, src.snapBlob = 10, "AAAA"
+	if _, err := newTestLoader(src, k, &bytes.Buffer{}).Refresh(context.Background()); !errors.Is(err, ErrOutdated) {
+		t.Fatalf("err = %v, want ErrOutdated", err)
+	}
+}
+
+// TestRestoredBackup: the server's log ends before the cursor, so the board is loaded again and a
+// later snapshot holds nothing from before the restore.
+func TestRestoredBackup(t *testing.T) {
+	k := testKey(t)
+	src := &fakeSource{}
+	src.envs = seal(t, k, 1, payloads(6))
+	l := newTestLoader(src, k, &bytes.Buffer{})
+	if _, err := l.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	src.envs = src.envs[:3]
+	st, err := l.Refresh(context.Background())
+	if err != nil || canon(t, st) != canon(t, replay(t, src.envs, k)) {
+		t.Fatalf("the board still holds cards from before the restore: %v", err)
+	}
+	// Other events than before the restore take the seqs 4, 5, ...
+	for i := range 597 {
+		seq := int64(4 + i)
+		src.envs = append(src.envs, seal(t, k, seq, []events.Payload{{V: 1, Type: events.TypeCardCreated, By: "memberAna01", At: 1,
+			Data: fmt.Appendf(nil, `{"cardId":"after%06d","columnId":"colTodo0001","title":"New","after":null}`, seq)}})...)
+	}
+	sink := &fakeSink{}
+	if !snapshotDue(t, l, sink) || canon(t, writtenState(t, k, sink)) != canon(t, replay(t, src.envs, k)) {
+		t.Fatal("the written snapshot mixes the boards before and after the restore")
+	}
+}
+
+// TestRestoredBackupThatGrewAgain: after the restore other events took the seqs up to the cursor and
+// beyond before the next call, so only the id of the last applied event shows that the log changed.
+func TestRestoredBackupThatGrewAgain(t *testing.T) {
+	for _, total := range []int{6, 7, 600} {
+		t.Run(fmt.Sprint(total), func(t *testing.T) {
+			k := testKey(t)
+			src := &fakeSource{}
+			src.envs = seal(t, k, 1, payloads(6))
+			l := newTestLoader(src, k, &bytes.Buffer{})
+			if _, err := l.Refresh(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			src.envs = src.envs[:5]
+			for seq := int64(6); seq <= int64(total); seq++ {
+				env := seal(t, k, seq, []events.Payload{{V: 1, Type: events.TypeCardCreated, By: "memberAna01", At: 1,
+					Data: fmt.Appendf(nil, `{"cardId":"after%06d","columnId":"colTodo0001","title":"New","after":null}`, seq)}})[0]
+				env.ID = fmt.Sprintf("new%019d", seq)
+				src.envs = append(src.envs, env)
+			}
+			want := canon(t, replay(t, src.envs, k))
+			sink := &fakeSink{}
+			if wrote := snapshotDue(t, l, sink); wrote != (total == 600) {
+				t.Fatalf("snapshot written: %v", wrote)
+			} else if wrote && canon(t, writtenState(t, k, sink)) != want {
+				t.Fatal("the written snapshot mixes the boards before and after the restore")
+			}
+			src.calls = nil
+			if st, err := l.Refresh(context.Background()); err != nil || canon(t, st) != want {
+				t.Fatalf("the board mixes the time before and after the restore: %v", err)
+			}
+			if len(src.calls) != 1 {
+				t.Fatalf("%d event requests when nothing changed, want 1", len(src.calls))
+			}
+		})
+	}
+}
+
+// TestRestoredBackupAtSnapshot: the same for a Loader whose state ends with its snapshot. It learns
+// the id of that last event with the first refresh after the load.
+func TestRestoredBackupAtSnapshot(t *testing.T) {
+	k := testKey(t)
+	src, all := compacted(t, k, 10, 1, 10)
+	l := newTestLoader(src, k, &bytes.Buffer{})
+	for range 2 {
+		if _, err := l.Refresh(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	src.snapSeq, src.snapBlob = 8, snapshotOf(t, k, all[:8], k)
+	src.envs = append(all[:8:8], seal(t, k, 9, []events.Payload{
+		{V: 1, Type: events.TypeColumnRenamed, By: "memberAna01", At: 1, Data: []byte(`{"columnId":"colTodo0001","title":"Later"}`)},
+		{V: 1, Type: events.TypeCardArchived, By: "memberAna01", At: 1, Data: []byte(`{"cardId":"card0000002"}`)},
+		{V: 1, Type: events.TypeCardArchived, By: "memberAna01", At: 1, Data: []byte(`{"cardId":"card0000003"}`)},
+	})...)
+	for i := range src.envs[8:] {
+		src.envs[8+i].ID = fmt.Sprintf("new%019d", i)
+	}
+	st, err := l.Refresh(context.Background())
+	if err != nil || canon(t, st) != canon(t, replay(t, src.envs, k)) {
+		t.Fatalf("the board mixes the time before and after the restore: %v", err)
+	}
+}
+
+// TestSnapshotLate: a late upload is tried again snapshotPause events later, not with the next event.
+func TestSnapshotLate(t *testing.T) {
+	k := testKey(t)
+	src := &fakeSource{}
+	grow(t, k, src, 500)
+	l := newTestLoader(src, k, &bytes.Buffer{})
+	sink := &fakeSink{err: ErrSnapshotLate}
+	if ok, err := l.SnapshotIfDue(context.Background(), sink); ok || !errors.Is(err, ErrSnapshotLate) {
+		t.Fatalf("SnapshotIfDue = %v, %v", ok, err)
+	}
+	sink.err = nil
+	grow(t, k, src, snapshotPause-1)
+	if snapshotDue(t, l, sink) {
+		t.Fatal("tried again before the pause was over")
+	}
+	grow(t, k, src, 1)
+	if !snapshotDue(t, l, sink) || fmt.Sprint(sink.puts) != "[500 550]" {
+		t.Fatalf("puts = %v, want [500 550]", sink.puts)
 	}
 }
