@@ -37,8 +37,8 @@ function decode(blob: string): PresencePayload | null {
   return null;
 }
 
-async function arrive(session: FakeSession, blob: string): Promise<void> {
-  session.notify({ kind: "presence", actor: "link:edit", blob });
+async function arrive(session: FakeSession, blob: string, actor = "link:edit"): Promise<void> {
+  session.notify({ kind: "presence", actor, blob });
   await vi.advanceTimersByTimeAsync(0); // the list decodes asynchronously
 }
 
@@ -85,6 +85,23 @@ describe("watchPresence", () => {
     expect(presence.isOnline(BO)).toBe(true);
     expect(presence.isOnline(VIE)).toBe(true);
     expect(presence.isOnline("DDDDDDDDDDD")).toBe(false);
+  });
+
+  it.each(["link:view", "token:AAAAAAAAAAA"])("a message from %s never speaks for a member: it is a Viewer", async (actor) => {
+    const { session, presence } = setup({
+      decoder: (blob) => ({ v: 1, memberId: blob === "bo" ? BO : blob === "me" ? ME : VIE, name: "The Owner", at: Date.now() }),
+    });
+    await arrive(session, "bo", actor);
+    await arrive(session, "someone", actor);
+    await arrive(session, "me", actor);
+    expect(names(presence)).toEqual(["Ana (you)", "Viewer", "Viewer"]);
+    expect(presence.people().map((p) => p.member)).toEqual([true, false, false]);
+    expect(presence.isOnline(BO)).toBe(false);
+
+    // The member's own message still counts, next to the visitor who used the same id.
+    await arrive(session, "bo", "link:owner");
+    expect(names(presence)).toEqual(["Ana (you)", "Bo", "Viewer", "Viewer"]);
+    expect(presence.isOnline(BO)).toBe(true);
   });
 
   it("a rename in the state wins over the encrypted name", async () => {

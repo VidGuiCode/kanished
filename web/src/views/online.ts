@@ -13,6 +13,10 @@ import { renderAvatar } from "../ui/avatar";
 import { clear, h } from "../ui/dom";
 import { memberIdsSorted } from "./members";
 
+// VISITOR_ID marks the list entry of a view link. A member id has no colon, so the entry can never
+// be taken for a member.
+const VISITOR_ID = "view:";
+
 // RENDER_MS re-computes the list so an entry disappears 60 s after its last message even when
 // nothing else happens on the board.
 const RENDER_MS = 10_000;
@@ -74,7 +78,11 @@ export function watchPresence(session: RoomSession, o: { now: () => number }): P
       void (async () => {
         const payload = await session.readPresence(e.blob);
         if (payload === null) return; // not for this room or malformed: ignored silently
-        list.seen(payload, o.now());
+        // The server says which link sent the message (PROTOCOL.md §7). Only a link that can edit
+        // speaks for a member; from any other one the id and the name inside are a claim.
+        if (e.actor === "link:edit" || e.actor === "link:owner") list.seen(payload, o.now());
+        else if (payload.memberId === session.memberId) return; // your own view link, or a copy of your id
+        else list.seen({ ...payload, memberId: `${VISITOR_ID}${payload.memberId}`, name: "" }, o.now());
         changed();
       })();
       return;
