@@ -197,6 +197,15 @@ func asInt(v any) (int64, bool) {
 	return int64(f), true
 }
 
+// maxTime is the last millisecond a JavaScript Date can hold: the browser cannot show a later time.
+const maxTime = 8_640_000_000_000_000
+
+// asTime returns a time of the state (§6.3): an integer from 0 to maxTime.
+func asTime(v any) (int64, bool) {
+	n, ok := asInt(v)
+	return n, ok && n >= 0 && n <= maxTime
+}
+
 // asStrings returns a list of strings; anything else fails.
 func asStrings(v any) ([]string, bool) {
 	list, ok := v.([]any)
@@ -420,8 +429,8 @@ func parseCard(v any) (*Card, bool) {
 	}
 	var okBy, okAt bool
 	c.CreatedBy, okBy = o["createdBy"].(string)
-	c.CreatedAt, okAt = asInt(o["createdAt"])
-	if !okBy || !okAt || c.CreatedAt < 0 {
+	c.CreatedAt, okAt = asTime(o["createdAt"])
+	if !okBy || !okAt {
 		return nil, false
 	}
 	if c.History, ok = parseHistory(o["history"]); !ok {
@@ -471,16 +480,13 @@ func parseComments(v any) ([]Comment, bool) {
 		var oks [5]bool
 		c.CommentID, oks[0] = o["commentId"].(string)
 		c.By, oks[1] = o["by"].(string)
-		c.At, oks[2] = asInt(o["at"])
+		c.At, oks[2] = asTime(o["at"])
 		c.Text, oks[3] = o["text"].(string)
 		c.Edited, oks[4] = o["edited"].(bool)
 		for _, ok := range oks {
 			if !ok {
 				return nil, false
 			}
-		}
-		if c.At < 0 {
-			return nil, false
 		}
 		out = append(out, c)
 	}
@@ -513,15 +519,15 @@ func parseLinks(v any) ([]CardLink, bool) {
 }
 
 // parseEntry reads the fields history and audit entries share: seq >= 1, type, by (a member id
-// or "ai"), at >= 0, and the optional cardId and columnId.
+// or "ai"), at (a time of the state), and the optional cardId and columnId.
 func parseEntry(o object) (seq int64, typ, by string, at int64, cardID, columnID string, ok bool) {
 	var okSeq, okType, okAt, okCard, okCol bool
 	seq, okSeq = asInt(o["seq"])
 	typ, okType = o["type"].(string)
-	at, okAt = asInt(o["at"])
+	at, okAt = asTime(o["at"])
 	cardID, okCard = optionalRecordID(o, "cardId")
 	columnID, okCol = optionalRecordID(o, "columnId")
-	if !okSeq || seq < 1 || !okType || !actorIDOK(o["by"]) || !okAt || at < 0 || !okCard || !okCol {
+	if !okSeq || seq < 1 || !okType || !actorIDOK(o["by"]) || !okAt || !okCard || !okCol {
 		return 0, "", "", 0, "", "", false
 	}
 	by, _ = o["by"].(string)

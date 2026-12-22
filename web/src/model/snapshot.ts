@@ -59,8 +59,17 @@ function isBool(v: unknown): v is boolean {
   return typeof v === "boolean";
 }
 
+// isInt reports an integer a double holds exactly (|v| <= 2^53 - 1), like Go's asInt.
 function isInt(v: unknown): v is number {
-  return typeof v === "number" && Number.isInteger(v);
+  return typeof v === "number" && Number.isSafeInteger(v);
+}
+
+// MAX_TIME is the last millisecond a JavaScript Date can hold.
+const MAX_TIME = 8_640_000_000_000_000;
+
+// isTime reports a time of the state (§6.3): 0 to MAX_TIME, so every view can show it.
+function isTime(v: unknown): v is number {
+  return isInt(v) && v >= 0 && v <= MAX_TIME;
 }
 
 function isStrArray(v: unknown): v is string[] {
@@ -113,8 +122,7 @@ function parseComment(v: unknown): v is Comment {
     hasExactlyKeys(v, ["commentId", "by", "at", "text", "edited"]) &&
     isStr(v.commentId) &&
     isStr(v.by) &&
-    isInt(v.at) &&
-    v.at >= 0 &&
+    isTime(v.at) &&
     isStr(v.text) &&
     isBool(v.edited)
   );
@@ -141,7 +149,7 @@ function parseHistoryEntry(v: unknown): v is HistoryEntry {
   for (const k of Object.keys(v)) {
     if (k !== "seq" && k !== "type" && k !== "by" && k !== "at" && k !== "cardId" && k !== "columnId") return false;
   }
-  if (!isInt(v.seq) || v.seq < 1 || !isStr(v.type) || !actorId(v.by) || !isInt(v.at) || v.at < 0) return false;
+  if (!isInt(v.seq) || v.seq < 1 || !isStr(v.type) || !actorId(v.by) || !isTime(v.at)) return false;
   if (v.cardId !== undefined && !recordId(v.cardId)) return false;
   if (v.columnId !== undefined && !recordId(v.columnId)) return false;
   return true;
@@ -154,7 +162,7 @@ function parseAuditEntry(v: unknown): v is AuditEntry {
       return false;
     }
   }
-  if (!isInt(v.seq) || v.seq < 1 || !isStr(v.type) || !actorId(v.by) || !isInt(v.at) || v.at < 0) return false;
+  if (!isInt(v.seq) || v.seq < 1 || !isStr(v.type) || !actorId(v.by) || !isTime(v.at)) return false;
   if (!isStr(v.actor)) return false;
   if (v.cardId !== undefined && !recordId(v.cardId)) return false;
   if (v.columnId !== undefined && !recordId(v.columnId)) return false;
@@ -192,7 +200,7 @@ function parseCard(v: unknown): Card | null {
   if (!Array.isArray(v.checklist) || !v.checklist.every(parseChecklistItem)) return null;
   if (!Array.isArray(v.comments) || !v.comments.every(parseComment)) return null;
   if (!Array.isArray(v.links) || !v.links.every(parseCardLink)) return null;
-  if (!isStr(v.createdBy) || !isInt(v.createdAt) || v.createdAt < 0) return null;
+  if (!isStr(v.createdBy) || !isTime(v.createdAt)) return null;
   if (!Array.isArray(v.history) || !v.history.every(parseHistoryEntry)) return null;
   return v as unknown as Card;
 }

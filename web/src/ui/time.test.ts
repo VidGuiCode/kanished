@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatDate, formatDateTime, formatRelative } from "./time";
+import { formatDate, formatDateTime, formatRelative, isoDateTime } from "./time";
 
 const NOW = new Date(2026, 10, 27, 14, 5).getTime(); // 27 Nov 2026, 14:05 local
 
@@ -22,6 +22,14 @@ describe("ui/time", () => {
   it("formatDate and formatDateTime of 27 Nov 2026 14:05 local", () => {
     expect(formatDate(NOW)).toBe("27 Nov 2026");
     expect(formatDateTime(NOW)).toBe("27 Nov 2026, 14:05");
+  });
+
+  it("a time no Date can hold gives words, never a throw", () => {
+    expect(isoDateTime(8.64e15)).toBe("+275760-09-13T00:00:00.000Z");
+    expect(isoDateTime(8.64e15 + 1)).toBe("");
+    expect(formatDate(9e15)).toBe("unknown date");
+    expect(formatDateTime(9e15)).toBe("unknown date");
+    expect(formatRelative(9e15, NOW)).toBe("just now");
   });
 
   it("single-digit minutes and hours are zero-padded in formatDateTime", () => {

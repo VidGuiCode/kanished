@@ -41,6 +41,12 @@ afterEach(() => {
 });
 
 describe("renderHistorySection", () => {
+  it("a time no Date can hold does not stop the section (reducer-7)", () => {
+    const session = sessionWithHistory("card0000001", 3);
+    session.state.cards["card0000001"]!.history[1]!.at = 9e15;
+    expect(mount(session, "card0000001", () => Date.now()).querySelectorAll(".history-line")).toHaveLength(3);
+  });
+
   it("25 entries show 20 with Show all (25); clicking shows all 25 and drops the button", () => {
     const session = sessionWithHistory("card0000001", 25);
     const root = mount(session, "card0000001", () => Date.now());

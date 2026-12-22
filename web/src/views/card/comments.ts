@@ -5,7 +5,7 @@ import { announceAlert } from "../../ui/announce";
 import { confirmDialog } from "../../ui/dialog";
 import { h } from "../../ui/dom";
 import { fieldError } from "../../ui/field-error";
-import { formatDateTime, formatRelative } from "../../ui/time";
+import { formatDateTime, formatRelative, isoDateTime } from "../../ui/time";
 import { renderMarkdown } from "../../markdown/render";
 import { memberLabel } from "../../model/derived";
 import { codePoints, trimAscii } from "../../model/validate";
@@ -235,7 +235,7 @@ function renderComment(ctx: CardSectionContext, c: Comment, now: number): HTMLEl
   const own = c.by === ctx.memberId;
   const author = memberLabel(ctx.state, c.by, ctx.session.isRevoked);
   const meta = h("p", { class: "comment-meta" }, own ? `${author} (you)` : author);
-  const time = h("time", { class: "comment-time", datetime: new Date(c.at).toISOString(), title: formatDateTime(c.at) }, formatRelative(c.at, now));
+  const time = h("time", { class: "comment-time", datetime: isoDateTime(c.at), title: formatDateTime(c.at) }, formatRelative(c.at, now));
   meta.append(" ", time);
   if (c.edited) meta.append(" ", h("span", { class: "comment-edited" }, "(edited)"));
   li.append(meta);

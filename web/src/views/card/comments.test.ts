@@ -112,6 +112,13 @@ function ctrlEnter(el: HTMLElement): void {
 }
 
 describe("renderCommentsSection", () => {
+  it("a time no Date can hold does not stop the section (reducer-7)", () => {
+    const root = mount(sessionWith([comment({ at: 9e15 }), comment({ commentId: "cmt00000002", text: "second" })]));
+    expect(root.querySelectorAll(".comment-time")).toHaveLength(2);
+    expect(root.querySelector(".comment-time")?.getAttribute("title")).toBe("unknown date");
+    expect(root.textContent).toContain("second");
+  });
+
   it("the author of a comment is marked when it is an agent whose token was revoked (P2-FIX-36)", () => {
     const TOK = "tok_AAAAAAAAAAA";
     const session = sessionWith([comment({ by: TOK })]);

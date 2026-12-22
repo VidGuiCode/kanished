@@ -442,6 +442,8 @@ an agent cannot create or revoke tokens.
   - a card's `columnId`, every label on it, every `blockedBy` (never the card itself) and every
     assignee point at an entry of this state; no list repeats an id; checklist item ids, comment
     ids and link ids are unique in their card; a link URL passes the link rule;
+  - every time (`createdAt`, comment, history and audit `at`) is an integer 0 … 8.64 · 10^15, the
+    range of a JavaScript `Date`; every other number is an integer of at most 2^53 − 1;
   - `startDate` and `dueDate` are calendar dates, and `startDate <= dueDate` when both are set;
   - a card has at most 100 history entries, the room at most 2 000 audit entries.
   Card and column counts are **not** checked: the limits may be lowered later and existing cards
