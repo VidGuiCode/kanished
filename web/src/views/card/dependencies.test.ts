@@ -358,3 +358,23 @@ describe("renderDependenciesSection", () => {
     expect(onCardGone).toHaveBeenCalledTimes(1);
   });
 });
+describe("Find a card keeps its field while the list follows the text", () => {
+  it("typing and the arrow keys never replace the field (an input method would lose its conversion)", async () => {
+    const session = sessionWith("edit", []);
+    const root = mount(session);
+    (root.querySelector(".dep-add") as HTMLElement).click();
+    const field = root.querySelector(".dep-filter") as HTMLInputElement;
+    field.value = "et";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(root.querySelector(".dep-filter")).toBe(field);
+    const titles = (): Array<string | null | undefined> => Array.from(root.querySelectorAll(".dep-option .dep-title")).map((e) => e.textContent);
+    expect(titles()).toEqual(["Beta"]);
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    expect(root.querySelector(".dep-filter")).toBe(field);
+    expect(field.getAttribute("aria-activedescendant")).toBe("dep-option-0");
+    expect(root.querySelector("#dep-option-0")?.getAttribute("aria-selected")).toBe("true");
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await flush();
+    expect(session.state.cards[CARD_ID]?.blockedBy).toEqual([B]);
+  });
+});

@@ -2391,3 +2391,28 @@ describe("renderBoard: the phone bar (P2-FIX-39)", () => {
     expect(document.querySelector(".menu .menu-owner-key-dismiss")).toBeNull();
   });
 });
+
+describe("the board waits for an input method", () => {
+  it("a remote change during a conversion leaves the field of the new card alone and is drawn after it", () => {
+    vi.useFakeTimers();
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState());
+    const cleanup = renderBoard(root, session);
+    try {
+      (root.querySelector(".add-card") as HTMLElement).click();
+      const field = root.querySelector(".add-card-input") as HTMLTextAreaElement;
+      field.dispatchEvent(new Event("compositionstart", { bubbles: true }));
+      session.state.cards.card1!.title = "Renamed by Bo";
+      session.notify();
+      expect(root.querySelector(".add-card-input")).toBe(field);
+      field.dispatchEvent(new Event("compositionend", { bubbles: true }));
+      vi.advanceTimersByTime(1);
+      expect(root.querySelector(".card-title")?.textContent).toBe("Renamed by Bo");
+    } finally {
+      cleanup();
+      root.remove();
+      vi.useRealTimers();
+    }
+  });
+});

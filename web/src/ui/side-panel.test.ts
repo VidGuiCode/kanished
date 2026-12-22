@@ -51,6 +51,16 @@ describe("renderSidePanel", () => {
     expect(sp.panel.querySelector(".body")?.textContent).toBe("body text");
   });
 
+  it("does not rebuild while an input method converts text in the panel, and catches up after it", async () => {
+    const { sp, body, session } = panel();
+    sp.panel.dispatchEvent(new Event("compositionstart"));
+    session.notify();
+    expect(body).toHaveBeenCalledTimes(1);
+    sp.panel.dispatchEvent(new Event("compositionend"));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(body).toHaveBeenCalledTimes(2);
+  });
+
   it("closes once, removes the panel and renders nothing afterwards", () => {
     const { sp, onClose, body, session } = panel();
     expect(body).toHaveBeenCalledTimes(1);

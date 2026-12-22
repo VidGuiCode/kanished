@@ -20,6 +20,7 @@ import { openDrawer } from "../ui/drawer";
 import { renderIcon } from "../ui/icon";
 import { isTopPanel } from "../ui/panels";
 import { captureFocus, captureScroll, focusKeySelector, isRebuilding, rebuilding, refocus, restoreFocus } from "../ui/focus-keep";
+import { renderHold } from "../ui/render-hold";
 import { renderOfflineBanner } from "../ui/states";
 import { checkText } from "../ui/text";
 import { buildSectionContext } from "./card/context";
@@ -101,6 +102,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
     if (closed) return;
     closed = true;
     clearInterval(refresh); // the 60 s refresh of the relative times stops with the panel
+    hold.destroy();
     setPanelHost(null); // every section resets its unsaved state and its pickers
     unsub();
     // The drawer takes the panel out of the document and gives the page back, before the focus
@@ -156,6 +158,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
       close();
       return;
     }
+    if (hold.skip()) return; // a conversion, a typed date or a press goes on: render after it
     // An archived card keeps its panel (P2-13): it renders with the archived banner below.
     // The rebuild happens on every remote change, so the field being edited keeps its focus, its
     // caret and its scroll (P2-FIX-04a) and its blur handler ignores the blur of the rebuild.
@@ -535,13 +538,14 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
     applyPendingFocus(panel);
   };
 
+  const hold = renderHold(panel, () => render(), { press: true });
   const unsub = session.subscribe((e) => {
     // "status" too: the panel hides its edit controls offline and shows them again on reconnect,
     // without waiting for the next room change (P2-FIX-04a).
     if (e.kind === "state" || e.kind === "rejected" || e.kind === "status") render();
   });
   current = { panel, unsub, close, opts };
-  setPanelHost({ rerender: render, openLabelManager: opts.onManageLabels ?? null });
+  setPanelHost({ rerender: render, openLabelManager: opts.onManageLabels ?? null, hold });
   // The 60 s refresh of the relative times belongs to the panel now, not to the comments section.
   const refresh = setInterval(render, 60_000);
   render();

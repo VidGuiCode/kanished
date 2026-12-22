@@ -1197,3 +1197,147 @@ describe("card panel consistency (P2-FIX-35)", () => {
     expect(top).toBe(420);
   });
 });
+
+describe("a typed date is saved once, when the person is done with it", () => {
+  afterEach(() => {
+    closeAllDialogs();
+    (document.querySelector(".card-panel-close") as HTMLElement | null)?.click();
+    document.body.replaceChildren();
+  });
+
+  const due = (): HTMLInputElement => document.querySelector("#card-due-date") as HTMLInputElement;
+  // typeDate does what Chromium does while the year of 25 December 2026 is typed: a complete date
+  // and a "change" after each digit.
+  function typeDate(input: HTMLInputElement, values = ["0002-12-25", "0020-12-25", "0202-12-25", "2026-12-25"]): void {
+    for (const v of values) {
+      key(input, "2");
+      input.value = v;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+  }
+  function open(over: Partial<ReturnType<typeof makeCard>> = {}) {
+    const s = setup("edit", over);
+    openCardPanel(s.session, "card1", { returnFocus: s.returnFocus });
+    due().focus();
+    return s;
+  }
+
+  it("the digits of the year send nothing and keep the field; leaving it sends the whole date once", async () => {
+    const { session } = open();
+    const field = due();
+    typeDate(field, ["0002-12-25"]);
+    session.notify(); // a remote change
+    expect(due()).toBe(field); // a new field would start at its first part again
+    typeDate(field, ["0020-12-25", "0202-12-25", "2026-12-25"]);
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+    field.blur();
+    await flush();
+    expect(session.send.mock.calls.map((c) => c.slice(0, 2))).toEqual([["card.updated", { cardId: "card1", dueDate: "2026-12-25" }]]);
+    expect(due()).not.toBe(field); // the change that waited is drawn now
+  });
+
+  it("Enter saves the typed date; the blur after it sends nothing more", async () => {
+    const { session } = open({ dueDate: "2026-12-25" });
+    typeDate(due(), ["2026-11-25", "2026-11-30"]);
+    key(due(), "Enter");
+    await flush();
+    due().blur();
+    await flush();
+    expect(session.send.mock.calls.map((c) => c[1])).toEqual([{ cardId: "card1", dueDate: "2026-11-30" }]);
+  });
+
+  it("Escape gives the saved date back and keeps the card open", async () => {
+    const { session } = open({ dueDate: "2026-11-01" });
+    typeDate(due());
+    key(due(), "Escape");
+    await flush();
+    expect(document.querySelector(".card-panel")).not.toBeNull();
+    expect(due().value).toBe("2026-11-01");
+    due().blur();
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+  });
+
+  it("half a date does not clear the saved one", async () => {
+    const { session } = open({ dueDate: "2026-11-01" });
+    const field = due();
+    key(field, "Backspace");
+    field.value = "";
+    Object.defineProperty(field, "validity", { value: { badInput: true } });
+    field.dispatchEvent(new Event("change", { bubbles: true }));
+    field.blur();
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+    expect(due().value).toBe("2026-11-01");
+    expect(due().closest(".date-field")?.querySelector(".field-error")?.textContent).toBe("Enter the whole date.");
+  });
+
+  it("a date picked with the mouse is saved at once, also after typing", async () => {
+    const { session } = open();
+    typeDate(due(), ["0002-12-25"]);
+    due().dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 2 }));
+    due().value = "2026-12-24";
+    due().dispatchEvent(new Event("change", { bubbles: true }));
+    await flush();
+    expect(session.send.mock.calls.map((c) => c[1])).toEqual([{ cardId: "card1", dueDate: "2026-12-24" }]);
+  });
+
+  it("the order of the two dates is checked against the room as it is when the person is done", async () => {
+    const { session } = open();
+    typeDate(due());
+    session.state.cards.card1!.startDate = "2027-01-01"; // set by someone else meanwhile
+    session.notify();
+    due().blur();
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+    expect(due().value).toBe("2026-12-25");
+    expect(due().closest(".date-field")?.querySelector(".field-error")?.textContent).toBe("The due date is before the start date.");
+  });
+});
+
+describe("the panel waits for a conversion and for a press", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    (document.querySelector(".card-panel-close") as HTMLElement | null)?.click();
+    document.body.replaceChildren();
+  });
+
+  it("a remote change during a conversion leaves the field alone and is drawn after it", () => {
+    vi.useFakeTimers();
+    const { session, returnFocus } = setup();
+    openCardPanel(session, "card1", { returnFocus });
+    const add = document.querySelector(".checklist-add-input") as HTMLInputElement;
+    add.dispatchEvent(new Event("compositionstart", { bubbles: true }));
+    session.state.cards.card1!.title = "Changed";
+    session.notify();
+    expect(document.querySelector(".checklist-add-input")).toBe(add);
+    add.value = "東京";
+    add.dispatchEvent(new Event("compositionend", { bubbles: true }));
+    add.dispatchEvent(new Event("input", { bubbles: true })); // some browsers send it last
+    vi.advanceTimersByTime(1);
+    expect(document.querySelector(".card-panel-title")?.textContent).toBe("Changed");
+    expect((document.querySelector(".checklist-add-input") as HTMLInputElement).value).toBe("東京");
+  });
+
+  it("a card deleted by someone else closes the panel also during a conversion", () => {
+    const { session, returnFocus } = setup();
+    openCardPanel(session, "card1", { returnFocus });
+    document.querySelector(".checklist-add-input")?.dispatchEvent(new Event("compositionstart", { bubbles: true }));
+    delete session.state.cards.card1;
+    session.notify();
+    expect(document.querySelector(".card-panel")).toBeNull();
+  });
+
+  it("a button that is pressed when the panel changes still gets its click", () => {
+    const { session, returnFocus } = setup();
+    openCardPanel(session, "card1", { returnFocus });
+    const edit = document.querySelector(".card-panel-edit-desc") as HTMLElement;
+    edit.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+    session.notify();
+    expect(edit.isConnected).toBe(true);
+    edit.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0 }));
+    edit.click();
+    expect(document.querySelector(".card-panel-desc-input")).not.toBeNull();
+  });
+});

@@ -20,6 +20,7 @@ import { closeMenu, openMenu } from "../ui/menu";
 import { closeToast } from "../ui/toast";
 import { raiseDrawer } from "../ui/drawer";
 import { closeAllPanels } from "../ui/panels";
+import { renderHold } from "../ui/render-hold";
 import { offlineBannerLines, renderOfflineBanner, renderSyncBanner, SYNC_BANNER_TEXT } from "../ui/states";
 import { renderRoomProblem } from "./error-page";
 import { renderLinkReplaced } from "./link-replaced";
@@ -884,7 +885,12 @@ export function renderBoard(
     if (fresh.length > 0) announce(fresh.join(" "));
   }
 
+  // While an input method converts text in a field of the board, the field must stay as it is: the
+  // rebuild waits for the end of the conversion.
+  const contentHold = renderHold(main, renderContent);
+
   function renderContent(): void {
+    if (contentHold.skip()) return;
     // Remember the focused field (key, caret, scroll) and the scroll positions, restore them after
     // the re-render so remote changes never move the user's place (D-027).
     const snap = captureFocus(main);
@@ -1190,6 +1196,7 @@ export function renderBoard(
     disableDrag();
     window.removeEventListener("beforeunload", onBeforeUnload);
     main.removeEventListener("keydown", onBoardKeydown);
+    contentHold.destroy();
     clearInterval(todayTimer); // the daily "today" refresh stops with the board
     presence.destroy(); // no presence list or timer survives the board
   };

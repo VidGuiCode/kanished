@@ -9,7 +9,8 @@ import { fieldError } from "../../ui/field-error";
 import type { FieldError } from "../../ui/field-error";
 import type { CardSectionContext } from "./context";
 import { renderSection } from "./context";
-import { onPanelClose, rerenderPanel } from "./panel-host";
+import { isRebuilding } from "../../ui/focus-keep";
+import { holdPanel, onPanelClose, releasePanel, rerenderPanel } from "./panel-host";
 
 type DateField = "startDate" | "dueDate";
 
@@ -110,10 +111,24 @@ export function renderPriorityDatesSection(ctx: CardSectionContext, today: strin
   return renderSection("Priority and dates", ...body);
 }
 
+// isTypingKey reports a key that changes a part of a date field: a digit, or an arrow up or down,
+// or one that empties the part. Space and Alt+Down open the calendar.
+function isTypingKey(ev: KeyboardEvent): boolean {
+  if (ev.ctrlKey || ev.metaKey || ev.altKey) return false;
+  if (ev.key.length === 1) return ev.key !== " ";
+  return ["Backspace", "Delete", "ArrowUp", "ArrowDown"].includes(ev.key);
+}
+
 // dateInput renders one labelled date input, its Clear button and its error line, which stands
 // directly under the row. An empty value means null. The resulting start ≤ due is checked before
 // anything is sent. A refused value stays in the field with its message under it; Clear shows
 // only while the field has a value.
+//
+// A date picked from the calendar is saved at once. A date typed on the keyboard is not done at its
+// first "change": the browser sends one as soon as the parts make a date, and the first digit of
+// the year already makes the year 2. A typed date is saved when the person leaves the field or
+// presses Enter; Escape gives the saved date back. The panel is not rebuilt meanwhile, because a
+// new field would put the cursor back on its first part.
 function dateInput(ctx: CardSectionContext, label: string, field: DateField): HTMLElement[] {
   const other: DateField = field === "startDate" ? "dueDate" : "startDate";
   const row = h("div", { class: "date-row" }, h("label", { class: "date-label", for: FIELD_ID[field] }, label));
@@ -141,15 +156,18 @@ function dateInput(ctx: CardSectionContext, label: string, field: DateField): HT
   // has no value to keep: the field shows the saved date again.
   const refuse = (value: string | null, message: string): void => {
     refused[field].value = value;
-    if (value === null) input.value = ctx.card[field] ?? "";
+    if (value === null) input.value = saved(field) ?? "";
     err.show(message);
     syncClear();
   };
 
-  const send = (value: string | null) => {
+  // saved is the stored date now: the panel does not follow the room while a date is typed.
+  const saved = (which: DateField): string | null => (ctx.session.state.cards[ctx.cardId] ?? ctx.card)[which];
+
+  const send = (value: string | null): Promise<void> => {
     forget(field);
     err.clear();
-    void ctx.session.send(T_CARD_UPDATED, { cardId: ctx.cardId, [field]: value }).then((res) => {
+    return ctx.session.send(T_CARD_UPDATED, { cardId: ctx.cardId, [field]: value }).then((res) => {
       if (res.ok) {
         // The other field's kept value was checked against the old date: it goes, and the field
         // shows what is saved again.
@@ -164,37 +182,91 @@ function dateInput(ctx: CardSectionContext, label: string, field: DateField): HT
     });
   };
 
-  input.addEventListener("change", () => {
+  // commit saves what the field holds. It resolves when the session has taken or refused it.
+  const commit = async (): Promise<void> => {
     const value = input.value === "" ? null : input.value;
     syncClear();
     if (value === null) {
-      if (ctx.card[field] === null) {
+      if (input.validity.badInput) {
+        refuse(null, "Enter the whole date."); // half a date is no wish to clear the saved one
+        rerenderPanel(); // a new field: the typed parts have no other way out
+        return;
+      }
+      if (saved(field) === null) {
         forget(field); // an emptied field that was never saved: nothing to send
         err.clear();
         return;
       }
-      send(null); // cleared
+      await send(null); // cleared
       return;
     }
     // start ≤ due on the resulting values, else refuse locally.
-    const start = field === "startDate" ? value : ctx.card.startDate;
-    const due = field === "dueDate" ? value : ctx.card.dueDate;
+    const start = field === "startDate" ? value : saved("startDate");
+    const due = field === "dueDate" ? value : saved("dueDate");
     if (start !== null && due !== null && start > due) {
       refuse(value, REFUSED_ORDER[field]);
       return;
     }
-    if (value === ctx.card[field]) {
+    if (value === saved(field)) {
       forget(field); // back to the saved date: nothing to send
       err.clear();
       return;
     }
-    send(value);
+    await send(value);
+  };
+
+  // typing: a date is being typed and not saved yet. byKey: the last thing the person did in the
+  // field was a key, so a "change" comes from typing and not from the calendar.
+  let typing = false;
+  let byKey = false;
+  const hold = `date:${field}`;
+  const finishTyping = (): void => {
+    typing = false;
+    void commit().finally(() => releasePanel(hold));
+  };
+  input.addEventListener("keydown", (ev) => {
+    const ke = ev as KeyboardEvent;
+    if (ke.key === "Enter" && typing) {
+      ke.preventDefault();
+      finishTyping();
+    } else if (ke.key === "Escape" && typing) {
+      ke.preventDefault(); // it leaves the typed date and not the card
+      typing = false;
+      input.value = refused[field].value ?? saved(field) ?? "";
+      syncClear();
+      releasePanel(hold);
+      rerenderPanel(); // a half-typed date shows until the field is a new one
+    } else if (isTypingKey(ke)) {
+      typing = true;
+      byKey = true;
+      holdPanel(hold);
+    }
+  });
+  input.addEventListener("pointerdown", () => {
+    byKey = false; // the calendar opens with a press
+  });
+  input.addEventListener("change", () => {
+    if (typing && byKey) syncClear();
+    else if (typing) finishTyping();
+    else void commit();
+  });
+  input.addEventListener("blur", (ev) => {
+    if (!typing || isRebuilding()) return;
+    // Another window took the focus and the field has it back later. A year below 1000 is then a
+    // year that is still being typed.
+    if (document.activeElement === input && (input.value === "" || input.value < "1000")) return;
+    if ((ev as FocusEvent).relatedTarget === clear) {
+      typing = false; // Clear drops the typed date
+      releasePanel(hold);
+      return;
+    }
+    finishTyping();
   });
   clear.addEventListener("click", () => {
-    const hadSaved = ctx.card[field] !== null;
+    const hadSaved = saved(field) !== null;
     input.value = "";
     syncClear();
-    if (hadSaved) send(null);
+    if (hadSaved) void send(null);
     else {
       forget(field);
       err.clear();
