@@ -10,6 +10,7 @@ import {
   linksOf,
   mark,
   openRoomMenu,
+  recordSecrets,
   roomMenu,
   roomMenuLabels,
   roomMenuYou,
@@ -161,6 +162,40 @@ test.describe("header, share and owner key (P2-04)", () => {
     await expect(rows.nth(1).locator(".share-link")).toHaveValue(view);
     await page2.close();
     await ctx2.close();
+  });
+
+  test("a server that does not answer: the known links show at once, and a late answer brings the newer one", async ({ page, browser }) => {
+    const { owner, edit, view } = await createRoom(page);
+    // Another owner device resets the join link; this page does not know it yet.
+    const ctx2 = await browser.newContext();
+    const page2 = await ctx2.newPage();
+    await page2.goto(owner);
+    await joinRoom(page2, `Owner2 ${mark()}`);
+    await page2.click(".share-button");
+    const otherRow = page2.locator('.share-row[data-role="edit"]');
+    await otherRow.locator(".share-reset").click();
+    await page2.locator(".dialog", { hasText: "Reset the join link?" }).locator(".dialog-confirm").click();
+    await expect(otherRow.locator(".share-reset-note")).toBeVisible();
+    const newEdit = await otherRow.locator(".share-link").inputValue();
+    await recordSecrets(newEdit);
+    await ctx2.close();
+
+    let answer = (): void => {};
+    const held = new Promise<void>((r) => (answer = r));
+    await page.route(/\/api\/v1\/rooms\/[^/?]+$/, async (route) => {
+      await held;
+      await route.continue();
+    });
+    await page.click(".share-button");
+    const rows = page.locator(".share-row");
+    await expect(rows.nth(0).locator(".share-link")).toHaveValue(edit, { timeout: 2000 });
+    await expect(rows.nth(1).locator(".share-link")).toHaveValue(view);
+    await expect(page.locator(".share-check")).toHaveText("Checking whether these links are the current ones…");
+    await expect(rows.nth(0).locator(".share-copy")).toBeFocused();
+    answer();
+    await expect(rows.nth(0).locator(".share-link")).toHaveValue(newEdit);
+    await expect(rows.nth(1).locator(".share-link")).toHaveValue(view);
+    await expect(page.locator(".share-check")).toHaveCount(0);
   });
 
   test("rename: owner renames; header, member browser (live) and the start-page list show the new name", async ({ page, browser }) => {

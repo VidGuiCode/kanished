@@ -10,7 +10,7 @@ import type { RoomSession } from "../room/session";
 import { ApiClient } from "../api/client";
 import { hashSecret } from "../crypto/secrets";
 import { importKey, seal } from "../crypto/aead";
-import { LINKS_NOT_CHECKED, oldTokensLine, openShareDialog, shareLinks, TOKENS_NOT_CHECKED } from "./share";
+import { LINKS_CHECKING, LINKS_NOT_CHECKED, oldTokensLine, openShareDialog, shareLinks, TOKENS_NOT_CHECKED } from "./share";
 
 const HOST = "http://localhost:8080";
 const KEY = new Uint8Array(32).fill(1);
@@ -1006,5 +1006,349 @@ describe("openShareDialog reset link (P2-18)", () => {
     await waitUntil(rowsShown, "the share rows");
     expect(secretOf(shownLink("edit"))).toBe(b64u(await deriveLinkSecret(OWNER, "edit", 2)));
     expect(document.querySelector(".share-unchecked")?.textContent).toBe(LINKS_NOT_CHECKED);
+  });
+
+  // ---- A reset whose answer got lost, and every way on from there ----
+
+  // roomServer behaves like the real server for both links. fate says what happens to the nth reset:
+  // "lost" = stored, but no answer arrives; "dropped" = it never arrives; a promise = the answer
+  // waits for it. A gate, while set, holds back the room info as it was when it was asked for.
+  function roomServer(o: { tokens?: { tokenId: string }[]; stored?: { view: number; edit: number }; fate?: (nth: number) => "lost" | "dropped" | Promise<void> | void } = {}) {
+    const server = {
+      stored: o.stored ?? { view: 1, edit: 1 },
+      tokens: o.tokens ?? [],
+      down: false, // no request arrives
+      tokensDown: false, // the token list and revoking fail
+      gate: null as Promise<void> | null,
+    };
+    const failed = (): Response => jsonResponse(500, { error: { code: "internal", message: "x" } });
+    let nth = 0;
+    const { calls, api } = fakeApiClient(async (call) => {
+      const method = call.init.method ?? "GET";
+      if (server.down) throw new TypeError("offline");
+      if (call.url.endsWith("/tokens")) return server.tokensDown ? failed() : jsonResponse(200, { tokens: server.tokens });
+      if (method === "DELETE") {
+        if (server.tokensDown) return failed();
+        server.tokens = server.tokens.filter((t) => !call.url.endsWith(t.tokenId));
+        return new Response(null, { status: 204 });
+      }
+      if (method === "POST") {
+        nth += 1;
+        const fate = o.fate?.(nth);
+        if (fate === "dropped") throw new TypeError("connection lost");
+        const role = call.url.endsWith("/view") ? "view" : "edit";
+        const { version } = JSON.parse(String(call.init.body)) as { version: number };
+        const ok = version === server.stored[role] + 1;
+        if (ok) server.stored = { ...server.stored, [role]: version };
+        if (fate === "lost") throw new TypeError("connection lost");
+        await fate;
+        return ok ? new Response(null, { status: 204 }) : jsonResponse(409, { error: { code: "conflict", message: "x" } });
+      }
+      const answer = roomInfoBody(server.stored);
+      if (server.gate !== null) await server.gate;
+      return jsonResponse(200, answer);
+    });
+    return { calls, api, server };
+  }
+
+  // gate is a promise with its key.
+  function gate(): { wait: Promise<void>; open: () => void } {
+    let open = (): void => {};
+    const wait = new Promise<void>((r) => (open = r));
+    return { wait, open };
+  }
+
+  const rowOf = (role: "edit" | "view"): HTMLElement => document.querySelector(`.share-row[data-role="${role}"]`) as HTMLElement;
+  const retryOf = (role: "edit" | "view"): HTMLElement | null => rowOf(role)?.querySelector<HTMLElement>(".share-reset-status .retry-button") ?? null;
+  const questionOpen = (): boolean => document.querySelector(".share-reset-actions") !== null;
+  const press = (role: "edit" | "view"): void => (rowOf(role).querySelector(".share-reset") as HTMLElement).click();
+  const answer = (button: string): void => (document.querySelector(`.share-reset-actions ${button}`) as HTMLElement).click();
+  const settled = (): Promise<void> => new Promise((r) => setTimeout(r, 30));
+  const linkIs = async (role: "edit" | "view", version: number): Promise<void> =>
+    expect(secretOf(shownLink(role))).toBe(b64u(await deriveLinkSecret(OWNER, role, version)));
+
+  async function openShare(session: RoomSession, api: ApiClient): Promise<void> {
+    void openShareDialog(session, { device: device("owner"), api });
+    await waitUntil(rowsShown, "the share rows");
+  }
+
+  // loseReset opens Share, answers "Reset and revoke these" for the token of the join link, and waits
+  // for the failure in the row.
+  async function loseReset(fate: "lost" | "dropped") {
+    const made = roomServer({
+      tokens: [await tokenRow("tokenid0001", "Agent A", { role: "edit", linkVersion: 1 })],
+      fate: (nth) => (nth === 1 ? fate : undefined),
+    });
+    const session = fakeSession("owner", OWNER, { view: 1, edit: 1 });
+    await openShare(session, made.api);
+    press("edit");
+    await waitUntil(questionOpen, "the question");
+    answer(".dialog-confirm");
+    await waitUntil(() => retryOf("edit") !== null, "the failure");
+    expect(retryOf("edit")?.textContent).toBe("Try again");
+    return { ...made, session };
+  }
+
+  const waysOn: { name: string; go: (session: RoomSession, api: ApiClient) => Promise<void> }[] = [
+    { name: "Try again", go: async () => retryOf("edit")?.click() },
+    { name: "Reset link again", go: async () => press("edit") },
+    {
+      name: "Share closed and opened again",
+      go: async (session, api) => {
+        closeShare();
+        await openShare(session, api);
+      },
+    },
+    {
+      name: "a cancelled reset of the other link",
+      go: async () => {
+        press("view");
+        await waitUntil(questionOpen, "the question about the view link");
+        answer(".dialog-cancel");
+      },
+    },
+    {
+      name: "a reset of the other link",
+      go: async () => {
+        press("view");
+        await waitUntil(questionOpen, "the question about the view link");
+        answer(".dialog-confirm");
+        await waitUntil(() => rowOf("view").querySelector(".share-reset-note") !== null, "the new view link");
+      },
+    },
+  ];
+
+  it.each(waysOn)("a stored reset without an answer, then $name: the chosen tokens are revoked", async ({ go }) => {
+    const { calls, api, server, session } = await loseReset("lost");
+    await go(session, api);
+    await waitUntil(() => document.querySelector(".share-revoke-done") !== null, "the revoke result");
+    await waitUntil(() => retryOf("edit") === null, "the finished row");
+    expect(revokeStatus().textContent).toBe("The API tokens of the old link were revoked.");
+    expect(revoked(calls)).toEqual(["tokenid0001"]);
+    expect(server.stored.edit).toBe(2);
+    await linkIs("edit", 2);
+    expect(questionOpen()).toBe(false);
+  });
+
+  it.each(waysOn.slice(0, 3))("a stored reset without an answer, then $name: the row shows the new link as reset", async ({ go }) => {
+    const { api, session } = await loseReset("lost");
+    await go(session, api);
+    await waitUntil(() => rowOf("edit")?.querySelector(".share-reset-note") !== null, "the note");
+    await linkIs("edit", 2);
+  });
+
+  it.each(waysOn.slice(1))("a reset that was never stored, then $name: not shown as done, and nothing is lost", async ({ name, go }) => {
+    const { calls, api, server, session } = await loseReset("dropped");
+    await go(session, api);
+    if (name === "Reset link again") {
+      await waitUntil(questionOpen, "the second question");
+      expect(resetDialog().querySelector(".share-reset-tokens")?.textContent).toBe(oldTokensLine(["Agent A"]));
+      answer(".dialog-cancel");
+    }
+    await settled();
+    expect(server.stored.edit).toBe(1);
+    await linkIs("edit", 1);
+    expect(rowOf("edit").querySelector(".share-reset-note")).toBeNull();
+    expect(revokeStatus().textContent).toBe("");
+    expect(revoked(calls)).toEqual([]);
+    // The answer of the owner is still there.
+    expect(retryOf("edit")?.textContent).toBe("Try again");
+    retryOf("edit")?.click();
+    await waitUntil(() => document.querySelector(".share-revoke-done") !== null, "the revoke result");
+    expect(revoked(calls)).toEqual(["tokenid0001"]);
+    await linkIs("edit", 2);
+  });
+
+  it("a lost reset of a version the server did not name is not shown as done, but its tokens are revoked", async () => {
+    // The page knows version 1; another device stored version 2 before the question.
+    const { calls, api, server } = roomServer({
+      stored: { view: 1, edit: 2 },
+      tokens: [
+        await tokenRow("tokenid0001", "Agent A", { role: "edit", linkVersion: 1 }),
+        await tokenRow("tokenid0002", "Carol", { role: "edit", linkVersion: 2 }),
+      ],
+      fate: () => "lost",
+    });
+    const failing = new ApiClient({ secret: OWNER });
+    Object.assign(failing, {
+      getRoom: () => Promise.reject(new Error("no answer")),
+      listTokens: api.listTokens.bind(api),
+      replaceLink: api.replaceLink.bind(api),
+    });
+    const session = fakeSession("owner", OWNER, { view: 1, edit: 1 });
+    await openShare(session, failing);
+    press("edit");
+    await waitUntil(questionOpen, "the question");
+    answer(".dialog-confirm");
+    await waitUntil(() => retryOf("edit") !== null, "the failure");
+    closeShare();
+    await openShare(session, api);
+    await waitUntil(() => document.querySelector(".share-revoke-done") !== null, "the revoke result");
+    expect(server.stored.edit).toBe(2);
+    await linkIs("edit", 2);
+    expect(revoked(calls)).toEqual(["tokenid0001"]);
+    expect(document.querySelector(".share-reset-note")).toBeNull();
+    expect(rowOf("edit").querySelector(".share-reset-status")?.textContent).toContain("Someone else changed this at the same time.");
+    expect(retryOf("edit")?.textContent).toBe("Reload");
+    retryOf("edit")?.click();
+    await waitUntil(() => retryOf("edit") === null, "the row without its message");
+    expect(revoked(calls)).toEqual(["tokenid0001"]);
+  });
+
+  it("tokens that could not be revoked are revoked when Share opens again", async () => {
+    const { calls, api, server, session } = await loseReset("lost");
+    server.tokensDown = true;
+    retryOf("edit")?.click();
+    await waitUntil(() => revokeStatus().querySelector(".retry-button") !== null, "the failed revoke");
+    expect(revokeStatus().textContent).toContain("Could not revoke Agent A.");
+    // The next reset has nothing to say about tokens and leaves the line alone.
+    press("view");
+    await waitUntil(questionOpen, "the question about the view link");
+    answer(".dialog-confirm");
+    await waitUntil(() => rowOf("view").querySelector(".share-reset-note") !== null, "the new view link");
+    await settled();
+    expect(revokeStatus().textContent).toContain("Could not revoke Agent A.");
+    closeShare();
+    server.tokensDown = false;
+    await openShare(session, api);
+    await waitUntil(() => document.querySelector(".share-revoke-done") !== null, "the revoke result");
+    expect(server.tokens).toEqual([]);
+    expect(resets(calls).filter((c) => c.url.endsWith("/edit"))).toHaveLength(2);
+  });
+
+  it("the second question names the tokens of the first one when the list cannot be read any more", async () => {
+    const { calls, server } = await loseReset("dropped");
+    server.tokensDown = true;
+    press("edit");
+    await waitUntil(questionOpen, "the second question");
+    expect(resetDialog().querySelector(".share-reset-tokens")?.textContent).toBe(oldTokensLine(["Agent A"]));
+    expect(resetDialog().querySelector(".share-reset-unchecked")?.textContent).toBe(TOKENS_NOT_CHECKED);
+    server.tokensDown = false;
+    answer(".dialog-confirm");
+    await waitUntil(() => document.querySelector(".share-revoke-done") !== null, "the revoke result");
+    expect(revoked(calls)).toEqual(["tokenid0001"]);
+  });
+
+  it("a reset that still waits when Share is closed goes on in the reopened dialog", async () => {
+    const hold = gate();
+    const { calls, api } = roomServer({
+      tokens: [await tokenRow("tokenid0001", "Agent A", { role: "edit", linkVersion: 1 })],
+      fate: () => hold.wait,
+    });
+    const session = fakeSession("owner", OWNER, { view: 1, edit: 1 });
+    await openShare(session, api);
+    press("edit");
+    await waitUntil(questionOpen, "the question");
+    answer(".dialog-confirm");
+    await waitUntil(() => resets(calls).length === 1, "the reset");
+    closeShare();
+    await openShare(session, api);
+    await settled();
+    const button = rowOf("edit").querySelector(".share-reset") as HTMLButtonElement;
+    expect([button.textContent, button.disabled]).toEqual(["Resetting…", true]);
+    expect(rowOf("edit").querySelector(".share-reset-note")).toBeNull();
+    hold.open();
+    await waitUntil(() => document.querySelector(".share-revoke-done") !== null, "the revoke result");
+    expect(rowOf("edit").querySelector(".share-reset-note")).not.toBeNull();
+    await linkIs("edit", 2);
+    expect(revoked(calls)).toEqual(["tokenid0001"]);
+  });
+
+  // ---- A server that takes its time ----
+
+  // openHanging opens Share while the server does not answer; the page knows version 1 of both links
+  // and the server's answer, when it comes, names join link version 2.
+  async function openHanging(o: Parameters<typeof roomServer>[0] = {}) {
+    const made = roomServer({ stored: { view: 1, edit: 2 }, ...o });
+    const hold = gate();
+    made.server.gate = hold.wait;
+    await openShare(fakeSession("owner", OWNER, { view: 1, edit: 1 }), made.api);
+    made.server.gate = null; // later questions are answered at once
+    await linkIs("edit", 1);
+    expect(document.querySelector(".share-check")?.textContent).toBe(LINKS_CHECKING);
+    return { ...made, answerNow: hold.open };
+  }
+
+  it("the known links show without an answer, and a late answer replaces them", async () => {
+    const { answerNow } = await openHanging();
+    expect(document.querySelectorAll(".share-copy")).toHaveLength(2);
+    answerNow();
+    await waitUntil(() => document.querySelector(".share-check") === null, "the answer");
+    await waitUntil(() => rowOf("edit").isConnected, "the rows");
+    await settled();
+    await linkIs("edit", 2);
+    await linkIs("view", 1);
+  });
+
+  it("a late answer that names the same versions leaves the rows alone", async () => {
+    const { answerNow } = await openHanging({ stored: { view: 1, edit: 1 } });
+    const row = rowOf("edit");
+    (row.querySelector(".share-qr-toggle") as HTMLElement).click();
+    answerNow();
+    await waitUntil(() => document.querySelector(".share-check") === null, "the answer");
+    await settled();
+    expect(rowOf("edit")).toBe(row);
+    expect(row.querySelector(".share-qr svg")).not.toBeNull();
+  });
+
+  it("a check that fails late says that the links could not be checked", async () => {
+    let fail = (): void => {};
+    const { api } = fakeApiClient(() => new Promise((_, reject) => (fail = () => reject(new TypeError("connection lost")))));
+    await openShare(fakeSession("owner", OWNER, { view: 1, edit: 1 }), api);
+    const row = rowOf("edit");
+    fail();
+    await waitUntil(() => document.querySelector(".share-unchecked") !== null, "the note");
+    expect(document.querySelector(".share-check")?.textContent).toBe(LINKS_NOT_CHECKED);
+    expect(rowOf("edit")).toBe(row);
+  });
+
+  it("a late answer never changes the rows under an open question; they follow when it is closed", async () => {
+    const { answerNow, server } = await openHanging();
+    server.down = true; // the reset dialog cannot ask for the versions either
+    press("edit");
+    await waitUntil(questionOpen, "the question");
+    server.down = false;
+    const row = rowOf("edit");
+    answerNow();
+    await settled();
+    expect(questionOpen()).toBe(true);
+    expect(rowOf("edit")).toBe(row);
+    await linkIs("edit", 1);
+    answer(".dialog-cancel");
+    await waitUntil(() => !row.isConnected, "the new rows");
+    await linkIs("edit", 2);
+  });
+
+  it("a late answer never changes the rows while a reset waits; they follow when it is over", async () => {
+    const hold = gate();
+    const { answerNow, server, calls } = await openHanging({ fate: () => hold.wait });
+    server.down = true;
+    press("view");
+    await waitUntil(questionOpen, "the question");
+    server.down = false;
+    answer(".dialog-confirm");
+    await waitUntil(() => resets(calls).length === 1, "the reset");
+    const row = rowOf("edit");
+    answerNow();
+    await settled();
+    expect(rowOf("edit")).toBe(row);
+    await linkIs("edit", 1);
+    hold.open();
+    await waitUntil(() => rowOf("view")?.querySelector(".share-reset-note") !== null, "the new view link");
+    await linkIs("edit", 2);
+    await linkIs("view", 2);
+  });
+
+  it("an answer from before a reset does not bring the old link back", async () => {
+    const { answerNow } = await openHanging({ stored: { view: 1, edit: 1 } });
+    press("edit");
+    await waitUntil(questionOpen, "the question");
+    answer(".dialog-confirm");
+    await resetDone();
+    await linkIs("edit", 2);
+    answerNow(); // it names version 1
+    await settled();
+    await linkIs("edit", 2);
+    expect(document.querySelector(".share-check")).toBeNull();
   });
 });
