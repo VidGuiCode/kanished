@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -416,7 +417,7 @@ func TestTokenChurnStaysSmall(t *testing.T) {
 	}
 	defer st.release(r)
 	var rows, named int
-	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(name_blob) FROM credentials WHERE revoked = 1`).Scan(&rows, &named); err != nil {
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(name_blob) FROM credentials WHERE revoked > 0`).Scan(&rows, &named); err != nil {
 		t.Fatal(err)
 	}
 	if rows != revokedKept || named != 0 {
@@ -427,6 +428,56 @@ func TestTokenChurnStaysSmall(t *testing.T) {
 	}
 	if _, err := st.Authenticate(ctx, testRoomID, firstHash); err != nil {
 		t.Errorf("the active token: %v", err)
+	}
+}
+
+// TestRevokedHashOfOldToken: the server keeps the hashes of the last revoked tokens, not of the last
+// created ones. A token older than revokedKept revoked ones is refused after its own revocation, also
+// when the others were revoked by a version that stored revoked = 1 for all of them.
+func TestRevokedHashOfOldToken(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("legacy=%v", legacy), func(t *testing.T) {
+			ctx := t.Context()
+			st := newTestStore(t)
+			createTestRoom(t, st, testRoomID)
+			owner := linkCred(st, testRoomID, RoleOwner)
+			revoke := func(id string) {
+				t.Helper()
+				if err := st.RevokeToken(ctx, testRoomID, owner, id, 3); err != nil {
+					t.Fatal(err)
+				}
+			}
+			churn := func(n int) {
+				t.Helper()
+				for i := 0; i < n; i++ {
+					nt, _ := tokenFor(t, "local", "edit", "edit", 0)
+					revoke(mustCreateToken(t, st, nt, 2))
+				}
+			}
+			old, _ := tokenFor(t, "local", "edit", "edit", 0)
+			oldID := mustCreateToken(t, st, old, 1)
+			churn(revokedKept)
+			if legacy {
+				r, err := st.acquire(ctx, testRoomID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = r.db.ExecContext(ctx, `UPDATE credentials SET revoked = 1 WHERE revoked > 0`)
+				st.release(r)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			revoke(oldID)
+			churn(revokedKept - 1)
+			if _, err := st.CreateToken(ctx, testRoomID, owner, old, 20, 4); !errors.Is(err, ErrConflict) {
+				t.Errorf("hash with %d revocations after its own: %v, want ErrConflict", revokedKept-1, err)
+			}
+			churn(1)
+			if _, err := st.CreateToken(ctx, testRoomID, owner, old, 20, 4); err != nil {
+				t.Errorf("hash with %d revocations after its own: %v, want nil", revokedKept, err)
+			}
+		})
 	}
 }
 
