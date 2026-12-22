@@ -143,6 +143,11 @@ func matchLabel(st *events.State, name string) (string, bool) {
 		return lid, true
 	}
 	// An agent may copy the name as get_board prints it.
+	if copied := fromListed(name); copied != name {
+		if lid, ok := matchLabelName(st, copied); ok {
+			return lid, true
+		}
+	}
 	if plain := unescapeInline(name); plain != name {
 		return matchLabelName(st, plain)
 	}
@@ -167,23 +172,24 @@ func matchLabelName(st *events.State, name string) (string, bool) {
 	return "", false
 }
 
-// pickLabels checks label names (1-40 after trimming), matches existing labels and drops names
-// that mean the same label. New labels get a fresh id.
+// pickLabels matches existing labels, checks the names of new ones (1-40 after trimming, counted
+// without the escapes of the output) and drops names that mean the same label. New labels get a
+// fresh id.
 func pickLabels(st *events.State, names []string) ([]labelPick, error) {
 	var out []labelPick
 	newKeys := map[string]bool{}
 	for _, raw := range names {
-		name, err := checkText("label name", raw, events.MaxLabelName, true)
-		if err != nil {
-			return nil, err
-		}
-		if lid, ok := matchLabel(st, name); ok {
+		sent := events.TrimASCII(raw)
+		if lid, ok := matchLabel(st, sent); ok {
 			if !pickHas(out, lid) {
 				out = append(out, labelPick{id: lid, name: st.Labels[lid].Name})
 			}
 			continue
 		}
-		name = fromInline(name)
+		name, err := checkText("label name", fromListed(sent), events.MaxLabelName, true)
+		if err != nil {
+			return nil, err
+		}
 		key := events.LabelKey(name)
 		if newKeys[key] {
 			continue

@@ -121,6 +121,9 @@ func fromInline(s string) string {
 // listed is inline for a name in a list, where a comma would start another entry.
 func listed(s string) string { return strings.ReplaceAll(inline(s), ",", `\,`) }
 
+// fromListed is fromInline for a name that listed printed: its commas lose their backslash first.
+func fromListed(s string) string { return fromInline(strings.ReplaceAll(s, `\,`, ",")) }
+
 // linkText is a title inside the brackets of a Markdown link.
 func linkText(s string) string {
 	return strings.NewReplacer(`[`, `\[`, `]`, `\]`).Replace(escaper.Replace(oneLine(s)))
