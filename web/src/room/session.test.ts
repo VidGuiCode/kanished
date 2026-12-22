@@ -690,6 +690,20 @@ async function openRoomWithCard(keyBytes: Uint8Array, fake: ReturnType<typeof fa
   return { s, key };
 }
 
+describe("RoomSession event size (PROTOCOL.md §4.1)", () => {
+  it("refuses an event over 64 KiB before it is queued, so the form keeps the text", async () => {
+    const fake = fakeApi("edit");
+    const { s } = await openRoomWithCard(newKey(), fake);
+    const describeWith = (n: number) => s.send("card.updated", { cardId: CARD, description: "漢".repeat(n) });
+    expect(await describeWith(17_000)).toEqual({ ok: false, code: "payload_too_large", message: "This is too large to save." });
+    expect(s.pendingCount).toBe(0);
+    expect(s.state.cards[CARD]?.description).toBe("");
+    expect(fake.posted).toHaveLength(0);
+    expect((await describeWith(16_000)).ok).toBe(true);
+    s.stop();
+  });
+});
+
 // remoteEnv builds a valid encrypted envelope as if the server stored it.
 async function remoteEnv(key: CryptoKey, seq: number, p: Payload, id?: string): Promise<Envelope> {
   const blob = await encryptPayload(key, ROOM, p);

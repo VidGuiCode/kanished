@@ -204,4 +204,17 @@ test.describe("unsaved text in a card (P2-FIX-31)", () => {
     await expect(panel).toHaveCount(0);
     await expect(page.locator(".card", { hasText: `${title} v2` }).first()).toBeFocused();
   });
+
+  test("a description the server could not store stays in its editor, with the reason in the card", async ({ page }) => {
+    await createRoom(page, { roomName: `Large ${mark()}` });
+    const title = `Card ${mark()}`;
+    await addCard(page, "To do", title);
+    await openCard(page, title);
+    await page.locator(".card-panel-add-desc").click();
+    const text = `${mark()} ${"漢".repeat(17_000)}`; // under 20,000 characters, over 64 KiB
+    await page.locator(".card-panel-desc-input").fill(text);
+    await page.locator(".card-panel-save").click();
+    await expect(page.locator(".card-panel > .state-error")).toHaveText("This is too large to save.", { timeout: T });
+    await expect(page.locator(".card-panel-desc-input")).toHaveValue(text);
+  });
 });

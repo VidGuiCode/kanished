@@ -84,7 +84,9 @@ without a prototype; `constructor` is a valid id, `__proto__` is not).
 - `id`: client-chosen; posting the same `id` twice returns the existing `seq` (idempotent retry).
 - `actor`: assigned by the server: `link:view` / `link:edit` / `link:owner` or `token:<tokenId>`.
 - `ts`: server time when stored.
-- `blob`: encrypted payload (§4.2), max **64 KiB** encoded.
+- `blob`: encrypted payload (§4.2), max **64 KiB** encoded. The sender checks this before it sends:
+  a text within the character limits of §4.3 can still be too large (a description of more than
+  about 16,000 characters outside Latin script).
 
 ### 4.2 Payload (inside the blob)
 
