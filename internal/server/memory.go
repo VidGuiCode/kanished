@@ -59,6 +59,7 @@ type upload struct {
 	ctx  context.Context
 	conn *limitedConn
 	key  string
+	size int64 // bytes the client announced, or the most it may send
 	wait time.Duration
 	stop func() // ends a Read that waits for the client
 
@@ -173,19 +174,23 @@ func (us *uploads) makeRoom(u *upload, n int64, now time.Time) {
 // own u's client has used up its own share, and only its own uploads count: ending one of
 // another client would not help u.
 //
-// The upload that is furthest behind uploadRate goes first, which can be u itself. When all are in
-// time, they may only wait for each other: then the newest that waits goes, if it is newer than u.
-// While another one still arrives and may be done soon, that happens after half of u's wait only.
+// Late uploads go first, which can be u itself: of these the one that would still need the longest.
+// Not the one that is furthest behind: of equally slow uploads that is the oldest, so each new one
+// would end the one that is almost done. When all are in time, they may only wait for each other:
+// then the newest that waits goes, if it is newer than u. While another one still arrives and may be
+// done soon, that happens after half of u's wait only.
 func (us *uploads) giveWay(u *upload, own bool, now time.Time) *upload {
-	var latest, newest *upload
-	var most time.Duration
+	var slowest, newest *upload
+	var longest float64
 	arriving := false
 	for v := range us.active {
 		if v.held == 0 || v.busy || v.done || own && v.key != u.key {
 			continue
 		}
-		if late := v.late(now); late > most {
-			latest, most = v, late
+		if v.late(now) {
+			if left := v.left(now); slowest == nil || left > longest {
+				slowest, longest = v, left
+			}
 		}
 		if v.since.IsZero() {
 			arriving = true
@@ -193,8 +198,8 @@ func (us *uploads) giveWay(u *upload, own bool, now time.Time) *upload {
 			newest = v
 		}
 	}
-	if latest != nil {
-		return latest
+	if slowest != nil {
+		return slowest
 	}
 	if arriving && now.Sub(u.since) < u.wait/2 {
 		return nil
@@ -202,13 +207,24 @@ func (us *uploads) giveWay(u *upload, own bool, now time.Time) *upload {
 	return newest
 }
 
-// late returns how far the upload is behind uploadRate; 0 or less is in time. The caller holds
-// from.mu.
-func (u *upload) late(now time.Time) time.Duration {
+// sending returns how long the client has been sending the body, without its waits for memory. The
+// caller holds from.mu.
+func (u *upload) sending(now time.Time) time.Duration {
 	if !u.since.IsZero() {
 		now = u.since
 	}
-	return now.Sub(u.began) - uploadGrace - time.Duration(u.got)*time.Second/uploadRate
+	return now.Sub(u.began)
+}
+
+// late reports whether the upload is behind uploadRate. The caller holds from.mu.
+func (u *upload) late(now time.Time) bool {
+	return u.sending(now) > uploadGrace+time.Duration(u.got)*time.Second/uploadRate
+}
+
+// left returns the seconds until the rest of the body is here at the speed so far. The caller holds
+// from.mu.
+func (u *upload) left(now time.Time) float64 {
+	return float64(max(u.size-u.got, 0)) * u.sending(now).Seconds() / float64(max(u.got, 1))
 }
 
 // refuse marks an upload as ended for lack of memory. The caller holds us.mu.
@@ -275,11 +291,15 @@ func limitBody(w http.ResponseWriter, r *http.Request, limit int64) *upload {
 		src:   http.MaxBytesReader(w, r.Body, limit),
 		ctx:   r.Context(),
 		conn:  connOf(r),
+		size:  limit,
 		began: time.Now(),
 		stop: func() {
 			// Without support for deadlines (tests) the client ends the request.
 			_ = http.NewResponseController(w).SetReadDeadline(time.Now())
 		},
+	}
+	if r.ContentLength >= 0 {
+		u.size = r.ContentLength
 	}
 	m, _ := r.Context().Value(memoryKey{}).(*requestMemory)
 	if m == nil { // no middleware (a handler called directly)

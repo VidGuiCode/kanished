@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
 	"strings"
@@ -68,7 +69,7 @@ func uploadAll(us *uploads, clients []client) (stored int, took time.Duration) {
 			end := sync.OnceFunc(func() { close(src.stop) })
 			timeout := time.AfterFunc(30*time.Second, end) // the server's ReadTimeout
 			defer timeout.Stop()
-			u := &upload{from: us, src: src, ctx: context.Background(), key: c.key, wait: memoryWait, began: time.Now(), stop: end}
+			u := &upload{from: us, src: src, ctx: context.Background(), key: c.key, size: int64(c.size), wait: memoryWait, began: time.Now(), stop: end}
 			us.start(u)
 			defer us.release(u)
 			var err error
@@ -155,6 +156,112 @@ func TestUploadsTogether(t *testing.T) {
 			run(t, snapshots, clients, 1)
 		}
 	})
+}
+
+// TestSlowUploadsKeepComing starts a slow upload every few seconds, for longer than one takes: those
+// that are almost done are not ended for the new ones.
+func TestSlowUploadsKeepComing(t *testing.T) {
+	const kb = 1000
+	run := func(t *testing.T, clients []client) (stored int) {
+		t.Helper()
+		synctest.Test(t, func(t *testing.T) {
+			stored, _ = uploadAll(newUploads(snapshotBodyMemory, snapshotBodyMemory), clients)
+		})
+		return stored
+	}
+	// Equal boards at 200 kB/s, as from the browsers of one room.
+	for _, c := range []struct {
+		size    int
+		every   time.Duration
+		n       int
+		atLeast int
+	}{
+		{5_000 * kb, 5 * time.Second, 14, 4},
+		{5_000 * kb, 5 * time.Second, 60, 15},
+		{4_000 * kb, 3 * time.Second, 60, 20},
+		{2_670 * kb, 2 * time.Second, 60, 35},
+	} {
+		t.Run(fmt.Sprintf("%d x %d kB, one every %s", c.n, c.size/kb, c.every), func(t *testing.T) {
+			clients := make([]client, c.n)
+			for i := range clients {
+				clients[i] = client{key: fmt.Sprint(i), size: c.size, rate: 200 * kb, after: time.Duration(i) * c.every}
+			}
+			if stored := run(t, clients); stored < c.atLeast {
+				t.Errorf("%d stored, want at least %d", stored, c.atLeast)
+			}
+		})
+	}
+	// Different boards and speeds: about 235 of 600. About 160 when only the bytes that arrived decide,
+	// 172 when the delay does.
+	t.Run("different sizes and speeds", func(t *testing.T) {
+		rnd := rand.New(rand.NewPCG(3, 4))
+		stored, sent := 0, 0
+		for range 10 {
+			clients := make([]client, 60)
+			var after time.Duration
+			for i := range clients {
+				rate := 120*kb + rnd.IntN(140*kb)
+				after += time.Duration(rnd.Int64N(int64(2500 * time.Millisecond)))
+				clients[i] = client{key: fmt.Sprint(i), size: rate * (5 + rnd.IntN(20)), rate: rate, after: after}
+			}
+			stored += run(t, clients)
+			sent += len(clients)
+		}
+		if stored < 210 {
+			t.Errorf("%d of %d stored, want at least 210", stored, sent)
+		}
+	})
+}
+
+// TestWhichLateUploadGivesWay checks the choice between uploads that are all late.
+func TestWhichLateUploadGivesWay(t *testing.T) {
+	type up struct {
+		size, got int64
+		sending   time.Duration
+	}
+	const kb, s = 1000, time.Second
+	cases := []struct {
+		name string
+		ups  []up // the first one asks
+		ends int
+	}{
+		{"same size and speed: the newer one", []up{{5000 * kb, 4000 * kb, 20 * s}, {5000 * kb, 1000 * kb, 5 * s}}, 1},
+		{"it can be the one that asks", []up{{5000 * kb, 1000 * kb, 5 * s}, {5000 * kb, 4000 * kb, 20 * s}}, 0},
+		{"same size and part: the slower one", []up{{5000 * kb, 2000 * kb, 10 * s}, {5000 * kb, 2000 * kb, 15 * s}}, 1},
+		{"same part and speed: the larger one", []up{{3000 * kb, 2000 * kb, 10 * s}, {5000 * kb, 2000 * kb, 10 * s}}, 1},
+		{"one that stalls", []up{{5000 * kb, 2000 * kb, 10 * s}, {5000 * kb, 3000 * kb, 29 * s}}, 1},
+		{"never one in time", []up{{5000 * kb, 4000 * kb, 20 * s}, {5000 * kb, 100 * kb, s}}, 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			us := newUploads(100, 100)
+			var ups []*upload
+			var ended []*bool
+			for _, h := range c.ups {
+				u, e := holder(us, "a", 50, 0)
+				u.size, u.got, u.began = h.size, h.got, time.Now().Add(-h.sending)
+				ups, ended = append(ups, u), append(ended, e)
+			}
+			us.makeRoom(ups[0], 10, time.Now())
+			for i, e := range ended {
+				if *e != (i == c.ends) {
+					t.Errorf("upload %d ended: %v, want %v", i, *e, i == c.ends)
+				}
+			}
+		})
+	}
+}
+
+// TestUploadSize checks what counts as the size of an upload: what the client announced, or the
+// limit when it announced nothing.
+func TestUploadSize(t *testing.T) {
+	for _, c := range []struct{ announced, want int64 }{{5, 5}, {0, 0}, {-1, 100}} {
+		r := httptest.NewRequest(http.MethodPut, "/", strings.NewReader("{   }"))
+		r.ContentLength = c.announced
+		if u := limitBody(httptest.NewRecorder(), r, 100); u.size != c.want {
+			t.Errorf("announced %d: size %d, want %d", c.announced, u.size, c.want)
+		}
+	}
 }
 
 // holder adds an upload of key that holds memory and waits for more since waits ago; 0: it does not
