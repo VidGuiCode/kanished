@@ -315,6 +315,8 @@ func (r *Room) Identity(ctx context.Context) (mcp.Identity, error) // rights fro
   (SSE); `statusWriter` sets a deadline of 30 s for every 32 KiB of any response instead.
 - Bounds on memory, streams and connections: DECISIONS.md D-030 (`internal/server/memory.go`,
   `stream.go`, `listener.go`, `internal/room`, `internal/store/openrooms.go`).
+- The web app's files carry an ETag (`304` when unchanged) and are sent gzipped when the browser
+  accepts it; both are prepared at start (`internal/server/static.go`).
 - The server makes no outgoing connections.
 
 ## 8. Security and privacy

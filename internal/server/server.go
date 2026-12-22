@@ -53,7 +53,7 @@ type Server struct {
 	daily         *limits.DailyCounter
 	cfg           config.Config
 	log           *slog.Logger
-	webFS         fs.FS
+	assets        map[string]*asset // the web app's files
 	st            *store.Store
 	writer        roomWriter                                       // st, or a test wrapper
 	storage       *storageCache                                    // cached total size of the data folder (P3-15)
@@ -79,7 +79,7 @@ func New(cfg config.Config, log *slog.Logger, webFS fs.FS, st *store.Store) *Ser
 	s := &Server{
 		cfg:           cfg,
 		log:           log,
-		webFS:         webFS,
+		assets:        loadAssets(webFS),
 		st:            st,
 		now:           time.Now,
 		hub:           room.NewHub(room.DefaultBuffer),
