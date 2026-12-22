@@ -2881,8 +2881,9 @@ body:has(main.board)::before {
   flex-wrap: wrap;
 }
 
+/* Wide enough for one line per label, also where the system font is wide. */
 .labels-panel {
-  width: 27rem;
+  width: 31rem;
 }
 
 .labels-head {
@@ -4528,6 +4529,11 @@ body:has(main.board)::before {
   font-size: var(--text-lg);
 }
 
+/* Beside a second action the item gives way: its label wraps before the action leaves the screen. */
+.menu-sheet .menu-row > .menu-item {
+  flex: 1 1 auto;
+}
+
 .menu-sheet .menu-head {
   padding: 0.375rem 0.75rem 0.625rem;
 }
@@ -4987,6 +4993,15 @@ body:has(main.board)::before {
     bottom: calc(-1 * (var(--space) + env(safe-area-inset-bottom)));
     padding: var(--space) var(--space) calc(var(--space) + env(safe-area-inset-bottom));
     border-radius: 0;
+  }
+
+  /* The three buttons share one row at 360 px, also where the system font is wider. */
+  .card-panel-sheet .card-panel-footer {
+    column-gap: var(--space-2);
+  }
+
+  .card-panel-sheet .card-panel-footer > button {
+    padding-inline: 0.5rem;
   }
 }
 
