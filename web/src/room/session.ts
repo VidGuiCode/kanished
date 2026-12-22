@@ -8,7 +8,7 @@ import { CryptoError } from "../crypto/errors";
 import { getRoom, updateRoom } from "../device/rooms";
 import type { Link } from "../crypto/link";
 import { newId } from "../crypto/secrets";
-import { ApiClient, ApiError } from "../api/client";
+import { ApiClient, ApiError, permanentCode } from "../api/client";
 import type { RoomInfo, SnapshotBody } from "../api/client";
 import { messageFor } from "../api/messages";
 import { checkCanCreate } from "../model/limits";
@@ -26,7 +26,9 @@ import { TOKEN_MEMBER_ID_RE } from "../model/validate";
 import { EventStream } from "../sync/stream";
 import type { EventStreamOptions, RoomMessage, StreamStatus } from "../sync/stream";
 import { PendingQueue } from "../sync/queue";
-import type { QueueOutcome } from "../sync/queue";
+import type { PendingItem, QueueOutcome } from "../sync/queue";
+import { isDone } from "./change";
+import type { Change } from "./change";
 import { backoffDelay } from "../sync/backoff";
 import { decodePresence, encodePresence, PresenceSender } from "../sync/presence";
 import type { PresenceDoc, PresencePayload } from "../sync/presence";
@@ -36,8 +38,13 @@ import type { PresenceDoc, PresencePayload } from "../sync/presence";
 export const SNAPSHOT_WRITE_THRESHOLD = 500;
 
 // MAX_SNAPSHOT_BLOB is the skip guard for the write: the server accepts bodies up to 8 MiB (§6.1),
-// so a bigger blob can never be stored (P4-05 will report full rooms).
+// so a bigger blob can never be stored. Until the board gets smaller the room is not compacted;
+// snapshotTooLarge tells the board so.
 export const MAX_SNAPSHOT_BLOB = 8 * 1024 * 1024 - 1024;
+
+// snapshotRetryMs is the wait after a snapshot write that failed on the way (offline, a timeout, a
+// 5xx): the blob can be several megabytes, so it is not sent again with every event.
+const snapshotRetryMs = 60_000;
 
 // confirmTimeoutMs: after a stored outcome, if the event is not confirmed on the stream within
 // this time, the session catches up (the stream may be down or slow).
@@ -48,7 +55,7 @@ const TOKEN_MEMBER_PREFIX_LENGTH = "tok_".length;
 
 // SessionError is a room-level failure with a stable code (see api/messages.ts).
 export class SessionError extends Error {
-  readonly code: "key_mismatch" | "read_only" | "no_member" | "invalid_event" | "storage_full" | "room_full";
+  readonly code: "key_mismatch" | "read_only" | "no_member" | "invalid_event" | "storage_full" | "room_full" | "bad_origin";
 
   constructor(code: SessionError["code"], reason?: string) {
     super(reason === undefined ? code : `${code}: ${reason}`);
@@ -71,14 +78,25 @@ type FetchResult = {
   unreadable: number;
   gapFrom: number | null;
   details: Map<number, EntryDetail>;
+  ignored: string[];
 };
 
 // applyRecording applies one event to a draft (draftOf) and, when the reducer applied it, records
 // what the event says beyond its stored entry (the assignee, the changed fields, old and new name,
-// the column setting) under its seq in details (P2-FIX-25).
-function applyRecording(draft: BoardState, env: Envelope, payload: unknown, details: Map<number, EntryDetail>): void {
+// the column setting) under its seq in details (P2-FIX-25). The id of an event the reducer ignored
+// is added to ignored.
+function applyRecording(
+  draft: BoardState,
+  env: Envelope,
+  payload: unknown,
+  details: Map<number, EntryDetail>,
+  ignored?: string[],
+): void {
   const before = entryBefore(draft, payload);
-  if (!applyToDraft(draft, env, payload)) return;
+  if (!applyToDraft(draft, env, payload)) {
+    ignored?.push(env.id);
+    return;
+  }
   const d = entryDetail(before, draft, payload);
   if (d !== null) details.set(env.seq, d);
 }
@@ -89,14 +107,17 @@ export function canEdit(session: RoomSession): boolean {
   return session.role !== "view";
 }
 
-// SessionEvent is one session-level notification for subscribers.
+// SessionEvent is one session-level notification for subscribers. "rejected" is an own change that
+// was taken into the queue and did not come to the board: the server refused it, or it came after
+// somebody else's change that made it impossible. change is that change, for the text in it.
 export type SessionEvent =
   | { kind: "state"; rollback?: boolean }
   | { kind: "status"; status: StreamStatus }
   | { kind: "presence"; actor: string; blob: string }
-  | { kind: "rejected"; message: string; code?: string }
+  | { kind: "rejected"; message: string; code?: string; change?: Change }
   | { kind: "sync" } // Catch-up error or pending-save countdown changed.
   | { kind: "outdated" } // this page is older than the server's format version
+  | { kind: "size" } // snapshotTooLarge changed
   | { kind: "room" } // info changed: the room's timer or its web connector state (P3-02)
   | { kind: "fatal"; code: string };
 
@@ -140,6 +161,11 @@ export class RoomSession {
   private decryptFailsTotal = 0;
   private snapshotSeq = 0;
   private snapshotWrite: Promise<void> | null = null;
+  // No snapshot is tried below this seq: the last one was too large to store, and each attempt
+  // serialises and encrypts the whole board.
+  private snapshotSkipUntil = 0;
+  private snapshotRetryAt = 0; // Date.now() before which a failed write is not repeated
+  private _snapshotTooLarge = false;
   private _historyGapFrom: number | null = null;
   private _snapshotFailed = false;
   private snapshotDecryptFailed = false;
@@ -165,6 +191,7 @@ export class RoomSession {
   private syncAttempts = 0;
   private syncTimer: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
+  private _fatalCode: string | null = null;
   private readonly queue: PendingQueue;
   private stream: RoomStream | null = null;
   private presenceSender: PresenceSender | null = null;
@@ -188,7 +215,7 @@ export class RoomSession {
         const res = await this.api.postEvent(this.roomId, { id, blob });
         return { seq: res.seq };
       },
-      onOutcome: (o) => this.onQueueOutcome(o),
+      onOutcome: (o, rejected) => this.onQueueOutcome(o, rejected),
       onRateLimit: (message) => {
         this._rateLimitMessage = message;
         if (!this.stopped) this.emit({ kind: "sync" });
@@ -280,6 +307,11 @@ export class RoomSession {
     return this.queue.unsentCount;
   }
 
+  // unsentChanges are the changes unsentCount counts, in the order they were made.
+  get unsentChanges(): Change[] {
+    return this.queue.items().filter((x) => x.sentSeq === null).map((x) => ({ type: x.payload.type, data: x.payload.data }));
+  }
+
   // rateLimitMessage is the queue's countdown while the server asks us to pause.
   get rateLimitMessage(): string | null {
     return this._rateLimitMessage;
@@ -289,6 +321,12 @@ export class RoomSession {
   // null while syncing works. The session retries by itself; P2-FIX-03b shows it on the board.
   get syncError(): string | null {
     return this._syncError;
+  }
+
+  // fatalCode is the code of the permanent failure that ended this session, or null. The "fatal"
+  // event tells it once; a view that subscribes later reads it here.
+  get fatalCode(): string | null {
+    return this._fatalCode;
   }
 
   // outdated reports that the server has a newer format version than this page (PROTOCOL.md
@@ -330,6 +368,12 @@ export class RoomSession {
     return this._snapshotFailed;
   }
 
+  // snapshotTooLarge reports that this board is too large for a snapshot (PROTOCOL.md §6.3): the
+  // server then keeps every event and the room only grows until content is deleted.
+  get snapshotTooLarge(): boolean {
+    return this._snapshotTooLarge;
+  }
+
   // pendingSnapshot is the background snapshot write started by the last load, or null. load()
   // never awaits it; tests await it to observe the write.
   get pendingSnapshot(): Promise<void> | null {
@@ -356,6 +400,8 @@ export class RoomSession {
       },
       onStatus: (s) => {
         this._status = s;
+        // The connection is back: queued changes do not wait out the backoff of the time without it.
+        if (s === "online") this.queue.retryNow();
         this.emit({ kind: "status", status: s });
       },
       onFatal: (code) => this.fatal(code),
@@ -518,6 +564,7 @@ export class RoomSession {
     let decryptFails = 0;
     let unreadable = 0;
     const details = new Map<number, EntryDetail>();
+    const ignored: string[] = [];
     for (;;) {
       const page = await this.api.getEvents(this.roomId, cur, 500);
       for (const env of page.events) {
@@ -527,7 +574,7 @@ export class RoomSession {
         fetched += 1;
         try {
           const payload = await decryptEnvelope(this.key, this.roomId, env);
-          applyRecording(state, env, payload, details);
+          applyRecording(state, env, payload, details, ignored);
         } catch (err) {
           if (err instanceof CryptoError && err.code === "decrypt") decryptFails += 1;
           unreadable += 1;
@@ -537,7 +584,7 @@ export class RoomSession {
       }
       if (page.events.length === 0 || cur >= page.lastSeq) break;
     }
-    return { state, cursor: cur, fetched, decryptFails, unreadable, gapFrom: gap, details };
+    return { state, cursor: cur, fetched, decryptFails, unreadable, gapFrom: gap, details, ignored };
   }
 
   // loadNow is load inside the apply chain: applies the fetched events, confirms the own events
@@ -551,9 +598,8 @@ export class RoomSession {
     this.fetchedTotal += r.fetched;
     this.decryptFailsTotal += r.decryptFails;
     this._unreadable += r.unreadable;
-    this.confirmApplied();
-    this.recompute();
-    this.emit({ kind: "state" });
+    this.settle(r.ignored);
+    this.snapshotRetryAt = 0; // a load is a new start: it does not wait out an earlier failure
     this.maybeWriteSnapshot();
   }
 
@@ -570,11 +616,12 @@ export class RoomSession {
     if (!Number.isInteger(env.seq) || env.seq <= this.lastSeq) return;
     if (env.seq > this.lastSeq + 1) await this.catchUpNow();
     if (env.seq <= this.lastSeq) return; // the catch-up applied it already
+    const ignored: string[] = [];
     try {
       const payload = await decryptEnvelope(this.key, this.roomId, env);
       if (env.seq <= this.lastSeq) return; // a reload moved past it while decrypting
       const next = draftOf(this._confirmed);
-      applyRecording(next, env, payload, this.confirmedDetails);
+      applyRecording(next, env, payload, this.confirmedDetails, ignored);
       this._confirmed = next;
     } catch (err) {
       if (env.seq <= this.lastSeq) return;
@@ -584,10 +631,7 @@ export class RoomSession {
       this.onUnreadable(err);
     }
     this.cursor = Math.max(this.cursor, env.seq);
-    this.queue.confirm(env.id);
-    this.confirmApplied();
-    this.recompute();
-    this.emit({ kind: "state" });
+    this.settle(ignored, [env.id]);
     this.maybeWriteSnapshot();
   }
 
@@ -615,28 +659,23 @@ export class RoomSession {
       }
       // The page goes into one draft, which becomes the confirmed state when it is complete.
       const next = draftOf(this._confirmed);
-      const covered: string[] = [];
+      const ignored: string[] = [];
+      const seen: string[] = [];
       for (const env of page.events) {
         if (env.seq <= next.lastSeq) continue;
         try {
           const payload = await decryptEnvelope(this.key, this.roomId, env);
-          applyRecording(next, env, payload, this.confirmedDetails);
+          applyRecording(next, env, payload, this.confirmedDetails, ignored);
         } catch (err) {
           this._unreadable += 1;
           next.lastSeq = env.seq;
           this.onUnreadable(err);
         }
-        covered.push(env.id);
+        seen.push(env.id);
       }
       this._confirmed = next;
       this.cursor = Math.max(this.cursor, next.lastSeq);
-      for (const id of covered) {
-        this.queue.confirm(id);
-        this.clearConfirmTimer(id);
-      }
-      this.confirmApplied();
-      this.recompute();
-      this.emit({ kind: "state" });
+      this.settle(ignored, seen);
       if (page.events.length === 0 || this.lastSeq >= page.lastSeq) break;
     }
     this.maybeWriteSnapshot();
@@ -665,10 +704,32 @@ export class RoomSession {
     this._unreadable = r.unreadable; // the count of the reloaded range
     this.fetchedTotal += r.fetched;
     this.decryptFailsTotal += r.decryptFails;
+    this.settle(r.ignored);
+    this.maybeWriteSnapshot();
+  }
+
+  // settle ends the apply of confirmed events: the own events among them leave the queue, the
+  // displayed state is built again and the subscribers are told. seen are the ids of the events
+  // that arrived, ignored the ids of those the reducer did not apply. An own change among the
+  // ignored ones lost against a change that was stored first (its column was deleted, say): it is
+  // reported as rejected, not as saved, unless the board is as it wanted anyway.
+  private settle(ignored: string[], seen: string[] = []): void {
+    const items = this.queue.items();
+    const lost = ignored.length === 0 ? [] : items.filter((x) => ignored.includes(x.id) && !isDone(this._confirmed, x.payload));
+    for (const id of items.map((x) => x.id)) {
+      if (!seen.includes(id)) continue;
+      this.queue.confirm(id);
+      this.clearConfirmTimer(id);
+    }
     this.confirmApplied();
     this.recompute();
-    this.emit({ kind: "state" });
-    this.maybeWriteSnapshot();
+    this.emit(lost.length > 0 ? { kind: "state", rollback: true } : { kind: "state" });
+    for (const item of lost) this.reject(item, "not_applied", messageFor("not_applied"));
+  }
+
+  // reject tells the subscribers that an own change did not come to the board.
+  private reject(item: PendingItem, code: string, message: string): void {
+    this.emit({ kind: "rejected", message, code, change: { type: item.payload.type, data: item.payload.data } });
   }
 
   // loadSnapshot reads the newest snapshot of the room and returns the state it holds, or null
@@ -820,19 +881,10 @@ export class RoomSession {
   // board shows the failure (hard rule 4). The error code is never content (FR-E2E-05).
   private onSyncFailure(err: unknown): void {
     if (this.stopped) return;
-    if (err instanceof ApiError) {
-      if (err.status === 401) {
-        this.fatal("unauthorized");
-        return;
-      }
-      if (err.status === 404) {
-        this.fatal("room_not_found");
-        return;
-      }
-      if (err.status === 403) {
-        this.fatal("forbidden");
-        return;
-      }
+    const permanent = permanentCode(err);
+    if (permanent !== null) {
+      this.fatal(permanent);
+      return;
     }
     this._syncError = err instanceof ApiError ? err.code : "network";
     this.emit({ kind: "sync" });
@@ -864,13 +916,13 @@ export class RoomSession {
     );
   }
 
-  // retryPending sends the queued events at once instead of waiting out the backoff. P2-FIX-03b
-  // calls it when the connection returns.
+  // retryPending sends the queued events at once instead of waiting out the backoff (the room
+  // creator's "Try again"). The session does the same itself when the stream is online again.
   retryPending(): void {
     this.queue.retryNow();
   }
 
-  private onQueueOutcome(o: QueueOutcome): void {
+  private onQueueOutcome(o: QueueOutcome, rejected?: PendingItem): void {
     if (o.kind === "stored") {
       // Still shown optimistically until the event arrives on the stream; if it does not within
       // confirmTimeoutMs, catch up (the stream may be down or slow).
@@ -887,7 +939,7 @@ export class RoomSession {
       this.clearConfirmTimer(o.id);
       this.recompute();
       this.emit({ kind: "state", rollback: true });
-      this.emit({ kind: "rejected", message: o.message, code: o.code });
+      if (rejected !== undefined) this.reject(rejected, o.code, o.message);
       return;
     }
     this.fatal(o.code);
@@ -895,6 +947,8 @@ export class RoomSession {
 
   // fatal stops the live layer and reports a permanent failure (the board shows the error page).
   private fatal(code: string): void {
+    if (this.stopped) return;
+    this._fatalCode = code;
     this.stopped = true;
     this.stream?.stop();
     this.stream = null;
@@ -915,8 +969,9 @@ export class RoomSession {
   // maybeWriteSnapshot starts a background snapshot write when this client may write one: role is
   // not view, no write is running, the log ran SNAPSHOT_WRITE_THRESHOLD ahead of the last written
   // snapshot and the history has no gap (never snapshot an incomplete state). Errors never reach
-  // the UI and are never logged with content; they are retried after the next load (PROTOCOL.md
-  // §6.3).
+  // the UI and are never logged with content; they are retried after the next load or, on an open
+  // board, with the first event after snapshotRetryMs. A board that is too large for a snapshot is
+  // tried again only after SNAPSHOT_WRITE_THRESHOLD more events (PROTOCOL.md §6.3).
   private maybeWriteSnapshot(): void {
     if (this._info.role === "view") return;
     if (this.snapshotWrite !== null) return;
@@ -925,14 +980,19 @@ export class RoomSession {
     // could lack a change this page skipped (PROTOCOL.md §4.6).
     if (this._outdated || this.futureSeen || this.formatCheck !== null) return;
     if (this._confirmed.lastSeq - this.snapshotSeq < SNAPSHOT_WRITE_THRESHOLD) return;
+    if (this._confirmed.lastSeq < this.snapshotSkipUntil || Date.now() < this.snapshotRetryAt) return;
     const state = this._confirmed;
     const upToSeq = state.lastSeq;
     const run = (async () => {
       try {
         const blob = await seal(this.key, this.roomId, "snapshot", new TextEncoder().encode(serializeState(state)));
-        if (blob.length > MAX_SNAPSHOT_BLOB) return; // too big to ever store; P4-05 reports full rooms
+        if (blob.length > MAX_SNAPSHOT_BLOB) {
+          this.setSnapshotTooLarge(upToSeq);
+          return;
+        }
         await this.api.putSnapshot(this.roomId, { upToSeq, blob, formatVersion: FORMAT_VERSION });
         this.snapshotSeq = upToSeq;
+        this.setSnapshotTooLarge(null);
       } catch (err) {
         if (err instanceof ApiError && err.status === 409) {
           // This page is older than the server's format version and must not write snapshots any
@@ -940,13 +1000,27 @@ export class RoomSession {
           // ahead); either way this one is not retried.
           if (err.code === "outdated_client") this.markOutdated();
           this.snapshotSeq = upToSeq;
+        } else if (err instanceof ApiError && err.status === 413) {
+          this.setSnapshotTooLarge(upToSeq); // a proxy with a lower body limit than the server
+        } else {
+          // Any other error keeps snapshotSeq unchanged and is retried later.
+          this.snapshotRetryAt = Date.now() + snapshotRetryMs;
         }
-        // Any other error keeps snapshotSeq unchanged and is retried after the next load.
       } finally {
         this.snapshotWrite = null;
       }
     })();
     this.snapshotWrite = run;
+  }
+
+  // setSnapshotTooLarge records that the snapshot at upToSeq was too large to store, or with null
+  // that one was stored, and tells the board when that changed.
+  private setSnapshotTooLarge(upToSeq: number | null): void {
+    const tooLarge = upToSeq !== null;
+    this.snapshotSkipUntil = tooLarge ? upToSeq + SNAPSHOT_WRITE_THRESHOLD : 0;
+    if (this._snapshotTooLarge === tooLarge) return;
+    this._snapshotTooLarge = tooLarge;
+    this.emit({ kind: "size" });
   }
 
   // send applies one own change optimistically, then queues it for sending (serialised, so the
@@ -958,7 +1032,15 @@ export class RoomSession {
     return run;
   }
 
+  // refusedAsStopped is the answer to a send after the session ended: the queue sends nothing any
+  // more, so taking the change would only make it look saved. The caller keeps the text.
+  private refusedAsStopped(): SendResult {
+    const code = this._fatalCode ?? "closed";
+    return { ok: false, code, message: messageFor(code) };
+  }
+
   private async doSend(type: string, data: Record<string, unknown>, eventId?: string): Promise<SendResult> {
+    if (this.stopped) return this.refusedAsStopped();
     if (this._info.role === "view") return { ok: false, code: "forbidden", message: "This link is view-only." };
     if (this._status === "offline") {
       return { ok: false, code: "offline", message: "You are offline. Changes are paused until the connection returns." };
@@ -985,6 +1067,7 @@ export class RoomSession {
       this.emit({ kind: "rejected", message: "Some data could not be encrypted." });
       return { ok: false, code: "encrypt", message: "Some data could not be encrypted." };
     }
+    if (this.stopped) return this.refusedAsStopped(); // it ended while the change was encrypted
     // Another submission or an incoming event may have taken the last slot since the UI
     // checked. Include pending changes and leave no await between this check and enqueue.
     if (type === T_CARD_CREATED || type === T_COLUMN_CREATED) {

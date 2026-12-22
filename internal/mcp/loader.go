@@ -52,7 +52,7 @@ type Loader struct {
 	skipped   int
 	unknown   bool  // a skipped event opened but its payload is unknown: perhaps a newer format (PROTOCOL.md §4.6)
 	outdated  bool  // the server runs a newer format version: this program writes no snapshot any more
-	snapUpTo  int64 // upToSeq of the snapshot the state started from (0: none), then of the last one written
+	snapUpTo  int64 // upToSeq of the snapshot the state started from (0: none), then of the last one written or refused as too large
 	decrypted int   // snapshot or events that opened with the key, over the Loader's life
 	failed    int   // snapshot or events that did not open (authentication failed)
 	putAfter  int64 // no snapshot is written before this seq: the last upload did not finish in time

@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -41,6 +42,7 @@ type fakeAPI struct {
 	first      int64            // the oldest stored seq (0 → 1): the events before it were compacted
 	format     int              // formatVersion of the room info (0 leaves it out)
 	snapStatus int              // the answer of PUT snapshot (0 → 204)
+	snapBody   string           // the body of that answer ("" → the server's JSON error)
 	puts       []int64
 }
 
@@ -111,7 +113,7 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.puts = append(f.puts, body.UpToSeq)
 		if f.snapStatus != 0 {
 			w.WriteHeader(f.snapStatus)
-			_, _ = io.WriteString(w, `{"error":{"code":"x","message":"refused"}}`)
+			_, _ = io.WriteString(w, cmp.Or(f.snapBody, `{"error":{"code":"x","message":"refused"}}`))
 			return
 		}
 		f.snapSeq, f.snapBlob = body.UpToSeq, &body.Blob
@@ -532,6 +534,42 @@ func TestSnapshotConflictMapped(t *testing.T) {
 	r, _ := newTestRoom(t, srv, testToken(t, srv.URL), nil)
 	if err := (snapshotSink{r}).PutSnapshot(context.Background(), 5, "blob"); !errors.Is(err, mcp.ErrSnapshotConflict) {
 		t.Fatalf("err = %v, want ErrSnapshotConflict", err)
+	}
+}
+
+// TestSnapshotTooLargeForProxy: a 413, here from a proxy without the server's JSON body, is not
+// tried again with every event, only after 500 more of them (PROTOCOL.md §6.3).
+func TestSnapshotTooLargeForProxy(t *testing.T) {
+	f := newFakeAPI("edit")
+	f.snapStatus, f.snapBody = 413, "<html><body>413 Request Entity Too Large</body></html>"
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	tok := testToken(t, srv.URL)
+	f.seed(t, tok.Key, mcp.SnapshotEvery-1)
+	var buf bytes.Buffer
+	r, _ := newTestRoom(t, srv, tok, &buf)
+	if _, err := r.Load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	add := func() {
+		t.Helper()
+		if _, err := r.Append(context.Background(), testPayload("One more card")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 4 {
+		add()
+	}
+	if len(f.puts) != 1 {
+		t.Fatalf("uploads for 4 events = %v, want one", f.puts)
+	}
+	if !strings.Contains(buf.String(), "snapshot too large") {
+		t.Fatalf("no warn line: %s", buf.String())
+	}
+	f.seed(t, tok.Key, mcp.SnapshotEvery-4)
+	add()
+	if len(f.puts) != 2 || f.puts[1] != 2*int64(mcp.SnapshotEvery) {
+		t.Fatalf("after 500 more events: puts = %v, want a second one at 1000", f.puts)
 	}
 }
 

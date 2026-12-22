@@ -302,16 +302,21 @@ var snapshotTimeout = 15 * time.Second
 // snapshotSink stores a snapshot with PUT /rooms/{id}/snapshot.
 type snapshotSink struct{ r *Room }
 
-// PutSnapshot sends the snapshot; 409 → mcp.ErrSnapshotConflict, no answer within snapshotTimeout →
-// mcp.ErrSnapshotLate.
+// PutSnapshot sends the snapshot; 409 → mcp.ErrSnapshotConflict, 413 → mcp.ErrSnapshotTooLarge, no
+// answer within snapshotTimeout → mcp.ErrSnapshotLate.
 func (s snapshotSink) PutSnapshot(ctx context.Context, upToSeq int64, blob string) error {
 	body := map[string]any{"upToSeq": upToSeq, "blob": blob, "formatVersion": events.FormatVersion}
 	limited, cancel := context.WithTimeout(ctx, snapshotTimeout)
 	defer cancel()
 	err := s.r.api.do(limited, http.MethodPut, s.r.roomPath("/snapshot"), body, nil)
 	var ae *mcp.APIError
-	if errors.As(err, &ae) && ae.Status == http.StatusConflict {
-		return mcp.ErrSnapshotConflict
+	if errors.As(err, &ae) {
+		switch ae.Status {
+		case http.StatusConflict:
+			return mcp.ErrSnapshotConflict
+		case http.StatusRequestEntityTooLarge:
+			return mcp.ErrSnapshotTooLarge
+		}
 	}
 	if err != nil && ctx.Err() == nil && (limited.Err() != nil || isTimeout(err)) {
 		return mcp.ErrSnapshotLate

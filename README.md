@@ -44,6 +44,8 @@ docker compose up -d --build
 Then open http://localhost:8080.
 Point your reverse proxy (Caddy, Traefik, nginx) at `127.0.0.1:8080` — the compose file binds
 the port to localhost only.
+HTTPS is required everywhere but on localhost: browsers offer the encryption Kanished uses only on
+a secure page, so `http://` with a LAN name or address does not work.
 
 **Behind the proxy, tell Kanished to trust it.** Until you do, the server sees every visitor at
 the proxy's address, and all of them share one set of limits: ten new rooms use up the day for

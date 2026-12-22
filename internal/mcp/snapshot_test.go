@@ -257,6 +257,16 @@ func TestSnapshotTooLarge(t *testing.T) {
 	if !strings.Contains(buf.String(), "snapshot too large") {
 		t.Fatalf("no warn line: %s", buf.String())
 	}
+	// The next event does not encode the whole board again; 500 more events do.
+	buf.Reset()
+	grow(t, k, src, 1)
+	if snapshotDue(t, l, sink) || strings.Contains(buf.String(), "snapshot too large") {
+		t.Fatalf("a too large snapshot was tried again with the next event: %s", buf.String())
+	}
+	grow(t, k, src, 499)
+	if snapshotDue(t, l, sink) || !strings.Contains(buf.String(), "snapshot too large") {
+		t.Fatalf("no new attempt after 500 more events: %s", buf.String())
+	}
 }
 
 func TestSnapshotNoSecretsInLogs(t *testing.T) {

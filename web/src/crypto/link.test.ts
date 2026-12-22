@@ -15,6 +15,8 @@ describe("parseOrigin", () => {
     expect(parseOrigin("https://board.example.com")).toBe("https://board.example.com");
     expect(parseOrigin("HTTP://LOCALHOST:8080")).toBe("http://localhost:8080");
     expect(parseOrigin("https://127.0.0.1:443")).toBe("https://127.0.0.1:443");
+    expect(parseOrigin("http://[::FFFF:127.0.0.1]:8080")).toBe("http://[::ffff:127.0.0.1]:8080");
+    expect(parseOrigin("http://my_board.localhost:8080")).toBe("http://my_board.localhost:8080");
   });
 
   it("rejects bad schemes, hosts and ports", () => {
@@ -26,6 +28,10 @@ describe("parseOrigin", () => {
     expect(parseOrigin("https://-board.example.com")).toBeNull();
     expect(parseOrigin("https://board.example.com.")).toBeNull();
     expect(parseOrigin("https://u@board.example.com")).toBeNull();
+    expect(parseOrigin("http://::1")).toBeNull();
+    expect(parseOrigin("http://[beef]")).toBeNull();
+    expect(parseOrigin("http://[::1]8080")).toBeNull();
+    expect(parseOrigin("http://[::1]:99999")).toBeNull();
   });
 });
 

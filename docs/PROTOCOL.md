@@ -38,7 +38,11 @@ without a prototype; `constructor` is a valid id, `__proto__` is not).
 - The server stores only `hash(S) = hex(SHA-256(S))` (lowercase, 64 chars) and compares in
   constant time. Secrets have 256 bits of entropy, so a fast hash is enough.
 - **Link:** `https://<host>/r/<roomId>#k=<b64u(K)>&t=<b64u(S)>`. Three links per room, one per role
-  (`view`, `edit`, `owner`), same `K`, different `S`.
+  (`view`, `edit`, `owner`), same `K`, different `S`. The scheme is `http` or `https`. `<host>` is a
+  name of the characters `A-Z a-z 0-9 . _ -` that neither starts nor ends with `.` or `-`, or an
+  IPv6 address in square brackets, with an optional port 1–65535; it is lowercased (ASCII). The
+  `u` of an API token (§9) follows the same rule. (Underscores and IPv6 addresses were added
+  later: a web app or bridge from before refuses such a link or token.)
 - Requests authenticate with `Authorization: Bearer <b64u(S)>`. The server finds the credential by
   hash; the credential's role decides what is allowed (§6.2).
 - **Derived link secrets** (link version 1, since P2-03): the `edit` and `view` secrets of a new
@@ -427,6 +431,10 @@ while the body was still on its way, the answer is `401 unauthorized` and nothin
 
 - A client with edit role writes a snapshot when `lastSeq - upToSeq ≥ 500`: the full board state
   (§5) encrypted with purpose `snapshot`, `upToSeq` = the last applied `seq`.
+- A board whose encrypted state is over the 8 MiB body limit, or whose snapshot is answered with
+  `413` (a proxy can have a lower limit), cannot be stored as a snapshot: the writer waits for
+  500 more events before it tries again, and the web app tells the people on the board. Nothing
+  is compacted until content was deleted.
 - The server keeps the **3 newest** snapshots (by `upToSeq`), so one wrong snapshot cannot
   destroy the one behind it. It then deletes an event only when **both** hold: its `seq` is at or
   below `oldestKept - 1000` (the oldest kept snapshot minus the 1 000-event overlap for clients
@@ -521,7 +529,10 @@ data: {}
   `HEAD` is `405 method_not_allowed`.
 - Keep-alive comment every 25 s. Headers: `Content-Type: text/event-stream`, `Cache-Control:
   no-cache`, `X-Accel-Buffering: no`; flush after each message.
-- On `burned` or `404`, the client stops reconnecting and shows the burned/expired page.
+- On `burned` or `404 room_not_found`, the client stops reconnecting and shows the burned/expired
+  page. `401`, `403` and `404` are final only with the server's own error code (`unauthorized`,
+  `forbidden`, `room_not_found`, §10). Any other body with that status comes from a proxy in front
+  of the server, and the client reconnects with backoff.
 - A link reset or a token revoke ends the credential's streams at once, also one that is just being
   opened (`401`) or still sends stored events: nothing stored afterwards reaches it.
 - A link reset (§6.1) closes every stream of that link role; its client reconnects, gets `401`,

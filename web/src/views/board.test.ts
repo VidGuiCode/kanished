@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import type { ApiClient } from "../api/client";
-import { renderBoard } from "./board";
+import { renderBoard as render } from "./board";
+import type { LeaveGuard } from "./board";
+import { clearDraft, setDraft } from "./card/drafts";
 import { closeAllDialogs, confirmDialog } from "../ui/dialog";
 import { rebuilding } from "../ui/focus-keep";
 import { closeMenu } from "../ui/menu";
@@ -14,6 +16,7 @@ import type { DeviceRoom } from "../device/rooms";
 import * as datesModule from "../model/dates";
 import { memoryAddress } from "./page-address";
 import type { PageAddress } from "./page-address";
+import type { Change } from "../room/change";
 import { waitUntil } from "../testutil/wait";
 
 // The board reads its local date from model/dates (P2-10). Control it in the interval test.
@@ -27,6 +30,23 @@ vi.mock("../model/dates", async (importOriginal) => {
       today = v;
     },
   };
+});
+
+// Every board is taken down after its test: a board that stays keeps its listeners on the window,
+// and its unsaved text would answer the "beforeunload" of the next test.
+const openBoards: Array<() => void> = [];
+function renderBoard(...args: Parameters<typeof render>): () => void {
+  const cleanup = render(...args);
+  let open = true;
+  const once = (): void => {
+    if (open) cleanup();
+    open = false;
+  };
+  openBoards.push(once);
+  return once;
+}
+afterEach(() => {
+  for (const cleanup of openBoards.splice(0)) cleanup();
 });
 
 // roomMenu opens the header's Room menu and presses one of its items, the way a person does
@@ -347,6 +367,19 @@ describe("renderBoard live status (P2-02)", () => {
     expect(root.querySelector(".banner-offline")?.textContent).toContain("1 change waiting to be sent.");
   });
 
+  it("a board too large to be compacted says so, and the note goes when it fits again", () => {
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState());
+    renderBoard(root, session);
+    expect(root.querySelector(".room-size-note")).toBeNull();
+    (session as { snapshotTooLarge: boolean }).snapshotTooLarge = true;
+    session.notify({ kind: "size" });
+    expect(root.querySelector(".room-size-note")?.textContent).toContain("Delete cards you no longer need");
+    (session as { snapshotTooLarge: boolean }).snapshotTooLarge = false;
+    session.notify({ kind: "size" });
+    expect(root.querySelector(".room-size-note")).toBeNull();
+  });
+
   it("a rejected event shows a dismissible message bar", () => {
     const root = document.createElement("div");
     const session = makeFakeSession(makeState());
@@ -357,6 +390,53 @@ describe("renderBoard live status (P2-02)", () => {
     expect(bar?.textContent).toContain("The server did not accept this request.");
     (bar?.querySelector("button") as HTMLElement).click();
     expect(root.querySelector(".msg-bar")).toBeNull();
+  });
+
+  it("a refused change gives its text back, and the bar stays while the text needs it", () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState());
+    const cleanup = renderBoard(root, session);
+    onTestFinished(cleanup);
+    const cardId = Object.keys(session.state.cards)[0] ?? "";
+    const message = "This room is full (50 MB).";
+    // A new card: the form opens with the title.
+    session.notify({ kind: "rejected", message, change: { type: "card.created", data: { cardId: "n", columnId: "colA", title: "Typed card", after: null } } });
+    expect(root.querySelector<HTMLTextAreaElement>(".add-card-input")?.value).toBe("Typed card");
+    // A description: the card holds it, and the bar opens that card with its editor.
+    session.notify({ kind: "rejected", message, change: { type: "card.updated", data: { cardId, description: "Typed description" } } });
+    session.notify(); // any later change of the board
+    expect(root.querySelector(".msg-bar")?.textContent).toContain(message);
+    root.querySelector<HTMLButtonElement>(".msg-open-card")?.click();
+    expect(document.querySelector<HTMLTextAreaElement>(".card-panel-desc-input")?.value).toBe("Typed description");
+    // Discarded there: nothing depends on the bar any more.
+    document.querySelector<HTMLButtonElement>(".card-panel .draft-discard")?.click();
+    session.notify();
+    expect(root.querySelector(".msg-bar")).toBeNull();
+  });
+
+  it("refused text without a field is shown above the columns until it is dismissed", () => {
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState());
+    renderBoard(root, session);
+    session.notify({ kind: "rejected", message: "No.", change: { type: "comment.added", data: { cardId: "gone", commentId: "n", text: "Typed comment" } } });
+    session.notify();
+    expect(root.querySelector<HTMLTextAreaElement>(".unsaved-text-value")?.value).toBe("Typed comment");
+    root.querySelector<HTMLButtonElement>(".msg-bar [aria-label='Dismiss']")?.click();
+    expect(root.querySelector(".unsaved-texts")).toBeNull();
+  });
+
+  it("over an open card the refusal is said in a toast, and the comment is back in its field", () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState());
+    onTestFinished(renderBoard(root, session));
+    const tile = root.querySelector<HTMLElement>(".card-open");
+    const cardId = tile?.dataset.cardId ?? "";
+    tile?.click();
+    session.notify({ kind: "rejected", message: "This room is full (50 MB).", change: { type: "comment.added", data: { cardId, commentId: "n", text: "Typed comment" } } });
+    expect(document.querySelector(".toast-alert")?.textContent).toContain("This room is full (50 MB). Your text is back in its field.");
+    expect(document.querySelector<HTMLTextAreaElement>(".comment-add-input")?.value).toBe("Typed comment");
   });
 
   it("a fatal event replaces the board with the error page; a room that is gone offers no retry", () => {
@@ -393,6 +473,27 @@ describe("renderBoard live status (P2-02)", () => {
     expect(root.querySelector(".link-replaced p")?.textContent).toContain("“Uni project”");
     expect(root.querySelector(".state-error")).toBeNull();
     expect(root.querySelector(".link-replaced .problem-actions button")?.textContent).toBe("Remove from this device");
+  });
+
+  it("a reset view link on a device that remembers another link offers that one and keeps the record", () => {
+    onTestFinished(() => localStorage.clear());
+    const linkOf = (fill: number) => ({ host: location.origin, roomId: TEST_ROOM, key: new Uint8Array(32).fill(1), secret: new Uint8Array(32).fill(fill) });
+    saveRoom({
+      roomId: TEST_ROOM, host: location.origin, link: formatLink(linkOf(2)), role: "edit", name: "Uni project",
+      memberId: "BBBBBBBBBBB", memberName: "Ana", joined: true, ownerKeySaved: false, ownerKeyReminderOff: false,
+      addedAt: 1, lastOpenedAt: 1,
+    });
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState(), "view");
+    Object.assign(session, { link: linkOf(3) });
+    const onClosed = vi.fn();
+    renderBoard(root, session, { onClosed });
+    session.notify({ kind: "fatal", code: "unauthorized" });
+    expect(root.querySelector(".link-replaced-remove")).toBeNull();
+    expect(root.querySelector(".problem-page h2")?.textContent).toBe("This link was replaced");
+    expect(root.querySelector(".problem-open-saved")?.textContent).toBe("Open the saved room");
+    expect(getRoom(TEST_ROOM)).not.toBeNull();
+    expect(onClosed).toHaveBeenCalledTimes(1);
   });
 
   it("a state event re-renders and keeps the focused card tile focused", () => {
@@ -1017,6 +1118,158 @@ describe("renderBoard sync banner and beforeunload (P2-FIX-03b)", () => {
     (session as unknown as { unsentCount: number }).unsentCount = 3;
     expect(prevented()).toBe(false); // the board's listener is gone
     (session as unknown as { unsentCount: number }).unsentCount = 0;
+  });
+
+  it("beforeunload is prevented while typed text is not saved, in a card or in a form of the board", () => {
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState());
+    renderBoard(root, session);
+    const prevented = (): boolean => {
+      const ev = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    };
+    const cardId = Object.keys(session.state.cards)[0] ?? "";
+    setDraft(session, cardId, "description", "half a sentence");
+    expect(prevented()).toBe(true);
+    clearDraft(session, cardId, "description");
+    expect(prevented()).toBe(false);
+
+    root.querySelector<HTMLButtonElement>(".add-card")?.click();
+    expect(prevented()).toBe(false); // an open form alone holds nothing
+    const input = root.querySelector(".add-card-input") as HTMLTextAreaElement;
+    input.value = "A new card";
+    input.dispatchEvent(new Event("input"));
+    expect(prevented()).toBe(true);
+    root.querySelector<HTMLButtonElement>(".add-card-cancel")?.click();
+    expect(prevented()).toBe(false);
+
+    root.querySelector<HTMLElement>(".column-title")?.click(); // a rename with the name as it is
+    expect(prevented()).toBe(false);
+  });
+});
+
+describe("leaving a room with something unsaved", () => {
+  afterEach(() => document.body.replaceChildren());
+
+  function mount() {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState());
+    let guard: LeaveGuard | null = null;
+    renderBoard(root, session, { onGuard: (g) => (guard = g) });
+    const fake = session as unknown as { unsentCount: number; rateLimitMessage: string | null; flush: ReturnType<typeof vi.fn> };
+    return { root, session, fake, guard: guard as unknown as LeaveGuard };
+  }
+  const dialog = (): HTMLElement | null => document.querySelector(".dialog");
+  const answer = async (selector: string): Promise<void> => {
+    document.querySelector<HTMLButtonElement>(`.dialog ${selector}`)?.click();
+    await flush();
+  };
+
+  it("nothing unsaved: it goes at once and asks nothing", () => {
+    const { guard } = mount();
+    const go = vi.fn();
+    expect(guard.needed()).toBe(false);
+    guard.leave(go);
+    expect(go).toHaveBeenCalledTimes(1);
+  });
+
+  it("“Rooms” with a change that waits asks; Stay keeps the board, Leave leaves", async () => {
+    const { root, fake } = mount();
+    history.replaceState(null, "", `/r/${TEST_ROOM}`);
+    fake.unsentCount = 1;
+    fake.rateLimitMessage = "Saving again in 30 s."; // no use in waiting for it
+    const rooms = root.querySelector(".all-rooms-button") as HTMLButtonElement;
+    rooms.click();
+    rooms.click(); // one question at a time
+    await flush();
+    expect(document.querySelectorAll(".dialog")).toHaveLength(1);
+    expect(dialog()?.textContent).toContain("Some of your changes are not saved yet.");
+    expect(document.activeElement?.textContent).toBe("Stay");
+    await answer(".dialog-cancel");
+    expect(location.pathname).toBe(`/r/${TEST_ROOM}`);
+    rooms.click();
+    await flush();
+    await answer(".dialog-confirm");
+    expect(location.pathname).toBe("/");
+    expect(fake.flush).not.toHaveBeenCalled();
+  });
+
+  it("a change that is only on its way gets a moment to arrive, and nothing is asked", async () => {
+    const { guard, fake } = mount();
+    fake.unsentCount = 1;
+    fake.flush.mockImplementation(async () => {
+      fake.unsentCount = 0;
+      return true;
+    });
+    const go = vi.fn();
+    guard.leave(go);
+    await flush();
+    expect(dialog()).toBeNull();
+    expect(go).toHaveBeenCalledTimes(1);
+  });
+
+  it("a change that is refused during that moment asks: its text is back, and Stay keeps it", async () => {
+    const { root, guard, fake, session } = mount();
+    const refuse = (change: Change): void => {
+      fake.unsentCount = 1;
+      fake.flush.mockImplementation(async () => {
+        fake.unsentCount = 0;
+        session.notify({ kind: "rejected", code: "room_full", message: "This room is full.", change });
+        return true; // a refusal is an answer: nothing is left to send
+      });
+    };
+    const go = vi.fn();
+    refuse({ type: "card.moved", data: { cardId: "card1", columnId: "colB", after: null } });
+    guard.leave(go);
+    await flush();
+    expect(dialog()?.textContent).toContain("Some of your changes could not be saved.");
+    await answer(".dialog-cancel");
+
+    refuse({ type: "card.created", data: { cardId: "cardNew", columnId: "colA", title: "Refused card", after: null } });
+    guard.leave(go);
+    await flush();
+    expect(dialog()?.textContent).toContain("You typed text that is not saved.");
+    await answer(".dialog-cancel");
+    expect(go).not.toHaveBeenCalled();
+    expect((root.querySelector(".add-card-input") as HTMLTextAreaElement).value).toBe("Refused card");
+  });
+
+  it("typed text asks too", async () => {
+    const { guard, session } = mount();
+    setDraft(session, Object.keys(session.state.cards)[0] ?? "", "comment-add", "typed");
+    const go = vi.fn();
+    guard.leave(go);
+    await flush();
+    expect(dialog()?.textContent).toContain("You typed text that is not saved.");
+    await answer(".dialog-cancel");
+    expect(go).not.toHaveBeenCalled();
+  });
+
+  it("a room that closes shows what was typed and what was not sent, and holds the tab no longer", () => {
+    const { root, session } = mount();
+    const cardId = Object.keys(session.state.cards)[0] ?? "";
+    setDraft(session, cardId, "description", "Typed description");
+    (session as unknown as { unsentChanges: unknown }).unsentChanges = [
+      { type: "comment.added", data: { cardId, commentId: "n", text: "Waiting comment" } },
+      { type: "card.moved", data: { cardId, columnId: "colB", after: null } },
+    ];
+    session.notify({ kind: "fatal", code: "unauthorized" });
+    expect(root.querySelector(".board")).toBeNull();
+    expect(Array.from(root.querySelectorAll<HTMLTextAreaElement>(".unsaved-text-value")).map((t) => t.value)).toEqual([
+      "Typed description",
+      "Waiting comment",
+    ]);
+    const ev = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(false);
+  });
+
+  it("a room that closes with nothing unsaved shows its page alone", () => {
+    const { root, session } = mount();
+    session.notify({ kind: "fatal", code: "unauthorized" });
+    expect(root.querySelector(".unsaved-texts")).toBeNull();
   });
 });
 

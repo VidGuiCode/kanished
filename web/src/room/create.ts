@@ -5,7 +5,7 @@
 // derived from the owner secret (link version 1, PROTOCOL.md §2), the room is remembered on this
 // device and the caller goes straight to the board — no key card.
 import { ApiClient, ApiError } from "../api/client";
-import { formatLink, parseLink } from "../crypto/link";
+import { formatLink, parseLink, parseOrigin } from "../crypto/link";
 import type { Link } from "../crypto/link";
 import { deriveLinkSecret, newId, newKey, newSecret, hashSecret } from "../crypto/secrets";
 import { SessionError } from "./session";
@@ -59,6 +59,9 @@ export class RoomCreator {
   // again after a failure. createPassword is the server's room creation password (FR-LIMIT-05):
   // it is used for the one createRoom request and never kept on the instance.
   async run(createPassword?: string): Promise<CreatedRoom> {
+    // The links name this address. When it cannot stand in a link, say so before the server
+    // makes a room nobody could open.
+    if (parseOrigin(this.input.origin) === null) throw new SessionError("bad_origin");
     if (this.key === null) {
       this.key = newKey();
       const owner = newSecret();

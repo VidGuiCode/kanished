@@ -8,21 +8,20 @@ import { errorCode, messageFor } from "../api/messages";
 import { ApiClient } from "../api/client";
 import { formatLink } from "../crypto/link";
 import { newId } from "../crypto/secrets";
-import { getRoom, removeRoom, updateRoom } from "../device/rooms";
+import { getRoom, updateRoom } from "../device/rooms";
 import { navigate } from "../router";
 import { canEdit, RoomSession } from "../room/session";
 import { MAX_COLUMN_TITLE, T_COLUMN_CREATED } from "../model/types";
 import { clear, h } from "../ui/dom";
 import { draftErrorSlot, fieldError } from "../ui/field-error";
-import { captureFocus, rebuilding, restoreFocus } from "../ui/focus-keep";
-import { closeAllDialogs, promptDialog } from "../ui/dialog";
+import { captureFocus, focusKeySelector, rebuilding, restoreFocus } from "../ui/focus-keep";
+import { closeAllDialogs, confirmDialog, promptDialog } from "../ui/dialog";
 import { closeMenu, openMenu } from "../ui/menu";
-import { closeToast } from "../ui/toast";
+import { closeToast, showToast } from "../ui/toast";
 import { raiseDrawer } from "../ui/drawer";
-import { closeAllPanels } from "../ui/panels";
+import { closeAllPanels, topPanel } from "../ui/panels";
 import { offlineBannerLines, renderOfflineBanner, renderSyncBanner, SYNC_BANNER_TEXT } from "../ui/states";
-import { renderRoomProblem } from "./error-page";
-import { renderLinkReplaced } from "./link-replaced";
+import { renderRoomClosed } from "./room-closed";
 import { checkText } from "../ui/text";
 import { columnMenuItems, renderColumn } from "./column";
 import type { ColumnCtx } from "./column";
@@ -44,6 +43,9 @@ import { renderLabelManager } from "./labels";
 import { renderArchivedPanel } from "./archived";
 import { renderActivityPanel } from "./activity";
 import { openCardPanel } from "./card-panel";
+import { draftFields } from "./card/drafts";
+import { cardDrafts, changeTexts, placeBack, renderUnsavedTexts } from "./unsaved-text";
+import type { UnsavedText } from "./unsaved-text";
 import { confirmColumnLimit } from "./column-limit";
 import { localToday } from "../model/dates";
 import { openOwnerKeyDialog, shouldShowOwnerKeyReminder } from "./owner-key";
@@ -51,6 +53,7 @@ import { memoryAddress } from "./page-address";
 import type { PageAddress } from "./page-address";
 import { renderTokensView } from "./tokens";
 import type { TokensView } from "./tokens";
+import type { Change } from "../room/change";
 
 type SaveStatus =
   | { kind: "idle" }
@@ -62,15 +65,24 @@ type SaveStatus =
 
 const NOT_APPLIED = "This change could not be applied.";
 
+// How long a step out of the room waits for changes that are on their way before it asks.
+const LEAVE_FLUSH_MS = 1000;
+
+// LeaveGuard stands before every way out of the board inside the app: needed says whether leaving
+// now would lose something, leave runs go at once or after the person agreed to lose it.
+export type LeaveGuard = { needed(): boolean; leave(go: () => void): void };
+
 // renderBoard renders the board of an open session into root and subscribes to its events.
 // It returns a cleanup function (unsubscribe + drag listeners) for when the view is replaced.
 // tokensApi is a testing seam for the API tokens page; the board builds its own client from the
 // session's link. address names the page inside the room (the board or its API tokens page,
 // P3-FIX-03): the room view gives the browser's address, and without one the page lives in memory.
+// onClosed is called when a permanent failure replaced the board with its page. onGuard gets the
+// question to ask before the browser's Back button leaves the room.
 export function renderBoard(
   root: HTMLElement,
   session: RoomSession,
-  o: { tokensApi?: ApiClient; address?: PageAddress } = {},
+  o: { tokensApi?: ApiClient; address?: PageAddress; onClosed?: () => void; onGuard?: (guard: LeaveGuard) => void } = {},
 ): () => void {
   clear(root);
   const bannerSlot = h("div", { class: "banner-slot" });
@@ -109,11 +121,7 @@ export function renderBoard(
     boardHeader.refresh();
   };
   const boardHeader = renderBoardHeader(session, {
-    // Leaving the room while a new token is on screen asks first (P3-FIX-03).
-    navigate: (url) => {
-      if (tokensView !== null && tokensView.holdsToken()) tokensView.leave(() => navigate(url));
-      else navigate(url);
-    },
+    navigate: (url) => guard.leave(() => navigate(url)),
     device,
     roomInfo: session.info,
     presence,
@@ -371,6 +379,7 @@ export function renderBoard(
       session.state.columns.some((col) => col.done && col.columnId === data.columnId) &&
       session.state.columns.some((col) => !col.done && col.cards.includes(movedId));
     awaitingSave = false;
+    if (refusal !== null && kept.size === 0 && refused.length === 0) hideRefusal(); // read, and work goes on
     setStatus({ kind: "saving" });
     let res;
     try {
@@ -811,16 +820,101 @@ export function renderBoard(
     if (tabsMenu !== null) tabsMenu.disabled = on;
   }
 
-  // showRejected shows a refused change in the message bar. The bar is plain text and the message
-  // is spoken once, here, through the page's alert region (P2-FIX-28), like every other error line.
-  function showRejected(text: string): void {
+  // The message bar of a refused change. refusal is its message, kept are the cards that got typed
+  // text back, refused the typed texts without a field. The bar stays while text depends on it:
+  // until "Dismiss", or until the kept texts were saved or discarded.
+  let refusal: string | null = null;
+  const kept = new Set<string>();
+  let refused: UnsavedText[] = [];
+  let refusals = 0; // how many changes were refused; the step out of the room compares it
+
+  // showRejected puts the typed text of a refused change back where it was and shows the message.
+  // The bar is plain text and the message is spoken once, here, through the page's alert region
+  // (P2-FIX-28), like every other error line. A card or a side panel covers the bar, so over an
+  // open panel a toast says it, on top of everything.
+  function showRejected(text: string, change?: Change): void {
+    refusals += 1;
+    let spoken = text;
+    let cardId: string | null = null;
+    if (change !== undefined) {
+      let inForm = false;
+      const back = placeBack(session, change, {
+        open: (key, value, stored) => {
+          const now = drafts.get(key) ?? "";
+          if (forms.has(key) && now.trim() !== "" && now !== stored && now !== value) return false;
+          drafts.set(key, value);
+          forms.add(key);
+          inForm = true;
+          return true;
+        },
+      });
+      cardId = back.kept;
+      if (cardId !== null) kept.add(cardId);
+      refused = refused.concat(back.left);
+      if (inForm && !dragActive) renderContent();
+      if (back.left.length > 0) spoken += " Your text is on the board, above the columns.";
+      else if (cardId !== null || inForm) spoken += " Your text is back in its field.";
+    }
+    refusal = spoken;
+    renderRefusal();
+    if (topPanel() === null) {
+      announceAlert(spoken);
+      return;
+    }
+    const id = cardId;
+    showToast({
+      text: spoken,
+      alert: true,
+      ms: 12_000,
+      ...(id === null ? {} : { action: { label: "Show text", onSelect: () => openCard(id) } }),
+    });
+  }
+
+  // openCard opens a card that holds text given back; its editors open with that text.
+  function openCard(cardId: string): void {
+    openCardPanel(session, cardId, {
+      returnFocus: () => main.querySelector<HTMLElement>(focusKeySelector(`card:${cardId}`)),
+      onCardGone: () => setStatus({ kind: "info", text: "This card was deleted." }),
+      onManageLabels: openLabelManager,
+    });
+  }
+
+  function hideRefusal(): void {
+    refusal = null;
+    kept.clear();
+    refused = [];
     clear(msgSlot);
-    const bar = h("div", { class: "msg-bar" }, text);
-    const dismiss = h("button", { type: "button", class: "icon-button", "aria-label": "Dismiss" }, "×");
-    dismiss.addEventListener("click", () => clear(msgSlot));
+  }
+
+  // updateRefusal drops the cards whose text was saved or discarded meanwhile, and the bar with
+  // the last of them.
+  function updateRefusal(): void {
+    const before = kept.size;
+    for (const id of Array.from(kept)) {
+      if (session.state.cards[id] === undefined || draftFields(session, id, "").length === 0) kept.delete(id);
+    }
+    if (kept.size === before) return;
+    if (kept.size === 0 && refused.length === 0) hideRefusal();
+    else renderRefusal();
+  }
+
+  function renderRefusal(): void {
+    const snap = captureFocus(msgSlot);
+    clear(msgSlot);
+    if (refusal === null) return;
+    const bar = h("div", { class: "msg-bar" }, h("span", { class: "msg-bar-text" }, refusal));
+    for (const id of kept) {
+      const open = h("button", { type: "button", class: "msg-open-card secondary-button compact-button", "data-focus-key": `refused:${id}` });
+      open.textContent = `Open “${session.state.cards[id]?.title ?? ""}”`;
+      open.addEventListener("click", () => openCard(id));
+      bar.append(open);
+    }
+    const dismiss = h("button", { type: "button", class: "icon-button", "aria-label": "Dismiss", "data-focus-key": "refused:dismiss" }, "×");
+    dismiss.addEventListener("click", hideRefusal);
     bar.append(dismiss);
     msgSlot.append(bar);
-    announceAlert(text);
+    if (refused.length > 0) msgSlot.append(renderUnsavedTexts("This text is not on the board. Copy what you need.", refused));
+    restoreFocus(msgSlot, snap);
   }
 
   // renderStatus builds the part of the save status after the live line: an error with its retry,
@@ -863,6 +957,14 @@ export function renderBoard(
       const reload = h("button", { type: "button", class: "retry-button" }, "Reload");
       reload.addEventListener("click", () => window.location.reload());
       st.append(h("span", { class: "outdated-note" }, text), reload);
+    }
+
+    // The board is too large for a snapshot, so the server cannot drop old changes and the room
+    // fills up (PROTOCOL.md §6.3). Deleting cards is what helps, while it is still possible.
+    if (session.snapshotTooLarge) {
+      const text = "This board is very large, so the room cannot clear its old changes. Delete cards you no longer need before the room is full.";
+      notes.push(text);
+      st.append(h("span", { class: "room-size-note" }, text));
     }
 
     // History gap note: older events were compacted on the server and no snapshot covers them
@@ -1045,6 +1147,70 @@ export function renderBoard(
     return box;
   }
 
+  // unsavedTexts lists what the person typed on this board and did not save: in its forms, in the
+  // cards, and the refused texts that wait to be copied.
+  function unsavedTexts(): UnsavedText[] {
+    const out = refused.slice();
+    for (const [key, text] of drafts) {
+      if (text.trim() === "" || key.startsWith("error:")) continue;
+      const [form, columnId = ""] = key.split(":");
+      if (form === "rename" && text === columnTitleOf(columnId)) continue; // opened, nothing typed
+      out.push({ label: form === "addcard" ? "New card" : form === "rename" ? "Column name" : "New column", text });
+    }
+    return out.concat(cardDrafts(session));
+  }
+
+  // The guard of every way out. A new token on screen asks its own question (P3-FIX-03); changes
+  // without an answer and typed text ask one question. Changes that are only on their way get a
+  // moment to arrive first, so that a quick step away right after a save asks nothing. A refusal is
+  // an answer too: it gave the text back and took the change off the board, so it asks as well.
+  let closed = false;
+  let leaving = false;
+  const holdsToken = (): boolean => tokensView !== null && tokensView.holdsToken();
+  const holdsWork = (): boolean => session.unsentCount > 0 || unsavedTexts().length > 0;
+  const guard: LeaveGuard = {
+    needed: () => !closed && (holdsToken() || holdsWork()),
+    leave: (go) => {
+      if (tokensView !== null && tokensView.holdsToken()) tokensView.leave(() => leaveWork(go));
+      else leaveWork(go);
+    },
+  };
+  function leaveWork(go: () => void): void {
+    if (closed || !holdsWork()) {
+      go();
+      return;
+    }
+    if (leaving) return;
+    leaving = true;
+    const agreed = async (): Promise<boolean> => {
+      const before = refusals;
+      const wait = unsavedTexts().length === 0 && !offline && !session.rateLimitMessage;
+      if (wait && (await session.flush(LEAVE_FLUSH_MS)) && refusals === before && !holdsWork()) return true;
+      if (closed) return false;
+      return confirmDialog({
+        title: "Leave this room?",
+        // Read after the wait: a refusal may have given typed text back.
+        message:
+          unsavedTexts().length > 0
+            ? "You typed text that is not saved. It is lost when you leave."
+            : session.unsentCount > 0
+              ? "Some of your changes are not saved yet. They are lost when you leave."
+              : "Some of your changes could not be saved. They are lost when you leave.",
+        confirmLabel: "Leave",
+        cancelLabel: "Stay",
+        danger: true, // starts on "Stay": one Enter loses nothing
+      });
+    };
+    void agreed()
+      .then((yes) => {
+        if (yes && !closed) go();
+      })
+      .finally(() => {
+        leaving = false;
+      });
+  }
+  o.onGuard?.(guard);
+
   // syncPending keeps the board root's data-pending at the number of own changes this tab still
   // waits to see confirmed by the server. The header's "Saved" lasts two seconds and can hide a
   // newer queued change, so this attribute is the honest signal that a reload loses nothing
@@ -1059,9 +1225,10 @@ export function renderBoard(
   renderBanner();
   // Warn before the tab closes while a change has no server answer yet (P2-FIX-03b, FR-SYNC-03).
   // The queue is never stored on the device (offline editing is a non-goal), so a close loses it.
-  // The same question protects a new token that is still on screen: a reload loses it (P3-FIX-03).
+  // The same question protects a new token that is still on screen (P3-FIX-03) and typed text that
+  // is not saved: a reload loses both.
   const onBeforeUnload = (ev: BeforeUnloadEvent): void => {
-    if (session.unsentCount === 0 && !(tokensView !== null && tokensView.holdsToken())) return;
+    if (!guard.needed()) return;
     ev.preventDefault();
     ev.returnValue = "";
   };
@@ -1071,7 +1238,7 @@ export function renderBoard(
     syncPending();
     if (e.kind === "state") {
       if (awaitingSave && session.pendingCount === 0 && status.kind === "saving" && !e.rollback) showSaved();
-      clear(msgSlot);
+      updateRefusal();
       boardHeader.update(session.state);
       // A remote change to the picked card (deleted, archived or moved) cancels the pick-up.
       if (picked !== null) {
@@ -1095,13 +1262,18 @@ export function renderBoard(
       setOffline(e.status === "offline");
     } else if (e.kind === "sync") {
       renderBanner();
-    } else if (e.kind === "outdated") {
+    } else if (e.kind === "outdated" || e.kind === "size") {
       renderStatus();
     } else if (e.kind === "rejected") {
       awaitingSave = false;
       if (status.kind === "saving" || status.kind === "saved") setStatus({ kind: "idle" });
-      showRejected(e.message);
+      showRejected(e.message, e.change);
     } else if (e.kind === "fatal") {
+      // Nothing can be saved in this room any more. What was typed and what was still waiting is
+      // shown below the page, to be copied.
+      const texts = unsavedTexts().concat(session.unsentChanges.flatMap((c) => changeTexts(session.state, c)));
+      closed = true;
+      window.removeEventListener("beforeunload", onBeforeUnload);
       // Nothing of the board may stay open over the error state (P2-FIX-05).
       closeTokensPage?.();
       closeAllDialogs();
@@ -1109,22 +1281,17 @@ export function renderBoard(
       closeAllPanels();
       closeToast();
       clear(root);
-      if (e.code === "unauthorized") {
-        // The owner reset this link: retrying cannot help, so the reader is told why and can drop
-        // the dead record (P2-18).
-        renderLinkReplaced(root, {
-          roomName: session.state.name,
-          navigate: (path) => navigate(path),
-          remove: () => {
-            removeRoom(session.roomId);
-          },
-        });
-        return;
-      }
-      // The room is gone or cannot be read any more (burned, expired, a wrong key): the page of
-      // every room that cannot be opened (views/error-page.ts, P2-FIX-37). "Try again" loads the
-      // page again and shows only where that can help.
-      root.append(renderRoomProblem(e.code, { onRetry: () => window.location.reload(), onBack: () => navigate("/") }));
+      o.onClosed?.();
+      // The link was reset (P2-18), or the room is gone or cannot be read any more (P2-FIX-37).
+      // "Try again" loads the page again and shows only where that can help.
+      renderRoomClosed(root, {
+        code: e.code,
+        link: session.link,
+        roomName: session.state.name,
+        navigate,
+        onRetry: () => window.location.reload(),
+      });
+      if (texts.length > 0) root.append(renderUnsavedTexts("This text was not saved. Copy it before you leave this page.", texts));
     }
   });
   // dropCard sends a drag-and-drop card move. Going over the target column's limit needs the
@@ -1174,6 +1341,7 @@ export function renderBoard(
   }
 
   return () => {
+    closed = true;
     stopAddress();
     closeTokensPage?.(); // a shown token leaves the page with the view
     boardHeader.destroy();

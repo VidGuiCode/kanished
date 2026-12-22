@@ -728,6 +728,74 @@ describe("RoomSession snapshots", () => {
     expect(fake.putSnapshotCalls.length).toBe(2);
     expect(fake.putSnapshotCalls[1]?.upToSeq).toBe(600);
   }, 60_000);
+
+  // renamed is a received room.renamed event with a blob of its own.
+  async function renamed(key: CryptoKey, seq: number): Promise<Envelope> {
+    const blob = await encryptPayload(key, ROOM, payload("room.renamed", MEMBER, { name: `r${seq}` }));
+    return { seq, id: newId(16), actor: "link:owner", ts: 50, blob };
+  }
+
+  it("a board too large for a snapshot is not tried again with every event, and the session says so", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("edit");
+    await pushN(key, fake.events, 300);
+    // 100 cards with the longest description, four bytes a character: about 8 MB of state.
+    const description = "😀".repeat(20_000);
+    for (let i = 0; i < 100; i++) {
+      const cardId = `card${String(i).padStart(7, "0")}`;
+      await pushEvent(key, fake.events, payload("card.created", MEMBER, { cardId, columnId: "AAAAAAAAAAA", title: "x", after: null }));
+      await pushEvent(key, fake.events, payload("card.updated", MEMBER, { cardId, description }));
+    }
+    const s = await openWith(keyBytes, fake);
+    expect(s.lastSeq).toBe(500);
+    const sizes: boolean[] = [];
+    s.subscribe((e) => {
+      if (e.kind === "size") sizes.push(s.snapshotTooLarge);
+    });
+    await s.pendingSnapshot;
+    expect(fake.putSnapshotCalls.length).toBe(0);
+    expect(s.snapshotTooLarge).toBe(true);
+
+    for (let seq = 501; seq <= 503; seq++) {
+      await s.receive(await renamed(key, seq));
+      expect(s.pendingSnapshot).toBeNull(); // no attempt
+    }
+    // The next attempt comes after 500 more events; the smaller board then fits and the note goes.
+    const internal = s as unknown as { _confirmed: { cards: unknown; lastSeq: number }; cursor: number };
+    internal._confirmed = { ...internal._confirmed, cards: Object.create(null) as unknown, lastSeq: 999 };
+    const at1000 = await renamed(key, 1000);
+    fake.events.push(at1000);
+    await s.receive(at1000);
+    expect(s.pendingSnapshot).not.toBeNull();
+    await s.pendingSnapshot;
+    expect(fake.putSnapshotCalls.map((c) => c.upToSeq)).toEqual([1000]);
+    expect(s.snapshotTooLarge).toBe(false);
+    expect(sizes).toEqual([true, false]);
+  }, 60_000);
+
+  it("a snapshot write that failed on the way is not repeated with the next event", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("edit");
+    await pushN(key, fake.events, 600);
+    fake.setPutSnapshotImpl(async () => {
+      throw new ApiError(0, "timeout", "request timed out");
+    });
+    const s = await openWith(keyBytes, fake);
+    await s.pendingSnapshot;
+    expect(fake.putSnapshotCalls.length).toBe(1);
+    await s.receive(await renamed(key, 601));
+    expect(s.pendingSnapshot).toBeNull();
+    const later = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 61_000);
+    try {
+      await s.receive(await renamed(key, 602));
+      await s.pendingSnapshot;
+    } finally {
+      later.mockRestore();
+    }
+    expect(fake.putSnapshotCalls.length).toBe(2);
+  }, 60_000);
 });
 
 // --- P2-02: live stream, pending queue, optimistic display (FR-SYNC-01/02/03) ---
@@ -961,6 +1029,51 @@ describe("RoomSession live updates (P2-02)", () => {
     const rejected = events.filter((e) => e.kind === "rejected");
     expect(rejected.length).toBe(1);
     expect((rejected[0] as { message: string }).message).toBe("The server did not accept this request.");
+    // The change comes with it, so the view can give the typed text back.
+    expect((rejected[0] as { change?: unknown }).change).toEqual({
+      type: "card.created",
+      data: { cardId: "DDDDDDDDDDD", columnId: COL, title: "New", after: null },
+    });
+  });
+
+  // An own change that the server stored after a change that made it impossible (PROTOCOL.md §4.5).
+  async function lostRace(type: string, data: Record<string, unknown>, by: "stream" | "catch-up" | "reload"): Promise<SessionEvent[]> {
+    const fake = fakeApi("edit");
+    const { s, key } = await openRoomWithCard(newKey(), fake);
+    const events: SessionEvent[] = [];
+    s.subscribe((e) => events.push(e));
+    let release: () => void = () => {};
+    fake.mocks.postEvent.mockImplementationOnce(async (_r: string, body: { id: string; blob: string }) => {
+      await new Promise<void>((resolve) => (release = resolve));
+      fake.events.push({ seq: 4, id: body.id, actor: "link:edit", ts: 4, blob: body.blob });
+      return { seq: 4, ts: 4, existed: false };
+    });
+    expect((await s.send(type, data)).ok).toBe(true);
+    await waitUntil(() => fake.mocks.postEvent.mock.calls.length === 1, "the request");
+    await pushEvent(key, fake.events, payload("card.deleted", MEMBER, { cardId: CARD }), { seq: 3 });
+    if (by === "stream") await s.receive(fake.events[2] as Envelope);
+    release();
+    await waitUntil(() => fake.events.length === 4 && s.unsentCount === 0, "the stored change");
+    if (by === "reload") await s.load();
+    else await s.receive(fake.events[3] as Envelope); // with a gap this is a catch-up
+    await waitUntil(() => s.pendingCount === 0, "the confirmed change");
+    expect(s.state.cards[CARD]).toBeUndefined();
+    s.stop();
+    return events;
+  }
+
+  it.each(["stream", "catch-up", "reload"] as const)("an own change the board ignored is reported, not taken for saved (%s)", async (by) => {
+    const data = { cardId: CARD, commentId: "DDDDDDDDDDD", text: "typed text" };
+    const events = await lostRace("comment.added", data, by);
+    const at = events.findIndex((e) => e.kind === "rejected");
+    expect(events[at]).toMatchObject({ kind: "rejected", code: "not_applied", change: { type: "comment.added", data } });
+    expect(events[at - 1]).toEqual({ kind: "state", rollback: true });
+    expect(events.filter((e) => e.kind === "rejected")).toHaveLength(1);
+  });
+
+  it("a change that somebody else already made is no refusal", async () => {
+    const events = await lostRace("card.deleted", { cardId: CARD }, "stream");
+    expect(events.filter((e) => e.kind === "rejected")).toHaveLength(0);
   });
 
   it("a throwing listener does not stop the next listener", async () => {
@@ -1365,6 +1478,73 @@ describe("RoomSession serial apply and sync recovery (P2-FIX-03a)", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("a change that waits in the backoff is sent as soon as the stream is online again", async () => {
+    vi.useFakeTimers();
+    try {
+      const keyBytes = newKey();
+      const fake = fakeApi("edit");
+      const { s, streams } = await openStreamWithCard(keyBytes, fake);
+      await s.start();
+      fake.mocks.postEvent.mockRejectedValueOnce(new ApiError(0, "network", "network request failed"));
+      await s.send("card.updated", { cardId: CARD, title: "Kept" });
+      const posts = (): number => fake.mocks.postEvent.mock.calls.length;
+      await waitUntil(() => posts() === 1, "the first post");
+      await flushMicrotasks();
+      expect(s.unsentCount).toBe(1);
+      streams[0]!.onStatus("offline");
+      expect(posts()).toBe(1);
+      streams[0]!.onStatus("online"); // no timer runs in between
+      await flushMicrotasks();
+      expect(posts()).toBe(2);
+      s.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["bad_response", false],
+    ["room_not_found", true],
+  ])("a 404 with code %s during a catch-up: fatal %s", async (code, fatal) => {
+    const keyBytes = newKey();
+    const fake = fakeApi("edit");
+    const { s, streams } = await openWithStream(keyBytes, fake);
+    const key = await importKey(keyBytes);
+    const fatals: string[] = [];
+    s.subscribe((e) => {
+      if (e.kind === "fatal") fatals.push(e.code);
+    });
+    await s.start();
+    fake.mocks.getEvents.mockRejectedValueOnce(new ApiError(404, code, "x"));
+    streams[0]!.onEvent(await remoteEnv(key, 4, payload("room.renamed", MEMBER, { name: "r4" })));
+    await waitUntil(() => fatals.length > 0 || s.syncError !== null, "the end of the catch-up");
+    expect(fatals).toEqual(fatal ? ["room_not_found"] : []);
+    expect(s.syncError).toBe(fatal ? null : "bad_response"); // retried with backoff
+    s.stop();
+  });
+
+  it("after a permanent failure send refuses with its code and queues nothing", async () => {
+    const keyBytes = newKey();
+    const fake = fakeApi("edit");
+    const { s, streams } = await openStreamWithCard(keyBytes, fake);
+    await s.start();
+    expect(s.fatalCode).toBeNull();
+    streams[0]!.onFatal("unauthorized");
+    expect(s.fatalCode).toBe("unauthorized");
+    const res = await s.send("card.updated", { cardId: CARD, title: "Lost?" });
+    expect(res).toEqual({ ok: false, code: "unauthorized", message: "This link is not valid for this room." });
+    expect(s.pendingCount).toBe(0);
+    expect(s.state.cards[CARD]?.title).toBe("First");
+  });
+
+  it("a session that was closed refuses a send too", async () => {
+    const fake = fakeApi("edit");
+    const { s } = await openStreamWithCard(newKey(), fake);
+    s.stop();
+    expect(await s.send("card.updated", { cardId: CARD, title: "x" })).toMatchObject({ ok: false, code: "closed" });
+    expect(s.pendingCount).toBe(0);
   });
 
   it("an undecryptable event below lastSeq changes nothing", async () => {

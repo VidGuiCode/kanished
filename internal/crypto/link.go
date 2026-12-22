@@ -21,8 +21,9 @@ var (
 	// linkRe splits a link into scheme, host part, room id and fragment. No net/url: its
 	// normalisation differs from the browser's URL, and both sides must agree.
 	linkRe = regexp.MustCompile(`^([A-Za-z]+)://([^/?#]+)/r/([^/?#]+)#(.*)$`)
-	// originRe matches a bare origin: scheme, host part, nothing else.
-	originRe = regexp.MustCompile(`^([A-Za-z]+)://([A-Za-z0-9.-]+(:[0-9]{1,5})?)$`)
+	// originRe matches a bare origin: scheme, host name or IPv6 address in brackets, port, nothing
+	// else. The address is checked by its characters only: it is a host the app already runs on.
+	originRe = regexp.MustCompile(`^([A-Za-z]+)://([A-Za-z0-9._-]+|\[[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*\])(:[0-9]{1,5})?$`)
 )
 
 // asciiLower lowercases only ASCII A–Z.
@@ -38,7 +39,8 @@ func asciiLower(s string) string {
 
 // parseOrigin validates a bare origin "scheme://host[:port]" and returns its normalised form
 // (ASCII-lowercased scheme and host). The scheme must be http or https; the host must be
-// [A-Za-z0-9.-] with an optional port 1–65535, and must not start or end with '.' or '-'.
+// [A-Za-z0-9._-] and must not start or end with '.' or '-', or be an IPv6 address in brackets; an
+// optional port is 1–65535.
 func parseOrigin(s string) (string, bool) {
 	m := originRe.FindStringSubmatch(s)
 	if m == nil {
@@ -48,20 +50,18 @@ func parseOrigin(s string) (string, bool) {
 	if scheme != "http" && scheme != "https" {
 		return "", false
 	}
-	hostPart := m[2]
-	name := hostPart
-	if i := strings.IndexByte(hostPart, ':'); i >= 0 {
-		port, err := strconv.Atoi(hostPart[i+1:])
+	name, portPart := m[2], m[3]
+	if portPart != "" {
+		port, err := strconv.Atoi(portPart[1:])
 		if err != nil || port < 1 || port > 65535 {
 			return "", false
 		}
-		name = hostPart[:i]
 	}
 	if strings.HasPrefix(name, ".") || strings.HasPrefix(name, "-") ||
 		strings.HasSuffix(name, ".") || strings.HasSuffix(name, "-") {
 		return "", false
 	}
-	return scheme + "://" + asciiLower(hostPart), true
+	return scheme + "://" + asciiLower(name) + portPart, true
 }
 
 // ParseLink parses a room link (PROTOCOL.md §2). Every failure returns ErrBadLink; the error

@@ -292,6 +292,24 @@
       "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
       "secret": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8",
       "formatted": "https://board.example.com/r/AAAAAAAAAAAAAAAAAAAAAA#k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&t=QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8"
+    },
+    {
+      "name": "ipv6 host",
+      "input": "http://[2001:DB8::1]:8080/r/AAAAAAAAAAAAAAAAAAAAAA#k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&t=QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8",
+      "host": "http://[2001:db8::1]:8080",
+      "roomId": "AAAAAAAAAAAAAAAAAAAAAA",
+      "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "secret": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8",
+      "formatted": "http://[2001:db8::1]:8080/r/AAAAAAAAAAAAAAAAAAAAAA#k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&t=QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8"
+    },
+    {
+      "name": "underscore host",
+      "input": "https://my_board.example.com/r/AAAAAAAAAAAAAAAAAAAAAA#k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&t=QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8",
+      "host": "https://my_board.example.com",
+      "roomId": "AAAAAAAAAAAAAAAAAAAAAA",
+      "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "secret": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8",
+      "formatted": "https://my_board.example.com/r/AAAAAAAAAAAAAAAAAAAAAA#k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&t=QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8"
     }
   ],
   "linkErrors": [
@@ -368,6 +386,26 @@
       "input": "https://board.example.com:99999/r/AAAAAAAAAAAAAAAAAAAAAA#k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&t=QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8"
     },
     {
+      "name": "ipv6 without brackets",
+      "input": "http://::1/r/AAAAAAAAAAAAAAAAAAAAAA#k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&t=QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8"
+    },
+    {
+      "name": "empty brackets",
+      "input": "http://[]:8080/r/AAAAAAAAAAAAAAAAAAAAAA#k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&t=QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8"
+    },
+    {
+      "name": "name in brackets",
+      "input": "http://[board]:8080/r/AAAAAAAAAAAAAAAAAAAAAA#k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&t=QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8"
+    },
+    {
+      "name": "ipv6 with a zone",
+      "input": "http://[fe80::1%25eth0]/r/AAAAAAAAAAAAAAAAAAAAAA#k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&t=QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8"
+    },
+    {
+      "name": "ipv6 port 0",
+      "input": "http://[::1]:0/r/AAAAAAAAAAAAAAAAAAAAAA#k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&t=QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8"
+    },
+    {
       "name": "space inside",
       "input": "https://board .example.com/r/AAAAAAAAAAAAAAAAAAAAAA#k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&t=QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8"
     },
@@ -398,6 +436,17 @@
       "secret": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8",
       "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
       "formatted": "kan_web_eyJ1IjoiaHR0cHM6Ly9ib2FyZC5leGFtcGxlLmNvbSIsInIiOiJBQUFBQUFBQUFBQUFBQUFBQUFBQUFBIiwidCI6InRva0FBQUFBQUFBIiwicyI6IlFFRkNRMFJGUmtkSVNVcExURTFPVDFCUlVsTlVWVlpYV0ZsYVcxeGRYbDgiLCJrIjoiQUFFQ0F3UUZCZ2NJQ1FvTERBME9EeEFSRWhNVUZSWVhHQmthR3h3ZEhoOCJ9"
+    },
+    {
+      "name": "ipv6 host",
+      "input": "kan_local_eyJ1IjoiaHR0cDovL1s6OjFdOjgwODAiLCJyIjoiQUFBQUFBQUFBQUFBQUFBQUFBQUFBQSIsInQiOiJ0b2tBQUFBQUFBQSIsInMiOiJRRUZDUTBSRlJrZElTVXBMVEUxT1QxQlJVbE5VVlZaWFdGbGFXMXhkWGw4IiwiayI6IkFBRUNBd1FGQmdjSUNRb0xEQTBPRHhBUkVoTVVGUllYR0JrYUd4d2RIaDgifQ",
+      "kind": "local",
+      "url": "http://[::1]:8080",
+      "roomId": "AAAAAAAAAAAAAAAAAAAAAA",
+      "tokenId": "tokAAAAAAAA",
+      "secret": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8",
+      "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "formatted": "kan_local_eyJ1IjoiaHR0cDovL1s6OjFdOjgwODAiLCJyIjoiQUFBQUFBQUFBQUFBQUFBQUFBQUFBQSIsInQiOiJ0b2tBQUFBQUFBQSIsInMiOiJRRUZDUTBSRlJrZElTVXBMVEUxT1QxQlJVbE5VVlZaWFdGbGFXMXhkWGw4IiwiayI6IkFBRUNBd1FGQmdjSUNRb0xEQTBPRHhBUkVoTVVGUllYR0JrYUd4d2RIaDgifQ"
     }
   ],
   "tokenErrors": [

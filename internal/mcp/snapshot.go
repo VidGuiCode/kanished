@@ -31,6 +31,10 @@ var ErrSnapshotConflict = errors.New("snapshot conflict")
 // ErrSnapshotLate is returned by a sink when the upload did not finish in its time.
 var ErrSnapshotLate = errors.New("the snapshot upload took too long")
 
+// ErrSnapshotTooLarge is returned by a sink when the answer is 413: the server, or a proxy with a
+// lower body limit in front of it, does not take a body of this size.
+var ErrSnapshotTooLarge = errors.New("snapshot too large")
+
 // SnapshotIfDue refreshes the state and writes a snapshot through sink when
 // state.LastSeq - snapUpTo >= SnapshotEvery. It returns whether a snapshot was written.
 // Callers call it only for edit tokens, after a successful Append, under their own lock.
@@ -57,7 +61,9 @@ func (l *Loader) SnapshotIfDue(ctx context.Context, sink SnapshotSink) (bool, er
 		return false, fmt.Errorf("snapshot: %w", err)
 	}
 	if len(blob) > maxSnapshotBlob {
+		// Each attempt encodes and encrypts the whole board: wait for 500 more events.
 		l.log.Warn("snapshot too large", "bytes", len(blob))
+		l.snapUpTo = st.LastSeq
 		return false, nil
 	}
 	switch err := sink.PutSnapshot(ctx, st.LastSeq, blob); {
@@ -71,6 +77,11 @@ func (l *Loader) SnapshotIfDue(ctx context.Context, sink SnapshotSink) (bool, er
 	case errors.Is(err, ErrSnapshotLate):
 		l.putAfter = st.LastSeq + snapshotPause
 		return false, err
+	case errors.Is(err, ErrSnapshotTooLarge):
+		// As above: a board of this size is refused again, so wait for 500 more events.
+		l.log.Warn("snapshot too large", "bytes", len(blob))
+		l.snapUpTo = st.LastSeq
+		return false, nil
 	default:
 		return false, err
 	}
