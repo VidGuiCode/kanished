@@ -20,6 +20,7 @@ import (
 	"github.com/VidGuiCode/kanished/internal/events"
 	"github.com/VidGuiCode/kanished/internal/httpx"
 	"github.com/VidGuiCode/kanished/internal/limits"
+	"github.com/VidGuiCode/kanished/internal/logging"
 	"github.com/VidGuiCode/kanished/internal/room"
 	"github.com/VidGuiCode/kanished/internal/store"
 )
@@ -180,7 +181,7 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 	return w.ResponseWriter.Write(b)
 }
 
-// requestLog logs method, path (never the query string), status and duration of every request.
+// requestLog logs method, path (never the query string, never a link secret), status and duration of every request.
 func (s *Server) requestLog(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -192,7 +193,7 @@ func (s *Server) requestLog(next http.Handler) http.Handler {
 		}
 		s.log.Info("request",
 			"method", r.Method,
-			"path", r.URL.Path,
+			"path", logging.Path(r.URL.Path),
 			"status", status,
 			"duration", time.Since(start).String(),
 		)
@@ -205,7 +206,7 @@ func (s *Server) recover(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if rec := recover(); rec != nil {
-				s.log.Error("panic recovered", "type", fmt.Sprintf("%T", rec), "path", r.URL.Path)
+				s.log.Error("panic recovered", "type", fmt.Sprintf("%T", rec), "path", logging.Path(r.URL.Path))
 				// If a status was already sent, writing the error would corrupt the response.
 				if sw, ok := w.(*statusWriter); !ok || sw.status == 0 {
 					httpx.WriteError(w, http.StatusInternalServerError, "internal", "internal server error")

@@ -18,18 +18,49 @@ var (
 	authRe = regexp.MustCompile(`(?i)(Authorization:\s*(?:Bearer\s+)?)[^\s,;]+`)
 	// fragmentRe matches the fragment of an absolute URL, e.g. "https://host/r/abc#k=…".
 	fragmentRe = regexp.MustCompile(`(?i)((?:https?|wss?)://[^\s#]*)#[^\s]*`)
+	// linkSecretRe matches the secret part of a room link without its host, also with an escaped
+	// "#", e.g. "/r/abc#k=…&t=…" or "/r/abc%23k=…".
+	linkSecretRe = regexp.MustCompile(`(?i)(#|%(?:25)*23)[kt](?:=|%(?:25)*3d)[^\s]*`)
+	// pathValueRe matches a k= or t= value that ended up in a path without a "#".
+	pathValueRe = regexp.MustCompile(`(?i)([^a-z0-9]|^)([kt](?:=|%(?:25)*3d))[^/]*`)
+	// longIDRe matches a run as long as a room key or an access secret (43 characters); the ids in
+	// this app's paths have at most 22.
+	longIDRe = regexp.MustCompile(`[A-Za-z0-9_-]{40,}`)
 )
+
+// maxPath is how much of a request path is logged.
+const maxPath = 200
 
 // redacted is the placeholder that replaces anything sensitive.
 const redacted = "[redacted]"
 
 // Redact replaces, in any string: API tokens (kan_local_… / kan_web_…), the value of an
-// Authorization header, and everything after the "#" of a URL, with "[redacted]".
+// Authorization header, everything after the "#" of a URL and the secret part of a room link
+// without a host, with "[redacted]".
 func Redact(s string) string {
 	s = tokenRe.ReplaceAllString(s, redacted)
 	s = authRe.ReplaceAllString(s, "${1}"+redacted)
 	s = fragmentRe.ReplaceAllString(s, "${1}#"+redacted)
+	s = linkSecretRe.ReplaceAllString(s, "${1}"+redacted)
 	return s
+}
+
+// Path returns a request path in a form that is safe to log. A room link whose "#" was escaped on
+// the way sends its room key and access secret as part of the path; they are cut out here. The
+// text is short and printable ASCII, so a request cannot fill the log.
+func Path(p string) string {
+	p = strings.Map(func(r rune) rune {
+		if r < 0x20 || r > 0x7e {
+			return '?'
+		}
+		return r
+	}, p)
+	p = pathValueRe.ReplaceAllString(Redact(p), "${1}${2}"+redacted)
+	p = longIDRe.ReplaceAllString(p, redacted)
+	if len(p) > maxPath {
+		p = p[:maxPath] + "..."
+	}
+	return p
 }
 
 // New returns a JSON slog logger writing to w at the given level (debug, info, warn, error).

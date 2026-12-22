@@ -253,6 +253,35 @@ func TestRequestLogOmitsQueryString(t *testing.T) {
 	}
 }
 
+// TestRequestLogPath asks for a room link whose "#" was escaped on the way, and for a long path of
+// control bytes: neither the secrets nor more than a short line reaches the log, also after a panic.
+func TestRequestLogPath(t *testing.T) {
+	const key, secret = "JGvIb4N0YQX6W_9bklgSBxEUSFvrfoF6HSqXOGkvPSY", "MSxlppeGbLdOm9atvzjX0WQtqrezI-rkRbNdQBqwpio"
+	var buf bytes.Buffer
+	s := newTestServerWithLog(t, &buf)
+	boom := s.requestLog(s.recover(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("x") })))
+	for _, h := range []http.Handler{s.Handler(), boom} {
+		for _, p := range []string{
+			"/r/oLSpip8r6fTKfm0qWD_4LQ%23k=" + key + "&t=" + secret,
+			"/" + strings.Repeat("%01", 5000),
+		} {
+			h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", p, nil))
+		}
+	}
+	if out := buf.String(); strings.Contains(out, key) || strings.Contains(out, secret) || !strings.Contains(out, "/r/oLSpip8r6fTKfm0qWD_4LQ#[redacted]") {
+		t.Errorf("request log: %s", out)
+	}
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 6 { // four requests and two panics
+		t.Errorf("%d log lines, want 6", len(lines))
+	}
+	for _, line := range lines {
+		if len(line) > 1024 {
+			t.Errorf("a log line has %d bytes, want at most 1 KB", len(line))
+		}
+	}
+}
+
 func TestRunShutdown(t *testing.T) {
 	cfg := config.Default()
 	useTestLimits(&cfg)
