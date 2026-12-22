@@ -115,9 +115,10 @@ value and must be an object; anything else makes the event invalid.
   event invalid.
 - `type` and `by`: JSON strings (`null` is invalid). `data`: a JSON object.
 
-The three text rules (bytes, surrogates, depth) are what Go's JSON package always did; the web app
-follows them since the shared vectors cover them. No Kanished client writes such a payload, so they
-do not raise the format version (§4.6). A snapshot plaintext is read by the same rules (§6.3).
+The three text rules (bytes, surrogates, depth) describe what Go always did; older web apps read
+such text differently. They do not raise the format version (§4.6): the Go reducer did not change,
+and Kanished clients do not write such payloads in normal use. A snapshot plaintext is read by the
+same rules (§6.3).
 
 An invalid event is counted in `ignored` (§4.5 rule 2). `testdata/vectors/decode.json` (§13)
 proves the rule on raw text.

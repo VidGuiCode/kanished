@@ -27,8 +27,9 @@ function replaceBrokenBytes(bytes: Uint8Array): Uint8Array {
   while (i < bytes.length) {
     const size = sequenceLength(bytes, i);
     if (size === 0) {
-      out.set([0xef, 0xbf, 0xbd], n);
-      n += 3;
+      out[n++] = 0xef;
+      out[n++] = 0xbf;
+      out[n++] = 0xbd;
       i += 1;
       continue;
     }
