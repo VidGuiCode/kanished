@@ -455,6 +455,8 @@ data: {}
 : keep-alive
 ```
 
+- The stream starts with the comment `: ok`, right after the headers: a browser may hand the
+  response to the page only when the first body byte arrives. Clients ignore comments.
 - First the server sends every stored event with `seq > after`, then live ones.
 - `after` missing = 0; an invalid `after` returns `400 bad_request`.
 - A client that cannot keep up (more than 256 queued messages, or the furthest behind when all
@@ -471,10 +473,13 @@ data: {}
 - Presence posts count against their own budget per link and room. Token requests count
   against the token budget. Each stream connection counts once when opened.
 - The number of open streams is limited: 150 per client address, 200 per credential of a room, 350
-  for the whole server. Above it `429 rate_limited` with `Retry-After`.
+  for the whole server. Above it `429 rate_limited` with `Retry-After`. Only `GET` opens a stream;
+  `HEAD` is `405 method_not_allowed`.
 - Keep-alive comment every 25 s. Headers: `Content-Type: text/event-stream`, `Cache-Control:
   no-cache`, `X-Accel-Buffering: no`; flush after each message.
 - On `burned` or `404`, the client stops reconnecting and shows the burned/expired page.
+- A link reset or a token revoke ends the credential's streams at once, also one that is just being
+  opened (`401`) or still sends stored events: nothing stored afterwards reaches it.
 - A link reset (§6.1) closes every stream of that link role; its client reconnects, gets `401`,
   stops and shows "This link was replaced". Every other role's streams stay open.
 - Reconnect: exponential backoff 1 s → 30 s with jitter, resume with `after=lastSeq`.
@@ -531,6 +536,7 @@ kan_web_<b64u(JSON)>        same JSON
 | 403 | `token_limit_reached` | `KANISHED_MAX_TOKENS_PER_ROOM` reached |
 | 404 | `room_not_found` | unknown, burned or expired room |
 | 404 | `not_found` | other resources (`no_snapshot` is not used: a missing snapshot is `200` with `blob: null`, §6.1) |
+| 405 | `method_not_allowed` | `HEAD` on the stream (§7) |
 | 409 | `conflict` | e.g. snapshot `upToSeq` greater than `lastSeq` or below the newest stored snapshot, or a link reset whose `version` is not the stored one + 1 |
 | 409 | `outdated_client` | a snapshot from an older format version (§4.6); message "This page is out of date. Reload to continue." |
 | 413 | `payload_too_large` | body or blob over its limit |

@@ -80,6 +80,12 @@ type stream struct {
 // write fails. Every write and flush has a deadline (statusWriter), so a client that stops
 // reading ends the handler.
 func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		// The route also matches HEAD, whose answer has no body: the stream would never end.
+		w.Header().Set("Allow", http.MethodGet)
+		httpx.WriteError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use GET")
+		return
+	}
 	roomID, cred, ok := s.authenticate(w, r, store.RoleView)
 	if !ok {
 		return
@@ -112,6 +118,13 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	// Subscribe before reading stored events, so nothing published during catch-up is missed.
 	sub := s.hub.Subscribe(roomID, cred.ID)
 	defer s.hub.Unsubscribe(sub)
+	// A revoke or a link reset commits first and then ends the open streams. One that did both
+	// before the subscription existed is seen here; a later one ends the subscription.
+	hash, _ := bearerHash(r) // authenticate accepted it
+	if _, err := s.st.Authenticate(r.Context(), roomID, hash); err != nil {
+		s.writeStoreError(w, err)
+		return
+	}
 	s.streams.Add(1)
 	defer s.streams.Add(-1)
 
@@ -121,7 +134,8 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// start sends the headers.
+// start sends the headers and a first comment: some browsers hand the response to the page only
+// when its first body byte arrives.
 func (st *stream) start() bool {
 	h := st.w.Header()
 	h.Set("Content-Type", "text/event-stream")
@@ -129,7 +143,7 @@ func (st *stream) start() bool {
 	h.Set("X-Accel-Buffering", "no")
 	h.Set("Connection", "keep-alive")
 	st.w.WriteHeader(http.StatusOK)
-	return st.rc.Flush() == nil
+	return st.comment("ok")
 }
 
 // comment sends an SSE comment, which clients ignore.
@@ -161,7 +175,8 @@ func (st *stream) catchUp() bool {
 				st.s.log.Error("stream: marshal envelope", "room", st.roomID, "error", err)
 				return false
 			}
-			if writeSSE(st.w, "event", b) != nil {
+			// The channel is not read yet, so a revoked credential is noticed here.
+			if st.sub.Ended() || writeSSE(st.w, "event", b) != nil {
 				return false
 			}
 			st.lastSent = env.Seq
