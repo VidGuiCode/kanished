@@ -521,6 +521,7 @@ describe("RoomSession snapshots", () => {
       ["bad blob", { upToSeq: 3, blob: "!!!not-base64!!!" }],
       ["wrong key", await sealSnapshot(keyBytes, 3, { wrongKey: true, raw: "anything" })],
       ["invalid JSON", await sealSnapshot(keyBytes, 3, { raw: "not json" })],
+      ["byte order mark", await sealSnapshot(keyBytes, 3, { raw: `\ufeff${serializeState(st3)}` })],
       ["wrong shape", await sealSnapshot(keyBytes, 3, { raw: '{"foo":1}' })],
       ["upToSeq mismatch", await sealSnapshot(keyBytes, 2, { raw: serializeState(st3) })],
     ];
@@ -535,6 +536,22 @@ describe("RoomSession snapshots", () => {
       expect(s.historyGapFrom, name).toBeNull();
       expect(s.unreadable, name).toBe(0);
     }
+  });
+
+  it("a compacted room whose snapshot holds lone surrogates still opens", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const probe = fakeApi("edit");
+    await pushN(key, probe.events, 3);
+    const st = structuredClone((await openWith(keyBytes, probe)).state);
+    // Older browsers kept lone surrogates, so these were two names for them.
+    st.labels = { labX0000001: { name: "\ud800", color: "red" }, labX0000002: { name: "\ud801", color: "red" } };
+    const fake = fakeApi("edit"); // the events are gone: only the snapshot holds the board
+    fake.setSnapshot(await sealSnapshot(keyBytes, 3, { raw: serializeState(st) }));
+    const s = await openWith(keyBytes, fake);
+    expect(s.snapshotFailed).toBe(false);
+    expect(s.state.lastSeq).toBe(3);
+    expect(Object.values(s.state.labels).map((l) => l.name)).toEqual(["\ufffd", "\ufffd"]);
   });
 
   it("wrong-key snapshot and no decryptable event → key_mismatch", async () => {

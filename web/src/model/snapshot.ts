@@ -4,6 +4,7 @@
 // loading from the events.
 import { MAX_AUDIT, MAX_HISTORY_PER_CARD, withLimits } from "./reducer";
 import { isCalendarDate } from "./dates";
+import { parseJson } from "./json";
 import { isLinkUrl } from "./links";
 import { labelKey } from "./labels";
 import { emptyRecord, getOwn } from "./records";
@@ -303,7 +304,9 @@ function checkStateRules(s: BoardState): boolean {
     if (!validShortId(id) || !trimmedText(l.name, MAX_LABEL_NAME)) return false;
     if (!LABEL_COLOR_SET.has(l.color)) return false;
     const key = labelKey(l.name);
-    if (keys.has(key)) return false;
+    // Two names that differed only in a broken character are both U+FFFD once decoded. Snapshots
+    // hold such labels from before the rule of §4.2, and their rooms must still open.
+    if (keys.has(key) && !key.includes("\ufffd")) return false;
     keys.add(key);
   }
 
@@ -333,12 +336,7 @@ function checkStateRules(s: BoardState): boolean {
 // limits (the hidden symbol is not serialised).
 export function parseSnapshotState(text: string, limits: Limits): BoardState | null {
   if (typeof text !== "string" || text.length > MAX_SNAPSHOT_TEXT) return null;
-  let raw: unknown;
-  try {
-    raw = JSON.parse(text);
-  } catch {
-    return null;
-  }
+  const raw = parseJson(text);
   if (!isObj(raw)) return null;
   if (!hasExactlyKeys(raw, ["name", "members", "columns", "cards", "labels", "audit", "lastSeq", "ignored"])) {
     return null;

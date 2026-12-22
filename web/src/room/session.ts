@@ -13,6 +13,7 @@ import type { RoomInfo, SnapshotBody } from "../api/client";
 import { messageFor } from "../api/messages";
 import { checkCanCreate } from "../model/limits";
 import type { BoardLimits } from "../model/limits";
+import { decodeUtf8 } from "../model/json";
 import { advanceSeq, apply, DEFAULT_LIMITS, initialState } from "../model/reducer";
 import { decryptEnvelope, encryptPayload, isFutureEvent, validatePayload } from "../model/codec";
 import { FORMAT_VERSION } from "../model/format";
@@ -686,7 +687,7 @@ export class RoomSession {
     try {
       const plaintext = await aeadOpen(this.key, this.roomId, "snapshot", snap.blob);
       this.snapshotDecrypted = true;
-      const parsed = parseSnapshotState(new TextDecoder().decode(plaintext), this.limits);
+      const parsed = parseSnapshotState(decodeUtf8(plaintext), this.limits);
       if (parsed !== null && parsed.lastSeq === snap.upToSeq) return { state: parsed, upToSeq: snap.upToSeq };
       this._snapshotFailed = true;
       return null;

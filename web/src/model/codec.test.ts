@@ -5,7 +5,7 @@ import { CryptoError } from "../crypto/errors";
 import { newKey } from "../crypto/secrets";
 import { b64u, fromB64u } from "../crypto/b64u";
 import cryptoVectors from "../../../testdata/vectors/crypto.json";
-import { decryptEnvelope, encryptPayload, isFutureEvent, parsePayloadText, PayloadError, validatePayload } from "./codec";
+import { decryptEnvelope, encryptPayload, isFutureEvent, parsePayload, PayloadError, validatePayload } from "./codec";
 import type { Envelope, Payload } from "./types";
 
 const room1 = "AAAAAAAAAAAAAAAAAAAAAA";
@@ -76,6 +76,17 @@ describe("codec", () => {
     expect((await decryptEnvelope(key, room1, env(futureV)).catch((e: unknown) => e) as PayloadError).reason).toBe("v must be 1");
   });
 
+  it("decryptEnvelope reads the text as Go does: no byte order mark, no lone surrogate", async () => {
+    const key = await importKey(newKey());
+    const text = '{"v":1,"type":"room.renamed","by":"memberAna01","at":1,"data":{"name":"a\\ud800"}}';
+    const open = async (plain: string): Promise<Payload> =>
+      decryptEnvelope(key, room1, { seq: 1, id: "e", actor: "link:owner", ts: 1, blob: await seal(key, room1, "event", new TextEncoder().encode(plain)) });
+    expect((await open(text)).data).toEqual({ name: "a\ufffd" });
+    const err = await open(`\ufeff${text}`).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PayloadError);
+    expect(isFutureEvent(err)).toBe(false);
+  });
+
   it("encryptPayload throws before encrypting an invalid payload", async () => {
     const key = await importKey(newKey());
     await expect(encryptPayload(key, room1, { v: 1, type: "card.deleted", by: "ai", at: 1, data: {} })).rejects.toBeInstanceOf(PayloadError);
@@ -98,7 +109,8 @@ describe("codec", () => {
     expect(b64u(new TextEncoder().encode(sc!.plaintext))).toBeTruthy();
   });
 
-  it("parsePayloadText parses JSON text with JSON.parse's key rules", () => {
+  it("parsePayload parses JSON with JSON.parse's key rules", () => {
+    const parsePayloadText = (text: string): unknown => parsePayload(new TextEncoder().encode(text));
     expect(parsePayloadText('{"v":1,"type":"card.deleted"}')).toEqual({ v: 1, type: "card.deleted" });
     // PROTOCOL.md §4.2 "Decoding the payload": the last duplicate key wins.
     expect(parsePayloadText('{"a":1,"a":2}')).toEqual({ a: 2 });

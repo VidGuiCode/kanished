@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"strings"
+	"unicode/utf8"
 )
 
 // maxSnapshotText is the size guard of LoadState, in UTF-16 code units like the browser's
@@ -61,7 +62,7 @@ func LoadState(b []byte, l Limits) (*State, error) {
 }
 
 // utf16Len is the length JavaScript gives the decoded text: one unit per code point, two for a
-// code point above U+FFFF. An invalid byte counts as one U+FFFD, as TextDecoder makes it.
+// code point above U+FFFF. An invalid byte counts as one U+FFFD, as the browser's decodeUtf8 makes it.
 func utf16Len(b []byte) int {
 	n := 0
 	for _, r := range string(b) {
@@ -621,7 +622,9 @@ func snapshotRulesOK(s *State) bool {
 			return false
 		}
 		k := LabelKey(l.Name)
-		if keys[k] {
+		// Two names that differed only in a broken character are both U+FFFD once decoded. Snapshots
+		// hold such labels from before the rule of §4.2, and their rooms must still open.
+		if keys[k] && !strings.ContainsRune(k, utf8.RuneError) {
 			return false
 		}
 		keys[k] = true

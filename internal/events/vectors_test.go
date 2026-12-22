@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/VidGuiCode/kanished/internal/crypto"
 )
 
 // TestVectors runs every case of every testdata/vectors/events/*.json file (PROTOCOL.md §13).
@@ -988,8 +990,8 @@ type decodeVectorFile struct {
 }
 
 type decodeCase struct {
-	Name   string   `json:"name"`
-	Events []string `json:"events"`
+	Name   string        `json:"name"`
+	Events []decodeEvent `json:"events"`
 	Expect struct {
 		LastSeq *int64   `json:"lastSeq"`
 		Ignored *int     `json:"ignored"`
@@ -1002,7 +1004,31 @@ type decodeCase struct {
 		Members map[string]struct {
 			Name string `json:"name"`
 		} `json:"members"`
+		Labels map[string]struct {
+			Name string `json:"name"`
+		} `json:"labels"`
 	} `json:"expect"`
+}
+
+// decodeEvent is the plaintext of one event: a JSON string (its UTF-8 bytes), or {"b64u": "…"} for
+// bytes a JSON string cannot hold.
+type decodeEvent []byte
+
+func (e *decodeEvent) UnmarshalJSON(b []byte) error {
+	var text string
+	if err := json.Unmarshal(b, &text); err == nil {
+		*e = []byte(text)
+		return nil
+	}
+	var raw struct {
+		B64U string `json:"b64u"`
+	}
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	var err error
+	*e, err = crypto.DecodeB64U(raw.B64U)
+	return err
 }
 
 // TestDecodeVectors runs every case of testdata/vectors/decode.json: the raw payload text is
@@ -1035,7 +1061,7 @@ func TestDecodeVectors(t *testing.T) {
 					Actor: ActorLinkOwner,
 					TS:    1795770000000 + seq*1000,
 				}
-				st.ApplyPlaintext(env, []byte(text))
+				st.ApplyPlaintext(env, text)
 			}
 			checkDecodeExpect(t, st, c)
 		})
@@ -1091,6 +1117,16 @@ func checkDecodeExpect(t *testing.T, st *State, c decodeCase) {
 			}
 			if member.Name != want.Name {
 				t.Errorf("member %s name = %q, want %q", id, member.Name, want.Name)
+			}
+		}
+	}
+	if c.Expect.Labels != nil {
+		if len(st.Labels) != len(c.Expect.Labels) {
+			t.Errorf("labels = %d, want %d", len(st.Labels), len(c.Expect.Labels))
+		}
+		for id, want := range c.Expect.Labels {
+			if got := st.Labels[id].Name; got != want.Name {
+				t.Errorf("label %s name = %q, want %q", id, got, want.Name)
 			}
 		}
 	}
