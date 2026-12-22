@@ -107,10 +107,16 @@ export interface TokenInfo {
 // idempotent retry of the same event id.
 export type PostEventResult = { seq: number; ts: number; existed: boolean };
 
+// uploadTimeoutMs is the limit for a snapshot upload: up to 8 MiB, and the browser tells nothing
+// about its progress. At 1 Mbit/s 8 MiB take 67 s.
+const uploadTimeoutMs = 120_000;
+
 export type ApiClientOpts = {
   secret?: Uint8Array | null;
   baseUrl?: string;
   fetchFn?: typeof fetch;
+  // timeoutMs is how long a request may go without any sign of the server: until the answer
+  // starts, and between two pieces of its body. A large answer on a slow line may take longer.
   timeoutMs?: number;
 };
 
@@ -169,6 +175,22 @@ function isTokenInfo(x: unknown): x is TokenInfo {
         (x.createdBy.role === "edit" || x.createdBy.role === "owner") &&
         isNum(x.createdBy.linkVersion)))
   );
+}
+
+// readText reads the whole body as text and calls onPiece whenever a piece of it arrived.
+async function readText(res: Response, onPiece: () => void): Promise<string> {
+  if (res.body === null) return "";
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  const parts: string[] = [];
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    onPiece();
+    parts.push(decoder.decode(value, { stream: true }));
+  }
+  parts.push(decoder.decode());
+  return parts.join("");
 }
 
 // ApiClient talks to one server. One method per endpoint.
@@ -275,7 +297,9 @@ export class ApiClient {
     if (!isRecord(body) || !isNum(body?.upToSeq) || !isStr(body?.blob) || !isNum(body?.formatVersion)) {
       throw new ApiError(0, "bad_request", "snapshot needs upToSeq, blob and formatVersion");
     }
-    await this.request("PUT", `/rooms/${roomId}/snapshot`, body, (s) => s === 204, () => undefined);
+    await this.request("PUT", `/rooms/${roomId}/snapshot`, body, (s) => s === 204, () => undefined, {
+      timeoutMs: Math.max(this.timeoutMs, uploadTimeoutMs),
+    });
   }
 
   // replaceLink resets the join (edit) or view link: it sends the hash of the next derived secret
@@ -400,15 +424,17 @@ export class ApiClient {
   // into T or throws; a throw becomes bad_response. Error bodies of the form
   // {"error":{"code","message"}} become ApiError(status, code, message) — the server message is
   // a fixed text per code and never contains secrets, but only the code is used by the UI.
-  // The timeout covers the body too: a response whose body never arrives aborts as "timeout"
-  // (P2-FIX-03b). opts.keepalive lets an event post finish while the tab closes.
+  // The timeout covers the body too: a response whose body stops arriving aborts as "timeout"
+  // (P2-FIX-03b), but every piece that arrives starts the wait again, so a large snapshot on a slow
+  // line is read to its end. opts.keepalive lets an event post finish while the tab closes;
+  // opts.timeoutMs replaces the client's limit.
   private async request<T>(
     method: string,
     path: string,
     body: unknown,
     okStatus: (status: number) => boolean,
     validate: (raw: unknown, status: number) => T,
-    opts: { keepalive?: boolean } = {},
+    opts: { keepalive?: boolean; timeoutMs?: number } = {},
   ): Promise<T> {
     const headers: Record<string, string> = {};
     if (this.secret !== null) headers.Authorization = `Bearer ${b64u(this.secret)}`;
@@ -419,10 +445,15 @@ export class ApiClient {
     }
     const ctrl = new AbortController();
     let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      ctrl.abort();
-    }, this.timeoutMs);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const wait = (): void => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        timedOut = true;
+        ctrl.abort();
+      }, opts.timeoutMs ?? this.timeoutMs);
+    };
+    wait();
     let res: Response;
     let text = "";
     try {
@@ -437,7 +468,7 @@ export class ApiClient {
         signal: ctrl.signal,
         keepalive: opts.keepalive === true && payload !== undefined && payload.length <= 60_000,
       });
-      if (res.status !== 204) text = await res.text();
+      if (res.status !== 204) text = await readText(res, wait);
     } catch {
       clearTimeout(timer);
       if (timedOut) throw new ApiError(0, "timeout", "request timed out");

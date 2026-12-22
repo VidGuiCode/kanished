@@ -480,6 +480,70 @@ describe("ApiClient timeouts and keepalive (P2-FIX-03b)", () => {
     await expect(api.getRoom(ROOM)).rejects.toMatchObject({ code: "timeout", status: 0 });
   });
 
+  // streamed answers with a body whose pieces arrive ms apart; stall leaves it open at the end.
+  function streamed(text: string, pieces: number, ms: number, stall = false) {
+    return fakeFetch((c) => {
+      const bytes = new TextEncoder().encode(text);
+      const size = Math.ceil(bytes.length / pieces);
+      let at = 0;
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          (c.init.signal as AbortSignal).addEventListener("abort", () => controller.error(new Error("aborted")));
+        },
+        async pull(controller) {
+          await new Promise((r) => setTimeout(r, ms));
+          if (at < bytes.length) controller.enqueue(bytes.slice(at, (at += size)));
+          else if (stall) await new Promise(() => {});
+          else controller.close();
+        },
+      });
+      return new Response(body, { status: 200 });
+    }).fetchFn;
+  }
+
+  it("a body that keeps arriving is read to its end, however long the whole takes", async () => {
+    vi.useFakeTimers();
+    try {
+      const blob = "ü".repeat(2500); // some of its two-byte characters lie across two pieces
+      const fetchFn = streamed(JSON.stringify({ upToSeq: 3, blob }), 10, 10_000);
+      const api = new ApiClient({ secret: SECRET, fetchFn });
+      const got = api.getSnapshot(ROOM);
+      await vi.advanceTimersByTimeAsync(120_000);
+      await expect(got).resolves.toMatchObject({ upToSeq: 3, blob });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a body that stops arriving times out", async () => {
+    vi.useFakeTimers();
+    try {
+      const api = new ApiClient({ secret: SECRET, fetchFn: streamed("{", 1, 10, true) });
+      const got = expect(api.getSnapshot(ROOM)).rejects.toMatchObject({ code: "timeout", status: 0 });
+      await vi.advanceTimersByTimeAsync(16_000);
+      await got;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a snapshot upload has two minutes, other requests keep 15 s", async () => {
+    vi.useFakeTimers();
+    try {
+      const { calls, fetchFn } = fakeFetch(() => new Promise<Response>(() => {}));
+      const api = new ApiClient({ secret: SECRET, fetchFn });
+      void api.putSnapshot(ROOM, { upToSeq: 1, blob: "AQxx", formatVersion: 1 }).catch(() => {});
+      void api.getRoom(ROOM).catch(() => {});
+      const aborted = (i: number): boolean => (calls[i]?.init.signal as AbortSignal).aborted;
+      await vi.advanceTimersByTimeAsync(16_000);
+      expect([aborted(0), aborted(1)]).toEqual([false, true]);
+      await vi.advanceTimersByTimeAsync(105_000);
+      expect(aborted(0)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("postEvent sends keepalive for a body up to 60 000 characters", async () => {
     const { calls, fetchFn } = fakeFetch(() => jsonResponse(201, { seq: 1, ts: 9 }));
     const api = new ApiClient({ secret: SECRET, fetchFn });
