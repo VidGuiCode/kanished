@@ -59,6 +59,66 @@ test.describe("a date typed on the keyboard", () => {
     expect(posts()).toBe(3);
   });
 
+  test("Tab out of the field saves the date; a press on Clear drops it", async ({ page }) => {
+    await createRoom(page);
+    const title = `Dated ${mark()}`;
+    await addCard(page, "To do", title);
+    await page.locator(".card", { hasText: title }).click();
+    await waitForStoredChanges(page);
+    const posts = eventPosts(page);
+    const due = page.locator("#card-due-date");
+    const clear = page.getByRole("button", { name: "Clear due date" });
+    // Tab passes the parts of the date and the calendar button first; Clear is the next control.
+    const inField = () => page.evaluate(() => document.activeElement?.id === "card-due-date");
+    const tabOut = async (): Promise<void> => {
+      for (let i = 0; i < 6 && (await inField()); i++) await page.keyboard.press("Tab");
+      await expect(clear).toBeFocused();
+    };
+
+    await due.focus();
+    await page.keyboard.type("12252026", { delay: 60 });
+    await tabOut();
+    await waitForStoredChanges(page);
+    await expect.poll(posts).toBe(1);
+    await expect(clear).toBeFocused(); // the rebuild after the save keeps the place
+
+    // A saved date changed with the arrow keys.
+    await due.focus();
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("ArrowDown");
+    await expect(due).toHaveValue("2026-12-24");
+    await tabOut();
+    await expect.poll(posts).toBe(2);
+    await waitForStoredChanges(page);
+
+    // A press on Clear that ends elsewhere drops nothing: leaving the field still saves.
+    await due.focus();
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("ArrowDown");
+    await clear.hover();
+    await page.mouse.down();
+    await page.locator("#card-priority").hover();
+    await page.mouse.up();
+    await expect(due).toHaveValue("2026-12-23");
+    await page.locator("#card-priority").focus();
+    await expect.poll(posts).toBe(3);
+    await waitForStoredChanges(page);
+
+    // A click on Clear sends the cleared date and not the typed one before it.
+    await due.focus();
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("ArrowDown");
+    await clear.click();
+    await expect(due).toHaveValue("");
+    await expect(due).toBeFocused();
+    await waitForStoredChanges(page);
+    await expect.poll(posts).toBe(4);
+
+    await page.reload();
+    if (!(await due.isVisible())) await page.locator(".card", { hasText: title }).click();
+    await expect(due).toHaveValue("");
+  });
+
   test("a change by someone else does not disturb a date that is being typed", async ({ page, browser }) => {
     const { edit } = await linksOf((await createRoom(page)).owner);
     const title = `Dated ${mark()}`;

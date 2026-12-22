@@ -1234,6 +1234,8 @@ describe("a typed date is saved once, when the person is done with it", () => {
     field.blur();
     await flush();
     expect(session.send.mock.calls.map((c) => c.slice(0, 2))).toEqual([["card.updated", { cardId: "card1", dueDate: "2026-12-25" }]]);
+    expect(due()).toBe(field); // the focus is still on its way to the next control
+    await new Promise((r) => setTimeout(r, 0));
     expect(due()).not.toBe(field); // the change that waited is drawn now
   });
 
@@ -1281,6 +1283,31 @@ describe("a typed date is saved once, when the person is done with it", () => {
     due().dispatchEvent(new Event("change", { bubbles: true }));
     await flush();
     expect(session.send.mock.calls.map((c) => c[1])).toEqual([{ cardId: "card1", dueDate: "2026-12-24" }]);
+  });
+
+  it("moving the focus to Clear with Tab saves the typed date", async () => {
+    const { session } = open({ dueDate: "2026-12-25" });
+    typeDate(due(), ["2026-12-24"]);
+    (document.querySelector('[aria-label="Clear due date"]') as HTMLElement).focus();
+    await flush();
+    expect(session.send.mock.calls.map((c) => c[1])).toEqual([{ cardId: "card1", dueDate: "2026-12-24" }]);
+  });
+
+  it("a press on Clear keeps the typed date in the field; only the click drops it", async () => {
+    const { session } = open();
+    typeDate(due());
+    const clear = document.querySelector('[aria-label="Clear due date"]') as HTMLElement;
+    const press = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    clear.dispatchEvent(press);
+    expect(press.defaultPrevented).toBe(true); // the browser leaves the focus in the field
+    session.notify(); // a remote change waits for the typed date
+    expect(clear.isConnected).toBe(true);
+    clear.click();
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+    expect(due().value).toBe("");
+    expect(document.activeElement).toBe(due());
+    expect(clear.isConnected).toBe(false); // the change that waited is drawn now
   });
 
   it("the order of the two dates is checked against the room as it is when the person is done", async () => {

@@ -220,9 +220,14 @@ function dateInput(ctx: CardSectionContext, label: string, field: DateField): HT
   let typing = false;
   let byKey = false;
   const hold = `date:${field}`;
+  // The panel is drawn one task after the save. The save can be done before the focus that leaves the
+  // field has reached the next control, and a rebuild in between takes that control away: the person
+  // then starts again at the top of the page.
   const finishTyping = (): void => {
     typing = false;
-    void commit().finally(() => releasePanel(hold));
+    void commit().finally(() => setTimeout(() => {
+      if (!typing) releasePanel(hold);
+    }, 0));
   };
   input.addEventListener("keydown", (ev) => {
     const ke = ev as KeyboardEvent;
@@ -250,19 +255,21 @@ function dateInput(ctx: CardSectionContext, label: string, field: DateField): HT
     else if (typing) finishTyping();
     else void commit();
   });
-  input.addEventListener("blur", (ev) => {
+  input.addEventListener("blur", () => {
     if (!typing || isRebuilding()) return;
     // Another window took the focus and the field has it back later. A year below 1000 is then a
     // year that is still being typed.
     if (document.activeElement === input && (input.value === "" || input.value < "1000")) return;
-    if ((ev as FocusEvent).relatedTarget === clear) {
-      typing = false; // Clear drops the typed date
-      releasePanel(hold);
-      return;
-    }
     finishTyping();
   });
+  // A press on Clear drops the typed date, so it must not save it first: the field keeps the focus
+  // until the click. A press that is let go elsewhere changes nothing. Tab to Clear is a normal way
+  // out of the field and saves the date.
+  clear.addEventListener("mousedown", (ev) => {
+    if (typing) ev.preventDefault();
+  });
   clear.addEventListener("click", () => {
+    typing = false;
     const hadSaved = saved(field) !== null;
     input.value = "";
     syncClear();
@@ -273,6 +280,7 @@ function dateInput(ctx: CardSectionContext, label: string, field: DateField): HT
     }
     // The button is gone with the value: the field takes the focus.
     input.focus();
+    releasePanel(hold);
   });
   row.append(input, clear);
   return [row, err.el];
