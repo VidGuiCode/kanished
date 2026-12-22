@@ -19,7 +19,9 @@ import { getOwn } from "../../model/records";
 import type { CardSectionContext } from "./context";
 import { renderSection } from "./context";
 import { focusAfterRender, onPanelClose, rerenderPanel } from "./panel-host";
-import { clearDraft, draftFields, getDraft, renderDraftNote, setDraft } from "./drafts";
+import { clearDraft, draftFields, getDraft, getDraftBase, renderDraftNote, setDraft } from "./drafts";
+import { askOverwrite, followStored, renderChangedNote, wouldOverwrite } from "./overwrite";
+import type { TextEdit } from "./overwrite";
 
 const MAX_TEXT = 500; // code points (PROTOCOL.md §4.3)
 
@@ -29,7 +31,8 @@ const MAX_TEXT = 500; // code points (PROTOCOL.md §4.3)
 // a draft of the card in card/drafts.ts and outlives the panel (P2-FIX-31).
 // The editor's error message lives in the edit too (P2-FIX-21), so a re-render keeps it; `restored`
 // is true while the editor shows a draft from an earlier visit.
-let edit: { itemId: string; value: string; message: string; restored: boolean } | null = null;
+type ItemEdit = TextEdit & { itemId: string; message: string; restored: boolean };
+let edit: ItemEdit | null = null;
 // Set when the editor opens (or re-opens after a refusal): only that render moves the focus in,
 // so a remote change never pulls it back while the user edits another field (P2-REVIEW).
 let focusEdit = false;
@@ -38,6 +41,14 @@ let stateCardId = "";
 
 const ADD_FIELD = "checklist-add";
 const EDIT_FIELD = "checklist-edit:";
+// openEdit is the editor of an item with its draft, or with the stored text.
+function openEdit(ctx: CardSectionContext, itemId: string, text: string): ItemEdit {
+  const field = `${EDIT_FIELD}${itemId}`;
+  const draft = getDraft(ctx.session, ctx.cardId, field);
+  const base = getDraftBase(ctx.session, ctx.cardId, field) ?? text;
+  return { itemId, value: draft ?? base, base, told: null, message: "", restored: draft !== undefined };
+}
+
 const menuButtonKey = (itemId: string): string => `checklist:menu:${itemId}`;
 
 // Closing the panel closes the open edit (P2-FIX-04a: the panel host resets it). The text typed
@@ -61,9 +72,9 @@ export function renderChecklistSection(ctx: CardSectionContext): HTMLElement {
     // item that is gone has no field to come back to.
     for (const field of draftFields(ctx.session, ctx.cardId, EDIT_FIELD)) {
       const itemId = field.slice(EDIT_FIELD.length);
-      const value = getDraft(ctx.session, ctx.cardId, field);
-      if (!items.some((it) => it.itemId === itemId)) clearDraft(ctx.session, ctx.cardId, field);
-      else if (edit === null && value !== undefined && ctx.editable) edit = { itemId, value, message: "", restored: true };
+      const item = items.find((it) => it.itemId === itemId);
+      if (item === undefined) clearDraft(ctx.session, ctx.cardId, field);
+      else if (edit === null && ctx.editable) edit = openEdit(ctx, itemId, item.text);
     }
   }
   const body: Node[] = [];
@@ -144,7 +155,13 @@ export function renderChecklistSection(ctx: CardSectionContext): HTMLElement {
 function renderItem(ctx: CardSectionContext, item: ChecklistItem, index: number, items: ChecklistItem[]): HTMLElement {
   const li = h("li", { class: "checklist-item", "data-item-id": item.itemId });
 
+  // The stored text when a handler runs: the panel can be older while a rebuild waits.
+  const storedNow = (): string =>
+    getOwn(ctx.session.state.cards, ctx.cardId)?.checklist.find((it) => it.itemId === item.itemId)?.text ?? item.text;
+
   if (edit?.itemId === item.itemId && ctx.editable) {
+    const mine = edit;
+    const changed = followStored(mine, item.text, "item");
     const ta = h("textarea", {
       class: "checklist-edit-input",
       "aria-label": "Edit checklist item",
@@ -153,14 +170,14 @@ function renderItem(ctx: CardSectionContext, item: ChecklistItem, index: number,
     const field = `${EDIT_FIELD}${item.itemId}`;
     ta.value = edit.value;
     ta.addEventListener("input", () => {
-      if (edit !== null) edit.value = ta.value;
-      setDraft(ctx.session, ctx.cardId, field, ta.value, item.text);
+      mine.value = ta.value;
+      setDraft(ctx.session, ctx.cardId, field, ta.value, mine.base);
     });
     const err = fieldError(edit, ta);
     const save = h("button", { type: "button", class: "checklist-edit-save compact-button" }, "Save");
     const cancel = h("button", { type: "button", class: "checklist-edit-cancel secondary-button compact-button" }, "Cancel");
     const commit = () => {
-      const value = trimAscii(edit?.value ?? "");
+      const value = trimAscii(mine.value);
       if (value === "") {
         err.show("Enter some text.");
         ta.focus();
@@ -171,21 +188,28 @@ function renderItem(ctx: CardSectionContext, item: ChecklistItem, index: number,
         ta.focus();
         return;
       }
+      const stored = storedNow();
+      if (wouldOverwrite(value, mine.base, stored)) {
+        void askOverwrite(mine, stored, "item").then((ok) => {
+          if (ok && edit === mine) commit();
+        });
+        return;
+      }
       clearDraft(ctx.session, ctx.cardId, field);
       // The focus goes back to the item's menu button once the editor is gone (P2-FIX-31,
       // P2-FIX-40: "Edit" is an entry of that button's menu).
       focusAfterRender(menuButtonKey(item.itemId));
-      if (value === item.text) {
+      if (value === stored || value === mine.base) {
         edit = null; // unchanged → nothing sent
         rerenderPanel();
         return;
       }
-      const draft = { itemId: item.itemId, value: edit?.value ?? "", message: "", restored: false };
+      const draft: ItemEdit = { ...mine, message: "", restored: false };
       edit = null;
       void send(ctx, T_CHECKLIST_UPDATED, { cardId: ctx.cardId, itemId: item.itemId, text: value }, () => {
         // A refused save gives the editor back with the typed text (P2-FIX-04a), and the focus,
         // since the Save button that had it is gone.
-        setDraft(ctx.session, ctx.cardId, field, draft.value, item.text);
+        setDraft(ctx.session, ctx.cardId, field, draft.value, draft.base);
         edit = draft;
         focusEdit = true;
       });
@@ -194,7 +218,7 @@ function renderItem(ctx: CardSectionContext, item: ChecklistItem, index: number,
     // every editor of the panel (P2-FIX-31).
     const leave = (discard: boolean) => {
       if (discard) clearDraft(ctx.session, ctx.cardId, field);
-      else setDraft(ctx.session, ctx.cardId, field, ta.value, item.text);
+      else setDraft(ctx.session, ctx.cardId, field, ta.value, mine.base);
       edit = null;
       focusAfterRender(menuButtonKey(item.itemId));
       rerenderPanel();
@@ -219,16 +243,14 @@ function renderItem(ctx: CardSectionContext, item: ChecklistItem, index: number,
     // (P2-FIX-24).
     li.classList.add("is-editing");
     li.append(ta, err.el);
-    if (edit.restored) {
-      li.append(
-        renderDraftNote(field, () => {
-          clearDraft(ctx.session, ctx.cardId, field);
-          edit = { itemId: item.itemId, value: item.text, message: "", restored: false };
-          focusEdit = true;
-          rerenderPanel();
-        }),
-      );
-    }
+    const takeStored = (): void => {
+      clearDraft(ctx.session, ctx.cardId, field);
+      edit = openEdit(ctx, item.itemId, storedNow());
+      focusEdit = true;
+      rerenderPanel();
+    };
+    if (changed) li.append(renderChangedNote(field, "item", item.text, takeStored));
+    else if (mine.restored) li.append(renderDraftNote(field, takeStored));
     li.append(h("div", { class: "checklist-item-actions" }, save, cancel));
     if (focusEdit) {
       focusEdit = false;
@@ -287,8 +309,7 @@ function renderItem(ctx: CardSectionContext, item: ChecklistItem, index: number,
     };
     const startEdit = (): void => {
       if (place() === null) return;
-      const draft = getDraft(ctx.session, ctx.cardId, `${EDIT_FIELD}${item.itemId}`);
-      edit = { itemId: item.itemId, value: draft ?? item.text, message: "", restored: draft !== undefined };
+      edit = openEdit(ctx, item.itemId, storedNow());
       focusEdit = true;
       rerenderPanel();
     };

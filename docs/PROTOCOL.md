@@ -88,7 +88,10 @@ without a prototype; `constructor` is a valid id, `__proto__` is not).
 - `id`: client-chosen; posting the same `id` twice returns the existing `seq` (idempotent retry).
 - `actor`: assigned by the server: `link:view` / `link:edit` / `link:owner` or `token:<tokenId>`.
 - `ts`: server time when stored.
-- `blob`: encrypted payload (§4.2), max **64 KiB** encoded.
+- `blob`: encrypted payload (§4.2), max **64 KiB** encoded. The sender checks this before it sends:
+  a text within the character limits of §4.3 can still be too large. The limit is on bytes: a
+  description fits up to about 16,000 characters of 3 bytes in UTF-8 (Chinese, Japanese, Korean) or
+  12,000 of 4 bytes (emoji); all 20,000 fit in Latin, Cyrillic or Greek script (1 or 2 bytes).
 
 ### 4.2 Payload (inside the blob)
 
@@ -519,7 +522,9 @@ data: {}
   trimming, empty for viewers, who are shown as "Viewer"; `at` a number; extra keys ignored).
   Clients send it on open, every 20 s while the page is visible, and when it becomes visible
   again; receivers list a member as online until 60 s after the last message (receipt time, not
-  `at`), and forget the entry then. Receivers ignore a message whose `at` is more than 10 minutes
+  `at`), and forget the entry then. `actor` is set by the server and decides who is meant: only a
+  message from `link:edit` or `link:owner` speaks for the member in `memberId`; any other sender is
+  shown as "Viewer", whatever id and name the blob holds. Receivers ignore a message whose `at` is more than 10 minutes
   before their own clock (a replay, or a clock far behind). Browser only; the server relays and
   never stores it. `POST presence` body ≤ 2 KiB, blob ≤ 1 024 characters.
 - Presence posts count against their own budget per link and room. Token requests count

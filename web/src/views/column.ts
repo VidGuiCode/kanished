@@ -27,6 +27,8 @@ import { openMoveDialog } from "./move-dialog";
 import { announce } from "../ui/announce";
 import { confirmColumnLimit, promptColumnLimit } from "./column-limit";
 import { offerArchiveUndo } from "./archive-undo";
+import { askOverwrite, followStored, inEditorNote, renderChangedNote, wouldOverwrite } from "./card/overwrite";
+import type { TextEdit } from "./card/overwrite";
 
 // ColumnCtx is the slice of the board view a column needs.
 export interface ColumnCtx {
@@ -62,6 +64,40 @@ function formError(ctx: ColumnCtx, key: string, field: HTMLElement): FieldError 
   );
 }
 
+// renameEdit is the open rename of a column. Its text, the name it started from and the name the
+// person was told about live with the board's form drafts, like the text of every inline form.
+function renameEdit(ctx: ColumnCtx, key: string): TextEdit {
+  return {
+    get value() {
+      return ctx.draft(key);
+    },
+    set value(v: string) {
+      ctx.setDraft(key, v);
+    },
+    get base() {
+      return ctx.draft(`base:${key}`);
+    },
+    set base(v: string) {
+      ctx.setDraft(`base:${key}`, v);
+    },
+    get told() {
+      return ctx.draft(`told:${key}`);
+    },
+    set told(v: string | null) {
+      ctx.setDraft(`told:${key}`, v ?? "");
+    },
+  };
+}
+
+// startRename opens the rename input of a column with its name, which it selects.
+function startRename(ctx: ColumnCtx, col: Column): void {
+  const key = `rename:${col.columnId}`;
+  Object.assign(renameEdit(ctx, key), { value: col.title, base: col.title, told: null });
+  ctx.setFormOpen(key, true);
+  ctx.requestFocus(key);
+  ctx.rerender();
+}
+
 // columnMenuItems builds the actions of one column: Rename, Move left and Move right, Done column,
 // Set card limit and Delete. The column header's menu button opens them, and on a phone, where
 // the header is hidden, the button at the end of the tab row does (P2-FIX-39).
@@ -69,7 +105,6 @@ export function columnMenuItems(ctx: ColumnCtx, col: Column): MenuItem[] {
   const index = ctx.state.columns.findIndex((c) => c.columnId === col.columnId);
   const last = index === ctx.state.columns.length - 1;
   const only = ctx.state.columns.length === 1;
-  const renameKey = `rename:${col.columnId}`;
   // Move left / Move right are hidden at the board edges (P2-16); each announces its result.
   const moveAnnounce = (toIndex: number): void => {
     announce(`Moved column “${col.title}” to position ${toIndex + 1} of ${ctx.state.columns.length}.`);
@@ -77,12 +112,7 @@ export function columnMenuItems(ctx: ColumnCtx, col: Column): MenuItem[] {
   const items: MenuItem[] = [
     {
       label: "Rename",
-      onSelect: () => {
-        ctx.setDraft(renameKey, col.title);
-        ctx.setFormOpen(renameKey, true);
-        ctx.requestFocus(renameKey); // the input takes the focus and selects the name
-        ctx.rerender();
-      },
+      onSelect: () => startRename(ctx, col),
     },
   ];
   if (index > 0) {
@@ -172,9 +202,11 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
       "aria-label": `Rename column ${col.title}`,
       "data-focus-key": `col-rename:${col.columnId}`,
     });
-    input.value = ctx.draft(renameKey) || col.title;
+    const edit = renameEdit(ctx, renameKey);
+    const changed = followStored(edit, col.title, "name");
+    input.value = edit.value || col.title;
     const err = formError(ctx, renameKey, input);
-    const commit = () => {
+    const commit = (byKey: boolean) => {
       const raw = input.value;
       const c = checkText(raw, MAX_COLUMN_TITLE, true, "Enter a column title.");
       if (!c.ok) {
@@ -183,9 +215,21 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
         return;
       }
       err.clear();
+      const base = edit.base;
+      const stored = ctx.state.columns.find((x) => x.columnId === col.columnId)?.title ?? col.title;
+      if (wouldOverwrite(c.value, base, stored)) {
+        // Someone renamed the column meanwhile. Leaving the field saves nothing then: the input
+        // stays with the note. Enter asks.
+        if (byKey) {
+          void askOverwrite(edit, stored, "name").then((ok) => {
+            if (ok && ctx.formOpen(renameKey)) commit(true);
+          });
+        }
+        return;
+      }
       ctx.setFormOpen(renameKey, false);
       ctx.setDraft(renameKey, "");
-      if (c.value === col.title) {
+      if (c.value === stored || c.value === base) {
         ctx.rerender(); // nothing changed: just close the input
         return;
       }
@@ -193,7 +237,8 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
       // with the typed name (P2-FIX-04b).
       void ctx.save(T_COLUMN_RENAMED, { columnId: col.columnId, title: c.value }, newId(16)).then((ok) => {
         if (!ok && !ctx.formOpen(renameKey)) {
-          ctx.setDraft(renameKey, raw);
+          edit.value = raw;
+          edit.base = base;
           ctx.setFormOpen(renameKey, true);
           ctx.requestFocus(renameKey);
           ctx.rerender();
@@ -204,7 +249,7 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
       const ke = ev as KeyboardEvent;
       if (ke.key === "Enter") {
         ke.preventDefault();
-        commit();
+        commit(true);
       } else if (ke.key === "Escape") {
         ke.preventDefault();
         err.clear();
@@ -214,11 +259,12 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
       }
     });
     // A rebuild that removes this node is not the user leaving the field (D-027).
-    input.addEventListener("blur", () => {
-      if (!isRebuilding()) commit();
+    input.addEventListener("blur", (ev) => {
+      if (!isRebuilding() && !inEditorNote((ev as FocusEvent).relatedTarget)) commit(false);
     });
     input.addEventListener("input", () => ctx.setDraft(renameKey, input.value));
     header.append(input, err.el);
+    if (changed) header.append(renderChangedNote(renameKey, "name", col.title, () => startRename(ctx, col)));
     queueMicrotask(() => {
       if (!ctx.consumeFocusRequest(renameKey)) return;
       input.focus();
@@ -230,12 +276,7 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
     // menu stays the way for the keyboard and a screen reader.
     if (canEdit(ctx.session)) {
       title.classList.add("is-editable");
-      title.addEventListener("click", () => {
-        ctx.setDraft(renameKey, col.title);
-        ctx.setFormOpen(renameKey, true);
-        ctx.requestFocus(renameKey); // the input takes the focus and selects the name
-        ctx.rerender();
-      });
+      title.addEventListener("click", () => startRename(ctx, col));
     }
     header.append(title);
   }

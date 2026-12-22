@@ -227,4 +227,20 @@ test.describe("header, share and owner key (P2-04)", () => {
     await page.locator(".share-close").click();
     await expect(dialog).toHaveCount(0);
   });
+
+  test("a refused clipboard shows the owner link selected, and the key still counts as not saved", async ({ page }) => {
+    const { owner } = await createRoom(page);
+    await page.locator(".key-chip-open").click();
+    const field = page.locator(".owner-key-link");
+    await expect(field).toBeHidden();
+    await page.evaluate(() => {
+      navigator.clipboard.writeText = () => Promise.reject(new Error("denied"));
+    });
+    await page.locator(".owner-key-copy").click();
+    await expect(field).toBeVisible();
+    await expect(field).toBeFocused();
+    expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(owner);
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".key-chip-open")).toBeVisible();
+  });
 });

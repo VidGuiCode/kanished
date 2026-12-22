@@ -46,6 +46,9 @@ export const MAX_SNAPSHOT_BLOB = 8 * 1024 * 1024 - 1024;
 // 5xx): the blob can be several megabytes, so it is not sent again with every event.
 const snapshotRetryMs = 60_000;
 
+// MAX_EVENT_BLOB is the largest encoded event the server stores (PROTOCOL.md §4.1).
+export const MAX_EVENT_BLOB = 64 * 1024;
+
 // confirmTimeoutMs: after a stored outcome, if the event is not confirmed on the stream within
 // this time, the session catches up (the stream may be down or slow).
 const confirmTimeoutMs = 3000;
@@ -264,6 +267,12 @@ export class RoomSession {
 
   get info(): RoomInfo {
     return this._info;
+  }
+
+  // setLinkVersions records the link versions the server answered to the owner's Share dialog, so
+  // the next dialog of this page starts from them and not from the versions of the page load.
+  setLinkVersions(versions: { view: number; edit: number }): void {
+    this._info = { ...this._info, linkVersions: versions };
   }
 
   // Use the latest room info, including a refresh after an unknown event.
@@ -1066,6 +1075,10 @@ export class RoomSession {
     } catch {
       this.emit({ kind: "rejected", message: "Some data could not be encrypted." });
       return { ok: false, code: "encrypt", message: "Some data could not be encrypted." };
+    }
+    // The server would refuse it after the form let go of the text; here the form still keeps it.
+    if (blob.length > MAX_EVENT_BLOB) {
+      return { ok: false, code: "payload_too_large", message: messageFor("payload_too_large") };
     }
     if (this.stopped) return this.refusedAsStopped(); // it ended while the change was encrypted
     // Another submission or an incoming event may have taken the last slot since the UI

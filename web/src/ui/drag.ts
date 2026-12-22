@@ -7,6 +7,9 @@
 // turns snapping off, scrolls one whole column, waits, then goes on, and after the drop it shows the
 // column that took the card. A card dropped on a column tab of the phone layout goes to the end of
 // that column (P2-FIX-19).
+// The drop positions are measured without the placeholder. They are measured again whenever
+// something scrolls during the drag (the wheel, a trackpad), and the drop uses the point where the
+// pointer let go, not the point of the last drawn frame.
 import { afterFor, columnUnderPointer, dropIndex, isNoop } from "./drop-position";
 
 export type DragOptions = {
@@ -98,6 +101,7 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
     source = null;
     targetColumnId = null;
     document.removeEventListener("touchmove", onTouchMove, { passive: false } as AddEventListenerOptions);
+    document.removeEventListener("scroll", onScroll, true);
     if (active) setActive(false);
   };
 
@@ -118,18 +122,29 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
     if (active) ev.preventDefault();
   };
 
+  // readRects measures the columns, the cards and the tabs as they lie without the placeholder: a
+  // card under the placeholder is pushed down by the distance from the placeholder to the item
+  // after it, and that distance is taken off again.
   const readRects = () => {
+    const pushed = new Map<Element, number>();
+    const next = placeholder?.nextElementSibling ?? null;
+    if (placeholder !== null && next !== null) {
+      const by = next.getBoundingClientRect().top - placeholder.getBoundingClientRect().top;
+      for (let el: Element | null = next; el !== null; el = el.nextElementSibling) pushed.set(el, by);
+    }
     columnRects = Array.from(board.querySelectorAll("section.column")).map((c) => {
       const r = c.getBoundingClientRect();
       return { id: c.getAttribute("data-column-id") ?? "", left: r.left, right: r.right };
     });
     cardRects = Array.from(board.querySelectorAll("button.card")).map((b) => {
       const r = b.getBoundingClientRect();
+      const item = b.closest("li");
+      const by = item === null ? 0 : (pushed.get(item) ?? 0);
       return {
         cardId: b.getAttribute("data-card-id") ?? "",
         columnId: (b.closest("section.column")?.getAttribute("data-column-id")) ?? "",
-        top: r.top,
-        bottom: r.bottom,
+        top: r.top - by,
+        bottom: r.bottom - by,
       };
     });
     tabRects = (opts.columnTabs?.list() ?? []).flatMap((el) => {
@@ -141,7 +156,18 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
     });
   };
 
+  // onScroll follows a scroll of the board, of a card list or of the page during a drag: the cached
+  // positions are stale then, and the target is what lies under the still pointer now.
+  const onScroll = () => {
+    const src = source;
+    if (!active || src === null) return;
+    readRects();
+    updateTarget(src, pendingX, pendingY);
+  };
+
   const startDrag = (src: DragSource, x: number, y: number) => {
+    pendingX = x;
+    pendingY = y;
     paged = snapsColumns(board); // before drag-active turns snapping off
     dwellUntil = 0;
     setActive(true);
@@ -184,6 +210,8 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
     }
     // While dragging on touch, stop the page from scrolling.
     document.addEventListener("touchmove", onTouchMove, { passive: false });
+    // Capture: a scroll event of a list or of the board does not bubble.
+    document.addEventListener("scroll", onScroll, true);
   };
 
   const moveGhost = (x: number, y: number) => {
@@ -450,6 +478,12 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
     const e = ev as PointerEvent;
     if (e.pointerId !== pointerId) return; // another finger: not this gesture
     if (source === null) return;
+    // A mouse that moves without its button was released where this page could not see it. The
+    // gesture is over: a card must not stick to the pointer.
+    if (e.pointerType === "mouse" && (e.buttons & 1) === 0) {
+      finish(false);
+      return;
+    }
     const dx = e.clientX - startX;
     const dy = e.clientY - startY;
     if (!active) {
@@ -472,10 +506,14 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
   };
 
   const onPointerUp = (ev: Event) => {
-    if ((ev as PointerEvent).pointerId !== pointerId) return; // the other finger let go
+    const e = ev as PointerEvent;
+    if (e.pointerId !== pointerId) return; // the other finger let go
     if (source === null) return;
-    if (active) finish(true);
-    else {
+    if (active) {
+      // The last move may still wait for its frame: the drop goes where the pointer is now.
+      updateTarget(source, e.clientX, e.clientY);
+      finish(true);
+    } else {
       // a plain click (no drag): let it through
       cleanupDrag();
     }
@@ -501,8 +539,9 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
 
   board.addEventListener("pointerdown", onPointerDown);
   board.addEventListener("pointermove", onPointerMove);
-  board.addEventListener("pointerup", onPointerUp);
-  board.addEventListener("pointercancel", onPointerCancel);
+  // On the window: a press that leaves the board before the drag started is released elsewhere.
+  window.addEventListener("pointerup", onPointerUp);
+  window.addEventListener("pointercancel", onPointerCancel);
   document.addEventListener("keydown", onKeyDown, true);
   board.addEventListener("click", onClickCapture, true);
 
@@ -510,8 +549,8 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
     cleanupDrag();
     board.removeEventListener("pointerdown", onPointerDown);
     board.removeEventListener("pointermove", onPointerMove);
-    board.removeEventListener("pointerup", onPointerUp);
-    board.removeEventListener("pointercancel", onPointerCancel);
+    window.removeEventListener("pointerup", onPointerUp);
+    window.removeEventListener("pointercancel", onPointerCancel);
     document.removeEventListener("keydown", onKeyDown, true);
     board.removeEventListener("click", onClickCapture, true);
   };

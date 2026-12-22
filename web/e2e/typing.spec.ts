@@ -1,0 +1,199 @@
+// typing.spec.ts: what only a real browser shows about typing. A date field sends a "change" after
+// the first digit of the year, and an input method (Japanese, Chinese, Korean) keeps its half-done
+// text in the element, so neither may meet a rebuild or an Enter handler too early.
+import { expect, test } from "@playwright/test";
+import type { CDPSession, Page } from "@playwright/test";
+import { addCard, createRoom, joinRoom, linksOf, mark, waitForStoredChanges } from "./helpers";
+
+// eventPosts counts the events this page posts from then on.
+function eventPosts(page: Page): () => number {
+  let n = 0;
+  page.on("request", (r) => {
+    if (r.method() === "POST" && r.url().endsWith("/events")) n++;
+  });
+  return () => n;
+}
+
+test.describe("a date typed on the keyboard", () => {
+  test("a new date and a changed one are saved as typed, with one event each", async ({ page }) => {
+    await createRoom(page);
+    const title = `Dated ${mark()}`;
+    await addCard(page, "To do", title);
+    await page.locator(".card", { hasText: title }).click();
+    await waitForStoredChanges(page);
+    const posts = eventPosts(page);
+    const due = page.locator("#card-due-date");
+
+    // The first part of the field is the month (en-US).
+    await due.focus();
+    await page.keyboard.type("12252026", { delay: 60 });
+    expect(posts()).toBe(0);
+    await expect(due).toHaveValue("2026-12-25");
+    await page.locator("#card-priority").focus();
+    await waitForStoredChanges(page);
+    await expect(due).toHaveValue("2026-12-25");
+    expect(posts()).toBe(1);
+
+    await due.focus();
+    await page.keyboard.type("1130", { delay: 60 });
+    await page.keyboard.press("Enter");
+    await waitForStoredChanges(page);
+    await expect(due).toHaveValue("2026-11-30");
+    expect(posts()).toBe(2);
+
+    // A click on another button leaves the field: it saves the date and still does its own work.
+    await due.focus();
+    await page.keyboard.type("1201", { delay: 60 });
+    await page.locator(".card-panel-add-desc").click();
+    await expect(page.locator(".card-panel-desc-input")).toBeVisible();
+    await waitForStoredChanges(page);
+    await expect(due).toHaveValue("2026-12-01");
+    expect(posts()).toBe(3);
+
+    // Half a date is no wish to clear the saved one.
+    await due.focus();
+    await page.keyboard.press("Backspace");
+    await page.locator("#card-priority").focus();
+    await expect(due).toHaveValue("2026-12-01");
+    await expect(page.locator(".date-field", { has: due }).locator(".field-error")).toHaveText("Enter the whole date.");
+    expect(posts()).toBe(3);
+  });
+
+  test("Tab out of the field saves the date; a press on Clear drops it", async ({ page }) => {
+    await createRoom(page);
+    const title = `Dated ${mark()}`;
+    await addCard(page, "To do", title);
+    await page.locator(".card", { hasText: title }).click();
+    await waitForStoredChanges(page);
+    const posts = eventPosts(page);
+    const due = page.locator("#card-due-date");
+    const clear = page.getByRole("button", { name: "Clear due date" });
+    // Tab passes the parts of the date and the calendar button first; Clear is the next control.
+    const inField = () => page.evaluate(() => document.activeElement?.id === "card-due-date");
+    const tabOut = async (): Promise<void> => {
+      for (let i = 0; i < 6 && (await inField()); i++) await page.keyboard.press("Tab");
+      await expect(clear).toBeFocused();
+    };
+
+    await due.focus();
+    await page.keyboard.type("12252026", { delay: 60 });
+    await tabOut();
+    await waitForStoredChanges(page);
+    await expect.poll(posts).toBe(1);
+    await expect(clear).toBeFocused(); // the rebuild after the save keeps the place
+
+    // A saved date changed with the arrow keys.
+    await due.focus();
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("ArrowDown");
+    await expect(due).toHaveValue("2026-12-24");
+    await tabOut();
+    await expect.poll(posts).toBe(2);
+    await waitForStoredChanges(page);
+
+    // A press on Clear that ends elsewhere drops nothing: leaving the field still saves.
+    await due.focus();
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("ArrowDown");
+    await clear.hover();
+    await page.mouse.down();
+    await page.locator("#card-priority").hover();
+    await page.mouse.up();
+    await expect(due).toHaveValue("2026-12-23");
+    await page.locator("#card-priority").focus();
+    await expect.poll(posts).toBe(3);
+    await waitForStoredChanges(page);
+
+    // A click on Clear sends the cleared date and not the typed one before it.
+    await due.focus();
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("ArrowDown");
+    await clear.click();
+    await expect(due).toHaveValue("");
+    await expect(due).toBeFocused();
+    await waitForStoredChanges(page);
+    await expect.poll(posts).toBe(4);
+
+    await page.reload();
+    if (!(await due.isVisible())) await page.locator(".card", { hasText: title }).click();
+    await expect(due).toHaveValue("");
+  });
+
+  test("a change by someone else does not disturb a date that is being typed", async ({ page, browser }) => {
+    const { edit } = await linksOf((await createRoom(page)).owner);
+    const title = `Dated ${mark()}`;
+    await addCard(page, "To do", title);
+    const ctx = await browser.newContext();
+    const other = await ctx.newPage();
+    await other.goto(edit);
+    await joinRoom(other, `Bo ${mark()}`);
+
+    await page.locator(".card", { hasText: title }).click();
+    const due = page.locator("#card-due-date");
+    await due.focus();
+    await page.keyboard.type("1225", { delay: 30 });
+    const ping = `Ping ${mark()}`;
+    await addCard(other, "Doing", ping);
+    await expect(page.locator(".card", { hasText: ping })).toBeAttached();
+    await page.keyboard.type("2026", { delay: 30 });
+    await page.keyboard.press("Enter");
+    await waitForStoredChanges(page);
+    await expect(due).toHaveValue("2026-12-25");
+    await ctx.close();
+  });
+});
+
+// A conversion driven over the DevTools protocol: the browser sends its own trusted composition
+// events, as with a real input method.
+async function compose(cdp: CDPSession, steps: string[]): Promise<void> {
+  for (const text of steps) await cdp.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
+}
+async function imeKey(cdp: CDPSession, key: "Enter" | "Escape"): Promise<void> {
+  for (const type of ["rawKeyDown", "keyUp"] as const) {
+    await cdp.send("Input.dispatchKeyEvent", { type, key, code: key, windowsVirtualKeyCode: type === "keyUp" ? (key === "Enter" ? 13 : 27) : 229 });
+  }
+}
+
+test.describe("an input method", () => {
+  test("Enter and Escape of a conversion stay with it; a change by someone else does not break it", async ({ page, browser }) => {
+    const { edit } = await linksOf((await createRoom(page)).owner);
+    const cdp = await page.context().newCDPSession(page);
+    const todo = page.locator("section.column", { has: page.locator(".column-title", { hasText: "To do" }) });
+    await todo.locator(".add-card").click();
+    const field = todo.locator(".add-card-input");
+    await field.focus();
+    await compose(cdp, ["か", "かい", "かいぎ"]);
+    await imeKey(cdp, "Enter");
+    await expect(todo.locator(".card")).toHaveCount(0);
+    await imeKey(cdp, "Escape");
+    await expect(field).toHaveValue("かいぎ");
+
+    // Someone joins during the conversion. The header is outside the held board and shows it.
+    const ctx = await browser.newContext();
+    const other = await ctx.newPage();
+    await other.goto(edit);
+    await joinRoom(other, `Bo ${mark()}`);
+    await expect(page.locator(".people-stack-button")).toHaveAttribute("aria-label", /^People: 2 members/);
+    await cdp.send("Input.insertText", { text: "会議" });
+    await expect(field).toHaveValue("会議");
+    await page.keyboard.press("Enter");
+    await expect(todo.locator(".card-title")).toHaveText("会議");
+    await ctx.close();
+  });
+
+  test("Find a card takes a conversion", async ({ page }) => {
+    await createRoom(page);
+    const title = `Blocked ${mark()}`;
+    await addCard(page, "To do", title);
+    await addCard(page, "To do", "東京");
+    await page.locator(".card", { hasText: title }).click();
+    await page.locator(".dep-add").click();
+    const cdp = await page.context().newCDPSession(page);
+    const field = page.locator(".dep-filter");
+    await expect(field).toBeFocused();
+    await compose(cdp, ["t", "と", "とう", "とうk", "とうきょう"]);
+    await cdp.send("Input.insertText", { text: "東京" });
+    await expect(field).toHaveValue("東京");
+    await expect(page.locator(".dep-option .dep-title")).toHaveText(["東京"]);
+  });
+});

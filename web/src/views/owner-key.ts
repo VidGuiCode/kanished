@@ -42,9 +42,22 @@ export function openOwnerKeyDialog(o: {
 
   const copy = h("button", { type: "button", class: "owner-key-copy" }, "Copy owner link");
   const copyNote = h("span", { class: "share-copy-note", role: "status" });
+  // The link itself shows only when the browser refuses the clipboard: the person then copies it
+  // from the selected field, as in the Share dialog. That is no proof of a copy, so onSaved is not
+  // called.
+  const linkField = h("input", { type: "text", readonly: true, class: "share-link owner-key-link", "aria-label": "Owner link" });
+  linkField.addEventListener("focus", () => linkField.select());
+  linkField.hidden = true;
+  const copyByHand = (): void => {
+    linkField.value = o.ownerLink;
+    linkField.hidden = false;
+    linkField.focus();
+    linkField.select();
+    copyNote.textContent = "Press Ctrl+C to copy.";
+  };
   copy.addEventListener("click", () => {
     if (navigator.clipboard === undefined) {
-      copyNote.textContent = "Press Ctrl+C to copy.";
+      copyByHand();
       return;
     }
     void navigator.clipboard.writeText(o.ownerLink).then(
@@ -53,9 +66,7 @@ export function openOwnerKeyDialog(o: {
         copyNote.textContent = "";
         markSaved();
       },
-      () => {
-        copyNote.textContent = "Press Ctrl+C to copy.";
-      },
+      copyByHand,
     );
   });
 
@@ -97,6 +108,7 @@ export function openOwnerKeyDialog(o: {
       "If you lose the owner key, nobody can recover it.",
     ),
     h("div", { class: "share-actions" }, copy, copyNote, qrToggle),
+    linkField,
     qrBox,
     h("div", { class: "share-actions" }, download),
     h("div", { class: "dialog-actions" }, closeBtn),

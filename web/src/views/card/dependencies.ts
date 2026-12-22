@@ -146,10 +146,10 @@ function cardButton(ctx: CardSectionContext, cardId: string, cls: string): HTMLB
 // field is a combobox that keeps the focus, the arrow keys move the active option (announced with
 // aria-activedescendant), Enter adds it and Escape closes. A card that would create a cycle is
 // listed, disabled and skipped by the arrows (P2-FIX-05).
+// Typing and the arrow keys rebuild the option list only: the field is never replaced under the
+// text a person (or an input method) is writing.
 function renderPicker(ctx: CardSectionContext): HTMLElement {
   const box = h("div", { class: "dep-picker" });
-  const matches = matchingCards(ctx);
-  const active = activeIndex >= 0 && activeIndex < matches.length ? activeIndex : -1;
   const input = h("input", {
     type: "text",
     class: "dep-filter",
@@ -161,34 +161,47 @@ function renderPicker(ctx: CardSectionContext): HTMLElement {
     "aria-autocomplete": "list",
     "data-focus-key": "deps:filter",
   });
-  if (active >= 0) input.setAttribute("aria-activedescendant", `dep-option-${active}`);
+  const listbox = h(
+    "ul",
+    { class: "dep-options", role: "listbox", "aria-label": "Cards", id: "dep-options" },
+  );
+  let matches: string[] = [];
+  const paint = (): void => {
+    matches = matchingCards(ctx);
+    const active = activeIndex >= 0 && activeIndex < matches.length ? activeIndex : -1;
+    if (active >= 0) input.setAttribute("aria-activedescendant", `dep-option-${active}`);
+    else input.removeAttribute("aria-activedescendant");
+    listbox.replaceChildren(...renderOptions(ctx, matches, active));
+  };
   input.value = filter;
+  paint();
   input.addEventListener("input", () => {
     filter = input.value;
     activeIndex = -1; // another filter starts without an active option
-    rerenderPanel();
-    sectionRoot()?.querySelector<HTMLInputElement>(".dep-filter")?.focus();
+    paint();
   });
   input.addEventListener("keydown", (ev) => {
     const ke = ev as KeyboardEvent;
     if (ke.key === "ArrowDown" || ke.key === "ArrowUp") {
       ke.preventDefault();
       stepActive(ctx, matches, ke.key === "ArrowDown" ? 1 : -1);
+      paint();
     } else if (ke.key === "Enter") {
       ke.preventDefault();
-      const id = matches[active];
+      const id = matches[activeIndex];
       if (id !== undefined) addBlocker(ctx, id);
     } else if (ke.key === "Escape") {
       ke.preventDefault(); // the panel must not close too (card-panel respects defaultPrevented)
       closePicker();
     }
   });
-  box.append(input);
+  box.append(input, listbox);
+  return box;
+}
 
-  const listbox = h(
-    "ul",
-    { class: "dep-options", role: "listbox", "aria-label": "Cards", id: "dep-options" },
-  );
+// renderOptions builds the options of the picker's list, or the line that nothing matches.
+function renderOptions(ctx: CardSectionContext, matches: string[], active: number): HTMLElement[] {
+  const out: HTMLElement[] = [];
   matches.forEach((id, i) => {
     const card = ctx.state.cards[id];
     if (card === undefined) return;
@@ -210,13 +223,10 @@ function renderPicker(ctx: CardSectionContext): HTMLElement {
     } else {
       opt.addEventListener("click", () => addBlocker(ctx, id));
     }
-    listbox.append(opt);
+    out.push(opt);
   });
-  if (matches.length === 0) {
-    listbox.append(h("li", { class: "dep-no-match" }, "No matching card."));
-  }
-  box.append(listbox);
-  return box;
+  if (matches.length === 0) out.push(h("li", { class: "dep-no-match" }, "No matching card."));
+  return out;
 }
 
 // send posts one blocker event and keeps a refusal message for the section's error line (P2-FIX-06),
@@ -267,8 +277,8 @@ function closePicker(): void {
   toggleInDom()?.focus();
 }
 
-// stepActive moves the active option delta steps among the enabled ones (cycling) and re-renders;
-// the focus never leaves the filter field.
+// stepActive moves the active option delta steps among the enabled ones (cycling); the caller paints
+// the list again. The focus never leaves the filter field.
 function stepActive(ctx: CardSectionContext, matches: string[], delta: number): void {
   const enabled = matches
     .map((id, i) => ({ id, i }))
@@ -278,8 +288,6 @@ function stepActive(ctx: CardSectionContext, matches: string[], delta: number): 
   const next =
     at < 0 ? (delta > 0 ? 0 : enabled.length - 1) : (at + delta + enabled.length) % enabled.length;
   activeIndex = enabled[next]?.i ?? -1;
-  rerenderPanel();
-  sectionRoot()?.querySelector<HTMLInputElement>(".dep-filter")?.focus();
 }
 
 function toggleInDom(): HTMLElement | null {

@@ -236,3 +236,89 @@ test.describe("live edits on the board (P2-FIX-04b)", () => {
     }
   });
 });
+
+// The room keeps the last text it gets, so an editor must not send an old one back, and must ask
+// before it replaces a text that changed meanwhile.
+test.describe("a text that someone else changes while it is open in an editor", () => {
+  test.describe.configure({ timeout: 60_000 });
+
+  // eventPosts lists the changes page sends from now on.
+  function eventPosts(page: Page): string[] {
+    const posts: string[] = [];
+    page.on("request", (r) => {
+      if (r.method() === "POST" && r.url().endsWith("/events")) posts.push(r.url());
+    });
+    return posts;
+  }
+
+  test("leaving an untouched title or column name keeps the other person's new one", async ({ page, browser }) => {
+    const { page2, cardTitle, done } = await twoUsers(page, browser);
+    try {
+      const posts = eventPosts(page);
+      await page.locator(".card", { hasText: cardTitle }).first().click();
+      await page.locator(".card-panel-edit-title").click();
+      const input = page.locator(".card-panel-title-input");
+      await expect(input).toBeFocused({ timeout: T });
+      const newTitle = `Renamed ${mark()}`;
+      await page2.locator(".card", { hasText: cardTitle }).first().click();
+      await page2.locator(".card-panel-edit-title").click();
+      await page2.locator(".card-panel-title-input").fill(newTitle);
+      await page2.locator(".card-panel-title-input").press("Enter");
+      await expect(input).toHaveValue(newTitle, { timeout: T });
+      await input.press("Tab");
+      await expect(page.locator(".card-panel-title")).toHaveText(newTitle, { timeout: T });
+      await page.locator(".card-panel-close").click();
+      await page2.locator(".card-panel-close").click();
+
+      await page.locator(".column-title", { hasText: "Doing" }).click();
+      const rename = page.locator(".column-rename");
+      await expect(rename).toBeFocused({ timeout: T });
+      await page2.locator(".column-title", { hasText: "Doing" }).click();
+      await page2.locator(".column-rename").fill("Under way");
+      await page2.locator(".column-rename").press("Enter");
+      await expect(rename).toHaveValue("Under way", { timeout: T });
+      await rename.press("Tab");
+      await expect(page.locator(".column-title", { hasText: "Under way" })).toBeVisible({ timeout: T });
+
+      // A change of the first browser arrives after everything it sent before.
+      const last = `Last ${mark()}`;
+      await addCard(page, "Under way", last);
+      await expect(page2.locator(".card", { hasText: last }).first()).toBeVisible({ timeout: T });
+      expect(posts).toHaveLength(1); // the last card
+      await expect(page2.locator(".column-title", { hasText: "Under way" })).toBeVisible({ timeout: T });
+      await expect(page2.locator(".card", { hasText: newTitle }).first()).toBeVisible({ timeout: T });
+    } finally {
+      await done();
+    }
+  });
+
+  test("a description that changed meanwhile is shown, and Save asks before it replaces it", async ({ page, browser }) => {
+    const { page2, cardTitle, done } = await twoUsers(page, browser);
+    try {
+      const describeAs = async (p: Page, text: string) => {
+        await p.locator(".card", { hasText: cardTitle }).first().click();
+        await p.locator(".card-panel-add-desc, .card-panel-edit-desc").first().click();
+        await p.locator(".card-panel-desc-input").fill(text);
+      };
+      await describeAs(page, "Mine");
+      const posts = eventPosts(page);
+      await describeAs(page2, "Theirs");
+      await page2.locator(".card-panel-save").click();
+
+      const note = page.locator(".changed-note");
+      await expect(note).toContainText("Theirs", { timeout: T });
+      await expect(page.locator(".card-panel-desc-input")).toHaveValue("Mine");
+      await page.locator(".card-panel-save").click();
+      await page.locator(".dialog-cancel").click();
+      await expect(page.locator(".card-panel-desc-input")).toHaveValue("Mine");
+      expect(posts).toHaveLength(0);
+      await expect(page2.locator(".card-panel .md")).toHaveText("Theirs", { timeout: T });
+
+      await page.locator(".card-panel-save").click();
+      await page.locator(".dialog-confirm").click();
+      await expect(page2.locator(".card-panel .md")).toHaveText("Mine", { timeout: T });
+    } finally {
+      await done();
+    }
+  });
+});

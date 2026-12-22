@@ -1197,3 +1197,297 @@ describe("card panel consistency (P2-FIX-35)", () => {
     expect(top).toBe(420);
   });
 });
+
+describe("a typed date is saved once, when the person is done with it", () => {
+  afterEach(() => {
+    closeAllDialogs();
+    (document.querySelector(".card-panel-close") as HTMLElement | null)?.click();
+    document.body.replaceChildren();
+  });
+
+  const due = (): HTMLInputElement => document.querySelector("#card-due-date") as HTMLInputElement;
+  // typeDate does what Chromium does while the year of 25 December 2026 is typed: a complete date
+  // and a "change" after each digit.
+  function typeDate(input: HTMLInputElement, values = ["0002-12-25", "0020-12-25", "0202-12-25", "2026-12-25"]): void {
+    for (const v of values) {
+      key(input, "2");
+      input.value = v;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+  }
+  function open(over: Partial<ReturnType<typeof makeCard>> = {}) {
+    const s = setup("edit", over);
+    openCardPanel(s.session, "card1", { returnFocus: s.returnFocus });
+    due().focus();
+    return s;
+  }
+
+  it("the digits of the year send nothing and keep the field; leaving it sends the whole date once", async () => {
+    const { session } = open();
+    const field = due();
+    typeDate(field, ["0002-12-25"]);
+    session.notify(); // a remote change
+    expect(due()).toBe(field); // a new field would start at its first part again
+    typeDate(field, ["0020-12-25", "0202-12-25", "2026-12-25"]);
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+    field.blur();
+    await flush();
+    expect(session.send.mock.calls.map((c) => c.slice(0, 2))).toEqual([["card.updated", { cardId: "card1", dueDate: "2026-12-25" }]]);
+    expect(due()).toBe(field); // the focus is still on its way to the next control
+    await new Promise((r) => setTimeout(r, 0));
+    expect(due()).not.toBe(field); // the change that waited is drawn now
+  });
+
+  it("Enter saves the typed date; the blur after it sends nothing more", async () => {
+    const { session } = open({ dueDate: "2026-12-25" });
+    typeDate(due(), ["2026-11-25", "2026-11-30"]);
+    key(due(), "Enter");
+    await flush();
+    due().blur();
+    await flush();
+    expect(session.send.mock.calls.map((c) => c[1])).toEqual([{ cardId: "card1", dueDate: "2026-11-30" }]);
+  });
+
+  it("Escape gives the saved date back and keeps the card open", async () => {
+    const { session } = open({ dueDate: "2026-11-01" });
+    typeDate(due());
+    key(due(), "Escape");
+    await flush();
+    expect(document.querySelector(".card-panel")).not.toBeNull();
+    expect(due().value).toBe("2026-11-01");
+    due().blur();
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+  });
+
+  it("half a date does not clear the saved one", async () => {
+    const { session } = open({ dueDate: "2026-11-01" });
+    const field = due();
+    key(field, "Backspace");
+    field.value = "";
+    Object.defineProperty(field, "validity", { value: { badInput: true } });
+    field.dispatchEvent(new Event("change", { bubbles: true }));
+    field.blur();
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+    expect(due().value).toBe("2026-11-01");
+    expect(due().closest(".date-field")?.querySelector(".field-error")?.textContent).toBe("Enter the whole date.");
+  });
+
+  it("a date picked with the mouse is saved at once, also after typing", async () => {
+    const { session } = open();
+    typeDate(due(), ["0002-12-25"]);
+    due().dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 2 }));
+    due().value = "2026-12-24";
+    due().dispatchEvent(new Event("change", { bubbles: true }));
+    await flush();
+    expect(session.send.mock.calls.map((c) => c[1])).toEqual([{ cardId: "card1", dueDate: "2026-12-24" }]);
+  });
+
+  it("moving the focus to Clear with Tab saves the typed date", async () => {
+    const { session } = open({ dueDate: "2026-12-25" });
+    typeDate(due(), ["2026-12-24"]);
+    (document.querySelector('[aria-label="Clear due date"]') as HTMLElement).focus();
+    await flush();
+    expect(session.send.mock.calls.map((c) => c[1])).toEqual([{ cardId: "card1", dueDate: "2026-12-24" }]);
+  });
+
+  it("a press on Clear keeps the typed date in the field; only the click drops it", async () => {
+    const { session } = open();
+    typeDate(due());
+    const clear = document.querySelector('[aria-label="Clear due date"]') as HTMLElement;
+    const press = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    clear.dispatchEvent(press);
+    expect(press.defaultPrevented).toBe(true); // the browser leaves the focus in the field
+    session.notify(); // a remote change waits for the typed date
+    expect(clear.isConnected).toBe(true);
+    clear.click();
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+    expect(due().value).toBe("");
+    expect(document.activeElement).toBe(due());
+    expect(clear.isConnected).toBe(false); // the change that waited is drawn now
+  });
+
+  it("the order of the two dates is checked against the room as it is when the person is done", async () => {
+    const { session } = open();
+    typeDate(due());
+    session.state.cards.card1!.startDate = "2027-01-01"; // set by someone else meanwhile
+    session.notify();
+    due().blur();
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+    expect(due().value).toBe("2026-12-25");
+    expect(due().closest(".date-field")?.querySelector(".field-error")?.textContent).toBe("The due date is before the start date.");
+  });
+});
+
+describe("the panel waits for a conversion and for a press", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    (document.querySelector(".card-panel-close") as HTMLElement | null)?.click();
+    document.body.replaceChildren();
+  });
+
+  it("a remote change during a conversion leaves the field alone and is drawn after it", () => {
+    vi.useFakeTimers();
+    const { session, returnFocus } = setup();
+    openCardPanel(session, "card1", { returnFocus });
+    const add = document.querySelector(".checklist-add-input") as HTMLInputElement;
+    add.dispatchEvent(new Event("compositionstart", { bubbles: true }));
+    session.state.cards.card1!.title = "Changed";
+    session.notify();
+    expect(document.querySelector(".checklist-add-input")).toBe(add);
+    add.value = "東京";
+    add.dispatchEvent(new Event("compositionend", { bubbles: true }));
+    add.dispatchEvent(new Event("input", { bubbles: true })); // some browsers send it last
+    vi.advanceTimersByTime(1);
+    expect(document.querySelector(".card-panel-title")?.textContent).toBe("Changed");
+    expect((document.querySelector(".checklist-add-input") as HTMLInputElement).value).toBe("東京");
+  });
+
+  it("a card deleted by someone else closes the panel also during a conversion", () => {
+    const { session, returnFocus } = setup();
+    openCardPanel(session, "card1", { returnFocus });
+    document.querySelector(".checklist-add-input")?.dispatchEvent(new Event("compositionstart", { bubbles: true }));
+    delete session.state.cards.card1;
+    session.notify();
+    expect(document.querySelector(".card-panel")).toBeNull();
+  });
+
+  it("a button that is pressed when the panel changes still gets its click", () => {
+    const { session, returnFocus } = setup();
+    openCardPanel(session, "card1", { returnFocus });
+    const edit = document.querySelector(".card-panel-edit-desc") as HTMLElement;
+    edit.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+    session.notify();
+    expect(edit.isConnected).toBe(true);
+    edit.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0 }));
+    edit.click();
+    expect(document.querySelector(".card-panel-desc-input")).not.toBeNull();
+  });
+});
+
+describe("a text that someone else changed while it is open in an editor", () => {
+  afterEach(() => {
+    closeAllDialogs();
+    document.body.replaceChildren();
+  });
+
+  // changeRemotely is what the session does with another person's card.updated.
+  function changeRemotely(session: ReturnType<typeof makeFakeSession>, over: Partial<ReturnType<typeof makeCard>>): void {
+    Object.assign(session.state.cards.card1!, over);
+    (session as unknown as { notify: (e: { kind: string }) => void }).notify({ kind: "state" });
+  }
+
+  function type(el: HTMLInputElement | HTMLTextAreaElement, text: string): void {
+    el.value = text;
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  const titleInput = () => document.querySelector<HTMLInputElement>(".card-panel-title-input")!;
+  const descInput = () => document.querySelector<HTMLTextAreaElement>(".card-panel-desc-input")!;
+  const button = (sel: string) => document.querySelector<HTMLButtonElement>(sel)!;
+
+  it("an untouched title editor takes the new title over and leaving it sends nothing", async () => {
+    const { session, returnFocus } = setup();
+    openCardPanel(session, "card1", { returnFocus });
+    button(".card-panel-edit-title").click();
+    changeRemotely(session, { title: "Theirs" });
+    expect(titleInput().value).toBe("Theirs");
+    titleInput().dispatchEvent(new FocusEvent("blur"));
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+    expect(document.querySelector(".card-panel-title")?.textContent).toBe("Theirs");
+  });
+
+  it("a typed title is not saved over a new one on blur; Enter asks first", async () => {
+    const { session, returnFocus } = setup();
+    openCardPanel(session, "card1", { returnFocus });
+    button(".card-panel-edit-title").click();
+    type(titleInput(), "Mine");
+    changeRemotely(session, { title: "Theirs" });
+    expect(document.querySelector(".changed-note")?.textContent).toContain("Theirs");
+    titleInput().dispatchEvent(new FocusEvent("blur"));
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+    expect(titleInput().value).toBe("Mine");
+
+    key(titleInput(), "Enter");
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+    button(".dialog-cancel").click();
+    await flush();
+    expect(titleInput().value).toBe("Mine");
+
+    key(titleInput(), "Enter");
+    button(".dialog-confirm").click();
+    await flush();
+    expect(session.send.mock.calls.map((c) => [c[0], c[1]])).toEqual([["card.updated", { cardId: "card1", title: "Mine" }]]);
+    changeRemotely(session, { title: "Mine" }); // the event comes back from the room
+    expect(document.querySelector(".card-panel-title-input")).toBeNull();
+  });
+
+  it("“Use this title” drops the typed title and its draft", async () => {
+    const { session, returnFocus } = setup();
+    openCardPanel(session, "card1", { returnFocus });
+    button(".card-panel-edit-title").click();
+    type(titleInput(), "Mine");
+    changeRemotely(session, { title: "Theirs" });
+    button(".changed-note-take").click();
+    expect(titleInput().value).toBe("Theirs");
+    expect(document.querySelector(".changed-note")).toBeNull();
+    key(titleInput(), "Enter");
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+  });
+
+  it("saving a description asks before it replaces a newer one", async () => {
+    const { session, returnFocus } = setup("edit", { description: "Old" });
+    openCardPanel(session, "card1", { returnFocus });
+    button(".card-panel-edit-desc").click();
+    type(descInput(), "Mine");
+    changeRemotely(session, { description: "Theirs" });
+    expect(descInput().value).toBe("Mine");
+    expect(document.querySelector(".changed-note-text")?.textContent).toBe("Theirs");
+    button(".card-panel-save").click();
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+    button(".dialog-cancel").click();
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+    expect(descInput().value).toBe("Mine");
+    button(".card-panel-save").click();
+    button(".dialog-confirm").click();
+    await flush();
+    expect(session.send.mock.calls.map((c) => c[1])).toEqual([{ cardId: "card1", description: "Mine" }]);
+  });
+
+  it("an untouched description editor sends nothing after a remote change", async () => {
+    const { session, returnFocus } = setup("edit", { description: "Old" });
+    openCardPanel(session, "card1", { returnFocus });
+    button(".card-panel-edit-desc").click();
+    changeRemotely(session, { description: "Theirs" });
+    expect(descInput().value).toBe("Theirs");
+    button(".card-panel-save").click();
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+  });
+
+  it("a draft that opens again still knows the text it was typed over", async () => {
+    const { session, returnFocus } = setup("edit", { description: "Old" });
+    openCardPanel(session, "card1", { returnFocus });
+    button(".card-panel-edit-desc").click();
+    type(descInput(), "Mine");
+    button(".card-panel-close").click();
+    changeRemotely(session, { description: "Theirs" });
+    openCardPanel(session, "card1", { returnFocus });
+    expect(descInput().value).toBe("Mine");
+    expect(document.querySelector(".changed-note-text")?.textContent).toBe("Theirs");
+    button(".card-panel-save").click();
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+    expect(document.querySelector(".dialog-confirm")).not.toBeNull();
+  });
+});

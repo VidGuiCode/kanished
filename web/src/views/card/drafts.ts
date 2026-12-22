@@ -8,8 +8,12 @@
 // the page reloads. A draft is decrypted content a person typed (AGENTS.md rule 10).
 import { h } from "../../ui/dom";
 
+// Draft is one unsaved text with the stored text its editor started from, so an editor that opens
+// with it later still sees a change made meanwhile (card/overwrite.ts).
+type Draft = { text: string; base: string };
+
 // One Map per session. A WeakMap, so the drafts of a room go away with its session.
-const stores = new WeakMap<object, Map<string, string>>();
+const stores = new WeakMap<object, Map<string, Draft>>();
 
 // A card id is 11 base64url characters and a field name never holds a line break, so the pair
 // cannot collide with another pair.
@@ -19,14 +23,19 @@ function slot(cardId: string, field: string): string {
 
 // getDraft returns the unsaved text of one field of one card, or undefined when there is none.
 export function getDraft(session: object, cardId: string, field: string): string | undefined {
-  return stores.get(session)?.get(slot(cardId, field));
+  return stores.get(session)?.get(slot(cardId, field))?.text;
 }
 
-// setDraft keeps text as the unsaved text of a field. `saved` is what the field holds when
-// nothing is typed (the stored title, "" for an add field): text equal to it is no draft, and
+// getDraftBase returns the stored text the draft was typed over, or undefined without a draft.
+export function getDraftBase(session: object, cardId: string, field: string): string | undefined {
+  return stores.get(session)?.get(slot(cardId, field))?.base;
+}
+
+// setDraft keeps text as the unsaved text of a field. `base` is what the field held when its
+// editor started (the stored title, "" for an add field): text equal to it is no draft, and
 // neither is a field without any text, because nothing typed would be lost.
-export function setDraft(session: object, cardId: string, field: string, text: string, saved = ""): void {
-  if (text === saved || text.trim() === "") {
+export function setDraft(session: object, cardId: string, field: string, text: string, base = ""): void {
+  if (text === base || text.trim() === "") {
     clearDraft(session, cardId, field);
     return;
   }
@@ -35,7 +44,7 @@ export function setDraft(session: object, cardId: string, field: string, text: s
     store = new Map();
     stores.set(session, store);
   }
-  store.set(slot(cardId, field), text);
+  store.set(slot(cardId, field), { text, base });
 }
 
 // clearDraft forgets the unsaved text of one field: it was saved, or the person discarded it.

@@ -4,7 +4,7 @@ import { h } from "./dom";
 
 // jsdom has no PointerEvent: MouseEvent + defined pointerType/pointerId/isPrimary (P2-FIX-06).
 function pe(type: string, x: number, y: number, pointerType = "mouse", pointerId = 1, isPrimary = true): Event {
-  const e = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 });
+  const e = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, buttons: type === "pointerup" ? 0 : 1 });
   Object.defineProperty(e, "pointerType", { value: pointerType });
   Object.defineProperty(e, "pointerId", { value: pointerId });
   Object.defineProperty(e, "isPrimary", { value: isPrimary });
@@ -462,5 +462,103 @@ describe("enableDrag on the phone layout (P2-FIX-19)", () => {
     board.dispatchEvent(pe("pointerup", 41, -40));
     expect(onTabDrop).not.toHaveBeenCalled();
     expect(onColumnDrop).toHaveBeenCalledWith("colB", null);
+  });
+});
+
+describe("enableDrag follows the pointer and the scroll", () => {
+  afterEach(() => {
+    document.body.replaceChildren();
+    vi.restoreAllMocks();
+  });
+
+  it("a list scrolled by the wheel during the drag is measured again: the card lands under the pointer", async () => {
+    const { board, colB, card1 } = buildBoard();
+    // colB holds card3 and nine more cards, 50 px apart. The list is laid out like in a browser:
+    // the wheel moves the cards up and the placeholder pushes the cards after it down.
+    for (let i = 4; i <= 12; i++) {
+      colB.list.append(h("li", {}, h("button", { class: "card", "data-card-id": `card${i}` }, `card${i}`)));
+    }
+    let scrolled = 0;
+    const live = (el: Element, height: number): void => {
+      el.getBoundingClientRect = () => {
+        const at = Array.from(colB.list.children).indexOf(el.closest("li") as HTMLElement);
+        const top = 100 + at * 50 - scrolled;
+        return { left: 310, right: 610, top, bottom: top + height, width: 300, height, x: 310, y: top, toJSON: () => ({}) } as DOMRect;
+      };
+    };
+    for (const li of Array.from(colB.list.children)) {
+      live(li, 40);
+      live(li.firstElementChild as HTMLElement, 40);
+    }
+    const onCardDrop = vi.fn();
+    const cleanup = enableDrag(board, { canEdit: () => true, onCardDrop, onColumnDrop: vi.fn() });
+    card1.dispatchEvent(pe("pointerdown", 10, 120));
+    board.dispatchEvent(pe("pointermove", 400, 160));
+    await wait(30);
+    board.dispatchEvent(pe("pointermove", 400, 160)); // after card3
+    await wait(30);
+    live(document.querySelector(".drop-placeholder") as HTMLElement, 40);
+
+    scrolled = 300; // the wheel: card9 is where card3 was
+    colB.list.dispatchEvent(new Event("scroll")); // a scroll event does not bubble
+    expect(document.querySelector(".drop-placeholder")?.previousElementSibling?.textContent).toBe("card9");
+    board.dispatchEvent(pe("pointerup", 400, 160));
+    expect(onCardDrop).toHaveBeenCalledWith("card1", "colB", "card9");
+    cleanup();
+  });
+
+  it("a press released outside the board starts no drag when the mouse comes back", async () => {
+    const { board, card1 } = buildBoard();
+    const onCardDrop = vi.fn();
+    const cleanup = enableDrag(board, { canEdit: () => true, onCardDrop, onColumnDrop: vi.fn() });
+    const outside = h("div", {});
+    document.body.append(outside);
+    card1.dispatchEvent(pe("pointerdown", 10, 120));
+    outside.dispatchEvent(pe("pointerup", 400, 5));
+    // The button is down again for something else: the old press must be forgotten all the same.
+    board.dispatchEvent(pe("pointermove", 400, 120));
+    await wait(30);
+    expect(document.querySelector(".drag-ghost")).toBeNull();
+    board.dispatchEvent(pe("pointerup", 400, 120));
+    expect(onCardDrop).not.toHaveBeenCalled();
+    cleanup();
+  });
+
+  it("a mouse that moves without its button ends the gesture, also when no release was seen", async () => {
+    const { board, card1 } = buildBoard();
+    const onCardDrop = vi.fn();
+    const cleanup = enableDrag(board, { canEdit: () => true, onCardDrop, onColumnDrop: vi.fn() });
+    const idleMove = (x: number): Event => {
+      const e = pe("pointermove", x, 120);
+      Object.defineProperty(e, "buttons", { value: 0 });
+      return e;
+    };
+    card1.dispatchEvent(pe("pointerdown", 10, 120));
+    board.dispatchEvent(idleMove(400)); // before a drag started
+    board.dispatchEvent(pe("pointermove", 420, 120));
+    await wait(30);
+    expect(document.querySelector(".drag-ghost")).toBeNull();
+
+    card1.dispatchEvent(pe("pointerdown", 10, 120));
+    board.dispatchEvent(pe("pointermove", 400, 120));
+    await wait(30);
+    expect(document.querySelector(".drag-ghost")).not.toBeNull();
+    board.dispatchEvent(idleMove(410)); // during the drag
+    expect(document.querySelector(".drag-ghost")).toBeNull();
+    expect(onCardDrop).not.toHaveBeenCalled();
+    cleanup();
+  });
+
+  it("a release before the next frame drops where the pointer let go", () => {
+    const { board, card1 } = buildBoard();
+    const onCardDrop = vi.fn();
+    const cleanup = enableDrag(board, { canEdit: () => true, onCardDrop, onColumnDrop: vi.fn() });
+    card1.dispatchEvent(pe("pointerdown", 10, 120));
+    board.dispatchEvent(pe("pointermove", 200, 120)); // starts the drag, still over colA
+    board.dispatchEvent(pe("pointermove", 400, 130));
+    board.dispatchEvent(pe("pointerup", 400, 130)); // no frame ran in between
+    expect(onCardDrop).toHaveBeenCalledTimes(1);
+    expect(onCardDrop).toHaveBeenCalledWith("card1", "colB", "card3");
+    cleanup();
   });
 });

@@ -63,4 +63,72 @@ test.describe("drag and drop", () => {
     const doingAfter = page.locator("section.column", { has: page.locator(".column-title", { hasText: "Doing" }) });
     await expect(doingAfter.locator(".card", { hasText: cardTitle })).toBeVisible();
   });
+
+  // What the unit tests cannot show: a real list that scrolls under a real pointer.
+  test("the wheel during a drag: the card lands under the pointer, not where the pointer was before the scroll", async ({ page }) => {
+    test.setTimeout(60_000);
+    await createRoom(page);
+    await openBoard(page);
+    const doing = page.locator("section.column", { has: page.locator(".column-title", { hasText: "Doing" }) });
+    const mover = `Mover ${mark()}`;
+    await addCard(page, "To do", mover);
+    await doing.locator(".add-card").click();
+    const input = doing.locator(".add-card-input");
+    for (let i = 0; i < 24; i++) {
+      await input.fill(`C${String(i).padStart(2, "0")} ${mark()}`);
+      await input.press("Enter");
+      await expect(doing.locator(".card")).toHaveCount(i + 1);
+    }
+    await doing.locator(".add-card-cancel").click();
+    await waitForStoredChanges(page);
+
+    const list = doing.locator("ol.cards");
+    await list.evaluate((el) => (el.scrollTop = 0));
+    const from = await boxOf(page.locator(".card", { hasText: mover }));
+    const box = await boxOf(list);
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(x, y, { steps: 5 });
+    await expect(doing.locator(".drop-placeholder")).toBeAttached();
+    await page.mouse.wheel(0, 700);
+    await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBeGreaterThan(400);
+    // The pointer stands still: the placeholder comes to it.
+    const gap = (): Promise<number> =>
+      doing.locator(".drop-placeholder").evaluate((el, py) => {
+        const r = el.getBoundingClientRect();
+        return Math.max(r.top - py, py - r.bottom, 0);
+      }, y);
+    await expect.poll(gap).toBeLessThan(120);
+    await page.mouse.up();
+    const landed = doing.locator(".card", { hasText: mover });
+    await expect(landed).toBeVisible();
+    const after = await boxOf(landed);
+    expect(Math.abs(after.y + after.height / 2 - y)).toBeLessThan(200);
+    const titles = await doing.locator(".card-title").allTextContents();
+    expect(titles.findIndex((t) => t.includes(mover))).toBeGreaterThan(5);
+  });
+
+  test("a press released on the header leaves nothing on the pointer", async ({ page }) => {
+    await createRoom(page);
+    await openBoard(page);
+    const title = `Stay ${mark()}`;
+    await addCard(page, "To do", title);
+    await waitForStoredChanges(page);
+    const card = page.locator(".card", { hasText: title });
+    const a = await boxOf(card);
+    const doing = page.locator("section.column", { has: page.locator(".column-title", { hasText: "Doing" }) });
+    const b = await boxOf(doing);
+    // One quick step from the card to the header: the board sees no move before the release.
+    await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(600, 5);
+    await page.mouse.up();
+    await page.mouse.move(b.x + b.width / 2, b.y + 100, { steps: 5 });
+    await expect(page.locator(".drag-ghost")).toHaveCount(0);
+    await page.mouse.down();
+    await page.mouse.up();
+    await expect(page.locator("section.column", { has: page.locator(".column-title", { hasText: "To do" }) }).locator(".card", { hasText: title })).toBeVisible();
+  });
 });

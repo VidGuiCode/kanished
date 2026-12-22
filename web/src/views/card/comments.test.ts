@@ -430,3 +430,37 @@ describe("the comment forms' error messages (P2-FIX-21)", () => {
     expect(session.send).not.toHaveBeenCalled();
   });
 });
+
+describe("a comment that changes while it is being edited", () => {
+  it("shows the new text and asks before the typed one replaces it", async () => {
+    const session = sessionWith([comment({ text: "Old" })]);
+    const root = mount(session);
+    (root.querySelector(".comment-edit") as HTMLElement).click();
+    await flush();
+    const ta = () => root.querySelector<HTMLTextAreaElement>(".comment-edit-input")!;
+    ta().value = "Mine";
+    ta().dispatchEvent(new Event("input", { bubbles: true }));
+    session.state.cards[CARD_ID]!.comments[0]!.text = "Theirs";
+    session.notify({ kind: "state" });
+    expect(root.querySelector(".changed-note-text")?.textContent).toBe("Theirs");
+    ctrlEnter(ta());
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+    document.querySelector<HTMLElement>(".dialog-confirm")!.click();
+    await flush();
+    expect(session.send).toHaveBeenCalledWith("comment.edited", { cardId: CARD_ID, commentId: "cmt00000001", text: "Mine" });
+  });
+
+  it("an untouched editor follows the new text and saves nothing", async () => {
+    const session = sessionWith([comment({ text: "Old" })]);
+    const root = mount(session);
+    (root.querySelector(".comment-edit") as HTMLElement).click();
+    session.state.cards[CARD_ID]!.comments[0]!.text = "Theirs";
+    session.notify({ kind: "state" });
+    const ta = root.querySelector<HTMLTextAreaElement>(".comment-edit-input")!;
+    expect(ta.value).toBe("Theirs");
+    ctrlEnter(ta);
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+  });
+});

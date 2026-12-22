@@ -15,7 +15,9 @@ import { newId } from "../../crypto/secrets";
 import type { CardSectionContext } from "./context";
 import { renderSection } from "./context";
 import { focusAfterRender, onPanelClose, rerenderPanel } from "./panel-host";
-import { clearDraft, draftFields, getDraft, renderDraftNote, setDraft } from "./drafts";
+import { clearDraft, draftFields, getDraft, getDraftBase, renderDraftNote, setDraft } from "./drafts";
+import { askOverwrite, followStored, renderChangedNote, wouldOverwrite } from "./overwrite";
+import type { TextEdit } from "./overwrite";
 
 const MAX_TEXT = 5000; // code points (PROTOCOL.md §4.3)
 
@@ -26,7 +28,8 @@ const MAX_TEXT = 5000; // code points (PROTOCOL.md §4.3)
 // (P2-FIX-31).
 // Both forms keep their error message here too (P2-FIX-21), so a re-render does not drop it;
 // `restored` is true while the editor shows a draft from an earlier visit.
-let edit: { commentId: string; value: string; message: string; restored: boolean } | null = null;
+type CommentEdit = TextEdit & { commentId: string; message: string; restored: boolean };
+let edit: CommentEdit | null = null;
 // Set when the editor opens (or re-opens after a refusal): only that render moves the focus in,
 // so a remote change never pulls it back while the user edits another field (P2-REVIEW).
 let focusEdit = false;
@@ -36,6 +39,14 @@ let stateCardId = "";
 
 const ADD_FIELD = "comment-add";
 const EDIT_FIELD = "comment-edit:";
+// openEdit is the editor of a comment with its draft, or with the stored text.
+function openEdit(ctx: CardSectionContext, commentId: string, text: string): CommentEdit {
+  const field = `${EDIT_FIELD}${commentId}`;
+  const draft = getDraft(ctx.session, ctx.cardId, field);
+  const base = getDraftBase(ctx.session, ctx.cardId, field) ?? text;
+  return { commentId, value: draft ?? base, base, told: null, message: "", restored: draft !== undefined };
+}
+
 const editButtonKey = (commentId: string): string => `comments:editbtn:${commentId}`;
 
 // Closing the panel closes the open edit (P2-FIX-04a: the panel host resets it). The text typed
@@ -62,9 +73,9 @@ export function renderCommentsSection(ctx: CardSectionContext, now: () => number
     // a comment that is gone has no field to come back to.
     for (const field of draftFields(ctx.session, ctx.cardId, EDIT_FIELD)) {
       const commentId = field.slice(EDIT_FIELD.length);
-      const value = getDraft(ctx.session, ctx.cardId, field);
-      if (!comments.some((c) => c.commentId === commentId)) clearDraft(ctx.session, ctx.cardId, field);
-      else if (edit === null && value !== undefined && ctx.editable) edit = { commentId, value, message: "", restored: true };
+      const comment = comments.find((c) => c.commentId === commentId);
+      if (comment === undefined) clearDraft(ctx.session, ctx.cardId, field);
+      else if (edit === null && ctx.editable) edit = openEdit(ctx, commentId, comment.text);
     }
   }
   const body: Node[] = [];
@@ -146,6 +157,11 @@ function renderComment(ctx: CardSectionContext, c: Comment, now: number): HTMLEl
   const li = h("li", { class: "comment", "data-comment-id": c.commentId });
 
   if (edit?.commentId === c.commentId && ctx.editable) {
+    const mine = edit;
+    const changed = followStored(mine, c.text, "comment");
+    // The stored text when a handler runs: the panel can be older while a rebuild waits.
+    const storedNow = (): string =>
+      ctx.session.state.cards[ctx.cardId]?.comments.find((x) => x.commentId === c.commentId)?.text ?? c.text;
     const ta = h("textarea", {
       class: "comment-edit-input",
       rows: 3,
@@ -158,7 +174,7 @@ function renderComment(ctx: CardSectionContext, c: Comment, now: number): HTMLEl
     const save = h("button", { type: "button", class: "comment-edit-save compact-button" }, "Save");
     const cancel = h("button", { type: "button", class: "comment-edit-cancel secondary-button compact-button" }, "Cancel");
     const commit = () => {
-      const value = edit?.value ?? "";
+      const value = mine.value;
       if (trimAscii(value) === "") {
         err.show("Write something first.");
         ta.focus();
@@ -169,16 +185,23 @@ function renderComment(ctx: CardSectionContext, c: Comment, now: number): HTMLEl
         ta.focus();
         return;
       }
-      const draft = { commentId: c.commentId, value, message: "", restored: false };
+      const stored = storedNow();
+      if (wouldOverwrite(value, mine.base, stored)) {
+        void askOverwrite(mine, stored, "comment").then((ok) => {
+          if (ok && edit === mine) commit();
+        });
+        return;
+      }
+      const draft: CommentEdit = { ...mine, message: "", restored: false };
       edit = null;
       clearDraft(ctx.session, ctx.cardId, field);
       // The focus goes back to the comment's "Edit" button once the editor is gone (P2-FIX-31).
       focusAfterRender(editButtonKey(c.commentId));
-      if (value !== c.text) {
+      if (value !== stored && value !== mine.base) {
         void send(ctx, T_COMMENT_EDITED, { cardId: ctx.cardId, commentId: c.commentId, text: value }, () => {
           // A refused save gives the editor back with the typed text (P2-FIX-04a), and the focus,
           // since the Save button that had it is gone.
-          setDraft(ctx.session, ctx.cardId, field, draft.value, c.text);
+          setDraft(ctx.session, ctx.cardId, field, draft.value, draft.base);
           edit = draft;
           focusEdit = true;
         });
@@ -188,7 +211,7 @@ function renderComment(ctx: CardSectionContext, c: Comment, now: number): HTMLEl
     // every editor of the panel (P2-FIX-31).
     const leave = (discard: boolean) => {
       if (discard) clearDraft(ctx.session, ctx.cardId, field);
-      else setDraft(ctx.session, ctx.cardId, field, ta.value, c.text);
+      else setDraft(ctx.session, ctx.cardId, field, ta.value, mine.base);
       edit = null;
       focusAfterRender(editButtonKey(c.commentId));
       rerenderPanel();
@@ -196,8 +219,8 @@ function renderComment(ctx: CardSectionContext, c: Comment, now: number): HTMLEl
     save.addEventListener("click", commit);
     cancel.addEventListener("click", () => leave(true));
     ta.addEventListener("input", () => {
-      if (edit !== null) edit.value = ta.value;
-      setDraft(ctx.session, ctx.cardId, field, ta.value, c.text);
+      mine.value = ta.value;
+      setDraft(ctx.session, ctx.cardId, field, ta.value, mine.base);
     });
     ta.addEventListener("keydown", (ev) => {
       const ke = ev as KeyboardEvent;
@@ -214,16 +237,14 @@ function renderComment(ctx: CardSectionContext, c: Comment, now: number): HTMLEl
       leave(false);
     });
     li.append(ta, err.el);
-    if (edit.restored) {
-      li.append(
-        renderDraftNote(field, () => {
-          clearDraft(ctx.session, ctx.cardId, field);
-          edit = { commentId: c.commentId, value: c.text, message: "", restored: false };
-          focusEdit = true;
-          rerenderPanel();
-        }),
-      );
-    }
+    const takeStored = (): void => {
+      clearDraft(ctx.session, ctx.cardId, field);
+      edit = openEdit(ctx, c.commentId, storedNow());
+      focusEdit = true;
+      rerenderPanel();
+    };
+    if (changed) li.append(renderChangedNote(field, "comment", c.text, takeStored));
+    else if (mine.restored) li.append(renderDraftNote(field, takeStored));
     li.append(h("div", { class: "comment-actions" }, save, cancel));
     if (focusEdit) {
       focusEdit = false;
@@ -253,8 +274,7 @@ function renderComment(ctx: CardSectionContext, c: Comment, now: number): HTMLEl
         "Edit",
       );
       editBtn.addEventListener("click", () => {
-        const draft = getDraft(ctx.session, ctx.cardId, `${EDIT_FIELD}${c.commentId}`);
-        edit = { commentId: c.commentId, value: draft ?? c.text, message: "", restored: draft !== undefined };
+        edit = openEdit(ctx, c.commentId, c.text);
         focusEdit = true;
         rerenderPanel();
       });

@@ -20,6 +20,7 @@ import { closeMenu, openMenu } from "../ui/menu";
 import { closeToast, showToast } from "../ui/toast";
 import { raiseDrawer } from "../ui/drawer";
 import { closeAllPanels, topPanel } from "../ui/panels";
+import { renderHold } from "../ui/render-hold";
 import { offlineBannerLines, renderOfflineBanner, renderSyncBanner, SYNC_BANNER_TEXT } from "../ui/states";
 import { renderRoomClosed } from "./room-closed";
 import { checkText } from "../ui/text";
@@ -67,6 +68,9 @@ const NOT_APPLIED = "This change could not be applied.";
 
 // How long a step out of the room waits for changes that are on their way before it asks.
 const LEAVE_FLUSH_MS = 1000;
+
+// FORM_NAMES are the inline forms of the board that hold typed text, by the start of their key.
+const FORM_NAMES: Record<string, string> = { addcard: "New card", rename: "Column name", "add-column": "New column" };
 
 // LeaveGuard stands before every way out of the board inside the app: needed says whether leaving
 // now would lose something, leave runs go at once or after the person agreed to lose it.
@@ -123,7 +127,6 @@ export function renderBoard(
   const boardHeader = renderBoardHeader(session, {
     navigate: (url) => guard.leave(() => navigate(url)),
     device,
-    roomInfo: session.info,
     presence,
     onOwnerKeySaved: markOwnerKeySaved,
     actions: {
@@ -379,7 +382,6 @@ export function renderBoard(
       session.state.columns.some((col) => col.done && col.columnId === data.columnId) &&
       session.state.columns.some((col) => !col.done && col.cards.includes(movedId));
     awaitingSave = false;
-    if (refusal !== null && kept.size === 0 && refused.length === 0) hideRefusal(); // read, and work goes on
     setStatus({ kind: "saving" });
     let res;
     try {
@@ -822,11 +824,25 @@ export function renderBoard(
 
   // The message bar of a refused change. refusal is its message, kept are the cards that got typed
   // text back, refused the typed texts without a field. The bar stays while text depends on it:
-  // until "Dismiss", or until the kept texts were saved or discarded.
+  // until "Dismiss", or until the kept texts were saved or discarded. Without text it goes when the
+  // person's next change is saved.
   let refusal: string | null = null;
   const kept = new Set<string>();
   let refused: UnsavedText[] = [];
   let refusals = 0; // how many changes were refused; the step out of the room compares it
+
+  // followRefusal takes the bar away once a newer change of this person is saved, unless typed text
+  // still depends on it. A change by someone else does not take it away.
+  let pendingSeen = 0;
+  let newerChange = false;
+  function followRefusal(rollback: boolean): void {
+    const pending = session.pendingCount;
+    if (pending > pendingSeen) newerChange = true;
+    pendingSeen = pending;
+    if (!newerChange || rollback || pending > 0) return;
+    newerChange = false;
+    if (refusal !== null && kept.size === 0 && refused.length === 0) hideRefusal();
+  }
 
   // showRejected puts the typed text of a refused change back where it was and shows the message.
   // The bar is plain text and the message is spoken once, here, through the page's alert region
@@ -834,6 +850,7 @@ export function renderBoard(
   // open panel a toast says it, on top of everything.
   function showRejected(text: string, change?: Change): void {
     refusals += 1;
+    newerChange = false;
     let spoken = text;
     let cardId: string | null = null;
     if (change !== undefined) {
@@ -843,6 +860,7 @@ export function renderBoard(
           const now = drafts.get(key) ?? "";
           if (forms.has(key) && now.trim() !== "" && now !== stored && now !== value) return false;
           drafts.set(key, value);
+          drafts.set(`base:${key}`, stored); // the text is typed over the name the board has now
           forms.add(key);
           inForm = true;
           return true;
@@ -986,7 +1004,12 @@ export function renderBoard(
     if (fresh.length > 0) announce(fresh.join(" "));
   }
 
+  // While an input method converts text in a field of the board, the field must stay as it is: the
+  // rebuild waits for the end of the conversion.
+  const contentHold = renderHold(main, renderContent);
+
   function renderContent(): void {
+    if (contentHold.skip()) return;
     // Remember the focused field (key, caret, scroll) and the scroll positions, restore them after
     // the re-render so remote changes never move the user's place (D-027).
     const snap = captureFocus(main);
@@ -1152,10 +1175,11 @@ export function renderBoard(
   function unsavedTexts(): UnsavedText[] {
     const out = refused.slice();
     for (const [key, text] of drafts) {
-      if (text.trim() === "" || key.startsWith("error:")) continue;
-      const [form, columnId = ""] = key.split(":");
+      const [form = "", columnId = ""] = key.split(":");
+      const label = FORM_NAMES[form]; // none for what a form keeps beside its text (its error, its base)
+      if (label === undefined || text.trim() === "") continue;
       if (form === "rename" && text === columnTitleOf(columnId)) continue; // opened, nothing typed
-      out.push({ label: form === "addcard" ? "New card" : form === "rename" ? "Column name" : "New column", text });
+      out.push({ label, text });
     }
     return out.concat(cardDrafts(session));
   }
@@ -1239,6 +1263,7 @@ export function renderBoard(
     if (e.kind === "state") {
       if (awaitingSave && session.pendingCount === 0 && status.kind === "saving" && !e.rollback) showSaved();
       updateRefusal();
+      followRefusal(e.rollback === true);
       boardHeader.update(session.state);
       // A remote change to the picked card (deleted, archived or moved) cancels the pick-up.
       if (picked !== null) {
@@ -1358,6 +1383,7 @@ export function renderBoard(
     disableDrag();
     window.removeEventListener("beforeunload", onBeforeUnload);
     main.removeEventListener("keydown", onBoardKeydown);
+    contentHold.destroy();
     clearInterval(todayTimer); // the daily "today" refresh stops with the board
     presence.destroy(); // no presence list or timer survives the board
   };

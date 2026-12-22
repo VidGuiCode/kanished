@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { RoomInfo } from "../api/client";
 import type { DeviceRoom } from "../device/rooms";
 import type { CardSort } from "../model/filter";
 import { makeFakeSession, makeState, stubMediaQuery, TEST_ROOM } from "../testutil/fakes";
@@ -7,7 +6,6 @@ import { CONNECTOR_ACTIVE_HELP, CONNECTOR_USED_HELP, OWNER_KEY_HELP, renderBoard
 import type { HeaderActions } from "./header";
 import { watchPresence } from "./online";
 
-const ROOM_INFO = { role: "owner" } as unknown as RoomInfo;
 const ME = "BBBBBBBBBBB";
 
 function device(over: Partial<DeviceRoom> = {}): DeviceRoom {
@@ -86,7 +84,7 @@ function mount(
   const presence = watchPresence(session, { now: () => Date.now() });
   const a = actionsFor(role);
   const actions = o.actions === undefined ? a.actions : o.actions(a.actions);
-  const header = renderBoardHeader(session, { navigate, device: dev, roomInfo: ROOM_INFO, presence, actions });
+  const header = renderBoardHeader(session, { navigate, device: dev, presence, actions });
   root.append(header.el);
   mounted.push(() => {
     header.destroy();

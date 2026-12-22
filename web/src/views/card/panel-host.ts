@@ -3,12 +3,14 @@
 // section registers its reset once at module top level; setPanelHost(null) runs them all when the
 // panel closes.
 import { focusKeySelector } from "../../ui/focus-keep";
+import type { RenderHold } from "../../ui/render-hold";
 
 // PanelHost is what the open panel offers its sections: its render function and the board's "open
 // the label manager" callback (null when the panel was opened without one).
 export type PanelHost = {
   rerender: () => void;
   openLabelManager: (() => void) | null;
+  hold?: RenderHold; // puts the panel's rebuild off (ui/render-hold.ts)
 };
 
 let host: PanelHost | null = null;
@@ -42,6 +44,17 @@ export function setPanelHost(next: PanelHost | null): void {
 // rerenderPanel asks the panel to re-render; a no-op while no panel is open.
 export function rerenderPanel(): void {
   host?.rerender();
+}
+
+// holdPanel puts every rebuild of the open panel off until releasePanel is called with the same
+// reason: a date that is being typed lives only in its field.
+export function holdPanel(reason: string): void {
+  host?.hold?.hold(reason);
+}
+
+// releasePanel ends holdPanel; a rebuild that waited for it runs now.
+export function releasePanel(reason: string): void {
+  host?.hold?.release(reason);
 }
 
 // openLabelManager opens the board's label manager; a no-op while no panel is open or the panel was

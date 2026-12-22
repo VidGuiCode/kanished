@@ -20,6 +20,7 @@ import { openDrawer } from "../ui/drawer";
 import { renderIcon } from "../ui/icon";
 import { isTopPanel } from "../ui/panels";
 import { captureFocus, captureScroll, focusKeySelector, isRebuilding, rebuilding, refocus, restoreFocus } from "../ui/focus-keep";
+import { renderHold } from "../ui/render-hold";
 import { renderOfflineBanner } from "../ui/states";
 import { checkText } from "../ui/text";
 import { buildSectionContext } from "./card/context";
@@ -33,7 +34,9 @@ import { renderDependenciesSection } from "./card/dependencies";
 import { renderCommentsSection } from "./card/comments";
 import { renderHistorySection } from "./card/history";
 import { applyPendingFocus, focusAfterRender, setPanelHost } from "./card/panel-host";
-import { clearCardDrafts, clearDraft, getDraft, renderDraftNote, setDraft } from "./card/drafts";
+import { clearCardDrafts, clearDraft, getDraft, getDraftBase, renderDraftNote, setDraft } from "./card/drafts";
+import { askOverwrite, followStored, inEditorNote, renderChangedNote, wouldOverwrite } from "./card/overwrite";
+import type { TextEdit } from "./card/overwrite";
 import { isPhoneLayout } from "../ui/media";
 import { openMoveDialog } from "./move-dialog";
 import { confirmColumnLimit } from "./column-limit";
@@ -82,15 +85,22 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
   // editor's error message (P2-FIX-21).
   // `restored` is true while the editor shows a draft from an earlier visit; it then carries the
   // note that says so (P2-FIX-31).
-  type Editing = { field: "title" | "description"; value: string; message: string; restored: boolean };
+  type Editing = TextEdit & { field: "title" | "description"; message: string; restored: boolean };
   let editing: Editing | null = null;
+  // storedText is what the room holds for a field now. A handler asks for it when it runs: the
+  // card of its render can be older while the panel waits with a rebuild.
+  const storedText = (field: Editing["field"]): string => session.state.cards[cardId]?.[field] ?? "";
+  // openEditor is an editor with the field's draft, or with the stored text.
+  const openEditor = (field: Editing["field"]): Editing => {
+    const draft = getDraft(session, cardId, field);
+    const base = getDraftBase(session, cardId, field) ?? storedText(field);
+    return { field, value: draft ?? base, base, told: null, message: "", restored: draft !== undefined };
+  };
   // A card that still holds unsaved text opens with that text in its editor again. The
   // description goes first: the two share one editor slot, and the title's draft stays kept.
   if (canEdit(session)) {
-    const descDraft = getDraft(session, cardId, "description");
-    const titleDraft = getDraft(session, cardId, "title");
-    if (descDraft !== undefined) editing = { field: "description", value: descDraft, message: "", restored: true };
-    else if (titleDraft !== undefined) editing = { field: "title", value: titleDraft, message: "", restored: true };
+    const withDraft = (["description", "title"] as const).find((field) => getDraft(session, cardId, field) !== undefined);
+    if (withDraft !== undefined) editing = openEditor(withDraft);
   }
   // The editor to focus on the next render — only the render that opened it moves the focus, so a
   // remote change does not steal it back (P2-FIX-04a).
@@ -101,6 +111,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
     if (closed) return;
     closed = true;
     clearInterval(refresh); // the 60 s refresh of the relative times stops with the panel
+    hold.destroy();
     setPanelHost(null); // every section resets its unsaved state and its pickers
     unsub();
     // The drawer takes the panel out of the document and gives the page back, before the focus
@@ -156,6 +167,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
       close();
       return;
     }
+    if (hold.skip()) return; // a conversion, a typed date or a press goes on: render after it
     // An archived card keeps its panel (P2-13): it renders with the archived banner below.
     // The rebuild happens on every remote change, so the field being edited keeps its focus, its
     // caret and its scroll (P2-FIX-04a) and its blur handler ignores the blur of the rebuild.
@@ -215,6 +227,8 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
 
     // Title: h2, or an input while editing.
     if (editing?.field === "title") {
+      const mine = editing;
+      const changed = followStored(mine, card.title, "title");
       const input = h("input", {
         class: "card-panel-title-input",
         type: "text",
@@ -231,15 +245,28 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
           err.show(c.message);
           return;
         }
-        const draft: Editing = { field: "title", value: input.value, message: "", restored: false };
+        const stored = storedText("title");
+        if (wouldOverwrite(c.value, mine.base, stored)) {
+          // Someone renamed the card meanwhile. Leaving the field saves nothing then: the editor
+          // stays with the note. Enter asks.
+          mine.value = input.value;
+          render();
+          if (byKey) {
+            void askOverwrite(mine, stored, "title").then((ok) => {
+              if (ok && !closed && editing === mine) commit(true);
+            });
+          }
+          return;
+        }
+        const draft: Editing = { ...mine, value: input.value, message: "", restored: false };
         editing = null;
         clearDraft(session, cardId, "title");
         if (byKey) focusAfterRender("panel:edit-title");
-        if (c.value !== card.title) {
+        if (c.value !== stored && c.value !== mine.base) {
           void save(T_CARD_UPDATED, { cardId, title: c.value }).then((ok) => {
             // A refused save gives the editor back with the typed text (P2-FIX-04a).
             if (ok || editing !== null) return;
-            setDraft(session, cardId, "title", draft.value, card.title);
+            setDraft(session, cardId, "title", draft.value, draft.base);
             editing = draft;
             focusRequest = "title";
             render();
@@ -247,8 +274,8 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
         } else render();
       };
       input.addEventListener("input", () => {
-        if (editing !== null) editing.value = input.value;
-        setDraft(session, cardId, "title", input.value, card.title);
+        mine.value = input.value;
+        setDraft(session, cardId, "title", input.value, mine.base);
       });
       input.addEventListener("keydown", (ev) => {
         const ke = ev as KeyboardEvent;
@@ -258,32 +285,29 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
         } else if (ke.key === "Escape") {
           // Escape leaves the editor and nothing else; the typed text stays as a draft (P2-FIX-31).
           ke.preventDefault();
-          setDraft(session, cardId, "title", input.value, card.title);
+          setDraft(session, cardId, "title", input.value, mine.base);
           editing = null;
           focusAfterRender("panel:edit-title");
           render();
         }
       });
       // Chromium fires blur when the rebuild removes the input; that blur is not the user leaving
-      // the field and must not save a half-typed title (P2-FIX-04a). A blur towards "Discard"
-      // must not save the text the person is about to drop.
+      // the field and must not save a half-typed title (P2-FIX-04a). A blur towards the button of a
+      // note must not save the text the person is about to drop.
       input.addEventListener("blur", (ev) => {
         if (isRebuilding()) return;
-        const to = (ev as FocusEvent).relatedTarget;
-        if (to instanceof Element && to.closest(".draft-note") !== null) return;
+        if (inEditorNote((ev as FocusEvent).relatedTarget)) return;
         commit(false);
       });
       const titleRow = h("div", { class: "card-panel-title-row" }, input, err.el);
-      if (editing.restored) {
-        titleRow.append(
-          renderDraftNote("title", () => {
-            clearDraft(session, cardId, "title");
-            editing = { field: "title", value: card.title, message: "", restored: false };
-            focusRequest = "title";
-            render();
-          }),
-        );
-      }
+      const takeStored = (): void => {
+        clearDraft(session, cardId, "title");
+        editing = openEditor("title");
+        focusRequest = "title";
+        render();
+      };
+      if (changed) titleRow.append(renderChangedNote("title", "title", card.title, takeStored));
+      else if (mine.restored) titleRow.append(renderDraftNote("title", takeStored));
       top.append(titleRow);
       if (focusRequest === "title") {
         focusRequest = null;
@@ -297,8 +321,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
       top.append(title);
       if (editable) {
         const startEdit = () => {
-          const draft = getDraft(session, cardId, "title");
-          editing = { field: "title", value: draft ?? card.title, message: "", restored: draft !== undefined };
+          editing = openEditor("title");
           focusRequest = "title";
           render();
         };
@@ -329,6 +352,8 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
     // Description: rendered Markdown, or the edit form.
     panel.append(h("h3", {}, "Description"));
     if (editing?.field === "description") {
+      const mine = editing;
+      const changed = followStored(mine, card.description, "description");
       const ta = h("textarea", {
         class: "card-panel-desc-input",
         rows: 10,
@@ -348,15 +373,22 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
           err.show("Description is too long (20 000 characters max).");
           return;
         }
-        const value = editing?.value ?? ta.value;
-        const draft: Editing = { field: "description", value, message: "", restored: false };
+        const value = mine.value;
+        const stored = storedText("description");
+        if (wouldOverwrite(value, mine.base, stored)) {
+          void askOverwrite(mine, stored, "description").then((ok) => {
+            if (ok && !closed && editing === mine) doSave();
+          });
+          return;
+        }
+        const draft: Editing = { ...mine, message: "", restored: false };
         editing = null;
         clearDraft(session, cardId, "description");
         focusOpener();
-        if (value !== card.description) {
+        if (value !== stored && value !== mine.base) {
           void save(T_CARD_UPDATED, { cardId, description: value }).then((ok) => {
             if (ok || editing !== null) return;
-            setDraft(session, cardId, "description", draft.value, card.description);
+            setDraft(session, cardId, "description", draft.value, draft.base);
             editing = draft;
             focusRequest = "description";
             render();
@@ -364,8 +396,8 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
         } else render();
       };
       ta.addEventListener("input", () => {
-        if (editing !== null) editing.value = ta.value;
-        setDraft(session, cardId, "description", ta.value, card.description);
+        mine.value = ta.value;
+        setDraft(session, cardId, "description", ta.value, mine.base);
       });
       saveBtn.addEventListener("click", doSave);
       // Cancel is the person's word that the text can go; Escape only leaves the editor.
@@ -376,16 +408,14 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
         render();
       });
       const editor = h("div", { class: "card-panel-desc-editor" }, ta, err.el);
-      if (editing.restored) {
-        editor.append(
-          renderDraftNote("description", () => {
-            clearDraft(session, cardId, "description");
-            editing = { field: "description", value: card.description, message: "", restored: false };
-            focusRequest = "description";
-            render();
-          }),
-        );
-      }
+      const takeStored = (): void => {
+        clearDraft(session, cardId, "description");
+        editing = openEditor("description");
+        focusRequest = "description";
+        render();
+      };
+      if (changed) editor.append(renderChangedNote("description", "description", card.description, takeStored));
+      else if (mine.restored) editor.append(renderDraftNote("description", takeStored));
       editor.append(
         h("p", { class: "hint" }, "Markdown: **bold**, *italic*, `code`, lists, links"),
         h("div", { class: "card-panel-actions" }, saveBtn, cancelBtn),
@@ -396,7 +426,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
         const ke = ev as KeyboardEvent;
         if (ke.key !== "Escape" || ke.defaultPrevented) return;
         ke.preventDefault();
-        setDraft(session, cardId, "description", ta.value, card.description);
+        setDraft(session, cardId, "description", ta.value, mine.base);
         editing = null;
         focusOpener();
         render();
@@ -415,8 +445,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
             "Add a description",
           );
           addDesc.addEventListener("click", () => {
-            const draft = getDraft(session, cardId, "description");
-            editing = { field: "description", value: draft ?? "", message: "", restored: draft !== undefined };
+            editing = openEditor("description");
             focusRequest = "description";
             render();
           });
@@ -429,8 +458,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
         if (editable) {
           const edit = h("button", { type: "button", class: "card-panel-edit-desc secondary-button compact-button", "data-focus-key": "panel:edit-desc" }, "Edit");
           edit.addEventListener("click", () => {
-            const draft = getDraft(session, cardId, "description");
-            editing = { field: "description", value: draft ?? card.description, message: "", restored: draft !== undefined };
+            editing = openEditor("description");
             focusRequest = "description";
             render();
           });
@@ -535,13 +563,14 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
     applyPendingFocus(panel);
   };
 
+  const hold = renderHold(panel, () => render(), { press: true });
   const unsub = session.subscribe((e) => {
     // "status" too: the panel hides its edit controls offline and shows them again on reconnect,
     // without waiting for the next room change (P2-FIX-04a).
     if (e.kind === "state" || e.kind === "rejected" || e.kind === "status") render();
   });
   current = { panel, unsub, close, opts };
-  setPanelHost({ rerender: render, openLabelManager: opts.onManageLabels ?? null });
+  setPanelHost({ rerender: render, openLabelManager: opts.onManageLabels ?? null, hold });
   // The 60 s refresh of the relative times belongs to the panel now, not to the comments section.
   const refresh = setInterval(render, 60_000);
   render();

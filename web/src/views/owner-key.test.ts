@@ -133,4 +133,24 @@ describe("openOwnerKeyDialog", () => {
     expect(document.querySelector(".share-copy-note")?.textContent).toBe("Press Ctrl+C to copy.");
     expect(onSaved).not.toHaveBeenCalled();
   });
+
+  it.each(["refused", "missing"])("a %s clipboard shows the owner link, focused and selected, so Ctrl+C copies it", async (how) => {
+    vi.stubGlobal("navigator", {
+      ...navigator,
+      clipboard: how === "missing" ? undefined : { writeText: vi.fn().mockRejectedValue(new Error("denied")) },
+    });
+    const onSaved = vi.fn();
+    openOwnerKeyDialog({ roomName: "Alpha", ownerLink: OWNER_LINK, host: HOST, roomId: TEST_ROOM, onSaved });
+    const field = document.querySelector(".owner-key-link") as HTMLInputElement;
+    expect(field.hidden).toBe(true); // the key is not on screen until it has to be
+    expect(field.value).toBe("");
+    (document.querySelector(".owner-key-copy") as HTMLElement).click();
+    await flush();
+    expect(field.hidden).toBe(false);
+    expect(field.readOnly).toBe(true);
+    expect(field.value).toBe(OWNER_LINK);
+    expect(document.activeElement).toBe(field);
+    expect([field.selectionStart, field.selectionEnd]).toEqual([0, OWNER_LINK.length]);
+    expect(onSaved).not.toHaveBeenCalled();
+  });
 });

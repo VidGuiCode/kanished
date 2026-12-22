@@ -635,7 +635,7 @@ describe("renderBoard header + device record (P2-04)", () => {
 describe("renderBoard read-only view role (P2-05)", () => {
   // jsdom has no PointerEvent: MouseEvent + defined pointerType/pointerId (as in ui/drag.test.ts).
   function pe(type: string, x: number, y: number): Event {
-    const e = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 });
+    const e = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, buttons: type === "pointerup" ? 0 : 1 });
     Object.defineProperty(e, "pointerType", { value: "mouse" });
     Object.defineProperty(e, "pointerId", { value: 1 });
     return e;
@@ -717,7 +717,7 @@ describe("renderBoard read-only view role (P2-05)", () => {
 // P2-14: the filter bar on the board — filtered rendering, empty states, drag switch, storage.
 describe("renderBoard filter and sort (P2-14)", () => {
   function pe(type: string, x: number, y: number): Event {
-    const e = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 });
+    const e = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, buttons: type === "pointerup" ? 0 : 1 });
     Object.defineProperty(e, "pointerType", { value: "mouse" });
     Object.defineProperty(e, "pointerId", { value: 1 });
     return e;
@@ -1333,6 +1333,22 @@ describe("renderBoard edit-safe re-render (P2-FIX-04b)", () => {
     expect(session.send).toHaveBeenCalledTimes(1);
     expect(session.send.mock.calls[0]![0]).toBe("column.renamed");
     expect(session.send.mock.calls[0]![1]).toEqual({ columnId: "colA", title: "Backlog" });
+  });
+
+  it("a rename the server refused later is back in its input, without the note of a change by someone else", async () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState());
+    renderBoard(root, session);
+    session.notify({ kind: "rejected", message: "No.", change: { type: "column.renamed", data: { columnId: "colA", title: "Backlog" } } });
+    const input = root.querySelector(".column-rename") as HTMLInputElement;
+    expect(input.value).toBe("Backlog");
+    expect(root.querySelector(".changed-note")).toBeNull();
+
+    // Saved again it is sent at once: nobody else changed the name.
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await flush();
+    expect(session.send.mock.calls.map((c) => c[1])).toEqual([{ columnId: "colA", title: "Backlog" }]);
   });
 
   it("a refused rename reopens the input with the typed name", async () => {
@@ -2642,5 +2658,74 @@ describe("renderBoard: the phone bar (P2-FIX-39)", () => {
     expect(menuLabels()).toContain("Save owner key");
     expect(meta("menu-owner-key")).toBe("Not saved");
     expect(document.querySelector(".menu .menu-owner-key-dismiss")).toBeNull();
+  });
+});
+
+describe("the board waits for an input method", () => {
+  it("a remote change during a conversion leaves the field of the new card alone and is drawn after it", () => {
+    vi.useFakeTimers();
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState());
+    const cleanup = renderBoard(root, session);
+    try {
+      (root.querySelector(".add-card") as HTMLElement).click();
+      const field = root.querySelector(".add-card-input") as HTMLTextAreaElement;
+      field.dispatchEvent(new Event("compositionstart", { bubbles: true }));
+      session.state.cards.card1!.title = "Renamed by Bo";
+      session.notify();
+      expect(root.querySelector(".add-card-input")).toBe(field);
+      field.dispatchEvent(new Event("compositionend", { bubbles: true }));
+      vi.advanceTimersByTime(1);
+      expect(root.querySelector(".card-title")?.textContent).toBe("Renamed by Bo");
+    } finally {
+      cleanup();
+      root.remove();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("the message of a refused change", () => {
+  it("stays through changes by others and through older changes of this tab; the next saved change takes it away", () => {
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState());
+    const cleanup = renderBoard(root, session);
+    const bar = (): string | null | undefined => root.querySelector(".msg-bar")?.firstChild?.textContent;
+    const pending = (n: number, rollback?: boolean): void => {
+      session.setPending(n);
+      session.notify({ kind: "state", rollback });
+    };
+    pending(1);
+    pending(2);
+    pending(1, true); // the first of two changes is refused
+    session.notify({ kind: "rejected", message: "This room is full (50 MB)." });
+    session.notify({ kind: "state" }); // someone else's change
+    expect(bar()).toBe("This room is full (50 MB).");
+    pending(0); // the second change was made before the refusal
+    session.notify({ kind: "state" });
+    expect(bar()).toBe("This room is full (50 MB).");
+
+    pending(1);
+    expect(bar()).toBe("This room is full (50 MB).");
+    pending(0); // a later change is saved
+    expect(bar()).toBeUndefined();
+    cleanup();
+  });
+
+  it("a refused next change leaves the newer message", () => {
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState());
+    const cleanup = renderBoard(root, session);
+    session.notify({ kind: "rejected", message: "First." });
+    session.setPending(1);
+    session.notify({ kind: "state" });
+    session.setPending(0);
+    session.notify({ kind: "state", rollback: true });
+    expect(root.querySelector(".msg-bar")?.textContent).toContain("First.");
+    session.notify({ kind: "rejected", message: "Second." });
+    session.notify({ kind: "state" });
+    expect(root.querySelector(".msg-bar")?.textContent).toContain("Second.");
+    cleanup();
   });
 });

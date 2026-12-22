@@ -1746,6 +1746,31 @@ body:has(main.board)::before {
   gap: var(--space);
 }
 
+/* Someone changed the text that is open in an editor: what it says now, and the way to take it. */
+.changed-note {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: calc(var(--space) / 2);
+  margin: calc(var(--space) / 2) 0 0;
+  padding: calc(var(--space) / 2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.85rem;
+  font-weight: 400;
+}
+
+.changed-note-text {
+  width: 100%;
+  max-height: 12rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+
 /* The line under an editor that opened with unsaved text from an earlier visit (P2-FIX-31): where
    the text comes from, and the one way to drop it. */
 .draft-note {
@@ -2118,6 +2143,12 @@ body:has(main.board)::before {
 .board.drag-active {
   user-select: none;
   cursor: grabbing;
+}
+
+/* The placeholder comes and goes above the cards in view. Without this the browser would scroll the
+   list to make up for it, and the list would move under a pointer that stands still. */
+.board.drag-active .cards {
+  overflow-anchor: none;
 }
 
 .card.dragging,
@@ -4905,7 +4936,8 @@ body:has(main.board)::before {
   flex-wrap: wrap;
 }
 
-.column-header > .field-error {
+.column-header > .field-error,
+.column-header > .changed-note {
   flex-basis: 100%;
   order: 1;
   margin: 0;

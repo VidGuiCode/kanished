@@ -813,6 +813,34 @@ async function openRoomWithCard(keyBytes: Uint8Array, fake: ReturnType<typeof fa
   return { s, key };
 }
 
+describe("RoomSession event size (PROTOCOL.md §4.1)", () => {
+  it("refuses an event over 64 KiB before it is queued, so the form keeps the text", async () => {
+    const fake = fakeApi("edit");
+    const { s } = await openRoomWithCard(newKey(), fake);
+    const describeWith = (n: number) => s.send("card.updated", { cardId: CARD, description: "漢".repeat(n) });
+    expect(await describeWith(17_000)).toEqual({ ok: false, code: "payload_too_large", message: "This is too large to save." });
+    expect(s.pendingCount).toBe(0);
+    expect(s.state.cards[CARD]?.description).toBe("");
+    expect(fake.posted).toHaveLength(0);
+    expect((await describeWith(16_000)).ok).toBe(true);
+    s.stop();
+  });
+
+  // The numbers in PROTOCOL.md §4.1.
+  it.each([
+    ["1 byte", "a", 20_000, true],
+    ["2 bytes", "ж", 20_000, true],
+    ["3 bytes", "漢", 16_000, true],
+    ["3 bytes", "漢", 16_500, false],
+    ["4 bytes", "🙂", 12_000, true],
+    ["4 bytes", "🙂", 12_400, false],
+  ])("a description of characters of %s (%s) times %i fits: %s", async (_size, ch, n, fits) => {
+    const { s } = await openRoomWithCard(newKey(), fakeApi("edit"));
+    expect((await s.send("card.updated", { cardId: CARD, description: ch.repeat(n) })).ok).toBe(fits);
+    s.stop();
+  });
+});
+
 // remoteEnv builds a valid encrypted envelope as if the server stored it.
 async function remoteEnv(key: CryptoKey, seq: number, p: Payload, id?: string): Promise<Envelope> {
   const blob = await encryptPayload(key, ROOM, p);
@@ -1144,6 +1172,14 @@ describe("RoomSession presence (P2-17)", () => {
     expect(events.filter((e) => e.kind === "presence")).toEqual([
       { kind: "presence", actor: "link:edit", blob: "BLOB" },
     ]);
+    s.stop();
+  });
+
+  it("setLinkVersions changes only the link versions of the room info", async () => {
+    const s = await openWith(newKey(), fakeApi("owner"));
+    const before = s.info;
+    s.setLinkVersions({ view: 1, edit: 3 });
+    expect(s.info).toEqual({ ...before, linkVersions: { view: 1, edit: 3 } });
     s.stop();
   });
 

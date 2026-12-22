@@ -10,6 +10,7 @@ import { clear, h } from "./dom";
 import { captureFocus, captureScroll, rebuilding, restoreFocus } from "./focus-keep";
 import { openDrawer } from "./drawer";
 import { isTopPanel } from "./panels";
+import { renderHold } from "./render-hold";
 
 // SidePanelOpts are everything the frame needs. `name` builds the classes (members → .members-panel,
 // .members-head, .members-close), so CSS, unit tests and e2e specs keep working. Every aside also
@@ -72,6 +73,7 @@ export function renderSidePanel(o: SidePanelOpts): SidePanel {
     if (closeOpenSidePanel === close) closeOpenSidePanel = null;
     document.removeEventListener("keydown", onKeyDown, true);
     unsub();
+    hold.destroy();
     closeDrawer();
     o.onClose(); // returns the focus to the opener
   };
@@ -111,7 +113,7 @@ export function renderSidePanel(o: SidePanelOpts): SidePanel {
   };
 
   const refresh = (): void => {
-    if (closed) return;
+    if (closed || hold.skip()) return;
     const snap = captureFocus(panel);
     const scrollBack = captureScroll(panel); // a long list stays where it was (P2-FIX-35)
     rebuilding(() => {
@@ -122,6 +124,8 @@ export function renderSidePanel(o: SidePanelOpts): SidePanel {
     restoreFocus(panel, snap);
   };
 
+  // A name that an input method is still converting is not taken away by a rebuild.
+  const hold = renderHold(panel, refresh);
   const unsub = o.session.subscribe((e) => {
     if (e.kind === "state") refresh();
   });

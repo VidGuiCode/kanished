@@ -13,7 +13,6 @@
 //
 // Update text in place to keep focus through remote edits.
 import { cardCount, columnCount, nearLimit } from "../model/limits";
-import type { RoomInfo } from "../api/client";
 import type { DeviceRoom } from "../device/rooms";
 import { archivedCards } from "../model/derived";
 import type { CardSort } from "../model/filter";
@@ -94,7 +93,6 @@ export function renderBoardHeader(
   o: {
     navigate: (path: string) => void;
     device: DeviceRoom | null;
-    roomInfo: RoomInfo;
     presence: Presence;
     actions: HeaderActions;
     onOwnerKeySaved?: () => void;
@@ -186,7 +184,7 @@ export function renderBoardHeader(
 
   const share = h("button", { type: "button", class: "share-button" }, headerIcon("share"), "Share");
   share.addEventListener("click", () => {
-    void openShareDialog(session, { device: o.device, roomInfo: o.roomInfo, onOwnerKeySaved: o.onOwnerKeySaved });
+    void openShareDialog(session, { device: o.device, onOwnerKeySaved: o.onOwnerKeySaved });
   });
 
   // The Room menu: one button on the desktop layout, the three-line button on a phone.

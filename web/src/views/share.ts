@@ -1,13 +1,12 @@
 // The Share dialog (P2-04, FR-LINK-07): at any time, the links this user may give out, each with
 // Copy and a QR code, and — for the owner — a way to reset them (P2-18, FR-LINK-05). The owner
-// rebuilds the join/view links from the owner secret with the derivation and the link versions of
-// the room info (PROTOCOL.md §2); a member sees only the join link, a viewer only the view link.
+// rebuilds the join/view links from the owner secret with the derivation and the link versions,
+// which the dialog asks the server for each time it opens (PROTOCOL.md §2); a member sees only the join link, a viewer only the view link.
 // Link strings exist only in this dialog while it is open — never logged, never stored (the device
 // record keeps only the link this device opened with), never in a URL query.
 // A reset also names the API tokens that were created with the old link and offers to revoke them
 // with it (P3-02, OQ-19).
 import { ApiClient, ApiError } from "../api/client";
-import type { RoomInfo } from "../api/client";
 import { errorCode, messageFor, rateLimitText } from "../api/messages";
 import { importKey } from "../crypto/aead";
 import { formatLink } from "../crypto/link";
@@ -36,6 +35,10 @@ export const RESET_CONFIRM =
 // TOKENS_NOT_CHECKED is the line a reset dialog gets when the token list could not be read; the
 // reset itself still works.
 export const TOKENS_NOT_CHECKED = "The API tokens could not be checked.";
+
+// LINKS_NOT_CHECKED stands over the owner's links when the server could not be asked whether they
+// are the current ones.
+export const LINKS_NOT_CHECKED = "The links could not be checked. A link that was reset on another device does not work any more.";
 
 // OldToken is one API token that was created with the link a reset replaces.
 type OldToken = { tokenId: string; name: string };
@@ -145,13 +148,22 @@ export async function shareLinks(o: {
 // the reminder). api is a testing seam; the dialog builds its own client from the session's link.
 export async function openShareDialog(
   session: RoomSession,
-  o: { device: DeviceRoom | null; roomInfo: RoomInfo; onOwnerKeySaved?: () => void; api?: ApiClient },
+  o: { device: DeviceRoom | null; onOwnerKeySaved?: () => void; api?: ApiClient },
 ): Promise<void> {
   const api = o.api ?? new ApiClient({ secret: session.link.secret });
-  // info follows the server: a reset refreshes it, so the rows always show the stored versions.
-  let info = o.roomInfo;
+  // refreshVersions reads the stored link versions from the server into the session, which keeps
+  // them for the next dialog. Without them the rows would show links that were reset meanwhile, in
+  // this page or on another device.
+  async function refreshVersions(): Promise<void> {
+    const { linkVersions } = await api.getRoom(session.roomId);
+    if (linkVersions === undefined) return;
+    session.setLinkVersions(linkVersions);
+    unchecked = false;
+  }
   const body = h("div", { class: "dialog-body share-dialog" });
   const closeBtn = h("button", { type: "button", class: "dialog-cancel share-close" }, "Close");
+  // unchecked: the server did not answer yet, so the rows show the last known links.
+  let unchecked = false;
   // What happened to the tokens of a reset link. The box outlives the rebuilt rows and is written
   // only when its state changes; the words are spoken once where they are set.
   const revokeBox = h("div", { class: "share-revoke-status" });
@@ -218,11 +230,6 @@ export async function openShareDialog(
     announce(text);
   }
 
-  // readVersions reads the stored link versions into info.
-  async function readVersions(): Promise<void> {
-    info = { ...info, ...(await api.getRoom(session.roomId)) };
-  }
-
   // nameLeft follows a reset that revoked nothing. The question named the tokens of the old link; a
   // token that link created while the question was open is named here, with a way to revoke it,
   // because no later reset dialog lists it. A list that could not be read before the question either
@@ -265,18 +272,20 @@ export async function openShareDialog(
   // the link the server has now: another page may have reset the link this dialog still shows, and a
   // reset counted from that one would do nothing. null means Cancel.
   async function askRow(role: "edit" | "view"): Promise<ResetRun | null> {
-    const shown = info.linkVersions;
+    const shown = session.info.linkVersions;
+    const wasUnchecked = unchecked;
     let versionRead = true;
     try {
-      await readVersions();
+      await refreshVersions();
     } catch {
       versionRead = false; // the server refuses a reset from an old version with 409
     }
-    if (shown?.view !== info.linkVersions?.view || shown?.edit !== info.linkVersions?.edit) {
+    const now = session.info.linkVersions;
+    if (wasUnchecked !== unchecked || shown?.view !== now?.view || shown?.edit !== now?.edit) {
       await renderRows();
       setResetButton(role, true, "Reset link");
     }
-    const linkVersion = info.linkVersions?.[role] ?? 0;
+    const linkVersion = session.info.linkVersions?.[role] ?? 0;
     let tokens: OldToken[] = [];
     let tokensRead = true;
     try {
@@ -326,11 +335,11 @@ export async function openShareDialog(
     // Success: read the stored versions again (a phone or a second tab may have moved them on) and
     // rebuild every row, so the new link shows at once.
     try {
-      await readVersions();
+      await refreshVersions();
     } catch {
-      const versions = info.linkVersions ?? { view: 0, edit: 0 };
-      info = { ...info, linkVersions: { ...versions, [role]: version } };
+      session.setLinkVersions({ ...(session.info.linkVersions ?? { view: 0, edit: 0 }), [role]: version });
     }
+    unchecked = false; // the server took this version: the links are right again
     await renderRows(role);
     await afterReset(role, run);
   }
@@ -347,11 +356,11 @@ export async function openShareDialog(
     }
     if (!run.mayBeStored || !run.versionRead) return { err };
     try {
-      await readVersions();
+      await refreshVersions();
     } catch (readErr) {
       return { err: readErr };
     }
-    return info.linkVersions?.[role] === run.linkVersion + 1 ? null : { err };
+    return session.info.linkVersions?.[role] === run.linkVersion + 1 ? null : { err };
   }
 
   const statusOf = (role: "edit" | "view"): HTMLElement | null =>
@@ -381,19 +390,19 @@ export async function openShareDialog(
       // now as the question was answered.
       void (async () => {
         try {
-          await readVersions();
+          await refreshVersions();
           await renderRows();
         } catch {
           status.append(h("span", { class: "state-error-inline" }, messageFor("network")));
           return;
         }
-        if ((info.linkVersions?.[role] ?? 0) > run.linkVersion) await afterReset(role, run);
+        if ((session.info.linkVersions?.[role] ?? 0) > run.linkVersion) await afterReset(role, run);
       })();
     });
     status.append(action);
   }
 
-  // renderRows builds the link rows of the current info. newRole marks the row just reset, which
+  // renderRows builds the link rows of the session's link versions. newRole marks the row just reset, which
   // gets a short line saying the old link no longer works.
   async function renderRows(newRole?: "edit" | "view"): Promise<void> {
     let links: ShareLink[];
@@ -404,7 +413,7 @@ export async function openShareDialog(
         key: session.link.key,
         role: session.role,
         secret: session.link.secret,
-        linkVersions: info.linkVersions,
+        linkVersions: session.info.linkVersions,
       });
     } catch (err) {
       clear(body);
@@ -423,6 +432,7 @@ export async function openShareDialog(
 
     clear(body);
     body.append(h("p", {}, "Anyone with a link can open this room. Send it only to people you trust."));
+    if (unchecked) body.append(h("p", { class: "hint share-unchecked" }, LINKS_NOT_CHECKED));
     for (const l of links) body.append(shareRow(l, l.role === newRole));
     body.append(revokeBox);
     if (session.role === "edit") {
@@ -446,6 +456,13 @@ export async function openShareDialog(
     body.append(h("div", { class: "dialog-actions" }, closeBtn));
   }
 
+  if (session.role === "owner") {
+    try {
+      await refreshVersions();
+    } catch {
+      unchecked = true; // offline or refused: the links of the last known versions, with a note
+    }
+  }
   await renderRows();
 
   // shareRow renders one shareable link: label, read-only input (selected on focus), Copy and a QR
