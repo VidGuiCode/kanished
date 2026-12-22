@@ -813,7 +813,21 @@ export function renderBoard(
 
   // showRejected shows a refused change in the message bar. The bar is plain text and the message
   // is spoken once, here, through the page's alert region (P2-FIX-28), like every other error line.
+  // It stays until the person dismisses it or their next change is saved: a change by someone else
+  // does not take it away.
+  let pendingSeen = 0;
+  let newerChange = false;
+  function followRefusal(rollback: boolean): void {
+    const pending = session.pendingCount;
+    if (pending > pendingSeen) newerChange = true;
+    pendingSeen = pending;
+    if (!newerChange || rollback || pending > 0) return;
+    newerChange = false;
+    clear(msgSlot);
+  }
+
   function showRejected(text: string): void {
+    newerChange = false;
     clear(msgSlot);
     const bar = h("div", { class: "msg-bar" }, text);
     const dismiss = h("button", { type: "button", class: "icon-button", "aria-label": "Dismiss" }, "×");
@@ -1076,7 +1090,7 @@ export function renderBoard(
     syncPending();
     if (e.kind === "state") {
       if (awaitingSave && session.pendingCount === 0 && status.kind === "saving" && !e.rollback) showSaved();
-      clear(msgSlot);
+      followRefusal(e.rollback === true);
       boardHeader.update(session.state);
       // A remote change to the picked card (deleted, archived or moved) cancels the pick-up.
       if (picked !== null) {

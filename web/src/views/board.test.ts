@@ -2416,3 +2416,47 @@ describe("the board waits for an input method", () => {
     }
   });
 });
+
+describe("the message of a refused change", () => {
+  it("stays through changes by others and through older changes of this tab; the next saved change takes it away", () => {
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState());
+    const cleanup = renderBoard(root, session);
+    const bar = (): string | null | undefined => root.querySelector(".msg-bar")?.firstChild?.textContent;
+    const pending = (n: number, rollback?: boolean): void => {
+      session.setPending(n);
+      session.notify({ kind: "state", rollback });
+    };
+    pending(1);
+    pending(2);
+    pending(1, true); // the first of two changes is refused
+    session.notify({ kind: "rejected", message: "This room is full (50 MB)." });
+    session.notify({ kind: "state" }); // someone else's change
+    expect(bar()).toBe("This room is full (50 MB).");
+    pending(0); // the second change was made before the refusal
+    session.notify({ kind: "state" });
+    expect(bar()).toBe("This room is full (50 MB).");
+
+    pending(1);
+    expect(bar()).toBe("This room is full (50 MB).");
+    pending(0); // a later change is saved
+    expect(bar()).toBeUndefined();
+    cleanup();
+  });
+
+  it("a refused next change leaves the newer message", () => {
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState());
+    const cleanup = renderBoard(root, session);
+    session.notify({ kind: "rejected", message: "First." });
+    session.setPending(1);
+    session.notify({ kind: "state" });
+    session.setPending(0);
+    session.notify({ kind: "state", rollback: true });
+    expect(root.querySelector(".msg-bar")?.textContent).toContain("First.");
+    session.notify({ kind: "rejected", message: "Second." });
+    session.notify({ kind: "state" });
+    expect(root.querySelector(".msg-bar")?.textContent).toContain("Second.");
+    cleanup();
+  });
+});
