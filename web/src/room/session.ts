@@ -245,6 +245,12 @@ export class RoomSession {
     return this._info;
   }
 
+  // setLinkVersions records the link versions the server answered to the owner's Share dialog, so
+  // the next dialog of this page starts from them and not from the versions of the page load.
+  setLinkVersions(versions: { view: number; edit: number }): void {
+    this._info = { ...this._info, linkVersions: versions };
+  }
+
   // Use the latest room info, including a refresh after an unknown event.
   get limits(): BoardLimits {
     const { maxCardsPerRoom, maxColumnsPerBoard } = this._info.limits ?? DEFAULT_LIMITS;

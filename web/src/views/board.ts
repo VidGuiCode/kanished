@@ -116,7 +116,6 @@ export function renderBoard(
       else navigate(url);
     },
     device,
-    roomInfo: session.info,
     presence,
     onOwnerKeySaved: markOwnerKeySaved,
     actions: {

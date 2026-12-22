@@ -922,6 +922,14 @@ describe("RoomSession presence (P2-17)", () => {
     s.stop();
   });
 
+  it("setLinkVersions changes only the link versions of the room info", async () => {
+    const s = await openWith(newKey(), fakeApi("owner"));
+    const before = s.info;
+    s.setLinkVersions({ view: 1, edit: 3 });
+    expect(s.info).toEqual({ ...before, linkVersions: { view: 1, edit: 3 } });
+    s.stop();
+  });
+
   it("a stream room message updates the room info and emits a room session event (P3-02)", async () => {
     const fake = fakeApi("edit");
     const { s, streams } = await openWithStream(newKey(), fake);

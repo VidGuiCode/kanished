@@ -158,4 +158,28 @@ test.describe("reset the join or view link (P2-18)", () => {
     await page2.close();
     await ctx2.close();
   });
+
+  test("Share opened again in the same page shows the new link, on this and on another owner device", async ({ page, browser }) => {
+    const { owner } = await createRoom(page, { roomName: `Reset4 ${mark()}` });
+    const ctx2 = await browser.newContext();
+    const page2 = await ctx2.newPage();
+    await page2.goto(owner);
+    await joinRoom(page2, `Owner2 ${mark()}`);
+
+    const joinRow = page.locator('.share-row[data-role="edit"]');
+    for (const version of [2, 3]) {
+      await page.click(".share-button");
+      await joinRow.locator(".share-reset").click();
+      await page.locator(".dialog", { hasText: "Reset the join link?" }).locator(".dialog-confirm").click();
+      await expect(joinRow.locator(".share-reset-note")).toBeVisible();
+      await page.locator(".share-close").click();
+      const link = await linkAtVersion(owner, "edit", version);
+      for (const p of [page, page2]) {
+        await p.click(".share-button");
+        await expect(p.locator('.share-row[data-role="edit"] .share-link')).toHaveValue(link);
+        await p.locator(".share-close").click();
+      }
+    }
+    await ctx2.close();
+  });
 });
