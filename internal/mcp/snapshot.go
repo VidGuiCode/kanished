@@ -23,6 +23,10 @@ type SnapshotSink interface {
 // ErrSnapshotConflict is returned by a sink when the server answers 409 (a newer snapshot exists).
 var ErrSnapshotConflict = errors.New("snapshot conflict")
 
+// ErrSnapshotTooLarge is returned by a sink when the answer is 413: the server, or a proxy with a
+// lower body limit in front of it, does not take a body of this size.
+var ErrSnapshotTooLarge = errors.New("snapshot too large")
+
 // SnapshotIfDue refreshes the state and writes a snapshot through sink when
 // state.LastSeq - snapUpTo >= SnapshotEvery. It returns whether a snapshot was written.
 // Callers call it only for edit tokens, after a successful Append, under their own lock.
@@ -61,6 +65,11 @@ func (l *Loader) SnapshotIfDue(ctx context.Context, sink SnapshotSink) (bool, er
 		return true, nil
 	case errors.Is(err, ErrSnapshotConflict):
 		// Another client stored a newer snapshot; wait for 500 more events.
+		l.snapUpTo = st.LastSeq
+		return false, nil
+	case errors.Is(err, ErrSnapshotTooLarge):
+		// As above: a board of this size is refused again, so wait for 500 more events.
+		l.log.Warn("snapshot too large", "bytes", len(blob))
 		l.snapUpTo = st.LastSeq
 		return false, nil
 	default:

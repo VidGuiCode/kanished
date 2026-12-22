@@ -205,6 +205,7 @@ func (l *Loader) Refresh(ctx context.Context) (*events.State, error)
 const SnapshotEvery = 500                                   // PROTOCOL.md §6.3 threshold (P3-11)
 type SnapshotSink interface{ PutSnapshot(ctx context.Context, upToSeq int64, blob string) error } // bridge: HTTP PUT; /mcp: Server.storeSnapshot
 var ErrSnapshotConflict error                               // a sink's 409: a newer snapshot exists
+var ErrSnapshotTooLarge error                               // a sink's 413: the body is over the server's or a proxy's limit
 func (l *Loader) SnapshotIfDue(ctx context.Context, sink SnapshotSink) (bool, error) // edit tokens, after Append; never with skipped events
 type Tools struct{ … }                                      // tool methods; one call at a time per server
 func NewTools(rc RoomClient, id Identity, now func() time.Time, log *slog.Logger) *Tools

@@ -273,13 +273,18 @@ func (r *Room) snapshotIfDue(ctx context.Context) {
 // snapshotSink stores a snapshot with PUT /rooms/{id}/snapshot.
 type snapshotSink struct{ r *Room }
 
-// PutSnapshot sends the snapshot; 409 → mcp.ErrSnapshotConflict.
+// PutSnapshot sends the snapshot; 409 → mcp.ErrSnapshotConflict, 413 → mcp.ErrSnapshotTooLarge.
 func (s snapshotSink) PutSnapshot(ctx context.Context, upToSeq int64, blob string) error {
 	body := map[string]any{"upToSeq": upToSeq, "blob": blob, "formatVersion": events.FormatVersion}
 	err := s.r.api.do(ctx, http.MethodPut, s.r.roomPath("/snapshot"), body, nil)
 	var ae *mcp.APIError
-	if errors.As(err, &ae) && ae.Status == http.StatusConflict {
-		return mcp.ErrSnapshotConflict
+	if errors.As(err, &ae) {
+		switch ae.Status {
+		case http.StatusConflict:
+			return mcp.ErrSnapshotConflict
+		case http.StatusRequestEntityTooLarge:
+			return mcp.ErrSnapshotTooLarge
+		}
 	}
 	return err
 }
