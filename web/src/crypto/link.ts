@@ -14,7 +14,9 @@ export type Link = {
 };
 
 const linkRe = /^([A-Za-z]+):\/\/([^/?#]+)\/r\/([^/?#]+)#(.*)$/;
-const originRe = /^([A-Za-z]+):\/\/([A-Za-z0-9.-]+(?::[0-9]{1,5})?)$/;
+// Scheme, host name or IPv6 address in brackets, port. The address is checked by its characters
+// only: it is a host the app already runs on.
+const originRe = /^([A-Za-z]+):\/\/([A-Za-z0-9._-]+|\[[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*\])(:[0-9]{1,5})?$/;
 
 // asciiLower lowercases only ASCII A–Z.
 export function asciiLower(s: string): string {
@@ -23,24 +25,23 @@ export function asciiLower(s: string): string {
 
 // parseOrigin validates a bare origin "scheme://host[:port]" and returns its normalised form
 // (ASCII-lowercased scheme and host), or null. The scheme must be http or https; the host must be
-// [A-Za-z0-9.-] with an optional port 1–65535 and must not start or end with '.' or '-'.
+// [A-Za-z0-9._-] and must not start or end with '.' or '-', or be an IPv6 address in brackets; an
+// optional port is 1–65535.
 export function parseOrigin(s: string): string | null {
   const m = originRe.exec(s);
   if (m === null) return null;
   const scheme = asciiLower(m[1] ?? "");
   if (scheme !== "http" && scheme !== "https") return null;
-  const hostPart = m[2] ?? "";
-  let name = hostPart;
-  const colon = hostPart.indexOf(":");
-  if (colon >= 0) {
-    const port = Number(hostPart.slice(colon + 1));
+  const name = m[2] ?? "";
+  const portPart = m[3] ?? "";
+  if (portPart !== "") {
+    const port = Number(portPart.slice(1));
     if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
-    name = hostPart.slice(0, colon);
   }
   if (name.startsWith(".") || name.startsWith("-") || name.endsWith(".") || name.endsWith("-")) {
     return null;
   }
-  return `${scheme}://${asciiLower(hostPart)}`;
+  return `${scheme}://${asciiLower(name)}${portPart}`;
 }
 
 // byteLength is the UTF-8 byte length (Go's len on a string), used for the 2048 limit.

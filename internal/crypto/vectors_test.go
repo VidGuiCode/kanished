@@ -258,13 +258,16 @@ func buildVectors(t *testing.T) vectorFile {
 	k1b64 := B64U(vecKey1)
 	k2b64 := B64U(vecKey2)
 	s1b64 := B64U(vecSecret1)
-	link1 := "https://board.example.com/r/" + vecRoom1 + "#k=" + k1b64 + "&t=" + s1b64
+	rest1 := "/r/" + vecRoom1 + "#k=" + k1b64 + "&t=" + s1b64
+	link1 := "https://board.example.com" + rest1
 	link2 := "http://localhost:8080/r/" + vecRoom2 + "#k=" + k2b64 + "&t=" + s1b64
 	vf.Links = []linkCase{
 		{Name: "https", Input: link1, Host: "https://board.example.com", RoomID: vecRoom1, Key: k1b64, Secret: s1b64, Formatted: link1},
 		{Name: "http localhost", Input: link2, Host: "http://localhost:8080", RoomID: vecRoom2, Key: k2b64, Secret: s1b64, Formatted: link2},
 		{Name: "uppercase normalised", Input: "HTTPS://Board.Example.COM/r/" + vecRoom1 + "#k=" + k1b64 + "&t=" + s1b64, Host: "https://board.example.com", RoomID: vecRoom1, Key: k1b64, Secret: s1b64, Formatted: link1},
 		{Name: "t before k", Input: "https://board.example.com/r/" + vecRoom1 + "#t=" + s1b64 + "&k=" + k1b64, Host: "https://board.example.com", RoomID: vecRoom1, Key: k1b64, Secret: s1b64, Formatted: link1},
+		{Name: "ipv6 host", Input: "http://[2001:DB8::1]:8080" + rest1, Host: "http://[2001:db8::1]:8080", RoomID: vecRoom1, Key: k1b64, Secret: s1b64, Formatted: "http://[2001:db8::1]:8080" + rest1},
+		{Name: "underscore host", Input: "https://my_board.example.com" + rest1, Host: "https://my_board.example.com", RoomID: vecRoom1, Key: k1b64, Secret: s1b64, Formatted: "https://my_board.example.com" + rest1},
 	}
 
 	// linkErrors
@@ -289,6 +292,11 @@ func buildVectors(t *testing.T) vectorFile {
 		{"user info", "https://u@board.example.com/r/" + vecRoom1 + "#k=" + k1b64 + "&t=" + s1b64},
 		{"port 0", "https://board.example.com:0/r/" + vecRoom1 + "#k=" + k1b64 + "&t=" + s1b64},
 		{"port 99999", "https://board.example.com:99999/r/" + vecRoom1 + "#k=" + k1b64 + "&t=" + s1b64},
+		{"ipv6 without brackets", "http://::1" + rest1},
+		{"empty brackets", "http://[]:8080" + rest1},
+		{"name in brackets", "http://[board]:8080" + rest1},
+		{"ipv6 with a zone", "http://[fe80::1%25eth0]" + rest1},
+		{"ipv6 port 0", "http://[::1]:0" + rest1},
 		{"space inside", "https://board .example.com/r/" + vecRoom1 + "#k=" + k1b64 + "&t=" + s1b64},
 		{"longer than 2048", link1 + strings.Repeat("a", 2100)},
 	}
@@ -329,10 +337,12 @@ func buildVectors(t *testing.T) vectorFile {
 
 	// tokens
 	tokLocal := Token{Kind: "local", URL: "https://board.example.com", RoomID: vecRoom1, TokenID: "tokAAAAAAAA", Secret: vecSecret1, Key: k1}
+	tokIPv6 := Token{Kind: "local", URL: "http://[::1]:8080", RoomID: vecRoom1, TokenID: "tokAAAAAAAA", Secret: vecSecret1, Key: k1}
 	tokWeb := Token{Kind: "web", URL: "https://board.example.com", RoomID: vecRoom1, TokenID: "tokAAAAAAAA", Secret: vecSecret1, Key: k1}
 	vf.Tokens = []tokenCase{
 		{Name: "local", Input: tokLocal.String(), Kind: "local", URL: "https://board.example.com", RoomID: vecRoom1, TokenID: "tokAAAAAAAA", Secret: s1b64, Key: k1b64, Formatted: tokLocal.String()},
 		{Name: "web", Input: tokWeb.String(), Kind: "web", URL: "https://board.example.com", RoomID: vecRoom1, TokenID: "tokAAAAAAAA", Secret: s1b64, Key: k1b64, Formatted: tokWeb.String()},
+		{Name: "ipv6 host", Input: tokIPv6.String(), Kind: "local", URL: "http://[::1]:8080", RoomID: vecRoom1, TokenID: "tokAAAAAAAA", Secret: s1b64, Key: k1b64, Formatted: tokIPv6.String()},
 	}
 
 	// tokenErrors

@@ -3,6 +3,7 @@
 // Node's crypto; see docs/CONVENTIONS.md §Gotchas).
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiClient } from "../api/client";
+import { messageFor } from "../api/messages";
 import { b64u, fromB64u } from "../crypto/b64u";
 import { importKey } from "../crypto/aead";
 import { parseLink } from "../crypto/link";
@@ -156,6 +157,23 @@ describe("RoomCreator.run", () => {
     expect(server.rooms.get(id)?.events).toHaveLength(2);
     expect(getRoom(id)?.joined).toBe(true);
     created.session.stop();
+  });
+
+  it.each(["http://[::1]:8080", "http://my_board.localhost:8080"])("creates a room at %s", async (origin) => {
+    stubStorage();
+    const server = fakeServer();
+    const { created } = await runCreator(server, { ...INPUT, origin });
+    expect(created.links.owner.startsWith(`${origin}/r/${created.roomId}#k=`)).toBe(true);
+    expect(created.saved).toBe(true);
+    created.session.stop();
+  });
+
+  it("an address that cannot stand in a link is refused before the server makes a room", async () => {
+    stubStorage();
+    const server = fakeServer();
+    await expect(runCreator(server, { ...INPUT, origin: "http://board.lan.:8080" })).rejects.toMatchObject({ code: "bad_origin" });
+    expect(server.createdBodies).toEqual([]);
+    expect(messageFor("bad_origin")).toContain("another address");
   });
 
   it("creates one room and two events in order with the default columns and names", async () => {

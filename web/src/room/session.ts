@@ -52,7 +52,7 @@ const TOKEN_MEMBER_PREFIX_LENGTH = "tok_".length;
 
 // SessionError is a room-level failure with a stable code (see api/messages.ts).
 export class SessionError extends Error {
-  readonly code: "key_mismatch" | "read_only" | "no_member" | "invalid_event" | "storage_full" | "room_full";
+  readonly code: "key_mismatch" | "read_only" | "no_member" | "invalid_event" | "storage_full" | "room_full" | "bad_origin";
 
   constructor(code: SessionError["code"], reason?: string) {
     super(reason === undefined ? code : `${code}: ${reason}`);

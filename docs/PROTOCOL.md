@@ -38,7 +38,11 @@ without a prototype; `constructor` is a valid id, `__proto__` is not).
 - The server stores only `hash(S) = hex(SHA-256(S))` (lowercase, 64 chars) and compares in
   constant time. Secrets have 256 bits of entropy, so a fast hash is enough.
 - **Link:** `https://<host>/r/<roomId>#k=<b64u(K)>&t=<b64u(S)>`. Three links per room, one per role
-  (`view`, `edit`, `owner`), same `K`, different `S`.
+  (`view`, `edit`, `owner`), same `K`, different `S`. The scheme is `http` or `https`. `<host>` is a
+  name of the characters `A-Z a-z 0-9 . _ -` that neither starts nor ends with `.` or `-`, or an
+  IPv6 address in square brackets, with an optional port 1–65535; it is lowercased (ASCII). The
+  `u` of an API token (§9) follows the same rule. (Underscores and IPv6 addresses were added
+  later: a web app or bridge from before refuses such a link or token.)
 - Requests authenticate with `Authorization: Bearer <b64u(S)>`. The server finds the credential by
   hash; the credential's role decides what is allowed (§6.2).
 - **Derived link secrets** (link version 1, since P2-03): the `edit` and `view` secrets of a new
