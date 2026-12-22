@@ -90,12 +90,13 @@ func TestHealthzStorageUnavailable(t *testing.T) {
 
 func TestHealthzReadOnlyDir(t *testing.T) {
 	dir := t.TempDir()
+	// The store creates its folders when it opens, so the directory turns read-only afterwards.
+	s := testServer(t, dir)
 	if err := os.Chmod(dir, 0o500); err != nil {
 		t.Skipf("cannot chmod: %v", err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 
-	s := testServer(t, dir)
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/healthz", nil))
 	if rec.Result().StatusCode == http.StatusOK {
