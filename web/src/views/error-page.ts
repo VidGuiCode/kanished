@@ -1,9 +1,10 @@
 // The one layout of every page that says "this cannot be opened" (P2-FIX-37): the Kanished name, a
 // heading, one plain sentence and the ways on — "Try again" only where a retry can help, and
-// always "Back to start", so no such page is a dead end. The pages: a link the owner replaced
+// "Back to start", so no such page is a dead end. The pages: a link the owner replaced
 // (views/link-replaced.ts), a link without its key or with a broken one, a wrong key, a room that
-// does not exist, a link that is not valid, a room that could not be loaded, and an unknown
-// address (views/not-found.ts).
+// does not exist, a link that is not valid, a room that could not be loaded, an unknown address
+// (views/not-found.ts), and a page opened without HTTPS (renderInsecurePage), where the start page
+// cannot work either.
 import { messageFor } from "../api/messages";
 import { renderBrandMark } from "../ui/brand";
 import { h } from "../ui/dom";
@@ -15,7 +16,8 @@ export type ErrorPageOpts = {
   onRetry?: () => void;
   // actions are the page's own actions, placed before "Back to start".
   actions?: HTMLElement[];
-  onBack: () => void;
+  // onBack is "Back to start". Only a page that stands in for the whole app leaves it out.
+  onBack?: () => void;
   // className is added to the box; backClassName to "Back to start".
   className?: string;
   backClassName?: string;
@@ -38,14 +40,17 @@ export function renderErrorPage(o: ErrorPageOpts): HTMLElement {
     actions.append(retry);
   }
   for (const action of o.actions ?? []) actions.append(action);
-  const back = h(
-    "button",
-    { type: "button", class: o.backClassName === undefined ? "problem-back secondary-button" : `problem-back secondary-button ${o.backClassName}` },
-    "Back to start",
-  );
-  back.addEventListener("click", () => o.onBack());
-  actions.append(back);
-  box.append(actions);
+  if (o.onBack !== undefined) {
+    const onBack = o.onBack;
+    const back = h(
+      "button",
+      { type: "button", class: o.backClassName === undefined ? "problem-back secondary-button" : `problem-back secondary-button ${o.backClassName}` },
+      "Back to start",
+    );
+    back.addEventListener("click", () => onBack());
+    actions.append(back);
+  }
+  if (actions.childElementCount > 0) box.append(actions);
   const first = actions.querySelector("button");
   queueMicrotask(() => {
     if (first !== null && first.isConnected) first.focus();
@@ -81,4 +86,21 @@ export function roomProblem(code: string): RoomProblem {
 export function renderRoomProblem(code: string, o: { onRetry?: () => void; onBack: () => void }): HTMLElement {
   const p = roomProblem(code);
   return renderErrorPage({ title: p.title, text: p.text, onRetry: p.retry ? o.onRetry : undefined, onBack: o.onBack });
+}
+
+// canEncrypt says whether this browser page may encrypt at all. A browser gives WebCrypto only to
+// a page opened over HTTPS or on the computer itself (localhost).
+export function canEncrypt(): boolean {
+  return (globalThis.crypto as Crypto | undefined)?.subtle !== undefined;
+}
+
+// renderInsecurePage is the page shown in place of the whole app when canEncrypt is false: no
+// room could be created or read, and trying again would not change it.
+export function renderInsecurePage(): HTMLElement {
+  return renderErrorPage({
+    title: "Kanished needs HTTPS",
+    text:
+      "This page was opened without HTTPS, so the browser does not offer the encryption that protects every room. " +
+      "Open it at an address that starts with https://, or at http://localhost on the computer that runs the server.",
+  });
 }

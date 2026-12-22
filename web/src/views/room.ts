@@ -52,7 +52,8 @@ export function leaveRoom(root: HTMLElement): void {
   cleanup?.();
 }
 
-const roomHrefRe = /^[A-Za-z]+:\/\/[^/?#]+\/r\/([A-Za-z0-9_-]{22})(?:\/tokens)?\/?(?:#(.*))?$/;
+// A query is skipped: messengers and social sites add one to the links they show ("?fbclid=…").
+const roomHrefRe = /^[A-Za-z]+:\/\/[^/?#]+\/r\/([A-Za-z0-9_-]{22})(?:\/tokens)?\/?(?:\?[^#]*)?(?:#(.*))?$/;
 
 // backToStart navigates to the start page without a reload (the router listens to popstate).
 function backToStart(): void {

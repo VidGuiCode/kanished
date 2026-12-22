@@ -1,6 +1,7 @@
 // Client-side router. Routes on location.pathname only — the fragment (room key and secret) is
 // read by parseLink and never leaves the page: navigation uses history.pushState with the full
 // URL, never a reload.
+import { canEncrypt, renderInsecurePage } from "./views/error-page";
 import { leaveRoom, renderRoomView } from "./views/room";
 import { renderNotFound } from "./views/not-found";
 import { renderStartView } from "./views/start";
@@ -35,8 +36,12 @@ export function navigate(url: string): void {
 }
 
 // startRouter renders into root and re-renders on popstate and hashchange (a changed fragment
-// is another room key).
+// is another room key). A page that cannot encrypt shows why instead of any view.
 export function startRouter(root: HTMLElement): void {
+  if (!canEncrypt()) {
+    root.replaceChildren(renderInsecurePage());
+    return;
+  }
   currentRoot = root;
   window.addEventListener("popstate", render);
   window.addEventListener("hashchange", render);

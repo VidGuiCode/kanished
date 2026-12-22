@@ -27,6 +27,18 @@ describe("router", () => {
     expect(root.querySelector("h1")?.textContent).toBe("Kanished");
   });
 
+  it.each(["/", `/r/${ROOM}`])("without WebCrypto (plain http) %s says that HTTPS is needed, and shows no form", async (path) => {
+    vi.stubGlobal("crypto", { getRandomValues: () => new Uint8Array() });
+    try {
+      const root = await boot(path);
+      expect(root.querySelector(".problem-page h2")?.textContent).toBe("Kanished needs HTTPS");
+      expect(root.querySelector(".problem-page p")?.textContent).toContain("http://localhost");
+      expect(root.querySelector("form, button, input")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("renders not-found on an unknown path", async () => {
     const root = await boot("/whatever");
     // The error page (P2-FIX-37): the Kanished name, the heading and the way back.

@@ -341,6 +341,17 @@ describe("openRoom / renderRoomView", () => {
     expect(buttons.map((b) => b.textContent)).toEqual(["Back to start"]);
   });
 
+  it("a query that a messenger added to the link is ignored, and leaves the address", async () => {
+    const root = document.createElement("div");
+    history.replaceState(null, "", `/r/${TEST_ROOM}?fbclid=abc#${VIEW_FRAG}`);
+    openMock.mockResolvedValueOnce(makeFakeSession(makeState(), "view"));
+    renderRoomView(root, location.href);
+    await flush();
+    expect(root.querySelector(".board")).not.toBeNull();
+    expect((openMock.mock.calls[0]?.[0] as { secret: Uint8Array }).secret[0]).toBe(3);
+    expect(location.pathname + location.search + location.hash).toBe(`/r/${TEST_ROOM}`);
+  });
+
   it("renderRoomView splits href into room id and fragment; a non-room href renders not-found", async () => {
     const root = document.createElement("div");
     openMock.mockResolvedValueOnce(makeFakeSession(makeState()));

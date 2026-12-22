@@ -44,6 +44,8 @@ docker compose up -d --build
 Then open http://localhost:8080.
 Point your reverse proxy (Caddy, Traefik, nginx) at `127.0.0.1:8080` — the compose file binds
 the port to localhost only — open your domain, create a room, share the join link.
+HTTPS is required everywhere but on localhost: browsers offer the encryption Kanished uses only on
+a secure page, so `http://` with a LAN name or address does not work.
 
 To run without Docker: `KANISHED_DATA_DIR=./data go run ./cmd/kanished serve`.
 
