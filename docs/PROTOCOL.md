@@ -550,7 +550,7 @@ kan_web_<b64u(JSON)>        same JSON
 | 409 | `outdated_client` | a snapshot from an older format version (§4.6); message "This page is out of date. Reload to continue." |
 | 413 | `payload_too_large` | body or blob over its limit |
 | 415 | `unsupported_media_type` | `POST /oauth/consent` without `Content-Type: application/json` |
-| 429 | `rate_limited` | any rate or daily creation limit in DESIGN.md §Limits, too many open streams (§7), or a large request while the server's memory is in use. `Retry-After` gives the seconds to wait |
+| 429 | `rate_limited` | any rate or daily creation limit in DESIGN.md §Limits, too many open streams (§7), or an upload over 8 KiB that finds no free memory or arrives too slowly while others need it. `Retry-After` gives the seconds to wait |
 | 507 | `room_full` / `storage_full` | room size or total storage limit |
 | 500 | `internal` | anything else (message never contains details) |
 | 503 | `storage_unavailable` / `web_not_built` | |

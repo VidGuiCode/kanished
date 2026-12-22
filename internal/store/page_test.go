@@ -53,25 +53,46 @@ func TestEventsPageBytes(t *testing.T) {
 	}
 }
 
-func TestSnapshotSize(t *testing.T) {
+// TestSnapshotPieces reads snapshots piece by piece, as the server sends them.
+func TestSnapshotPieces(t *testing.T) {
 	st := newTestStore(t)
 	createTestRoom(t, st, testRoomID)
 	ctx := context.Background()
-	if _, err := st.SnapshotSize(ctx, testRoomID, 0); !errors.Is(err, ErrNoSnapshot) {
+	if _, err := st.SnapshotInfo(ctx, testRoomID, 0); !errors.Is(err, ErrNoSnapshot) {
 		t.Fatalf("no snapshot: %v, want ErrNoSnapshot", err)
 	}
 	appendEventsAt(t, st, testRoomID, 2, 1)
-	for i, n := range []int{10, 20} {
-		if err := st.PutSnapshot(ctx, testRoomID, int64(i+1), strings.Repeat("A", n), 1, 1); err != nil {
+	blobs := []string{"0123456789", strings.Repeat("abcdefghijklmnopq", 1000)}
+	for i, blob := range blobs {
+		if err := st.PutSnapshot(ctx, testRoomID, int64(i+1), blob, i+1, 1); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for before, want := range map[int64]int64{0: 20, 3: 20, 2: 10} {
-		if n, err := st.SnapshotSize(ctx, testRoomID, before); err != nil || n != want {
-			t.Errorf("before %d: size %d, %v; want %d", before, n, err, want)
+	for before, newest := range map[int64]int{0: 2, 3: 2, 2: 1} {
+		blob := blobs[newest-1]
+		want := SnapshotInfo{UpToSeq: int64(newest), FormatVersion: newest, Size: int64(len(blob))}
+		info, err := st.SnapshotInfo(ctx, testRoomID, before)
+		if err != nil || info != want {
+			t.Fatalf("before %d: %+v, %v; want %+v", before, info, err, want)
+		}
+		var got strings.Builder
+		for got.Len() < len(blob) {
+			b, err := st.SnapshotPiece(ctx, testRoomID, info.UpToSeq, int64(got.Len()), 4096)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got.Write(b)
+		}
+		if got.String() != blob {
+			t.Errorf("before %d: the pieces do not give the blob", before)
 		}
 	}
-	if _, err := st.SnapshotSize(ctx, testRoomID, 1); !errors.Is(err, ErrNoSnapshot) {
+	if _, err := st.SnapshotInfo(ctx, testRoomID, 1); !errors.Is(err, ErrNoSnapshot) {
 		t.Errorf("before the oldest: %v, want ErrNoSnapshot", err)
+	}
+	for name, at := range map[string][2]int64{"deleted": {7, 0}, "past the end": {1, 10}} {
+		if _, err := st.SnapshotPiece(ctx, testRoomID, at[0], at[1], 10); !errors.Is(err, ErrNoSnapshot) {
+			t.Errorf("%s: %v, want ErrNoSnapshot", name, err)
+		}
 	}
 }

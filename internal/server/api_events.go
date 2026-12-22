@@ -2,6 +2,7 @@ package server
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,6 +27,30 @@ const snapshotBodyLimit = 8 * 1024 * 1024
 // (PROTOCOL.md §6.1).
 const eventsPageBytes = 1 << 20
 
+// A page and the stream's catch-up read the stored events in chunks and send each before they read
+// the next, so a client that reads slowly holds one chunk: this many events and bytes of blobs, at
+// least one event.
+const (
+	eventChunk      = 200
+	eventChunkBytes = 64 << 10
+)
+
+// sendBuffer collects small writes of a response.
+const sendBuffer = 8 << 10
+
+// A snapshot is sent in pieces for the same reason. SQLite reads all of it for every piece, so the
+// pieces are large while there is memory for them, and small otherwise.
+const (
+	smallPiece = 64 << 10
+	largePiece = 512 << 10
+	// pieceMemory is for large pieces. A client that does not get any still gets its snapshot.
+	pieceMemory          = 3 << 20
+	pieceMemoryPerClient = 1 << 20
+	// loadMemory is for snapshots while SQLite reads them. No client can hold it: a load does not
+	// wait for one.
+	loadMemory = snapshotBodyLimit
+)
+
 // postEventRequest is the body of POST /api/v1/rooms/{id}/events.
 type postEventRequest struct {
 	ID   string `json:"id"`
@@ -38,54 +63,119 @@ type postEventResponse struct {
 	TS  int64 `json:"ts"`
 }
 
-// pageSize is the memory a page of events holds while it is sent: its events, the JSON of the
-// largest one and the write buffer.
-func pageSize(evs []events.Envelope) int64 {
-	sum, largest := int64(0), int64(0)
-	for _, env := range evs {
-		n := int64(len(env.Blob)) + 200 // the other fields, roughly
-		sum += n
-		largest = max(largest, n)
+// writeEnvelope writes the JSON of an event. The blob is base64url (checkBlobFormat), so it needs
+// no escaping and is written without a copy of it.
+func writeEnvelope(w *bufio.Writer, env events.Envelope) error {
+	blob := env.Blob
+	env.Blob = ""
+	b, err := json.Marshal(env) // ends with the empty blob: "blob":""}
+	if err != nil {
+		return fmt.Errorf("marshal envelope: %w", err)
 	}
-	return sum + largest + writeChunk
+	head, ok := bytes.CutSuffix(b, []byte(`"}`))
+	if !ok {
+		return errors.New("marshal envelope: the blob is not the last field")
+	}
+	// bufio keeps the first write error and returns it from every later call.
+	_, _ = w.Write(head)
+	_, _ = w.WriteString(blob)
+	_, err = w.WriteString(`"}`)
+	return err
 }
 
-// writeEventsPage writes the body of GET /api/v1/rooms/{id}/events,
-// {"events":[envelope…],"lastSeq":n}, one envelope at a time: encoding the page as a whole would
-// hold it in memory twice.
-func writeEventsPage(w http.ResponseWriter, evs []events.Envelope, lastSeq int64) error {
+// sendEventsPage answers GET /api/v1/rooms/{id}/events with {"events":[envelope…],"lastSeq":n}.
+func (s *Server) sendEventsPage(w http.ResponseWriter, r *http.Request, roomID string, after int64, limit int) error {
+	evs, lastSeq, err := s.st.EventsPage(r.Context(), roomID, after, min(limit, eventChunk), eventChunkBytes)
+	if err != nil {
+		s.writeStoreError(w, err)
+		return nil
+	}
 	w.Header().Set("Content-Type", "application/json")
-	bw := bufio.NewWriterSize(w, writeChunk)
-	// bufio keeps the first write error and returns it from Flush.
+	bw := bufio.NewWriterSize(w, sendBuffer)
 	_, _ = bw.WriteString(`{"events":[`)
-	for i, env := range evs {
-		b, err := json.Marshal(env)
-		if err != nil {
-			return fmt.Errorf("marshal envelope: %w", err)
+	sent, size := 0, 0
+	for len(evs) > 0 {
+		for _, env := range evs {
+			if size += len(env.Blob); sent > 0 && size > eventsPageBytes {
+				limit = sent // the page is full
+				break
+			}
+			if sent > 0 {
+				_ = bw.WriteByte(',')
+			}
+			if err := writeEnvelope(bw, env); err != nil {
+				return err
+			}
+			after = env.Seq
+			sent++
 		}
-		if i > 0 {
-			_ = bw.WriteByte(',')
-		}
-		if _, err := bw.Write(b); err != nil {
-			return err
+		evs = nil
+		if sent < limit && after < lastSeq {
+			// The status is sent already. When this fails the page ends here, which is allowed; the
+			// client asks for the rest and gets the error then. The same goes for a gap: a snapshot
+			// deleted what comes next.
+			evs, _, err = s.st.EventsPage(r.Context(), roomID, after, min(limit-sent, eventChunk), eventChunkBytes)
+			if err != nil || len(evs) > 0 && evs[0].Seq != after+1 {
+				evs = nil
+			}
 		}
 	}
 	fmt.Fprintf(bw, "],\"lastSeq\":%d}\n", lastSeq)
 	return bw.Flush()
 }
 
-// writeSnapshot writes the body of GET …/snapshot (PROTOCOL.md §6.1). The blob is base64url
-// (checkBlobFormat), so it needs no escaping and is written without a copy.
-func writeSnapshot(w http.ResponseWriter, row store.SnapshotRow) error {
-	w.Header().Set("Content-Type", "application/json")
-	if _, err := fmt.Fprintf(w, `{"upToSeq":%d,"blob":"`, row.UpToSeq); err != nil {
-		return err
+// sendSnapshot writes the body of GET …/snapshot (PROTOCOL.md §6.1): the blob is base64url
+// (checkBlobFormat) and needs no escaping. The length is sent first, so a client notices when the
+// server has to give up in the middle.
+func (s *Server) sendSnapshot(w http.ResponseWriter, r *http.Request, roomID string, info store.SnapshotInfo) error {
+	head := fmt.Sprintf(`{"upToSeq":%d,"blob":"`, info.UpToSeq)
+	tail := fmt.Sprintf("\",\"formatVersion\":%d}\n", info.FormatVersion)
+	for off := int64(0); off < info.Size; {
+		b, release, err := s.loadPiece(r, roomID, info, off)
+		if err != nil {
+			if off == 0 && errors.Is(err, errBusy) {
+				writeBusy(w)
+			} else if off == 0 {
+				s.writeStoreError(w, err)
+			}
+			return err
+		}
+		if off == 0 {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Length", strconv.FormatInt(int64(len(head)+len(tail))+info.Size, 10))
+			_, _ = io.WriteString(w, head) // after an error the next write fails too
+		}
+		_, err = w.Write(b)
+		release()
+		if err != nil {
+			return err
+		}
+		off += int64(len(b))
 	}
-	if _, err := io.WriteString(w, row.Blob); err != nil {
-		return err
-	}
-	_, err := fmt.Fprintf(w, "\",\"formatVersion\":%d}\n", row.FormatVersion)
+	_, err := io.WriteString(w, tail)
 	return err
+}
+
+// loadPiece reads the piece of a snapshot's blob that begins at off, once there is memory to load
+// the whole blob. The caller calls release when the piece is sent.
+func (s *Server) loadPiece(r *http.Request, roomID string, info store.SnapshotInfo, off int64) (b []byte, release func(), err error) {
+	need := min(info.Size, loadMemory)
+	wait, cancel := context.WithTimeout(r.Context(), s.memoryWait)
+	defer cancel()
+	if !s.loads.Acquire(wait, "", need) {
+		return nil, nil, errBusy
+	}
+	defer s.loads.Release("", need)
+	size, release := int64(smallPiece), func() {}
+	if key := s.clientKey(r); info.Size-off > smallPiece && s.pieces.TryAcquire(key, largePiece) {
+		size, release = largePiece, func() { s.pieces.Release(key, largePiece) }
+	}
+	b, err = s.st.SnapshotPiece(r.Context(), roomID, info.UpToSeq, off, size)
+	if err != nil {
+		release()
+		return nil, nil, err
+	}
+	return b, release, nil
 }
 
 // noSnapshot is the body of GET …/snapshot when the room has none (PROTOCOL.md §6.1).
@@ -197,18 +287,7 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
-	share := shareOf(r)
-	if !share.take(r.Context(), readCost*eventsPageBytes) {
-		writeBusy(w)
-		return
-	}
-	envs, lastSeq, err := s.st.EventsPage(r.Context(), roomID, after, limit, eventsPageBytes)
-	if err != nil {
-		s.writeStoreError(w, err)
-		return
-	}
-	share.shrink(pageSize(envs))
-	if err := writeEventsPage(w, envs, lastSeq); err != nil {
+	if err := s.sendEventsPage(w, r, roomID, after, limit); err != nil {
 		s.log.Debug("send events", "room", roomID, "error", err) // the client went away
 	}
 }
@@ -231,7 +310,7 @@ func (s *Server) handleGetSnapshot(w http.ResponseWriter, r *http.Request) {
 		}
 		before = n
 	}
-	size, err := s.st.SnapshotSize(r.Context(), roomID, before)
+	info, err := s.st.SnapshotInfo(r.Context(), roomID, before)
 	if errors.Is(err, store.ErrNoSnapshot) {
 		httpx.WriteJSON(w, http.StatusOK, noSnapshot{})
 		return
@@ -240,19 +319,8 @@ func (s *Server) handleGetSnapshot(w http.ResponseWriter, r *http.Request) {
 		s.writeStoreError(w, err)
 		return
 	}
-	share := shareOf(r)
-	if !share.take(r.Context(), readCost*size) {
-		writeBusy(w)
-		return
-	}
-	row, err := s.st.Snapshot(r.Context(), roomID, before)
-	if err != nil {
-		s.writeStoreError(w, err)
-		return
-	}
-	share.shrink(int64(len(row.Blob)))
-	if err := writeSnapshot(w, row); err != nil {
-		s.log.Debug("send snapshot", "room", roomID, "error", err) // the client went away
+	if err := s.sendSnapshot(w, r, roomID, info); err != nil {
+		s.log.Debug("send snapshot", "room", roomID, "error", err) // mostly: the client went away
 	}
 }
 

@@ -129,7 +129,8 @@ func (st *Store) ReplaceLink(ctx context.Context, roomID string, role Role, secr
 func (st *Store) AppendEvent(ctx context.Context, roomID, eventID, actor, blob string, now int64) (seq, ts int64, existed bool, err error)
 func (st *Store) Events(ctx context.Context, roomID string, after int64, limit int) ([]events.Envelope, int64, error)
 func (st *Store) EventsPage(ctx context.Context, roomID string, after int64, limit int, maxBytes int64) ([]events.Envelope, int64, error) // Events bounded by bytes too, at least one event (D-030)
-func (st *Store) SnapshotSize(ctx context.Context, roomID string, before int64) (int64, error) // blob length without reading it
+func (st *Store) SnapshotInfo(ctx context.Context, roomID string, before int64) (SnapshotInfo, error) // position, format version and blob length, without the blob
+func (st *Store) SnapshotPiece(ctx context.Context, roomID string, upToSeq, off, size int64) ([]byte, error) // part of a blob; the server sends snapshots in pieces (D-030)
 func (st *Store) Snapshot(ctx context.Context, roomID string, before int64) (SnapshotRow, error) // before <= 0: newest (P2-FIX-09a)
 func (st *Store) PutSnapshot(ctx context.Context, roomID string, upToSeq int64, blob string, formatVersion int, now int64) error
 func (st *Store) Touch(ctx context.Context, roomID string, now int64) error
@@ -163,7 +164,10 @@ func IPKey(a netip.Addr) string                           // IPv4 full address, 
 // /oauth/*, /.well-known/*), chargeFailedAuth (called by authenticate on every failure), writeRateLimited (429 + Retry-After)
 // allowCredential charges authenticated callers by token, link and address, or presence before the role check.
 // internal/limits.Budget (D-030): a total and a share per key, with or without waiting; used for the memory of
-// large requests (server/memory.go) and for open streams (server/stream.go).
+// uploads (server/memory.go), snapshots being sent (server/api_events.go) and open streams (server/stream.go).
+// internal/server/listener.go (D-030): the connection cap. A handler's waits for its client are noted on the
+// limitedConn (requestBody, statusWriter), so that a full server can close the connection it waited for longest;
+// at most 150 may stall in the middle of a request.
 // internal/room — Hub (P2-01): per-room SSE subscribers and fan-out (PROTOCOL.md §7). Data arrives as
 // ready JSON, so the package imports only the standard library.
 type Message struct{ Event string; Seq int64; Data []byte } // Event: "event" | "presence" | "room" (P3-01; Phase 4 adds "burned")

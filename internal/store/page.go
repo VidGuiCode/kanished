@@ -65,23 +65,51 @@ func readPage(ctx context.Context, db *sql.DB, after int64, limit int, maxBytes 
 	return out, nil
 }
 
-// SnapshotSize returns the blob length of the snapshot that Snapshot returns for the same
-// arguments, without reading the blob. None → ErrNoSnapshot.
-func (st *Store) SnapshotSize(ctx context.Context, roomID string, before int64) (int64, error) {
+// SnapshotInfo describes a stored snapshot without its blob.
+type SnapshotInfo struct {
+	UpToSeq       int64
+	FormatVersion int
+	Size          int64 // length of the blob
+}
+
+// SnapshotInfo returns the description of the snapshot that Snapshot returns for the same
+// arguments, without reading its blob. None → ErrNoSnapshot.
+func (st *Store) SnapshotInfo(ctx context.Context, roomID string, before int64) (SnapshotInfo, error) {
 	r, err := st.acquire(ctx, roomID)
 	if err != nil {
-		return 0, err
+		return SnapshotInfo{}, err
 	}
 	defer st.release(r)
-	var n int64
-	err = r.db.QueryRowContext(ctx,
-		`SELECT octet_length(blob) FROM snapshots WHERE ? <= 0 OR up_to_seq < ? ORDER BY up_to_seq DESC LIMIT 1`,
-		before, before).Scan(&n)
+	var info SnapshotInfo
+	err = r.db.QueryRowContext(ctx, `SELECT up_to_seq, format_version, octet_length(blob) FROM snapshots
+WHERE ? <= 0 OR up_to_seq < ? ORDER BY up_to_seq DESC LIMIT 1`,
+		before, before).Scan(&info.UpToSeq, &info.FormatVersion, &info.Size)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, ErrNoSnapshot
+		return SnapshotInfo{}, ErrNoSnapshot
 	}
 	if err != nil {
-		return 0, fmt.Errorf("read snapshot size: %w", err)
+		return SnapshotInfo{}, fmt.Errorf("read snapshot info: %w", err)
 	}
-	return n, nil
+	return info, nil
+}
+
+// SnapshotPiece returns up to size bytes of a snapshot's blob, from off on. A stored snapshot
+// never changes, so the pieces of one fit together; when it was deleted since → ErrNoSnapshot.
+func (st *Store) SnapshotPiece(ctx context.Context, roomID string, upToSeq, off, size int64) ([]byte, error) {
+	r, err := st.acquire(ctx, roomID)
+	if err != nil {
+		return nil, err
+	}
+	defer st.release(r)
+	var b []byte
+	// As a BLOB: SQLite then finds the position without counting the characters before it.
+	err = r.db.QueryRowContext(ctx, `SELECT substr(CAST(blob AS BLOB), ?, ?) FROM snapshots WHERE up_to_seq = ?`,
+		off+1, size, upToSeq).Scan(&b)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && len(b) == 0 {
+		return nil, ErrNoSnapshot
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read snapshot piece: %w", err)
+	}
+	return b, nil
 }

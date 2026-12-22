@@ -1,8 +1,8 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,13 +14,6 @@ import (
 	"github.com/VidGuiCode/kanished/internal/limits"
 	"github.com/VidGuiCode/kanished/internal/room"
 	"github.com/VidGuiCode/kanished/internal/store"
-)
-
-// catchUpPage and catchUpBytes bound how many stored events the stream reads per page during
-// catch-up. A page stays in memory until the client took it, so it is small.
-const (
-	catchUpPage  = 500
-	catchUpBytes = 256 << 10
 )
 
 // Open streams are bounded for the whole server, per client address and per credential of a room
@@ -128,6 +121,10 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	s.streams.Add(1)
 	defer s.streams.Add(-1)
 
+	conn := connOf(r)
+	conn.setReadBuffer(streamReadBuffer)
+	defer conn.setReadBuffer(socketBuffer) // the connection can take other requests afterwards
+
 	st := &stream{s: s, w: w, rc: rc, r: r, roomID: roomID, sub: sub, lastSent: after}
 	if st.start() && st.catchUp() {
 		st.live()
@@ -154,15 +151,12 @@ func (st *stream) comment(text string) bool {
 	return st.rc.Flush() == nil
 }
 
-// catchUp sends the stored events with seq > lastSent in pages. It returns false when the stream
+// catchUp sends the stored events with seq > lastSent in chunks. It returns false when the stream
 // has to end; the client then reconnects and continues where it was.
 func (st *stream) catchUp() bool {
-	share := shareOf(st.r)
+	bw := bufio.NewWriterSize(st.w, sendBuffer)
 	for first := true; ; first = false {
-		if !share.take(st.r.Context(), readCost*catchUpBytes) {
-			return false
-		}
-		evs, lastSeq, err := st.s.st.EventsPage(st.r.Context(), st.roomID, st.lastSent, catchUpPage, catchUpBytes)
+		evs, lastSeq, err := st.s.st.EventsPage(st.r.Context(), st.roomID, st.lastSent, eventChunk, eventChunkBytes)
 		if err != nil {
 			// Headers are already sent; the client reconnects and catches up.
 			st.s.log.Warn("stream catch-up failed", "room", st.roomID, "error", err)
@@ -171,28 +165,25 @@ func (st *stream) catchUp() bool {
 		if first && st.lastSent > lastSeq && !st.reset(lastSeq) {
 			return false
 		}
-		share.shrink(pageSize(evs))
 		for _, env := range evs {
-			b, err := json.Marshal(env)
-			if err != nil {
-				st.s.log.Error("stream: marshal envelope", "room", st.roomID, "error", err)
-				return false
-			}
 			// The channel is not read yet, so a revoked credential is noticed here.
-			if st.sub.Ended() || writeSSE(st.w, "event", b) != nil {
+			if st.sub.Ended() {
 				return false
 			}
+			// One SSE message, as writeSSE writes it.
+			_, _ = bw.WriteString("event: event\ndata: ") // bufio returns the first error later
+			if err := writeEnvelope(bw, env); err != nil {
+				return false
+			}
+			_, _ = bw.WriteString("\n\n")
 			st.lastSent = env.Seq
 		}
-		if st.rc.Flush() != nil {
+		if bw.Flush() != nil || st.rc.Flush() != nil {
 			return false
 		}
 		if len(evs) == 0 || st.lastSent >= lastSeq {
-			share.shrink(0)
 			return true
 		}
-		evs = nil // the next page may wait for its share; this one must not stay in memory
-		share.shrink(0)
 	}
 }
 

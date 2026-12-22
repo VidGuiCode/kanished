@@ -50,46 +50,54 @@ type roomWriter interface {
 
 // Server is the HTTP server. Build it with New, get the handler with Handler, run it with Run.
 type Server struct {
-	daily         *limits.DailyCounter
-	cfg           config.Config
-	log           *slog.Logger
-	assets        map[string]*asset // the web app's files
-	st            *store.Store
-	writer        roomWriter                                       // st, or a test wrapper
-	storage       *storageCache                                    // cached total size of the data folder (P3-15)
-	createMu      sync.Mutex                                       // serialises the room count check and the creation (P3-15)
-	now           func() time.Time                                 // unit-testable clock
-	hub           *room.Hub                                        // live fan-out to the rooms' open SSE streams (P2-01)
-	keepAlive     time.Duration                                    // SSE keep-alive period; tests set a shorter value
-	writeTimeout  time.Duration                                    // per-write deadline of every response; tests set a shorter value
-	memory        *limits.Budget                                   // bytes that requests hold at once (memory.go)
-	memoryWait    time.Duration                                    // how long a request waits for its share; tests set a shorter value
-	streamLimits  *streamLimits                                    // open streams
-	maxConns      int                                              // open connections of Run; tests set a smaller value
-	formatVersion int                                              // the format version this server accepts; tests set it
-	streams       atomic.Int64                                     // open SSE handlers (tests read it)
-	runListener   func(network, addr string) (net.Listener, error) // nil → net.Listen; tests inject a known listener
-	rl            *rateLimits                                      // request budgets
-	handler       http.Handler
+	daily          *limits.DailyCounter
+	cfg            config.Config
+	log            *slog.Logger
+	assets         map[string]*asset // the web app's files
+	st             *store.Store
+	writer         roomWriter                                       // st, or a test wrapper
+	storage        *storageCache                                    // cached total size of the data folder (P3-15)
+	createMu       sync.Mutex                                       // serialises the room count check and the creation (P3-15)
+	now            func() time.Time                                 // unit-testable clock
+	hub            *room.Hub                                        // live fan-out to the rooms' open SSE streams (P2-01)
+	keepAlive      time.Duration                                    // SSE keep-alive period; tests set a shorter value
+	writeTimeout   time.Duration                                    // per-write deadline of every response; tests set a shorter value
+	apiBodies      *uploads                                         // memory of request bodies, without snapshots (memory.go)
+	snapshotBodies *uploads                                         // memory of snapshot uploads
+	loads          *limits.Budget                                   // memory of snapshots while they are read (api_events.go)
+	pieces         *limits.Budget                                   // memory of large pieces of snapshots while they are sent
+	memoryWait     time.Duration                                    // how long a request waits for memory; tests set a shorter value
+	streamLimits   *streamLimits                                    // open streams
+	maxConns       int                                              // open connections of Run; tests set a smaller value
+	maxStalled     int64                                            // connections of Run that stall in a request; tests set a smaller value
+	formatVersion  int                                              // the format version this server accepts; tests set it
+	streams        atomic.Int64                                     // open SSE handlers (tests read it)
+	runListener    func(network, addr string) (net.Listener, error) // nil → net.Listen; tests inject a known listener
+	rl             *rateLimits                                      // request budgets
+	handler        http.Handler
 }
 
 // New builds the Server and its handler. webFS is the embedded web app (cmd passes web.Dist,
 // tests pass an fstest.MapFS); files are served from its "dist" folder. st is the room store.
 func New(cfg config.Config, log *slog.Logger, webFS fs.FS, st *store.Store) *Server {
 	s := &Server{
-		cfg:           cfg,
-		log:           log,
-		assets:        loadAssets(webFS),
-		st:            st,
-		now:           time.Now,
-		hub:           room.NewHub(room.DefaultBuffer),
-		keepAlive:     keepAliveInterval,
-		writeTimeout:  writeTimeout,
-		memory:        limits.NewBudget(memoryBudget, memoryPerClient),
-		memoryWait:    memoryWait,
-		streamLimits:  newStreamLimits(maxStreams, maxStreamsPerAddress, maxStreamsPerCredential),
-		maxConns:      maxConnections,
-		formatVersion: events.FormatVersion,
+		cfg:            cfg,
+		log:            log,
+		assets:         loadAssets(webFS),
+		st:             st,
+		now:            time.Now,
+		hub:            room.NewHub(room.DefaultBuffer),
+		keepAlive:      keepAliveInterval,
+		writeTimeout:   writeTimeout,
+		apiBodies:      newUploads(apiBodyMemory, apiBodyMemoryPerClient),
+		snapshotBodies: newUploads(snapshotBodyMemory, snapshotBodyMemory),
+		loads:          limits.NewBudget(loadMemory, loadMemory),
+		pieces:         limits.NewBudget(pieceMemory, pieceMemoryPerClient),
+		memoryWait:     memoryWait,
+		streamLimits:   newStreamLimits(maxStreams, maxStreamsPerAddress, maxStreamsPerCredential),
+		maxConns:       maxConnections,
+		maxStalled:     maxStalled,
+		formatVersion:  events.FormatVersion,
 	}
 	s.writer = st
 	if st != nil {
@@ -173,6 +181,31 @@ type statusWriter struct {
 	http.ResponseWriter
 	status  int
 	timeout time.Duration // 0: no deadline
+	conn    *limitedConn
+	body    *requestBody // nil: the request has none
+}
+
+// unreadBodyWait is how long the server still waits for a body that no handler reads any more.
+const unreadBodyWait = time.Second
+
+// dropBody shortens the wait for the rest of the request's body. net/http reads it before it sends
+// the headers, so without this a refused request would keep its connection until the ReadTimeout.
+func (w *statusWriter) dropBody() {
+	if w.body != nil && !w.body.done {
+		w.body.done = true
+		// Without support for deadlines (tests) nothing waits.
+		_ = http.NewResponseController(w.ResponseWriter).SetReadDeadline(time.Now().Add(unreadBodyWait))
+	}
+}
+
+// beforeSend prepares a write or flush: the server then waits for the client.
+func (w *statusWriter) beforeSend() error {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	w.dropBody()
+	w.conn.stall(time.Now())
+	return w.arm()
 }
 
 // arm sets the write deadline. A writer without deadline support (http.ErrNotSupported, e.g.
@@ -196,10 +229,8 @@ func (w *statusWriter) Flush() { _ = w.FlushError() } // http.Flusher has no err
 
 // FlushError is the flush that http.ResponseController calls.
 func (w *statusWriter) FlushError() error {
-	if w.status == 0 {
-		w.status = http.StatusOK
-	}
-	if err := w.arm(); err != nil {
+	defer w.conn.busy()
+	if err := w.beforeSend(); err != nil {
 		return err
 	}
 	return http.NewResponseController(w.ResponseWriter).Flush()
@@ -207,6 +238,7 @@ func (w *statusWriter) FlushError() error {
 
 func (w *statusWriter) WriteHeader(code int) {
 	w.status = code
+	w.dropBody()
 	// The headers go out with the first write, or after the handler returned. A connection that
 	// takes no deadline is broken, and that write fails.
 	_ = w.arm()
@@ -214,12 +246,10 @@ func (w *statusWriter) WriteHeader(code int) {
 }
 
 func (w *statusWriter) Write(b []byte) (int, error) {
-	if w.status == 0 {
-		w.status = http.StatusOK
-	}
+	defer w.conn.busy()
 	written := 0
 	for {
-		if err := w.arm(); err != nil {
+		if err := w.beforeSend(); err != nil {
 			return written, err
 		}
 		part := b[written:min(written+writeChunk, len(b))]
@@ -235,8 +265,16 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 func (s *Server) requestLog(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		sw := &statusWriter{ResponseWriter: w, timeout: s.writeTimeout}
+		sw := &statusWriter{ResponseWriter: w, timeout: s.writeTimeout, conn: connOf(r)}
+		if r.Body != nil && r.Body != http.NoBody {
+			sw.body = &requestBody{ReadCloser: r.Body, conn: sw.conn, start: start}
+			r.Body = sw.body
+		}
+		sw.conn.busy()
 		next.ServeHTTP(sw, r)
+		sw.dropBody()
+		// What is left is the client's part: take the rest of the answer, send the next request.
+		sw.conn.waiting(time.Now())
 		status := sw.status
 		if status == 0 {
 			status = http.StatusOK
@@ -278,6 +316,7 @@ func (s *Server) Run(ctx context.Context) error {
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    maxHeaderBytes,
+		ConnContext:       connContext,
 		// No WriteTimeout: Server-Sent Events (Phase 2) need long-lived responses. statusWriter
 		// sets a deadline for every write instead.
 	}
@@ -290,7 +329,7 @@ func (s *Server) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
-	ln = newLimitListener(ln, s.maxConns)
+	ln = newLimitListener(ln, s.maxConns, s.maxStalled)
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- srv.Serve(ln)

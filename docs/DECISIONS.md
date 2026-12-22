@@ -186,21 +186,35 @@ compaction to delete old events and reclaim space. New events must fit the room 
 - **Date:** 2026-12-22 · **Task:** pre-v1 audit · **Status:** accepted
 - **Decision:** everything a client can make the server hold has a fixed bound, chosen for the
   128 MB of `docker-compose.yml`:
-  - a page of events ends at 1 MiB of blobs (256 KiB in the stream's catch-up), at least one event;
-  - large bodies and pages take a share of 32 MiB, of which one client address gets at most
-    24 MiB; a request waits up to 5 s for its share, then gets `429`;
+  - a page of events ends at 1 MiB of blobs, at least one event. Pages and the stream's catch-up
+    are read and sent in chunks of 64 KiB (at least one event), snapshots in pieces of 512 KiB, or
+    64 KiB when 3 MiB of large pieces are being sent (1 MiB per client address);
+  - request bodies take memory as their bytes arrive, three times their size: 24 MiB for snapshots
+    (one of full size) and 8 MiB for all other requests, 2 MiB of it per client address. The first
+    8 KiB of a body are free. When the memory is used up, uploads that arrive at less than
+    256 KiB/s after their first second end with `429`; a request that still finds none for 5 s
+    gets `429` too;
   - at most 350 open streams, 150 per client address and 200 per credential of a room; queued live
     messages of all streams together at most 8 MiB (the streams furthest behind are ended);
-  - every write of every response has a deadline of 30 s per 32 KiB; request headers at most
-    16 KiB; at most 450 connections, each with 32 KiB of socket buffer in either direction;
+  - every write of every response has a deadline of 30 s per 32 KiB; request headers at most 16
+    KiB; at most 450 connections, each with 32 KiB of socket buffer in either direction (4 KiB to
+    receive while a stream is open). When all are taken, a new one replaces the one the server has
+    waited for longest, if that is over a second: idle, or with an unfinished request or an answer
+    nobody reads. Open streams and requests in progress keep theirs. At most 150 connections may
+    stall in the middle of a request (a body that does not arrive, an answer nobody takes); one
+    more ends the longest. A refused request waits one second for the rest of its body;
   - at most 50 room files open at once, each with a page cache of 128 KiB; the least recently used
     idle one is closed. Opening a room again takes about half a millisecond;
   - `GOMEMLIMIT` in the compose file makes Go collect garbage before the container limit is near.
 - **Reason:** rate limits count requests, not what a request holds, or for how long. Any holder of
   a room link could keep enough data in memory to have the container killed, for every room.
+  A bound that waits for others would only replace that by a cheaper outage. So reading a room
+  never needs memory or a connection that a slow or silent client can hold, whatever the number of
+  its addresses; a limit per address alone would not give that.
 - **Consequences:** the bounds are constants, not settings. A client must follow `lastSeq` and never
-  take a short page for the end of the log (all clients so far do). A new handler that holds
-  more than a few KB for a client takes its share with `shareOf(r).take`.
+  take a short page for the end of the log (all clients so far do). A new handler reads its body
+  with `decodeJSON` and does not hold more than about 64 KiB while it writes. A flood that is fast
+  enough can still take the server's time; that is left to the reverse proxy.
 
 ## Workflow
 

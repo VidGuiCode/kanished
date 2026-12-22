@@ -24,25 +24,26 @@ const apiBodyLimit = 128 * 1024
 // decodeJSON decodes one JSON request body into v with a size limit. Content-Type must be
 // application/json (parameters allowed), unknown fields and trailing data are rejected. It
 // writes the error response itself and returns false on failure; errors never echo values, only
-// field names. A large body needs a share of the server's memory before it is read (D-030).
+// field names. A large body takes memory as it arrives; without it the answer is 429 (D-030).
 func decodeJSON(w http.ResponseWriter, r *http.Request, limit int64, v any) bool {
 	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mt != "application/json" {
 		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "Content-Type must be application/json")
 		return false
 	}
-	size := r.ContentLength
-	if size < 0 || size > limit {
-		size = limit
+	body := limitBody(w, r, limit)
+	dec := json.NewDecoder(body)
+	dec.DisallowUnknownFields()
+	err = dec.Decode(v)
+	var trailing error
+	if err == nil {
+		trailing = dec.Decode(new(any)) // io.EOF: nothing after the one JSON value
 	}
-	if size > smallBody && !shareOf(r).take(r.Context(), bodyCost*size) {
+	if body.arrived() {
 		writeBusy(w)
 		return false
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, limit)
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil {
+	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
 			httpx.WriteError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body is too large")
@@ -55,8 +56,7 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, limit int64, v any) bool
 		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "malformed JSON body")
 		return false
 	}
-	// No trailing data after the one JSON value.
-	if err := dec.Decode(new(any)); err != io.EOF {
+	if trailing != io.EOF {
 		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "unexpected data after JSON body")
 		return false
 	}

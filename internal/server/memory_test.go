@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"runtime"
 	"strings"
 	"testing"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/VidGuiCode/kanished/internal/crypto"
 	"github.com/VidGuiCode/kanished/internal/events"
+	"github.com/VidGuiCode/kanished/internal/limits"
 	"github.com/VidGuiCode/kanished/internal/room"
 	"github.com/VidGuiCode/kanished/internal/store"
 )
@@ -117,6 +119,30 @@ func TestListEventsBytes(t *testing.T) {
 	}
 }
 
+// TestListEventsCount reads pages that end by their number of events, over several chunks.
+func TestListEventsCount(t *testing.T) {
+	s := newTestServerWithLog(t, &bytes.Buffer{})
+	roomID, secrets := newTestRoom(t, s)
+	fillRoom(t, s, roomID, 2*eventChunk+50, 40)
+	for _, tc := range []struct{ after, limit, want int }{
+		{0, 1000, 2*eventChunk + 50}, {0, eventChunk + 1, eventChunk + 1}, {0, eventChunk, eventChunk}, {2 * eventChunk, 7, 7}, {2*eventChunk + 50, 7, 0},
+	} {
+		rec := doReq(t, s, "GET", fmt.Sprintf("/api/v1/rooms/%s/events?limit=%d&after=%d", roomID, tc.limit, tc.after), nil, bearer(secrets[store.RoleView]))
+		var page listEventsResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Events) != tc.want || page.LastSeq != 2*eventChunk+50 {
+			t.Errorf("after %d limit %d: %d events, lastSeq %d; want %d", tc.after, tc.limit, len(page.Events), page.LastSeq, tc.want)
+		}
+		for i, env := range page.Events {
+			if env.Seq != int64(tc.after+i+1) {
+				t.Fatalf("after %d limit %d: event %d has seq %d", tc.after, tc.limit, i, env.Seq)
+			}
+		}
+	}
+}
+
 // TestReadBodiesUnchanged compares the bodies that are written piece by piece with the encoding of
 // the whole value.
 func TestReadBodiesUnchanged(t *testing.T) {
@@ -146,22 +172,50 @@ func TestReadBodiesUnchanged(t *testing.T) {
 	if got := get("/events"); got != want(listEventsResponse{Events: envs, LastSeq: lastSeq}) {
 		t.Errorf("events: %s", got)
 	}
-	blob := testBlobOf(100_000)
+	blob := "AQ" + strings.Repeat("0123456789abc", 100_000) // no two pieces are the same
 	if err := s.st.PutSnapshot(t.Context(), roomID, 2, blob, 1, 1); err != nil {
 		t.Fatal(err)
 	}
-	if got := get("/snapshot"); got != want(snapshotResponse{UpToSeq: 2, Blob: &blob, FormatVersion: 1}) {
-		t.Errorf("snapshot: %.80s", got)
+	snapshot := want(snapshotResponse{UpToSeq: 2, Blob: &blob, FormatVersion: 1})
+	if got := get("/snapshot"); got != snapshot {
+		t.Errorf("snapshot in large pieces: %.80s", got)
+	}
+	s.pieces = limits.NewBudget(0, 0)
+	if got := get("/snapshot"); got != snapshot {
+		t.Errorf("snapshot in small pieces: %.80s", got)
 	}
 }
 
+// getStatus reads path with a deadline and returns the status.
+func getStatus(t *testing.T, addr, path, auth string) int {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+addr+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+auth)
+	client := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("GET %s: %v", path, err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	if _, err := io.Copy(io.Discard, res.Body); err != nil {
+		t.Fatalf("GET %s: %v", path, err)
+	}
+	return res.StatusCode
+}
+
 // TestStalledReadersMemory opens many reads of a large room from one address and never reads the
-// answers. Before pages were bounded, a few of them held several hundred megabytes.
+// answers. They hold little, and the next client still gets the room.
 func TestStalledReadersMemory(t *testing.T) {
 	s := newTestServerWithLog(t, &bytes.Buffer{})
 	s.memoryWait = 100 * time.Millisecond
 	roomID, secrets := newTestRoom(t, s)
 	fillRoom(t, s, roomID, 200, eventBlobLimit)
+	if err := s.st.PutSnapshot(t.Context(), roomID, 1, testBlobOf(4<<20), 1, 1); err != nil {
+		t.Fatal(err)
+	}
 	addr := runServer(t, s)
 	heap := func() int64 {
 		runtime.GC()
@@ -172,34 +226,40 @@ func TestStalledReadersMemory(t *testing.T) {
 	before := heap()
 	auth := "Host: x\r\nAuthorization: Bearer " + bearer(secrets[store.RoleView]) + "\r\n\r\n"
 	for range 40 {
-		rawRequest(t, addr, "GET /api/v1/rooms/"+roomID+"/events?limit=1000 HTTP/1.1\r\n"+auth)
-		rawRequest(t, addr, "GET /api/v1/rooms/"+roomID+"/stream?after=0 HTTP/1.1\r\n"+auth)
+		for _, path := range []string{"/events?limit=1000", "/stream?after=0", "/snapshot"} {
+			rawRequest(t, addr, "GET /api/v1/rooms/"+roomID+path+" HTTP/1.1\r\n"+auth)
+		}
 	}
-	waitFor(t, 5*time.Second, func() bool { return s.memory.Used() > memoryPerClient/2 }, "the readers did not start")
-	time.Sleep(500 * time.Millisecond) // every request has its page or was refused
-	if used := s.memory.Used(); used > memoryPerClient {
-		t.Errorf("one address holds %d bytes of the budget, want at most %d", used, int64(memoryPerClient))
+	waitFor(t, 5*time.Second, func() bool { return s.streams.Load() == 40 && s.pieces.Used() == pieceMemoryPerClient }, "the readers did not start")
+	time.Sleep(500 * time.Millisecond) // every request has what it can hold
+	if grown := heap() - before; grown > 24<<20 {
+		t.Errorf("120 stalled readers hold %d MiB, want at most 24", grown>>20)
 	}
-	if grown := heap() - before; grown > 40<<20 {
-		t.Errorf("80 stalled readers hold %d MiB, want at most 40", grown>>20)
+	for _, path := range []string{"/events", "/snapshot"} {
+		if got := getStatus(t, addr, "/api/v1/rooms/"+roomID+path, bearer(secrets[store.RoleView])); got != http.StatusOK {
+			t.Errorf("GET %s beside stalled readers: %d, want 200", path, got)
+		}
 	}
 }
 
-// TestStalledResponseEnds requests a page and never reads it: the write deadline ends the request
-// and frees its memory. A stream is not affected by the same timeout while it is idle.
+// TestStalledResponseEnds requests a snapshot and never reads it: the write deadline ends the
+// request and frees its memory. A stream is not affected by the same timeout while it is idle.
 func TestStalledResponseEnds(t *testing.T) {
 	s := newTestServerWithLog(t, &bytes.Buffer{})
 	s.writeTimeout = 200 * time.Millisecond
 	roomID, secrets := newTestRoom(t, s)
 	fillRoom(t, s, roomID, 16, eventBlobLimit)
+	if err := s.st.PutSnapshot(t.Context(), roomID, 1, testBlobOf(1<<20), 1, 1); err != nil {
+		t.Fatal(err)
+	}
 	addr := runServer(t, s)
 	auth := "Host: x\r\nAuthorization: Bearer " + bearer(secrets[store.RoleView]) + "\r\n\r\n"
 
 	stream := rawRequest(t, addr, "GET /api/v1/rooms/"+roomID+"/stream?after=16 HTTP/1.1\r\n"+auth)
 	waitFor(t, 2*time.Second, func() bool { return s.hub.Subscribers(roomID) == 1 }, "stream not open")
-	rawRequest(t, addr, "GET /api/v1/rooms/"+roomID+"/events HTTP/1.1\r\n"+auth)
-	waitFor(t, 2*time.Second, func() bool { return s.memory.Used() > 0 }, "the read did not start")
-	waitFor(t, 5*time.Second, func() bool { return s.memory.Used() == 0 }, "the unread response was not ended")
+	rawRequest(t, addr, "GET /api/v1/rooms/"+roomID+"/snapshot HTTP/1.1\r\n"+auth)
+	waitFor(t, 2*time.Second, func() bool { return s.pieces.Used() > 0 }, "the read did not start")
+	waitFor(t, 5*time.Second, func() bool { return s.pieces.Used() == 0 }, "the unread response was not ended")
 
 	s.hub.Publish(roomID, room.Message{Event: "presence", Data: []byte(`{"late":true}`)})
 	if err := stream.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
@@ -216,48 +276,132 @@ func TestStalledResponseEnds(t *testing.T) {
 	}
 }
 
-// TestSnapshotUploadsShareMemory holds one full-size upload open: the next one is refused before
-// its body is read, a small request still works, and once the first is stored there is room again.
-func TestSnapshotUploadsShareMemory(t *testing.T) {
+// answerOf reads the response on a raw connection.
+func answerOf(t *testing.T, c net.Conn) *http.Response {
+	t.Helper()
+	if err := c.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	res, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+// uploadHead returns the headers of a JSON request with a body of size bytes.
+func uploadHead(method, path, auth string, size int) string {
+	return fmt.Sprintf("%s %s HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\n"+
+		"Content-Type: application/json\r\nContent-Length: %d\r\n\r\n", method, path, auth, size)
+}
+
+// TestUnfinishedUploadsBlockNobody leaves uploads of full size unfinished: reading the room and
+// changing it work as before, for the same address too, and announced bytes take no memory.
+func TestUnfinishedUploadsBlockNobody(t *testing.T) {
 	s := newTestServerWithLog(t, &bytes.Buffer{})
 	s.memoryWait = 100 * time.Millisecond
 	roomID, secrets := newTestRoom(t, s)
 	fillRoom(t, s, roomID, 1, 40)
 	addr := runServer(t, s)
-	body := `{"upToSeq":1,"formatVersion":1,"blob":"` + testBlobOf(snapshotBodyLimit-100) + `"}`
-	head := fmt.Sprintf("PUT /api/v1/rooms/%s/snapshot HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\n"+
-		"Content-Type: application/json\r\nContent-Length: %d\r\n\r\n", roomID, bearer(secrets[store.RoleEdit]), len(body))
-	answer := func(c net.Conn) *http.Response {
-		t.Helper()
-		if err := c.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
-			t.Fatal(err)
-		}
-		res, err := http.ReadResponse(bufio.NewReader(c), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return res
+	edit, view := bearer(secrets[store.RoleEdit]), bearer(secrets[store.RoleView])
+	snapshot := uploadHead("PUT", "/api/v1/rooms/"+roomID+"/snapshot", edit, snapshotBodyLimit)
+	for range 20 {
+		rawRequest(t, addr, snapshot+"{")
+		rawRequest(t, addr, uploadHead("POST", "/api/v1/rooms", "", apiBodyLimit)+"{")
 	}
-
-	first := rawRequest(t, addr, head+body[:1000])
-	waitFor(t, 2*time.Second, func() bool { return s.memory.Used() > 0 }, "the upload did not start")
-	second := rawRequest(t, addr, head) // sends no body at all
-	if res := answer(second); res.StatusCode != http.StatusTooManyRequests || res.Header.Get("Retry-After") != "5" {
-		t.Fatalf("second upload: %d Retry-After %q, want 429 with 5", res.StatusCode, res.Header.Get("Retry-After"))
-	}
-	event, _ := json.Marshal(map[string]string{"id": newEventID(t), "blob": sealTestBlob(t, roomID)})
-	if rec := doReq(t, s, "POST", "/api/v1/rooms/"+roomID+"/events", event, bearer(secrets[store.RoleEdit])); rec.Code != http.StatusCreated {
-		t.Errorf("a small change during the upload: %d, want 201", rec.Code)
-	}
-	if _, err := io.WriteString(first, body[1000:]); err != nil {
+	c := rawRequest(t, addr, snapshot+`{"upToSeq":1,"blob":"`)
+	if _, err := io.WriteString(c, strings.Repeat("A", 7<<20)); err != nil {
 		t.Fatal(err)
 	}
-	if res := answer(first); res.StatusCode != http.StatusNoContent {
-		t.Fatalf("first upload: %d, want 204", res.StatusCode)
+	waitFor(t, 5*time.Second, func() bool { return s.snapshotBodies.budget.Used() > 20<<20 }, "the upload did not arrive")
+	for _, path := range []string{"/events", "/snapshot"} {
+		if got := getStatus(t, addr, "/api/v1/rooms/"+roomID+path, view); got != http.StatusOK {
+			t.Errorf("GET %s beside unfinished uploads: %d, want 200", path, got)
+		}
 	}
-	waitFor(t, 2*time.Second, func() bool { return s.memory.Used() == 0 }, "the upload kept its share")
-	if res := answer(rawRequest(t, addr, head+body)); res.StatusCode != http.StatusNoContent {
-		t.Errorf("upload afterwards: %d, want 204", res.StatusCode)
+	event, _ := json.Marshal(map[string]string{"id": newEventID(t), "blob": testBlobOf(60_000)})
+	if rec := doReq(t, s, "POST", "/api/v1/rooms/"+roomID+"/events", event, edit); rec.Code != http.StatusCreated {
+		t.Errorf("a large change beside unfinished uploads: %d, want 201", rec.Code)
+	}
+}
+
+// TestLateUploadEnds fills the memory for snapshots with an upload that stops in the middle: an
+// upload that needs the memory gets it once the first one is late, and the first one gets 429.
+func TestLateUploadEnds(t *testing.T) {
+	s := newTestServerWithLog(t, &bytes.Buffer{})
+	const size = 150_000
+	s.snapshotBodies = newUploads(bodyCost*size, bodyCost*size)
+	roomID, secrets := newTestRoom(t, s)
+	fillRoom(t, s, roomID, 1, 40)
+	addr := runServer(t, s)
+	path := "/api/v1/rooms/" + roomID + "/snapshot"
+	head := `{"upToSeq":1,"formatVersion":1,"blob":"`
+	body := head + testBlobOf(size-len(head)-2-size%4) + `"}`
+	stalled := rawRequest(t, addr, uploadHead("PUT", path, bearer(secrets[store.RoleEdit]), len(body))+body[:len(body)-1])
+	waitFor(t, 2*time.Second, func() bool { return s.snapshotBodies.budget.Used() > bodyCost*size/2 }, "the upload did not arrive")
+	next := rawRequest(t, addr, uploadHead("PUT", path, bearer(secrets[store.RoleEdit]), len(body))+body)
+	if res := answerOf(t, next); res.StatusCode != http.StatusNoContent {
+		t.Errorf("upload beside a late one: %d, want 204", res.StatusCode)
+	}
+	if res := answerOf(t, stalled); res.StatusCode != http.StatusTooManyRequests || res.Header.Get("Retry-After") != "5" {
+		t.Errorf("late upload: %d Retry-After %q, want 429 with 5", res.StatusCode, res.Header.Get("Retry-After"))
+	}
+	waitFor(t, 2*time.Second, func() bool { return s.snapshotBodies.budget.Used() == 0 }, "the uploads kept their memory")
+}
+
+// TestUploadsInTime checks which uploads end when memory is needed, and that a new one is refused
+// when none does.
+func TestUploadsInTime(t *testing.T) {
+	now := time.Now()
+	us := newUploads(100, 100)
+	add := func(got, held int64, age time.Duration) (u *upload, stopped *bool) {
+		stopped = new(bool)
+		u = &upload{from: us, ctx: t.Context(), got: got, held: held, began: now.Add(-age), stop: func() { *stopped = true }}
+		us.active[u] = struct{}{}
+		return u, stopped
+	}
+	_, fresh := add(1, 50, 900*time.Millisecond)
+	_, inTime := add(10*uploadRate, 50, 10*time.Second)
+	_, small := add(1, 0, 25*time.Second) // holds nothing: ending it frees nothing
+	late, lateEnded := add(10*uploadRate, 50, 12*time.Second)
+	us.endLate(now)
+	if *fresh || *inTime || *small || !*lateEnded {
+		t.Errorf("ended: fresh %v, in time %v, small %v, late %v; want only the late one", *fresh, *inTime, *small, *lateEnded)
+	}
+	if !late.arrived() {
+		t.Error("the late upload is not refused")
+	}
+
+	if !us.budget.TryAcquire("", 100) {
+		t.Fatal("budget not free")
+	}
+	next, _ := add(0, 0, 0)
+	next.src, next.wait = strings.NewReader(strings.Repeat("A", smallBody+1)), 120*time.Millisecond
+	buf := make([]byte, 2*smallBody)
+	if _, err := next.Read(buf); !errors.Is(err, errBusy) || !next.arrived() {
+		t.Errorf("read without free memory: %v, want errBusy", err)
+	}
+	if waited := time.Since(next.began); waited > 60*time.Millisecond+time.Since(now)-120*time.Millisecond {
+		t.Errorf("the wait for memory counts as %s of the client's time", waited)
+	}
+}
+
+// TestRefusedBodyIsNotAwaited sends requests that are refused before their body arrived: the
+// answer comes soon, not when the ReadTimeout ends the connection.
+func TestRefusedBodyIsNotAwaited(t *testing.T) {
+	s := newTestServerWithLog(t, &bytes.Buffer{})
+	addr := runServer(t, s)
+	for path, want := range map[string]int{
+		"/api/v1/rooms/AAAAAAAAAAAAAAAAAAAAAA/events": http.StatusNotFound,
+		"/unknown": http.StatusNotFound,
+	} {
+		start := time.Now()
+		if res := answerOf(t, rawRequest(t, addr, uploadHead("POST", path, bearer(make([]byte, 32)), 100)+"{")); res.StatusCode != want {
+			t.Errorf("POST %s: %d, want %d", path, res.StatusCode, want)
+		}
+		if took := time.Since(start); took > 3*time.Second {
+			t.Errorf("POST %s: refused after %s", path, took)
+		}
 	}
 }
 
@@ -302,6 +446,123 @@ func TestConnectionLimit(t *testing.T) {
 	}
 }
 
+// TestStalledConnectionsMakeRoom takes every slot with clients that leave the server waiting. A new
+// client is served all the same, and an open stream keeps its connection.
+func TestStalledConnectionsMakeRoom(t *testing.T) {
+	requests := map[string]func(roomID, auth string) string{
+		"nothing sent":         func(string, string) string { return "" },
+		"unfinished headers":   func(string, string) string { return "GET / HTTP/1.1\r\nHost: x\r\n" },
+		"unfinished body":      func(string, string) string { return uploadHead("POST", "/api/v1/rooms", "", 100) + "{" },
+		"idle after an answer": func(string, string) string { return "GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n" },
+		"answer not read": func(roomID, auth string) string {
+			return "GET /api/v1/rooms/" + roomID + "/events HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer " + auth + "\r\n\r\n"
+		},
+	}
+	for name, request := range requests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestServerWithLog(t, &bytes.Buffer{})
+			s.maxConns = 4
+			roomID, secrets := newTestRoom(t, s)
+			fillRoom(t, s, roomID, 16, eventBlobLimit)
+			addr := runServer(t, s)
+			auth := bearer(secrets[store.RoleView])
+			stream := rawRequest(t, addr, "GET /api/v1/rooms/"+roomID+"/stream?after=16 HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer "+auth+"\r\n\r\n")
+			waitFor(t, 2*time.Second, func() bool { return s.hub.Subscribers(roomID) == 1 }, "stream not open")
+			for range 9 { // more than there are slots: some wait in the queue before the visitor
+				rawRequest(t, addr, request(roomID, auth))
+			}
+			start := time.Now()
+			visitor := rawRequest(t, addr, "GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n")
+			if res := answerOf(t, visitor); res.StatusCode != http.StatusOK {
+				t.Errorf("visitor: %d, want 200", res.StatusCode)
+			}
+			t.Logf("answered after %s", time.Since(start))
+			s.hub.Publish(roomID, room.Message{Event: "presence", Data: []byte(`{"still":true}`)})
+			if err := stream.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			var got strings.Builder
+			buf := make([]byte, 1024)
+			for !strings.Contains(got.String(), `{"still":true}`) {
+				n, err := stream.Read(buf)
+				got.Write(buf[:n])
+				if err != nil {
+					t.Fatalf("the open stream lost its connection: %v", err)
+				}
+			}
+		})
+	}
+}
+
+// TestStalledLimit lets more clients stall in the middle of a request than allowed: the ones that
+// take longest lose their connection, a quiet stream does not count and stays open.
+func TestStalledLimit(t *testing.T) {
+	s := newTestServerWithLog(t, &bytes.Buffer{})
+	s.maxStalled = 2
+	roomID, secrets := newTestRoom(t, s)
+	fillRoom(t, s, roomID, 16, eventBlobLimit)
+	addr := runServer(t, s)
+	auth := " HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer " + bearer(secrets[store.RoleView]) + "\r\n\r\n"
+	stream := rawRequest(t, addr, "GET /api/v1/rooms/"+roomID+"/stream?after=16"+auth)
+	waitFor(t, 2*time.Second, func() bool { return s.hub.Subscribers(roomID) == 1 }, "stream not open")
+
+	var stalled []net.Conn
+	for range 2 {
+		stalled = append(stalled, rawRequest(t, addr, "GET /api/v1/rooms/"+roomID+"/events"+auth))
+		time.Sleep(50 * time.Millisecond)
+		stalled = append(stalled, rawRequest(t, addr, uploadHead("POST", "/api/v1/rooms", "", 100)+"{"))
+		time.Sleep(50 * time.Millisecond)
+	}
+	open := func(c net.Conn) bool {
+		if err := c.SetReadDeadline(time.Now().Add(300 * time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
+		_, err := c.Read(make([]byte, 1))
+		return err == nil || errors.Is(err, os.ErrDeadlineExceeded)
+	}
+	if open(stalled[1]) {
+		t.Error("the unfinished upload that waited longest kept its connection")
+	}
+	if !open(stalled[3]) || !open(stream) {
+		t.Error("the newest upload or the quiet stream lost its connection")
+	}
+	// What the system already received can still be read; the rest never comes.
+	if err := stalled[0].SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := io.Copy(io.Discard, stalled[0]); errors.Is(err, os.ErrDeadlineExceeded) || n >= eventsPageBytes {
+		t.Errorf("the read that waited longest kept its connection: %d bytes, %v", n, err)
+	}
+	if got := getStatus(t, addr, "/api/v1/rooms/"+roomID+"/events", bearer(secrets[store.RoleView])); got != http.StatusOK {
+		t.Errorf("a reader beside them: %d, want 200", got)
+	}
+}
+
+// TestStreamReadBuffer sends data on an open stream, where nothing is expected: the system does
+// not store much of it.
+func TestStreamReadBuffer(t *testing.T) {
+	s := newTestServerWithLog(t, &bytes.Buffer{})
+	roomID, secrets := newTestRoom(t, s)
+	addr := runServer(t, s)
+	c := rawRequest(t, addr, "GET /api/v1/rooms/"+roomID+"/stream HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer "+bearer(secrets[store.RoleView])+"\r\n\r\n")
+	waitFor(t, 2*time.Second, func() bool { return s.streams.Load() == 1 }, "stream not open")
+	time.Sleep(50 * time.Millisecond)
+	if err := errors.Join(c.(*net.TCPConn).SetWriteBuffer(4096), c.SetWriteDeadline(time.Now().Add(500*time.Millisecond))); err != nil {
+		t.Fatal(err)
+	}
+	n, err := 0, error(nil)
+	for part := make([]byte, 1024); err == nil && n < 1<<20; {
+		var m int
+		m, err = c.Write(part)
+		n += m
+	}
+	t.Logf("%d bytes taken, %v", n, err)
+	if err == nil || n > 64<<10 {
+		t.Errorf("the system took %d bytes on an open stream (%v), want at most 64 KiB", n, err)
+	}
+}
+
 // TestSocketBuffers checks how much the system holds for a connection whose other end does not
 // read: that memory counts against the container's limit.
 func TestSocketBuffers(t *testing.T) {
@@ -309,7 +570,7 @@ func TestSocketBuffers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ln := newLimitListener(inner, 1)
+	ln := newLimitListener(inner, 1, 1)
 	t.Cleanup(func() { _ = ln.Close() })
 	client, err := net.Dial("tcp", inner.Addr().String())
 	if err != nil {
