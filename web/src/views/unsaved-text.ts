@@ -1,0 +1,168 @@
+// Text a person typed that is not on the board: where it goes back to, and how it is shown when
+// it has no field left. A change the server refused leaves the board again (PROTOCOL.md §7); the
+// text in it goes back into the field it came from, or, when that field is gone or in use, is
+// shown with a Copy button. Memory only, like the drafts of a card (views/card/drafts.ts).
+import {
+  T_CARD_CREATED,
+  T_CARD_UPDATED,
+  T_CHECKLIST_ADDED,
+  T_CHECKLIST_UPDATED,
+  T_COLUMN_CREATED,
+  T_COLUMN_RENAMED,
+  T_COMMENT_ADDED,
+  T_COMMENT_EDITED,
+  T_LABEL_CREATED,
+  T_LABEL_UPDATED,
+  T_LINK_ADDED,
+  T_ROOM_RENAMED,
+} from "../model/types";
+import type { BoardState, Card } from "../model/types";
+import type { Change } from "../room/change";
+import type { RoomSession } from "../room/session";
+import { h } from "../ui/dom";
+import { getDraft, setDraft } from "./card/drafts";
+
+// UnsavedText is one text with the words that say what it was meant for.
+export type UnsavedText = { label: string; text: string };
+
+// BoardForms are the forms of the board itself (new card, new column, column name). open puts text
+// into the form with that key and reports false when the form holds other typed text already.
+// stored is what the form shows when nothing is typed.
+export type BoardForms = { open(key: string, text: string, stored: string): boolean };
+
+// Place is one text of a change and the field it came from: a draft field of a card, or a form of
+// the board. stored is what the field shows when nothing is typed.
+type Place = UnsavedText & { cardId?: string; field?: string; form?: string; stored?: string };
+
+function cardOf(state: BoardState, cardId: string): Card | undefined {
+  return Object.hasOwn(state.cards, cardId) ? state.cards[cardId] : undefined;
+}
+
+// places lists the texts of a change. A change without typed text (a move, a date) has none.
+function places(state: BoardState, change: Change): Place[] {
+  const { type, data } = change;
+  const text = (key: string): string => (typeof data[key] === "string" ? data[key] : "");
+  const cardId = text("cardId");
+  const card = cardOf(state, cardId);
+  const on = card === undefined ? "a card that is gone" : `“${card.title}”`;
+  const columnId = text("columnId");
+  const out: Place[] = [];
+  switch (type) {
+    case T_CARD_CREATED:
+      if (state.columns.some((c) => c.columnId === columnId)) out.push({ label: "New card", text: text("title"), form: `addcard:${columnId}` });
+      else out.push({ label: "New card", text: text("title") });
+      break;
+    case T_CARD_UPDATED:
+      out.push({ label: `Title of ${on}`, text: text("title"), cardId, field: "title", stored: card?.title });
+      out.push({ label: `Description of ${on}`, text: text("description"), cardId, field: "description", stored: card?.description });
+      break;
+    case T_COMMENT_ADDED:
+      out.push({ label: `Comment on ${on}`, text: text("text"), cardId, field: "comment-add" });
+      break;
+    case T_COMMENT_EDITED: {
+      const stored = card?.comments.find((c) => c.commentId === data.commentId);
+      out.push({ label: `Comment on ${on}`, text: text("text"), cardId, field: stored && `comment-edit:${stored.commentId}`, stored: stored?.text });
+      break;
+    }
+    case T_CHECKLIST_ADDED:
+      out.push({ label: `Checklist item of ${on}`, text: text("text"), cardId, field: "checklist-add" });
+      break;
+    case T_CHECKLIST_UPDATED: {
+      const stored = card?.checklist.find((i) => i.itemId === data.itemId);
+      out.push({ label: `Checklist item of ${on}`, text: text("text"), cardId, field: stored && `checklist-edit:${stored.itemId}`, stored: stored?.text });
+      break;
+    }
+    case T_LINK_ADDED:
+      out.push({ label: `Link of ${on}`, text: text("url"), cardId, field: "link-url" });
+      out.push({ label: `Link title of ${on}`, text: text("title"), cardId, field: "link-title" });
+      break;
+    case T_COLUMN_CREATED:
+      out.push({ label: "New column", text: text("title"), form: "add-column" });
+      break;
+    case T_COLUMN_RENAMED: {
+      const col = state.columns.find((c) => c.columnId === columnId);
+      out.push({ label: "Column name", text: text("title"), form: col && `rename:${columnId}`, stored: col?.title });
+      break;
+    }
+    case T_ROOM_RENAMED:
+      out.push({ label: "Room name", text: text("name") });
+      break;
+    case T_LABEL_CREATED:
+    case T_LABEL_UPDATED:
+      out.push({ label: "Label name", text: text("name") });
+      break;
+  }
+  return out.filter((p) => p.text.trim() !== "" && p.text !== p.stored);
+}
+
+// changeTexts lists the typed texts of a change that is not on the board.
+export function changeTexts(state: BoardState, change: Change): UnsavedText[] {
+  return places(state, change).map(({ label, text }) => ({ label, text }));
+}
+
+// placeBack puts the typed texts of a refused change back into their fields. kept is the card that
+// holds some of them now, left are the texts whose field is gone or holds newer text. A text the
+// person has already replaced (a later change of the same field is on its way) is neither.
+export function placeBack(session: RoomSession, change: Change, forms: BoardForms): { kept: string | null; left: UnsavedText[] } {
+  const state = session.state;
+  const waiting = session.unsentChanges.flatMap((c) => (isEdit(c.type) ? places(state, c) : []));
+  const all = places(state, change).filter((p) => !isEdit(change.type) || !waiting.some((w) => sameField(w, p)));
+  const free = all.every((p) => fits(session, p));
+  const left: UnsavedText[] = [];
+  let kept: string | null = null;
+  for (const p of all) {
+    if (free && p.form !== undefined && forms.open(p.form, p.text, p.stored ?? "")) continue;
+    if (free && p.cardId !== undefined && p.field !== undefined) {
+      setDraft(session, p.cardId, p.field, p.text, p.stored);
+      kept = p.cardId;
+      continue;
+    }
+    left.push({ label: p.label, text: p.text });
+  }
+  return { kept, left };
+}
+
+// isEdit says whether a change writes a value that exists already, so that a later one replaces it.
+function isEdit(type: string): boolean {
+  return type === T_CARD_UPDATED || type === T_COMMENT_EDITED || type === T_CHECKLIST_UPDATED || type === T_COLUMN_RENAMED;
+}
+
+function sameField(a: Place, b: Place): boolean {
+  return a.field === b.field && a.cardId === b.cardId && a.form === b.form && (a.field !== undefined || a.form !== undefined);
+}
+
+// fits says whether the field of a text can take it: the card is there and the field holds no
+// other unsaved text.
+function fits(session: RoomSession, p: Place): boolean {
+  if (p.form !== undefined) return true; // the form itself knows
+  if (p.cardId === undefined || p.field === undefined) return false;
+  return cardOf(session.state, p.cardId) !== undefined && getDraft(session, p.cardId, p.field) === undefined;
+}
+
+// renderUnsavedTexts shows texts that have no field any more, each with its own Copy button.
+export function renderUnsavedTexts(title: string, texts: readonly UnsavedText[]): HTMLElement {
+  return h("section", { class: "unsaved-texts", "aria-label": title }, h("p", { class: "unsaved-texts-title" }, title), ...texts.map(renderText));
+}
+
+function renderText(item: UnsavedText): HTMLElement {
+  const field = h("textarea", { class: "unsaved-text-value", readonly: "", "aria-label": item.label });
+  field.rows = Math.min(8, item.text.split("\n").length + 1);
+  field.value = item.text;
+  const copy = h("button", { type: "button", class: "unsaved-text-copy secondary-button compact-button", "aria-label": `Copy: ${item.label}` }, "Copy");
+  const note = h("span", { class: "unsaved-text-note", role: "status" });
+  const byHand = (): void => {
+    field.focus();
+    field.select();
+    note.textContent = "Press Ctrl+C to copy.";
+  };
+  copy.addEventListener("click", () => {
+    if (navigator.clipboard === undefined) {
+      byHand();
+      return;
+    }
+    navigator.clipboard.writeText(item.text).then(() => {
+      note.textContent = "Copied.";
+    }, byHand);
+  });
+  return h("div", { class: "unsaved-text" }, h("span", { class: "field-label" }, item.label), field, h("div", { class: "unsaved-text-actions" }, copy, note));
+}

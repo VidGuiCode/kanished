@@ -25,7 +25,8 @@ export type QueueOutcome =
 
 export type PendingQueueOptions = {
   post: (id: string, blob: string) => Promise<{ seq: number }>;
-  onOutcome: (o: QueueOutcome) => void;
+  // onOutcome gets the item too when it was rejected: it has left the queue by then.
+  onOutcome: (o: QueueOutcome, rejected?: PendingItem) => void;
   onNetworkError: () => void;
   onRateLimit: (message: string | null) => void;
 };
@@ -210,7 +211,7 @@ export class PendingQueue {
             this.remove(item.id);
             // The room-size refusal includes the configured number of MB.
             const message = err.code === "room_full" && err.message !== "" ? err.message : messageFor(err.code);
-            this.o.onOutcome({ kind: "rejected", id: item.id, code: err.code, message });
+            this.o.onOutcome({ kind: "rejected", id: item.id, code: err.code, message }, item);
             this.checkDrained();
             this.pump();
             return;

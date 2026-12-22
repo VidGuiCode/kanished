@@ -3,6 +3,7 @@
 import { vi } from "vitest";
 import { initialState, limitsOf } from "../model/reducer";
 import type { BoardState, Card } from "../model/types";
+import type { Change } from "../room/change";
 import type { RoomSession, SessionEvent } from "../room/session";
 import type { StreamStatus } from "../sync/stream";
 import type { PresencePayload } from "../sync/presence";
@@ -75,6 +76,7 @@ export function makeFakeSession(state: BoardState, role: "owner" | "edit" | "vie
     status: "online" as StreamStatus,
     pendingCount: 0,
     unsentCount: 0,
+    unsentChanges: [] as Change[],
     syncError: null as string | null,
     rateLimitMessage: null as string | null,
     actor: `link:${role}`,
@@ -98,6 +100,7 @@ export function makeFakeSession(state: BoardState, role: "owner" | "edit" | "vie
       session.pendingCount = n;
     },
     start: vi.fn(async () => {}),
+    flush: vi.fn(async () => session.unsentCount === 0),
     stop: vi.fn(),
     receive: vi.fn(async () => {}),
     retrySync: vi.fn(async () => {}),

@@ -917,6 +917,51 @@ describe("RoomSession live updates (P2-02)", () => {
     const rejected = events.filter((e) => e.kind === "rejected");
     expect(rejected.length).toBe(1);
     expect((rejected[0] as { message: string }).message).toBe("The server did not accept this request.");
+    // The change comes with it, so the view can give the typed text back.
+    expect((rejected[0] as { change?: unknown }).change).toEqual({
+      type: "card.created",
+      data: { cardId: "DDDDDDDDDDD", columnId: COL, title: "New", after: null },
+    });
+  });
+
+  // An own change that the server stored after a change that made it impossible (PROTOCOL.md §4.5).
+  async function lostRace(type: string, data: Record<string, unknown>, by: "stream" | "catch-up" | "reload"): Promise<SessionEvent[]> {
+    const fake = fakeApi("edit");
+    const { s, key } = await openRoomWithCard(newKey(), fake);
+    const events: SessionEvent[] = [];
+    s.subscribe((e) => events.push(e));
+    let release: () => void = () => {};
+    fake.mocks.postEvent.mockImplementationOnce(async (_r: string, body: { id: string; blob: string }) => {
+      await new Promise<void>((resolve) => (release = resolve));
+      fake.events.push({ seq: 4, id: body.id, actor: "link:edit", ts: 4, blob: body.blob });
+      return { seq: 4, ts: 4, existed: false };
+    });
+    expect((await s.send(type, data)).ok).toBe(true);
+    await waitUntil(() => fake.mocks.postEvent.mock.calls.length === 1, "the request");
+    await pushEvent(key, fake.events, payload("card.deleted", MEMBER, { cardId: CARD }), { seq: 3 });
+    if (by === "stream") await s.receive(fake.events[2] as Envelope);
+    release();
+    await waitUntil(() => fake.events.length === 4 && s.unsentCount === 0, "the stored change");
+    if (by === "reload") await s.load();
+    else await s.receive(fake.events[3] as Envelope); // with a gap this is a catch-up
+    await waitUntil(() => s.pendingCount === 0, "the confirmed change");
+    expect(s.state.cards[CARD]).toBeUndefined();
+    s.stop();
+    return events;
+  }
+
+  it.each(["stream", "catch-up", "reload"] as const)("an own change the board ignored is reported, not taken for saved (%s)", async (by) => {
+    const data = { cardId: CARD, commentId: "DDDDDDDDDDD", text: "typed text" };
+    const events = await lostRace("comment.added", data, by);
+    const at = events.findIndex((e) => e.kind === "rejected");
+    expect(events[at]).toMatchObject({ kind: "rejected", code: "not_applied", change: { type: "comment.added", data } });
+    expect(events[at - 1]).toEqual({ kind: "state", rollback: true });
+    expect(events.filter((e) => e.kind === "rejected")).toHaveLength(1);
+  });
+
+  it("a change that somebody else already made is no refusal", async () => {
+    const events = await lostRace("card.deleted", { cardId: CARD }, "stream");
+    expect(events.filter((e) => e.kind === "rejected")).toHaveLength(0);
   });
 
   it("a throwing listener does not stop the next listener", async () => {

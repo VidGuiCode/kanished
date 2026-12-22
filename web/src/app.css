@@ -607,6 +607,39 @@ p {
   gap: var(--space);
 }
 
+.msg-bar-text {
+  flex: 1;
+}
+
+/* Typed text that has no field any more (views/unsaved-text.ts): under the message bar, and on the
+   page that takes the place of a closed room. */
+.unsaved-texts {
+  display: grid;
+  gap: var(--space);
+  width: min(100%, 40rem);
+  margin: 0 auto var(--space);
+  padding: var(--space);
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+
+.unsaved-text {
+  display: grid;
+  gap: calc(var(--space) / 2);
+}
+
+.unsaved-text-value {
+  width: 100%;
+  resize: vertical;
+}
+
+.unsaved-text-actions {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--space) / 2);
+}
+
 .board[data-offline="true"] .card {
   /* Card tiles stay clickable while offline: viewing works, editing is disabled. */
   opacity: 0.85;

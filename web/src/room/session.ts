@@ -25,7 +25,9 @@ import { TOKEN_MEMBER_ID_RE } from "../model/validate";
 import { EventStream } from "../sync/stream";
 import type { EventStreamOptions, RoomMessage, StreamStatus } from "../sync/stream";
 import { PendingQueue } from "../sync/queue";
-import type { QueueOutcome } from "../sync/queue";
+import type { PendingItem, QueueOutcome } from "../sync/queue";
+import { isDone } from "./change";
+import type { Change } from "./change";
 import { backoffDelay } from "../sync/backoff";
 import { decodePresence, encodePresence, PresenceSender } from "../sync/presence";
 import type { PresenceDoc, PresencePayload } from "../sync/presence";
@@ -75,22 +77,25 @@ type FetchResult = {
   unreadable: number;
   gapFrom: number | null;
   details: Map<number, EntryDetail>;
+  ignored: string[];
 };
 
 // applyRecording applies one event like apply and, when the reducer applied it, records what the
 // event says beyond its stored entry (the assignee, the changed fields, old and new name, the
-// column setting) under its seq in details (P2-FIX-25). Returns the new state.
+// column setting) under its seq in details (P2-FIX-25). The id of an event the reducer ignored is
+// added to ignored. Returns the new state.
 function applyRecording(
   state: BoardState,
   env: Envelope,
   payload: unknown,
   details: Map<number, EntryDetail>,
+  ignored?: string[],
 ): BoardState {
   const r = apply(state, env, payload);
   if (r.applied) {
     const d = entryDetail(state, r.state, payload);
     if (d !== null) details.set(env.seq, d);
-  }
+  } else ignored?.push(env.id);
   return r.state;
 }
 
@@ -100,12 +105,14 @@ export function canEdit(session: RoomSession): boolean {
   return session.role !== "view";
 }
 
-// SessionEvent is one session-level notification for subscribers.
+// SessionEvent is one session-level notification for subscribers. "rejected" is an own change that
+// was taken into the queue and did not come to the board: the server refused it, or it came after
+// somebody else's change that made it impossible. change is that change, for the text in it.
 export type SessionEvent =
   | { kind: "state"; rollback?: boolean }
   | { kind: "status"; status: StreamStatus }
   | { kind: "presence"; actor: string; blob: string }
-  | { kind: "rejected"; message: string; code?: string }
+  | { kind: "rejected"; message: string; code?: string; change?: Change }
   | { kind: "sync" } // Catch-up error or pending-save countdown changed.
   | { kind: "outdated" } // this page is older than the server's format version
   | { kind: "size" } // snapshotTooLarge changed
@@ -206,7 +213,7 @@ export class RoomSession {
         const res = await this.api.postEvent(this.roomId, { id, blob });
         return { seq: res.seq };
       },
-      onOutcome: (o) => this.onQueueOutcome(o),
+      onOutcome: (o, rejected) => this.onQueueOutcome(o, rejected),
       onRateLimit: (message) => {
         this._rateLimitMessage = message;
         if (!this.stopped) this.emit({ kind: "sync" });
@@ -296,6 +303,11 @@ export class RoomSession {
   // wait). P2-FIX-03b warns before the tab closes while one is unsent.
   get unsentCount(): number {
     return this.queue.unsentCount;
+  }
+
+  // unsentChanges are the changes unsentCount counts, in the order they were made.
+  get unsentChanges(): Change[] {
+    return this.queue.items().filter((x) => x.sentSeq === null).map((x) => ({ type: x.payload.type, data: x.payload.data }));
   }
 
   // rateLimitMessage is the queue's countdown while the server asks us to pause.
@@ -547,6 +559,7 @@ export class RoomSession {
     let decryptFails = 0;
     let unreadable = 0;
     const details = new Map<number, EntryDetail>();
+    const ignored: string[] = [];
     for (;;) {
       const page = await this.api.getEvents(this.roomId, cur, 500);
       for (const env of page.events) {
@@ -556,7 +569,7 @@ export class RoomSession {
         fetched += 1;
         try {
           const payload = await decryptEnvelope(this.key, this.roomId, env);
-          state = applyRecording(state, env, payload, details);
+          state = applyRecording(state, env, payload, details, ignored);
         } catch (err) {
           if (err instanceof CryptoError && err.code === "decrypt") decryptFails += 1;
           unreadable += 1;
@@ -566,7 +579,7 @@ export class RoomSession {
       }
       if (page.events.length === 0 || cur >= page.lastSeq) break;
     }
-    return { state, cursor: cur, fetched, decryptFails, unreadable, gapFrom: gap, details };
+    return { state, cursor: cur, fetched, decryptFails, unreadable, gapFrom: gap, details, ignored };
   }
 
   // loadNow is load inside the apply chain: applies the fetched events, confirms the own events
@@ -580,9 +593,7 @@ export class RoomSession {
     this.fetchedTotal += r.fetched;
     this.decryptFailsTotal += r.decryptFails;
     this._unreadable += r.unreadable;
-    this.confirmApplied();
-    this.recompute();
-    this.emit({ kind: "state" });
+    this.settle(r.ignored);
     this.snapshotRetryAt = 0; // a load is a new start: it does not wait out an earlier failure
     this.maybeWriteSnapshot();
   }
@@ -600,10 +611,11 @@ export class RoomSession {
     if (!Number.isInteger(env.seq) || env.seq <= this.lastSeq) return;
     if (env.seq > this.lastSeq + 1) await this.catchUpNow();
     if (env.seq <= this.lastSeq) return; // the catch-up applied it already
+    const ignored: string[] = [];
     try {
       const payload = await decryptEnvelope(this.key, this.roomId, env);
       if (env.seq <= this.lastSeq) return; // a reload moved past it while decrypting
-      this._confirmed = applyRecording(this._confirmed, env, payload, this.confirmedDetails);
+      this._confirmed = applyRecording(this._confirmed, env, payload, this.confirmedDetails, ignored);
     } catch (err) {
       if (env.seq <= this.lastSeq) return;
       // Undecryptable: count it, show "Some data could not be read", still advance lastSeq.
@@ -612,10 +624,7 @@ export class RoomSession {
       this.onUnreadable(err);
     }
     this.cursor = Math.max(this.cursor, env.seq);
-    this.queue.confirm(env.id);
-    this.confirmApplied();
-    this.recompute();
-    this.emit({ kind: "state" });
+    this.settle(ignored, [env.id]);
     this.maybeWriteSnapshot();
   }
 
@@ -630,23 +639,22 @@ export class RoomSession {
         await this.reloadFromSnapshot();
         return;
       }
+      const ignored: string[] = [];
+      const seen: string[] = [];
       for (const env of page.events) {
         if (env.seq <= this.lastSeq) continue;
         try {
           const payload = await decryptEnvelope(this.key, this.roomId, env);
-          this._confirmed = applyRecording(this._confirmed, env, payload, this.confirmedDetails);
+          this._confirmed = applyRecording(this._confirmed, env, payload, this.confirmedDetails, ignored);
         } catch (err) {
           this._unreadable += 1;
           this._confirmed = advanceSeq(this._confirmed, env.seq);
           this.onUnreadable(err);
         }
         this.cursor = Math.max(this.cursor, env.seq);
-        this.queue.confirm(env.id);
-        this.clearConfirmTimer(env.id);
+        seen.push(env.id);
       }
-      this.confirmApplied();
-      this.recompute();
-      this.emit({ kind: "state" });
+      this.settle(ignored, seen);
       if (page.events.length === 0 || this.lastSeq >= page.lastSeq) break;
     }
     this.maybeWriteSnapshot();
@@ -672,10 +680,32 @@ export class RoomSession {
     this._unreadable = r.unreadable; // the count of the reloaded range
     this.fetchedTotal += r.fetched;
     this.decryptFailsTotal += r.decryptFails;
+    this.settle(r.ignored);
+    this.maybeWriteSnapshot();
+  }
+
+  // settle ends the apply of confirmed events: the own events among them leave the queue, the
+  // displayed state is built again and the subscribers are told. seen are the ids of the events
+  // that arrived, ignored the ids of those the reducer did not apply. An own change among the
+  // ignored ones lost against a change that was stored first (its column was deleted, say): it is
+  // reported as rejected, not as saved, unless the board is as it wanted anyway.
+  private settle(ignored: string[], seen: string[] = []): void {
+    const items = this.queue.items();
+    const lost = ignored.length === 0 ? [] : items.filter((x) => ignored.includes(x.id) && !isDone(this._confirmed, x.payload));
+    for (const id of items.map((x) => x.id)) {
+      if (!seen.includes(id)) continue;
+      this.queue.confirm(id);
+      this.clearConfirmTimer(id);
+    }
     this.confirmApplied();
     this.recompute();
-    this.emit({ kind: "state" });
-    this.maybeWriteSnapshot();
+    this.emit(lost.length > 0 ? { kind: "state", rollback: true } : { kind: "state" });
+    for (const item of lost) this.reject(item, "not_applied", messageFor("not_applied"));
+  }
+
+  // reject tells the subscribers that an own change did not come to the board.
+  private reject(item: PendingItem, code: string, message: string): void {
+    this.emit({ kind: "rejected", message, code, change: { type: item.payload.type, data: item.payload.data } });
   }
 
   // loadSnapshot reads the newest snapshot of the room and returns the state it holds, or null
@@ -867,7 +897,7 @@ export class RoomSession {
     this.queue.retryNow();
   }
 
-  private onQueueOutcome(o: QueueOutcome): void {
+  private onQueueOutcome(o: QueueOutcome, rejected?: PendingItem): void {
     if (o.kind === "stored") {
       // Still shown optimistically until the event arrives on the stream; if it does not within
       // confirmTimeoutMs, catch up (the stream may be down or slow).
@@ -884,7 +914,7 @@ export class RoomSession {
       this.clearConfirmTimer(o.id);
       this.recompute();
       this.emit({ kind: "state", rollback: true });
-      this.emit({ kind: "rejected", message: o.message, code: o.code });
+      if (rejected !== undefined) this.reject(rejected, o.code, o.message);
       return;
     }
     this.fatal(o.code);

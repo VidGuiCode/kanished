@@ -14,12 +14,12 @@ import { canEdit, RoomSession } from "../room/session";
 import { MAX_COLUMN_TITLE, T_COLUMN_CREATED } from "../model/types";
 import { clear, h } from "../ui/dom";
 import { draftErrorSlot, fieldError } from "../ui/field-error";
-import { captureFocus, rebuilding, restoreFocus } from "../ui/focus-keep";
+import { captureFocus, focusKeySelector, rebuilding, restoreFocus } from "../ui/focus-keep";
 import { closeAllDialogs, promptDialog } from "../ui/dialog";
 import { closeMenu, openMenu } from "../ui/menu";
-import { closeToast } from "../ui/toast";
+import { closeToast, showToast } from "../ui/toast";
 import { raiseDrawer } from "../ui/drawer";
-import { closeAllPanels } from "../ui/panels";
+import { closeAllPanels, topPanel } from "../ui/panels";
 import { offlineBannerLines, renderOfflineBanner, renderSyncBanner, SYNC_BANNER_TEXT } from "../ui/states";
 import { renderRoomClosed } from "./room-closed";
 import { checkText } from "../ui/text";
@@ -43,6 +43,9 @@ import { renderLabelManager } from "./labels";
 import { renderArchivedPanel } from "./archived";
 import { renderActivityPanel } from "./activity";
 import { openCardPanel } from "./card-panel";
+import { draftFields } from "./card/drafts";
+import { placeBack, renderUnsavedTexts } from "./unsaved-text";
+import type { UnsavedText } from "./unsaved-text";
 import { confirmColumnLimit } from "./column-limit";
 import { localToday } from "../model/dates";
 import { openOwnerKeyDialog, shouldShowOwnerKeyReminder } from "./owner-key";
@@ -50,6 +53,7 @@ import { memoryAddress } from "./page-address";
 import type { PageAddress } from "./page-address";
 import { renderTokensView } from "./tokens";
 import type { TokensView } from "./tokens";
+import type { Change } from "../room/change";
 
 type SaveStatus =
   | { kind: "idle" }
@@ -371,6 +375,7 @@ export function renderBoard(
       session.state.columns.some((col) => col.done && col.columnId === data.columnId) &&
       session.state.columns.some((col) => !col.done && col.cards.includes(movedId));
     awaitingSave = false;
+    if (refusal !== null && kept.size === 0 && refused.length === 0) hideRefusal(); // read, and work goes on
     setStatus({ kind: "saving" });
     let res;
     try {
@@ -811,16 +816,99 @@ export function renderBoard(
     if (tabsMenu !== null) tabsMenu.disabled = on;
   }
 
-  // showRejected shows a refused change in the message bar. The bar is plain text and the message
-  // is spoken once, here, through the page's alert region (P2-FIX-28), like every other error line.
-  function showRejected(text: string): void {
+  // The message bar of a refused change. refusal is its message, kept are the cards that got typed
+  // text back, refused the typed texts without a field. The bar stays while text depends on it:
+  // until "Dismiss", or until the kept texts were saved or discarded.
+  let refusal: string | null = null;
+  const kept = new Set<string>();
+  let refused: UnsavedText[] = [];
+
+  // showRejected puts the typed text of a refused change back where it was and shows the message.
+  // The bar is plain text and the message is spoken once, here, through the page's alert region
+  // (P2-FIX-28), like every other error line. A card or a side panel covers the bar, so over an
+  // open panel a toast says it, on top of everything.
+  function showRejected(text: string, change?: Change): void {
+    let spoken = text;
+    let cardId: string | null = null;
+    if (change !== undefined) {
+      let inForm = false;
+      const back = placeBack(session, change, {
+        open: (key, value, stored) => {
+          const now = drafts.get(key) ?? "";
+          if (forms.has(key) && now.trim() !== "" && now !== stored && now !== value) return false;
+          drafts.set(key, value);
+          forms.add(key);
+          inForm = true;
+          return true;
+        },
+      });
+      cardId = back.kept;
+      if (cardId !== null) kept.add(cardId);
+      refused = refused.concat(back.left);
+      if (inForm && !dragActive) renderContent();
+      if (back.left.length > 0) spoken += " Your text is on the board, above the columns.";
+      else if (cardId !== null || inForm) spoken += " Your text is back in its field.";
+    }
+    refusal = spoken;
+    renderRefusal();
+    if (topPanel() === null) {
+      announceAlert(spoken);
+      return;
+    }
+    const id = cardId;
+    showToast({
+      text: spoken,
+      alert: true,
+      ms: 12_000,
+      ...(id === null ? {} : { action: { label: "Show text", onSelect: () => openCard(id) } }),
+    });
+  }
+
+  // openCard opens a card that holds text given back; its editors open with that text.
+  function openCard(cardId: string): void {
+    openCardPanel(session, cardId, {
+      returnFocus: () => main.querySelector<HTMLElement>(focusKeySelector(`card:${cardId}`)),
+      onCardGone: () => setStatus({ kind: "info", text: "This card was deleted." }),
+      onManageLabels: openLabelManager,
+    });
+  }
+
+  function hideRefusal(): void {
+    refusal = null;
+    kept.clear();
+    refused = [];
     clear(msgSlot);
-    const bar = h("div", { class: "msg-bar" }, text);
-    const dismiss = h("button", { type: "button", class: "icon-button", "aria-label": "Dismiss" }, "×");
-    dismiss.addEventListener("click", () => clear(msgSlot));
+  }
+
+  // updateRefusal drops the cards whose text was saved or discarded meanwhile, and the bar with
+  // the last of them.
+  function updateRefusal(): void {
+    const before = kept.size;
+    for (const id of Array.from(kept)) {
+      if (session.state.cards[id] === undefined || draftFields(session, id, "").length === 0) kept.delete(id);
+    }
+    if (kept.size === before) return;
+    if (kept.size === 0 && refused.length === 0) hideRefusal();
+    else renderRefusal();
+  }
+
+  function renderRefusal(): void {
+    const snap = captureFocus(msgSlot);
+    clear(msgSlot);
+    if (refusal === null) return;
+    const bar = h("div", { class: "msg-bar" }, h("span", { class: "msg-bar-text" }, refusal));
+    for (const id of kept) {
+      const open = h("button", { type: "button", class: "msg-open-card secondary-button compact-button", "data-focus-key": `refused:${id}` });
+      open.textContent = `Open “${session.state.cards[id]?.title ?? ""}”`;
+      open.addEventListener("click", () => openCard(id));
+      bar.append(open);
+    }
+    const dismiss = h("button", { type: "button", class: "icon-button", "aria-label": "Dismiss", "data-focus-key": "refused:dismiss" }, "×");
+    dismiss.addEventListener("click", hideRefusal);
     bar.append(dismiss);
     msgSlot.append(bar);
-    announceAlert(text);
+    if (refused.length > 0) msgSlot.append(renderUnsavedTexts("This text is not on the board. Copy what you need.", refused));
+    restoreFocus(msgSlot, snap);
   }
 
   // renderStatus builds the part of the save status after the live line: an error with its retry,
@@ -1079,7 +1167,7 @@ export function renderBoard(
     syncPending();
     if (e.kind === "state") {
       if (awaitingSave && session.pendingCount === 0 && status.kind === "saving" && !e.rollback) showSaved();
-      clear(msgSlot);
+      updateRefusal();
       boardHeader.update(session.state);
       // A remote change to the picked card (deleted, archived or moved) cancels the pick-up.
       if (picked !== null) {
@@ -1108,7 +1196,7 @@ export function renderBoard(
     } else if (e.kind === "rejected") {
       awaitingSave = false;
       if (status.kind === "saving" || status.kind === "saved") setStatus({ kind: "idle" });
-      showRejected(e.message);
+      showRejected(e.message, e.change);
     } else if (e.kind === "fatal") {
       // Nothing of the board may stay open over the error state (P2-FIX-05).
       closeTokensPage?.();

@@ -372,6 +372,53 @@ describe("renderBoard live status (P2-02)", () => {
     expect(root.querySelector(".msg-bar")).toBeNull();
   });
 
+  it("a refused change gives its text back, and the bar stays while the text needs it", () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState());
+    const cleanup = renderBoard(root, session);
+    onTestFinished(cleanup);
+    const cardId = Object.keys(session.state.cards)[0] ?? "";
+    const message = "This room is full (50 MB).";
+    // A new card: the form opens with the title.
+    session.notify({ kind: "rejected", message, change: { type: "card.created", data: { cardId: "n", columnId: "colA", title: "Typed card", after: null } } });
+    expect(root.querySelector<HTMLTextAreaElement>(".add-card-input")?.value).toBe("Typed card");
+    // A description: the card holds it, and the bar opens that card with its editor.
+    session.notify({ kind: "rejected", message, change: { type: "card.updated", data: { cardId, description: "Typed description" } } });
+    session.notify(); // any later change of the board
+    expect(root.querySelector(".msg-bar")?.textContent).toContain(message);
+    root.querySelector<HTMLButtonElement>(".msg-open-card")?.click();
+    expect(document.querySelector<HTMLTextAreaElement>(".card-panel-desc-input")?.value).toBe("Typed description");
+    // Discarded there: nothing depends on the bar any more.
+    document.querySelector<HTMLButtonElement>(".card-panel .draft-discard")?.click();
+    session.notify();
+    expect(root.querySelector(".msg-bar")).toBeNull();
+  });
+
+  it("refused text without a field is shown above the columns until it is dismissed", () => {
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState());
+    renderBoard(root, session);
+    session.notify({ kind: "rejected", message: "No.", change: { type: "comment.added", data: { cardId: "gone", commentId: "n", text: "Typed comment" } } });
+    session.notify();
+    expect(root.querySelector<HTMLTextAreaElement>(".unsaved-text-value")?.value).toBe("Typed comment");
+    root.querySelector<HTMLButtonElement>(".msg-bar [aria-label='Dismiss']")?.click();
+    expect(root.querySelector(".unsaved-texts")).toBeNull();
+  });
+
+  it("over an open card the refusal is said in a toast, and the comment is back in its field", () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState());
+    onTestFinished(renderBoard(root, session));
+    const tile = root.querySelector<HTMLElement>(".card-open");
+    const cardId = tile?.dataset.cardId ?? "";
+    tile?.click();
+    session.notify({ kind: "rejected", message: "This room is full (50 MB).", change: { type: "comment.added", data: { cardId, commentId: "n", text: "Typed comment" } } });
+    expect(document.querySelector(".toast-alert")?.textContent).toContain("This room is full (50 MB). Your text is back in its field.");
+    expect(document.querySelector<HTMLTextAreaElement>(".comment-add-input")?.value).toBe("Typed comment");
+  });
+
   it("a fatal event replaces the board with the error page; a room that is gone offers no retry", () => {
     const root = document.createElement("div");
     const session = makeFakeSession(makeState());
