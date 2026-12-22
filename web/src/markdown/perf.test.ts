@@ -46,6 +46,11 @@ describe("performance (hostile input stays linear)", () => {
     ["heading behind a paragraph", (n) => `a\n# x${" ".repeat(n)}y`],
     ["horizontal rule characters, then text", (n) => `${"- ".repeat(n / 2)}y`],
     ["bullet with inner spaces", (n) => `- x${" ".repeat(n)}y`],
+    // U+2028 is no line end for the renderer, but "." does not match it: the item rules refuse the line.
+    ["bullet with spaces before U+2028", (n) => `- ${" ".repeat(n)}\u2028`],
+    ["bullet with spaces and text before U+2028", (n) => `- ${" ".repeat(n)}x\u2028`],
+    ["ordered item with spaces before U+2028", (n) => `1. ${" ".repeat(n)}\u2028`],
+    ["ordered item as a list continuation", (n) => `- a\n  1. ${" ".repeat(n)}\u2028`],
   ];
   for (const [name, make] of growing) {
     it(`${name} renders in under 200 ms`, () => {

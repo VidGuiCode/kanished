@@ -85,8 +85,10 @@ const fenceRe = /^ {0,3}(`{3,}|~{3,})/;
 const hrRe = /^ {0,3}([-*_])(?: *\1){2,} *$/;
 const headingStartRe = /^ {0,3}(#{1,3}) /;
 const quoteRe = /^ {0,3}> ?(.*)$/;
-const bulletRe = /^ {0,3}[-*+] +(.*)$/;
-const orderedRe = /^ {0,3}(\d{1,9})[.)] +(.*)$/;
+// (?! ) makes " +" take the whole run of spaces. Without it, a line that "." cannot match to the end
+// (U+2028) makes the regex try every way to share the run between " +" and "(.*)".
+const bulletRe = /^ {0,3}[-*+] +(?! )(.*)$/;
+const orderedRe = /^ {0,3}(\d{1,9})[.)] +(?! )(.*)$/;
 
 const SPACE = 0x20;
 const HASH = 0x23;
