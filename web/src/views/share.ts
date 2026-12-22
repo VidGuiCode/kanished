@@ -209,7 +209,7 @@ export async function openShareDialog(
   // only its hash, then show the new link and revoke the listed tokens when that was chosen. A
   // failure keeps the dialog usable: "Try again" repeats the same version, and a 409 (another owner
   // device was faster) offers "Reload" instead (PROTOCOL.md §2, §6.1). revoke carries the chosen
-  // tokens through such a retry.
+  // tokens through both.
   async function resetRow(
     role: "edit" | "view",
     row: HTMLElement,
@@ -292,14 +292,18 @@ export async function openShareDialog(
         void resetRow(role, row, status, true, revoke); // the same version, without asking again
         return;
       }
-      // Reload: read the server's versions and rebuild the rows, so this page shows the truth.
+      // Reload: read the server's versions and rebuild the rows, so this page shows the truth. The
+      // old link is gone when its version moved on, whoever reset it, so the tokens chosen with
+      // "Reset and revoke these" are revoked now.
       void (async () => {
         try {
           info = { ...info, ...(await api.getRoom(session.roomId)) };
           await renderRows();
         } catch {
           status.append(h("span", { class: "state-error-inline" }, messageFor("network")));
+          return;
         }
+        if (revoke !== null && (info.linkVersions?.[role] ?? 0) > revoke.linkVersion) await revokeOld(role, revoke);
       })();
     });
     status.append(action);

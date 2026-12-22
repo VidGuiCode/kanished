@@ -26,7 +26,8 @@ type replaceLinkRequest struct {
 // handleReplaceLink answers POST /api/v1/rooms/{id}/links/{role} (owner role): it swaps the hash and
 // the link version of the view or join link, then disconnects that link's open streams, so the old
 // link stops working at once (FR-LINK-05, PROTOCOL.md §6.1). The version must be the stored one
-// plus one; a reset from another owner device therefore fails with 409 instead of overwriting. A
+// plus one; a reset from another owner device therefore fails with 409 instead of overwriting. The
+// same reset sent again, because its answer got lost, is 204 as well. A
 // reset is not room activity (PROTOCOL.md §6).
 func (s *Server) handleReplaceLink(w http.ResponseWriter, r *http.Request) {
 	roomID, cred, ok := s.authenticate(w, r, store.RoleOwner)

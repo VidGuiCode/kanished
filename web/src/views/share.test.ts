@@ -721,6 +721,41 @@ describe("openShareDialog reset link (P2-18)", () => {
     expect(calls.filter((c) => c.url.endsWith("/tokens"))).toHaveLength(2);
   });
 
+  it("a 409 keeps the chosen tokens: Reload revokes them, because the old link is gone", async () => {
+    const { calls, row } = await conflictWithChosenToken(3);
+    (row.querySelector(".share-reset-status .retry-button") as HTMLElement).click();
+    await waitUntil(() => document.querySelector(".share-revoke-done") !== null, "the revoke result");
+    expect(revoked(calls)).toEqual(["tokenid0001"]);
+    expect(resets(calls)).toHaveLength(1);
+  });
+
+  it("Reload revokes nothing while the server still has the old link version", async () => {
+    const { calls, row } = await conflictWithChosenToken(1);
+    (row.querySelector(".share-reset-status .retry-button") as HTMLElement).click();
+    await waitUntil(() => !row.isConnected, "the rebuilt rows");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(revoked(calls)).toEqual([]);
+  });
+
+  // conflictWithChosenToken answers "Reset and revoke these" for one token of join link version 1;
+  // the server refuses the reset with a 409 and then reports editVersion as the stored version.
+  async function conflictWithChosenToken(editVersion: number) {
+    const tokens = [await tokenRow("tokenid0001", "Agent A", { role: "edit", linkVersion: 1 })];
+    const { calls, api } = fakeApiClient((call) => {
+      const method = call.init.method ?? "GET";
+      if (call.url.endsWith("/tokens")) return jsonResponse(200, { tokens });
+      if (method === "DELETE") return new Response(null, { status: 204 });
+      if (method === "POST") return jsonResponse(409, { error: { code: "conflict", message: "x" } });
+      return jsonResponse(200, roomInfoBody({ view: 1, edit: editVersion }));
+    });
+    const row = await openOwnerShare(api, { view: 1, edit: 1 });
+    await confirmOpen(row);
+    (resetDialog().querySelector(".dialog-confirm") as HTMLElement).click();
+    await retryShown(row);
+    expect(revoked(calls)).toEqual([]);
+    return { calls, row };
+  }
+
   // resetWithLateToken opens the question with one token, lets the old link create a second one
   // while the question is open, and answers "Reset and revoke these". listAfter is the answer to
   // every token list after the question.

@@ -128,7 +128,7 @@ func (st *Store) SetLimits(maxRoomSize int64)
 func (st *Store) CreateRoom(ctx context.Context, roomID string, hashes map[Role]string, now int64) error
 func (st *Store) Room(ctx context.Context, roomID string) (RoomMeta, error)
 func (st *Store) Authenticate(ctx context.Context, roomID, secretHash string) (Credential, error)
-func (st *Store) ReplaceLink(ctx context.Context, roomID string, by Credential, role Role, secretHash string, version int) error // view/edit only; version must be stored+1, else ErrConflict (P2-18)
+func (st *Store) ReplaceLink(ctx context.Context, roomID string, by Credential, role Role, secretHash string, version int) error // view/edit only; version must be stored+1, else ErrConflict; a repeat of the last reset is nil (P2-18)
 func (st *Store) AppendEvent(ctx context.Context, roomID, eventID string, by Credential, blob string, now int64) (seq, ts int64, existed bool, err error)
 func (st *Store) Events(ctx context.Context, roomID string, after int64, limit int) ([]events.Envelope, int64, error)
 func (st *Store) Snapshot(ctx context.Context, roomID string, before int64) (SnapshotRow, error) // before <= 0: newest (P2-FIX-09a)

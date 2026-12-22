@@ -49,6 +49,13 @@ func TestReplaceLink(t *testing.T) {
 	if err := st.ReplaceLink(ctx, testRoomID, linkCred(st, testRoomID, RoleOwner), RoleEdit, newHash(t), 1); !errors.Is(err, ErrConflict) {
 		t.Errorf("ReplaceLink(version 1 again) = %v, want ErrConflict", err)
 	}
+	// The same reset again, as after a lost answer, succeeds and changes nothing.
+	if err := st.ReplaceLink(ctx, testRoomID, linkCred(st, testRoomID, RoleOwner), RoleEdit, hash, 1); err != nil {
+		t.Errorf("ReplaceLink(the same reset again) = %v, want nil", err)
+	}
+	if m, err := st.Room(ctx, testRoomID); err != nil || m.LinkVersions.Edit != 1 {
+		t.Errorf("after the repeat: version %d, %v; want 1", m.LinkVersions.Edit, err)
+	}
 	second := newHash(t)
 	if err := st.ReplaceLink(ctx, testRoomID, linkCred(st, testRoomID, RoleOwner), RoleEdit, second, 2); err != nil {
 		t.Fatalf("ReplaceLink(edit, v2): %v", err)
