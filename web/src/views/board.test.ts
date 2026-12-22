@@ -408,6 +408,27 @@ describe("renderBoard live status (P2-02)", () => {
     expect(root.querySelector(".link-replaced .problem-actions button")?.textContent).toBe("Remove from this device");
   });
 
+  it("a reset view link on a device that remembers another link offers that one and keeps the record", () => {
+    onTestFinished(() => localStorage.clear());
+    const linkOf = (fill: number) => ({ host: location.origin, roomId: TEST_ROOM, key: new Uint8Array(32).fill(1), secret: new Uint8Array(32).fill(fill) });
+    saveRoom({
+      roomId: TEST_ROOM, host: location.origin, link: formatLink(linkOf(2)), role: "edit", name: "Uni project",
+      memberId: "BBBBBBBBBBB", memberName: "Ana", joined: true, ownerKeySaved: false, ownerKeyReminderOff: false,
+      addedAt: 1, lastOpenedAt: 1,
+    });
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState(), "view");
+    Object.assign(session, { link: linkOf(3) });
+    const onClosed = vi.fn();
+    renderBoard(root, session, { onClosed });
+    session.notify({ kind: "fatal", code: "unauthorized" });
+    expect(root.querySelector(".link-replaced-remove")).toBeNull();
+    expect(root.querySelector(".problem-page h2")?.textContent).toBe("This link was replaced");
+    expect(root.querySelector(".problem-open-saved")?.textContent).toBe("Open the saved room");
+    expect(getRoom(TEST_ROOM)).not.toBeNull();
+    expect(onClosed).toHaveBeenCalledTimes(1);
+  });
+
   it("a state event re-renders and keeps the focused card tile focused", () => {
     const root = document.createElement("div");
     document.body.append(root);

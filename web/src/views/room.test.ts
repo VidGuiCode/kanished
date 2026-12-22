@@ -26,6 +26,7 @@ import { getRoom, saveRoom } from "../device/rooms";
 import type { DeviceRoom } from "../device/rooms";
 import { makeFakeSession, makeState, TEST_ROOM } from "../testutil/fakes";
 import type { CreatedRoom } from "../room/create";
+import { waitUntil } from "../testutil/wait";
 
 const KEY = b64u(new Uint8Array(32).fill(1));
 const SECRET = b64u(new Uint8Array(32).fill(2));
@@ -361,6 +362,139 @@ describe("openRoom / renderRoomView", () => {
     const nf = document.createElement("div");
     renderRoomView(nf, `${HOST}/other`);
     expect(nf.textContent).toContain("Page not found");
+  });
+});
+
+// The device remembers one link per room. When the owner resets the join link and sends the view
+// link, the remembered link is dead and the opened one works.
+describe("a remembered link that no longer works", () => {
+  afterEach(() => {
+    openMock.mockReset();
+    vi.unstubAllGlobals();
+    localStorage.clear();
+    document.body.replaceChildren();
+    history.replaceState(null, "", "/");
+  });
+
+  const VIEW_LINK = formatLink({ host: HOST, roomId: TEST_ROOM, key: new Uint8Array(32).fill(1), secret: new Uint8Array(32).fill(3) });
+  const address = (): string => location.pathname + location.hash;
+
+  // answer stubs the server's answer to the one check of the remembered link.
+  function answer(res: () => Promise<Response>) {
+    const fetchMock = vi.fn<typeof fetch>(() => res());
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  }
+  const refused = async (): Promise<Response> =>
+    new Response(JSON.stringify({ error: { code: "unauthorized", message: "x" } }), { status: 401 });
+
+  async function openViewLink(): Promise<HTMLElement> {
+    saveRoom(record({ role: "edit" }));
+    history.replaceState(null, "", `/r/${TEST_ROOM}#${VIEW_FRAG}`);
+    const root = document.createElement("div");
+    openMock.mockResolvedValueOnce(makeFakeSession(makeState(), "view"));
+    openRoom(root, TEST_ROOM, VIEW_FRAG);
+    await waitUntil(() => root.querySelector(".board") !== null, "the board");
+    return root;
+  }
+
+  it("is replaced by the view link that was opened, so a reload opens the room", async () => {
+    const fetchMock = answer(refused);
+    const root = await openViewLink();
+    await waitUntil(() => getRoom(TEST_ROOM)?.role === "view", "the new record");
+    expect((fetchMock.mock.calls[0]?.[1]?.headers as Record<string, string>).Authorization).toBe(`Bearer ${SECRET}`);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(getRoom(TEST_ROOM)?.link).toBe(VIEW_LINK);
+    expect(getRoom(TEST_ROOM)?.memberId).toBe("BBBBBBBBBBB");
+    expect(address()).toBe(`/r/${TEST_ROOM}`);
+    // The address lost its fragment while the room is shown: a step in the history stays in it.
+    renderRoomView(root, location.href);
+    expect(openMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("a remembered join link that still works is kept", async () => {
+    const info = {
+      roomId: TEST_ROOM, role: "edit", createdAt: 1, lastActivityAt: 1, expiresAt: 2, inactivityDays: 30,
+      webConnectorActive: false, sizeBytes: 0,
+    };
+    answer(async () => new Response(JSON.stringify(info), { status: 200 }));
+    await openViewLink();
+    await waitUntil(() => location.hash === "", "the stripped address");
+    expect(getRoom(TEST_ROOM)?.role).toBe("edit");
+    expect(getRoom(TEST_ROOM)?.link).toContain(`t=${SECRET}`);
+  });
+
+  it("without an answer the record and the link in the address both stay", async () => {
+    const fetchMock = answer(async () => new Response("404 page not found", { status: 404 }));
+    await openViewLink();
+    await waitUntil(() => fetchMock.mock.calls.length === 1, "the check");
+    await flush();
+    expect(getRoom(TEST_ROOM)?.role).toBe("edit");
+    expect(address()).toBe(`/r/${TEST_ROOM}#${VIEW_FRAG}`);
+  });
+
+  it("a different link that fails never offers to remove the remembered one, and the saved room opens", async () => {
+    for (const role of ["edit", "owner"] as const) {
+      saveRoom(record({ role }));
+      history.replaceState(null, "", `/r/${TEST_ROOM}#${VIEW_FRAG}`);
+      const root = document.createElement("div");
+      openMock.mockRejectedValueOnce(new ApiError(401, "unauthorized", "x"));
+      openRoom(root, TEST_ROOM, VIEW_FRAG);
+      await flush();
+      expect(root.querySelector(".link-replaced")).toBeNull();
+      expect(root.querySelector(".problem-page h2")?.textContent).toBe("This link is not valid");
+      expect(root.querySelector(".problem-page p")?.textContent).toContain("another link");
+      (root.querySelector(".problem-open-saved") as HTMLElement).click();
+      expect(address()).toBe(`/r/${TEST_ROOM}`);
+      expect(getRoom(TEST_ROOM)?.role).toBe(role);
+      openMock.mockReset();
+    }
+  });
+});
+
+describe("the link stops working on the join screen", () => {
+  afterEach(() => {
+    openMock.mockReset();
+    localStorage.clear();
+    document.body.replaceChildren();
+    history.replaceState(null, "", "/");
+  });
+
+  async function joinScreen() {
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState(), "edit");
+    openMock.mockResolvedValueOnce(session);
+    openRoom(root, TEST_ROOM, FRAG);
+    await flush();
+    expect(root.querySelector("#join-name")).not.toBeNull();
+    return { root, session };
+  }
+
+  it("a reset link shows the replaced page in place of the name prompt", async () => {
+    const { root, session } = await joinScreen();
+    session.notify({ kind: "fatal", code: "unauthorized" });
+    expect(root.querySelector("#join-name")).toBeNull();
+    expect(root.querySelector(".link-replaced h2")?.textContent).toBe("This link was replaced");
+  });
+
+  it("a room that is gone shows its page", async () => {
+    const { root, session } = await joinScreen();
+    session.notify({ kind: "fatal", code: "room_not_found" });
+    expect(root.querySelector(".problem-page h2")?.textContent).toBe("This room does not exist");
+  });
+
+  it("a link that dies while the name is sent opens no board", async () => {
+    const { root, session } = await joinScreen();
+    session.send.mockImplementationOnce(async () => {
+      Object.assign(session, { fatalCode: "unauthorized" });
+      session.notify({ kind: "fatal", code: "unauthorized" });
+      return { ok: true, id: "AAAAAAAAAAAAAAAAAAAAAA" };
+    });
+    (root.querySelector("#join-name") as HTMLInputElement).value = "Bo";
+    root.querySelector("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await flush();
+    expect(root.querySelector(".board")).toBeNull();
+    expect(root.querySelector(".link-replaced")).not.toBeNull();
   });
 });
 

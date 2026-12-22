@@ -1368,6 +1368,28 @@ describe("RoomSession serial apply and sync recovery (P2-FIX-03a)", () => {
     s.stop();
   });
 
+  it("after a permanent failure send refuses with its code and queues nothing", async () => {
+    const keyBytes = newKey();
+    const fake = fakeApi("edit");
+    const { s, streams } = await openStreamWithCard(keyBytes, fake);
+    await s.start();
+    expect(s.fatalCode).toBeNull();
+    streams[0]!.onFatal("unauthorized");
+    expect(s.fatalCode).toBe("unauthorized");
+    const res = await s.send("card.updated", { cardId: CARD, title: "Lost?" });
+    expect(res).toEqual({ ok: false, code: "unauthorized", message: "This link is not valid for this room." });
+    expect(s.pendingCount).toBe(0);
+    expect(s.state.cards[CARD]?.title).toBe("First");
+  });
+
+  it("a session that was closed refuses a send too", async () => {
+    const fake = fakeApi("edit");
+    const { s } = await openStreamWithCard(newKey(), fake);
+    s.stop();
+    expect(await s.send("card.updated", { cardId: CARD, title: "x" })).toMatchObject({ ok: false, code: "closed" });
+    expect(s.pendingCount).toBe(0);
+  });
+
   it("an undecryptable event below lastSeq changes nothing", async () => {
     const keyBytes = newKey();
     const fake = fakeApi("edit");

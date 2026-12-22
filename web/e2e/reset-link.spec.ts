@@ -2,6 +2,7 @@
 // once, the browser that was on the board with the reset link is told "This link was replaced", the
 // other link keeps working, and a fresh window on the old join link gets "This link is not valid".
 import { expect, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { formatLink, parseLink } from "../src/crypto/link";
 import { deriveLinkSecret } from "../src/crypto/secrets";
 import { createRoom, joinRoom, linksOf, mark, recordSecrets, roomMenu } from "./helpers";
@@ -18,6 +19,14 @@ async function linkAtVersion(owner: string, role: "edit" | "view", version: numb
   });
   await recordSecrets(link);
   return link;
+}
+
+// resetLink resets a link in the owner's Share dialog and waits until the row shows the new one.
+async function resetLink(page: Page, role: "edit" | "view"): Promise<void> {
+  await page.click(".share-button");
+  await page.locator(`.share-row[data-role="${role}"] .share-reset`).click();
+  await page.locator(".dialog", { hasText: `Reset the ${role === "edit" ? "join" : "view"} link?` }).locator(".dialog-confirm").click();
+  await expect(page.locator(`.share-row[data-role="${role}"] .share-reset-note`)).toContainText("New link");
 }
 
 test.describe("reset the join or view link (P2-18)", () => {
@@ -127,6 +136,42 @@ test.describe("reset the join or view link (P2-18)", () => {
     await viewCtx.close();
     await joinPage.close();
     await joinCtx.close();
+  });
+
+  test("a member whose join link was reset and who got the view link keeps the room after a reload", async ({ page, browser }) => {
+    const { owner, roomName } = await createRoom(page, { roomName: `Demote ${mark()}` });
+    const { edit, view } = await linksOf(owner);
+    const ctx = await browser.newContext();
+    const member = await ctx.newPage();
+    await member.goto(edit);
+    await joinRoom(member, `Mem ${mark()}`);
+    await resetLink(page, "edit");
+    await expect(member.locator(".link-replaced")).toBeVisible({ timeout: 5000 });
+
+    await member.goto(view);
+    await expect(member.locator("main.board")).toBeVisible();
+    await expect.poll(() => member.evaluate(() => location.hash)).toBe("");
+    await member.reload();
+    await expect(member.locator("main.board")).toBeVisible();
+    await expect(member.locator(".role-badge")).toHaveText("View only");
+    // From "Rooms on this device" too.
+    await member.goto(new URL("/", view).href);
+    await member.locator(".device-rooms-open", { hasText: roomName }).click();
+    await expect(member.locator("main.board")).toBeVisible();
+    await ctx.close();
+  });
+
+  test("a link that is reset on the join screen shows the replaced page, not a board", async ({ page, browser }) => {
+    const { owner } = await createRoom(page, { roomName: `Joining ${mark()}` });
+    const { edit } = await linksOf(owner);
+    const ctx = await browser.newContext();
+    const member = await ctx.newPage();
+    await member.goto(edit);
+    await expect(member.locator("#join-name")).toBeVisible();
+    await resetLink(page, "edit");
+    await expect(member.locator(".link-replaced")).toBeVisible({ timeout: 5000 });
+    await expect(member.locator("#join-name")).toHaveCount(0);
+    await ctx.close();
   });
 
   test("a second owner device sees the new link after a reload", async ({ page, browser }) => {

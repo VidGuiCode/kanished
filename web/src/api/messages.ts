@@ -29,6 +29,7 @@ const texts: Record<string, string> = {
   unreadable_data: "Some data could not be read.",
   bad_link: "This link is not complete. Open the full link you were given.",
   bad_origin: "Kanished cannot make room links for the address of this page. Open it at another address, without a dot at the end of the host name.",
+  closed: "This room was closed on this page, so the change was not saved.",
   read_only: "This link can only view the board.",
   no_member: "Set your name in this room first.",
   invalid_event: "This change is not valid and was not saved.",

@@ -182,6 +182,7 @@ export class RoomSession {
   private syncAttempts = 0;
   private syncTimer: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
+  private _fatalCode: string | null = null;
   private readonly queue: PendingQueue;
   private stream: RoomStream | null = null;
   private presenceSender: PresenceSender | null = null;
@@ -306,6 +307,12 @@ export class RoomSession {
   // null while syncing works. The session retries by itself; P2-FIX-03b shows it on the board.
   get syncError(): string | null {
     return this._syncError;
+  }
+
+  // fatalCode is the code of the permanent failure that ended this session, or null. The "fatal"
+  // event tells it once; a view that subscribes later reads it here.
+  get fatalCode(): string | null {
+    return this._fatalCode;
   }
 
   // outdated reports that the server has a newer format version than this page (PROTOCOL.md
@@ -885,6 +892,8 @@ export class RoomSession {
 
   // fatal stops the live layer and reports a permanent failure (the board shows the error page).
   private fatal(code: string): void {
+    if (this.stopped) return;
+    this._fatalCode = code;
     this.stopped = true;
     this.stream?.stop();
     this.stream = null;
@@ -968,7 +977,15 @@ export class RoomSession {
     return run;
   }
 
+  // refusedAsStopped is the answer to a send after the session ended: the queue sends nothing any
+  // more, so taking the change would only make it look saved. The caller keeps the text.
+  private refusedAsStopped(): SendResult {
+    const code = this._fatalCode ?? "closed";
+    return { ok: false, code, message: messageFor(code) };
+  }
+
   private async doSend(type: string, data: Record<string, unknown>, eventId?: string): Promise<SendResult> {
+    if (this.stopped) return this.refusedAsStopped();
     if (this._info.role === "view") return { ok: false, code: "forbidden", message: "This link is view-only." };
     if (this._status === "offline") {
       return { ok: false, code: "offline", message: "You are offline. Changes are paused until the connection returns." };
@@ -995,6 +1012,7 @@ export class RoomSession {
       this.emit({ kind: "rejected", message: "Some data could not be encrypted." });
       return { ok: false, code: "encrypt", message: "Some data could not be encrypted." };
     }
+    if (this.stopped) return this.refusedAsStopped(); // it ended while the change was encrypted
     // Another submission or an incoming event may have taken the last slot since the UI
     // checked. Include pending changes and leave no await between this check and enqueue.
     if (type === T_CARD_CREATED || type === T_COLUMN_CREATED) {

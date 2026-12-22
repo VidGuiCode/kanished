@@ -83,6 +83,7 @@ export function makeFakeSession(state: BoardState, role: "owner" | "edit" | "vie
     snapshotFailed: false,
     outdated: false,
     snapshotTooLarge: false,
+    fatalCode: null as string | null,
     memberId: "AAAAAAAAAAA" as string | null,
     info: { role } as never,
     link: {} as never,

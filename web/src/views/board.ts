@@ -8,7 +8,7 @@ import { errorCode, messageFor } from "../api/messages";
 import { ApiClient } from "../api/client";
 import { formatLink } from "../crypto/link";
 import { newId } from "../crypto/secrets";
-import { getRoom, removeRoom, updateRoom } from "../device/rooms";
+import { getRoom, updateRoom } from "../device/rooms";
 import { navigate } from "../router";
 import { canEdit, RoomSession } from "../room/session";
 import { MAX_COLUMN_TITLE, T_COLUMN_CREATED } from "../model/types";
@@ -21,8 +21,7 @@ import { closeToast } from "../ui/toast";
 import { raiseDrawer } from "../ui/drawer";
 import { closeAllPanels } from "../ui/panels";
 import { offlineBannerLines, renderOfflineBanner, renderSyncBanner, SYNC_BANNER_TEXT } from "../ui/states";
-import { renderRoomProblem } from "./error-page";
-import { renderLinkReplaced } from "./link-replaced";
+import { renderRoomClosed } from "./room-closed";
 import { checkText } from "../ui/text";
 import { columnMenuItems, renderColumn } from "./column";
 import type { ColumnCtx } from "./column";
@@ -67,10 +66,11 @@ const NOT_APPLIED = "This change could not be applied.";
 // tokensApi is a testing seam for the API tokens page; the board builds its own client from the
 // session's link. address names the page inside the room (the board or its API tokens page,
 // P3-FIX-03): the room view gives the browser's address, and without one the page lives in memory.
+// onClosed is called when a permanent failure replaced the board with its page.
 export function renderBoard(
   root: HTMLElement,
   session: RoomSession,
-  o: { tokensApi?: ApiClient; address?: PageAddress } = {},
+  o: { tokensApi?: ApiClient; address?: PageAddress; onClosed?: () => void } = {},
 ): () => void {
   clear(root);
   const bannerSlot = h("div", { class: "banner-slot" });
@@ -1117,22 +1117,16 @@ export function renderBoard(
       closeAllPanels();
       closeToast();
       clear(root);
-      if (e.code === "unauthorized") {
-        // The owner reset this link: retrying cannot help, so the reader is told why and can drop
-        // the dead record (P2-18).
-        renderLinkReplaced(root, {
-          roomName: session.state.name,
-          navigate: (path) => navigate(path),
-          remove: () => {
-            removeRoom(session.roomId);
-          },
-        });
-        return;
-      }
-      // The room is gone or cannot be read any more (burned, expired, a wrong key): the page of
-      // every room that cannot be opened (views/error-page.ts, P2-FIX-37). "Try again" loads the
-      // page again and shows only where that can help.
-      root.append(renderRoomProblem(e.code, { onRetry: () => window.location.reload(), onBack: () => navigate("/") }));
+      o.onClosed?.();
+      // The link was reset (P2-18), or the room is gone or cannot be read any more (P2-FIX-37).
+      // "Try again" loads the page again and shows only where that can help.
+      renderRoomClosed(root, {
+        code: e.code,
+        link: session.link,
+        roomName: session.state.name,
+        navigate,
+        onRetry: () => window.location.reload(),
+      });
     }
   });
   // dropCard sends a drag-and-drop card move. Going over the target column's limit needs the

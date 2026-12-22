@@ -3,23 +3,25 @@
 // stream, renders the board and saves/updates the device record, stripping the fragment from the
 // address bar only when the record was saved. showCreatedRoom renders a just-created room with
 // the session the creator already holds (no second load, no key card — OQ-07).
+import { ApiClient, permanentCode } from "../api/client";
 import { errorCode } from "../api/messages";
 import { formatLink, parseLink } from "../crypto/link";
 import type { Link } from "../crypto/link";
 import { T_MEMBER_JOINED } from "../model/types";
 import { canEdit, RoomSession } from "../room/session";
+import type { SendResult } from "../room/session";
 import type { CreatedRoom } from "../room/create";
-import { adoptLegacyMemberId, getRoom, newMemberId, removeRoom, roleRank, saveRoom, updateRoom } from "../device/rooms";
+import { adoptLegacyMemberId, getRoom, newMemberId, roleRank, saveRoom, updateRoom } from "../device/rooms";
 import type { DeviceRoom } from "../device/rooms";
 import { clear, h } from "../ui/dom";
 import { renderLoading } from "../ui/states";
 import { renderBoard } from "./board";
 import { renderJoin } from "./join";
 import { renderRoomProblem } from "./error-page";
-import { renderLinkReplaced } from "./link-replaced";
 import { renderNotFound } from "./not-found";
 import { historyAddress, pageOfPath, roomPath } from "./page-address";
 import type { HistoryAddress } from "./page-address";
+import { renderRoomClosed } from "./room-closed";
 
 // cleanups remembers the cleanup of the currently rendered room view.
 const cleanups = new WeakMap<HTMLElement, () => void>();
@@ -40,6 +42,19 @@ function boardAddress(root: HTMLElement, roomId: string): HistoryAddress {
   const address = historyAddress(roomId);
   shown.set(root, { roomId, fragment: location.hash.replace(/^#/, ""), address });
   return address;
+}
+
+// showBoard renders the board of an open session into content and remembers how to take it down.
+function showBoard(root: HTMLElement, content: HTMLElement, session: RoomSession): void {
+  const cleanupBoard = renderBoard(content, session, {
+    address: boardAddress(root, session.roomId),
+    // The room is no longer on screen, so its address opens it again ("Open the saved room").
+    onClosed: () => shown.delete(root),
+  });
+  cleanups.set(root, () => {
+    cleanupBoard();
+    session.stop();
+  });
 }
 
 // leaveRoom tears the current room view down: it bumps the open token (so a pending open gives up)
@@ -143,27 +158,16 @@ async function openAndRender(
     session = await RoomSession.open(link);
   } catch (err) {
     if (cancelled()) return; // the view is gone: no error box, no retry, no address change
-    const code = errorCode(err);
-    // A link the owner reset: the record of this device still names the room, so its reader is told
-    // the truth instead of "this link is not valid" (P2-18). The owner's own link is not resettable,
-    // so an owner record with a 401 means a wrong key, not a reset.
-    const record = getRoom(link.roomId);
-    if (code === "unauthorized" && record !== null && record.role !== "owner") {
-      clear(content);
-      renderLinkReplaced(content, {
-        roomName: record.name,
-        navigate: (path) => navigateWithoutReload(path),
-        remove: () => {
-          removeRoom(link.roomId);
-        },
-      });
-      return;
-    }
-    // One page for every failure (views/error-page.ts): "Try again" only where it can help — a
+    // One page for every failure (views/room-closed.ts): "Try again" only where it can help — a
     // wrong key, a room that does not exist and a link that is not valid stay as they are — and
-    // always "Back to start".
+    // always "Back to start". A link the owner reset is told as that (P2-18).
     clear(content);
-    content.append(renderRoomProblem(code, { onRetry: () => retryOpen(root, content, link, hadFragment, token), onBack: backToStart }));
+    renderRoomClosed(content, {
+      code: errorCode(err),
+      link,
+      navigate: navigateWithoutReload,
+      onRetry: () => retryOpen(root, content, link, hadFragment, token),
+    });
     return;
   }
   if (cancelled()) {
@@ -186,50 +190,99 @@ async function openAndRender(
     session.stop(); // no stream request outlives a room the user left
     return;
   }
-  const record = rememberRoom(link, session, hadFragment);
+  const record = rememberRoom(root, link, session, hadFragment);
   // P2-05 join gate (FR-LINK-04): a view link goes straight to the read-only board; an edit/owner
   // link asks once for a display name — until the record is joined and the member is in the state.
   if (canEdit(session) && !(record.joined && session.state.members[record.memberId] !== undefined)) {
-    cleanups.set(root, () => session.stop());
-    renderJoin(content, {
-      roomName: session.state.name,
-      initialName: record.memberName === "" ? undefined : record.memberName,
-      onJoin: async (name) => {
-        const res = await session.send(T_MEMBER_JOINED, { memberId: record.memberId, name, kind: "human" });
-        if (res.ok) {
-          record.joined = true;
-          record.memberName = name;
-          // Storage optional: when it fails the in-memory record still carries this page view.
-          updateRoom(session.roomId, { joined: true, memberName: name });
-          if (cancelled()) {
-            session.stop(); // the user left while the join was on its way
-            return res;
-          }
-          const cleanupBoard = renderBoard(content, session, { address: boardAddress(root, session.roomId) });
-          cleanups.set(root, () => {
-            cleanupBoard();
-            session.stop();
-          });
-        }
-        return res;
-      },
+    // The live stream runs already: the link can be reset, or the room can go, while the name
+    // prompt is open. The page then says so instead of joining a board that saves nothing.
+    const closed = (code: string): void => {
+      clear(content);
+      renderRoomClosed(content, {
+        code,
+        link,
+        roomName: session.state.name,
+        navigate: navigateWithoutReload,
+        onRetry: () => retryOpen(root, content, link, hadFragment, token),
+      });
+    };
+    const unsubscribe = session.subscribe((e) => {
+      if (e.kind === "fatal") closed(e.code);
     });
+    cleanups.set(root, () => {
+      unsubscribe();
+      session.stop();
+    });
+    const join = async (name: string): Promise<SendResult> => {
+      const res = await session.send(T_MEMBER_JOINED, { memberId: record.memberId, name, kind: "human" });
+      if (!res.ok || session.fatalCode !== null) return res; // a fatal page is on screen already
+      record.joined = true;
+      record.memberName = name;
+      // Storage optional: when it fails the in-memory record still carries this page view.
+      updateRoom(session.roomId, { joined: true, memberName: name });
+      if (cancelled()) {
+        session.stop(); // the user left while the join was on its way
+        return res;
+      }
+      unsubscribe(); // the board follows the session from here
+      showBoard(root, content, session);
+      return res;
+    };
+    if (session.fatalCode !== null) closed(session.fatalCode);
+    else {
+      renderJoin(content, {
+        roomName: session.state.name,
+        initialName: record.memberName === "" ? undefined : record.memberName,
+        onJoin: join,
+      });
+    }
     return;
   }
-  const cleanupBoard = renderBoard(content, session, { address: boardAddress(root, session.roomId) });
-  cleanups.set(root, () => {
-    cleanupBoard();
-    session.stop();
-  });
+  showBoard(root, content, session);
+  checkStoredLink(root, link, session, hadFragment, cancelled);
+}
+
+// stripFragment takes the key and the secret out of the address bar; the page inside the room
+// (/tokens) stays. The room that is on screen keeps its address in step, so the next step in the
+// history does not open it again.
+function stripFragment(root: HTMLElement, roomId: string): void {
+  history.replaceState(null, "", roomPath(roomId, pageOfPath(location.pathname)));
+  const now = shown.get(root);
+  if (now !== undefined && now.roomId === roomId) now.fragment = "";
+}
+
+// checkStoredLink settles which link this device remembers when it opened a view link and its
+// record holds the join link. The join link may be dead: resetting it and sending the view link is
+// how an owner makes somebody a viewer. The server is asked once. A join link that still works
+// stays, and the address loses its fragment. A dead one is replaced by the link that just worked.
+// Without an answer both stay as they are: a reload then still has the link in the address.
+function checkStoredLink(root: HTMLElement, link: Link, session: RoomSession, hadFragment: boolean, cancelled: () => boolean): void {
+  const record = getRoom(link.roomId);
+  if (!hadFragment || record === null || !mayBeDead(record, session.role)) return;
+  const done = (): void => {
+    if (!cancelled()) stripFragment(root, link.roomId);
+  };
+  Promise.resolve()
+    .then(() => new ApiClient({ secret: parseLink(record.link).secret }).getRoom(link.roomId))
+    .then(done, (err: unknown) => {
+      if (permanentCode(err) !== "unauthorized") return;
+      if (updateRoom(link.roomId, { link: formatLink(link), role: session.role })) done();
+    });
+}
+
+// mayBeDead says whether the record's link outranks the opened one but can have been reset. The
+// owner's own link never can.
+function mayBeDead(record: DeviceRoom, openedAs: RoomSession["role"]): boolean {
+  return record.role !== "owner" && roleRank(record.role) > roleRank(openedAs);
 }
 
 // rememberRoom saves or updates the device record after a successful open (P2-03) and returns the
 // effective record: an existing memberId is kept (else the legacy Phase 1 id, else a fresh one);
 // the opened link/role replace the stored ones only when their role is not lower; the fragment is
-// stripped from the address bar only when the record was saved and now holds this link's role or
-// higher (the page inside the room, /tokens, stays). When storage fails, the new record still
-// lives in memory for this page view (P2-05).
-function rememberRoom(link: Link, session: RoomSession, hadFragment: boolean): DeviceRoom {
+// stripped from the address bar only when the record was saved and holds a link of this role or
+// higher that opens the room (checkStoredLink asks where that is not sure). When storage fails,
+// the new record still lives in memory for this page view (P2-05).
+function rememberRoom(root: HTMLElement, link: Link, session: RoomSession, hadFragment: boolean): DeviceRoom {
   const roomId = link.roomId;
   const existing = getRoom(roomId);
   const legacy = existing === null ? adoptLegacyMemberId(roomId) : null;
@@ -272,9 +325,7 @@ function rememberRoom(link: Link, session: RoomSession, hadFragment: boolean): D
   }
   if (hadFragment && saved) {
     const rec = getRoom(roomId);
-    if (rec !== null && roleRank(rec.role) >= roleRank(role)) {
-      history.replaceState(null, "", roomPath(roomId, pageOfPath(location.pathname)));
-    }
+    if (rec !== null && roleRank(rec.role) >= roleRank(role) && !mayBeDead(rec, role)) stripFragment(root, roomId);
   }
   return record;
 }
@@ -290,9 +341,5 @@ export function showCreatedRoom(root: HTMLElement, created: CreatedRoom): void {
   const content = h("div", {});
   root.append(content);
   void created.session.start(); // live stream; the creator holds the session already (no second load)
-  const cleanupBoard = renderBoard(content, created.session, { address: boardAddress(root, created.roomId) });
-  cleanups.set(root, () => {
-    cleanupBoard();
-    created.session.stop();
-  });
+  showBoard(root, content, created.session);
 }
