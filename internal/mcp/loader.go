@@ -61,10 +61,20 @@ func (l *Loader) Refresh(ctx context.Context) (*events.State, error) {
 		}
 		l.started = true
 	}
+	reloaded := false
 	for {
 		envs, lastSeq, err := l.src.Events(ctx, l.cursor, eventPage)
 		if err != nil {
 			return nil, err
+		}
+		if lastSeq < l.cursor && !reloaded {
+			// The operator restored an older backup: events in this state are gone and their
+			// seqs are given out again (PROTOCOL.md §7).
+			if err := l.reload(ctx); err != nil {
+				return nil, err
+			}
+			reloaded = true
+			continue
 		}
 		for _, env := range envs {
 			if env.Seq <= l.cursor {
@@ -85,6 +95,18 @@ func (l *Loader) Refresh(ctx context.Context) (*events.State, error) {
 
 // Skipped counts events that could not be decrypted or decoded.
 func (l *Loader) Skipped() int { return l.skipped }
+
+// reload starts the state again from the room's snapshot. On an error the old state stays, and the
+// next Refresh finds the same difference.
+func (l *Loader) reload(ctx context.Context) error {
+	old := l.snapUpTo
+	l.snapUpTo = 0
+	if err := l.loadSnapshot(ctx); err != nil {
+		l.snapUpTo = old
+		return err
+	}
+	return nil
+}
 
 // loadSnapshot starts the state from the newest snapshot, or from nothing.
 func (l *Loader) loadSnapshot(ctx context.Context) error {

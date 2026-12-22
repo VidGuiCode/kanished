@@ -205,3 +205,21 @@ func TestStreamLimitsRelease(t *testing.T) {
 		}
 	}
 }
+
+// TestStreamAheadOfRoom opens a stream with an after that the room never reached, as a tab does
+// after the operator restored an older backup: it is told, and receives what comes next.
+func TestStreamAheadOfRoom(t *testing.T) {
+	s, ts, roomID, secrets := newStreamTestServer(t)
+	fillRoom(t, s, roomID, 2, 40)
+	_, c := openStream(t, ts, roomID, secrets[store.RoleView], "10")
+	if m := c.nextEvent(t, 2*time.Second); m != (sseMsg{event: "reset", data: `{"lastSeq":2}`}) {
+		t.Fatalf("first message = %+v, want reset with lastSeq 2", m)
+	}
+	postEvent(t, ts, roomID, secrets[store.RoleEdit], newEventID(t), sealTestBlob(t, roomID))
+	if env := envOf(t, c.nextEvent(t, 2*time.Second)); env.Seq != 3 {
+		t.Errorf("seq = %d, want 3", env.Seq)
+	}
+	// A client that is exactly up to date is not reset.
+	_, same := openStream(t, ts, roomID, secrets[store.RoleView], "3")
+	same.expectNone(t, 200*time.Millisecond)
+}

@@ -357,6 +357,9 @@ export class RoomSession {
       },
       onPresence: (msg) => this.handlePresence(msg),
       onRoom: (msg) => this.handleRoom(msg),
+      onReset: (lastSeq) => {
+        this.enqueue(() => this.resetNow(lastSeq)).catch((err: unknown) => this.onSyncFailure(err));
+      },
       onStatus: (s) => {
         this._status = s;
         this.emit({ kind: "status", status: s });
@@ -592,6 +595,13 @@ export class RoomSession {
     this.maybeWriteSnapshot();
   }
 
+  // resetNow reloads the board when the server's log ends before this page's state: the operator
+  // restored an older backup, so events this page shows are gone and their seqs are given out
+  // again (PROTOCOL.md §7). Runs only inside the apply chain.
+  private async resetNow(lastSeq: number): Promise<void> {
+    if (lastSeq < this.lastSeq) await this.reloadFromSnapshot();
+  }
+
   // catchUpNow fetches the missed events after lastSeq and applies them through the same rules as
   // receiveNow. When the first stored event is beyond lastSeq + 1 the older events were compacted:
   // reload from the snapshot exactly like the first load, then re-apply pending. Runs only inside
@@ -599,6 +609,10 @@ export class RoomSession {
   private async catchUpNow(): Promise<void> {
     for (;;) {
       const page = await this.api.getEvents(this.roomId, this.lastSeq, 500);
+      if (page.lastSeq < this.lastSeq) {
+        await this.resetNow(page.lastSeq);
+        return;
+      }
       if (page.events.length > 0 && page.events[0]!.seq > this.lastSeq + 1) {
         await this.reloadFromSnapshot();
         return;
@@ -635,8 +649,11 @@ export class RoomSession {
     const restored = await this.loadSnapshot();
     const base = restored?.state ?? initialState(this._info.limits);
     const cursor = restored?.upToSeq ?? 0;
-    const snapSeq = restored?.upToSeq ?? this.snapshotSeq;
     const r = await this.fetchEvents(base, cursor, null);
+    // After a restored backup neither the old snapshot position nor the old details hold.
+    const wentBack = r.state.lastSeq < this.lastSeq;
+    const snapSeq = restored?.upToSeq ?? (wentBack ? 0 : this.snapshotSeq);
+    if (wentBack) this.confirmedDetails.clear();
     this._confirmed = r.state;
     this.keepDetails(r.details);
     this.cursor = r.cursor;

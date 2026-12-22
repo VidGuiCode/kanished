@@ -158,7 +158,7 @@ func (st *stream) comment(text string) bool {
 // has to end; the client then reconnects and continues where it was.
 func (st *stream) catchUp() bool {
 	share := shareOf(st.r)
-	for {
+	for first := true; ; first = false {
 		if !share.take(st.r.Context(), readCost*catchUpBytes) {
 			return false
 		}
@@ -166,6 +166,9 @@ func (st *stream) catchUp() bool {
 		if err != nil {
 			// Headers are already sent; the client reconnects and catches up.
 			st.s.log.Warn("stream catch-up failed", "room", st.roomID, "error", err)
+			return false
+		}
+		if first && st.lastSent > lastSeq && !st.reset(lastSeq) {
 			return false
 		}
 		share.shrink(pageSize(evs))
@@ -191,6 +194,13 @@ func (st *stream) catchUp() bool {
 		evs = nil // the next page may wait for its share; this one must not stay in memory
 		share.shrink(0)
 	}
+}
+
+// reset tells a client that it is ahead of the room: the operator restored an older backup, and
+// what the client has after lastSeq is gone (PROTOCOL.md §7).
+func (st *stream) reset(lastSeq int64) bool {
+	st.lastSent = lastSeq
+	return writeSSE(st.w, "reset", fmt.Appendf(nil, `{"lastSeq":%d}`, lastSeq)) == nil
 }
 
 // live sends what the hub publishes until the stream ends.

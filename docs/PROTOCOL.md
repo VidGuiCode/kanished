@@ -413,6 +413,8 @@ an agent cannot create or revoke tokens.
   below `oldestKept - 1000` (the oldest kept snapshot minus the 1 000-event overlap for clients
   that are catching up) **and** it is older than 7 days. A new snapshot at an `upToSeq` that is
   stored already is not written: the stored snapshot stays.
+- A `lastSeq` below the client's own position means that the operator restored an older backup of
+  the room. The client drops its state and loads the room again (§7, `reset`).
 - Loading a room: `GET snapshot` (`blob: null` = none) → `GET events?after=upToSeq` until
   `lastSeq` → apply.
 - A snapshot that fails to decrypt or parse is ignored; the client then loads
@@ -449,6 +451,9 @@ data: {"actor":"link:edit","blob":"…"}
 event: room
 data: {"expiresAt":…,"inactivityDays":30,"webConnectorActive":false,"webConnectorSince":null}
 
+event: reset
+data: {"lastSeq":500}
+
 event: burned
 data: {}
 
@@ -459,6 +464,10 @@ data: {}
   response to the page only when the first body byte arrives. Clients ignore comments.
 - First the server sends every stored event with `seq > after`, then live ones.
 - `after` missing = 0; an invalid `after` returns `400 bad_request`.
+- **Reset** (`event: reset`): sent first when `after` is above the room's `lastSeq`. The room was
+  restored from an older backup, so what the client has after `lastSeq` is gone and those numbers
+  are given out again. The client loads the room again like the first time; the stream goes on
+  with the events after `lastSeq`. A client that does not know the message ignores it.
 - A client that cannot keep up (more than 256 queued messages, or the furthest behind when all
   streams together hold too much) is disconnected; it reconnects with `after=lastSeq` and loses
   nothing.
