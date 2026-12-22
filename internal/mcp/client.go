@@ -43,6 +43,7 @@ var (
 	ErrTokenInvalid error = &ToolError{Msg: "This token is not valid anymore: it was revoked, or the room was burned or has expired."}
 	ErrRoomNotFound error = &ToolError{Msg: "This room was burned or has expired."}
 	ErrWrongKey     error = &ToolError{Msg: "This token's key does not match this room."}
+	ErrOutdated     error = &ToolError{Msg: "This board was saved by a newer version of Kanished. Update the kanished program on this computer."}
 )
 
 // APIError is a JSON error from the Kanished HTTP API (PROTOCOL.md §10).

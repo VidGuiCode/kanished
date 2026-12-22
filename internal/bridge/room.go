@@ -153,8 +153,9 @@ type roomInfo struct {
 		MaxCardsPerRoom    int `json:"maxCardsPerRoom"`
 		MaxColumnsPerBoard int `json:"maxColumnsPerBoard"`
 	} `json:"limits"`
-	SizeBytes int64  `json:"sizeBytes"`
-	Rights    string `json:"rights"`
+	SizeBytes     int64  `json:"sizeBytes"`
+	Rights        string `json:"rights"`
+	FormatVersion int    `json:"formatVersion"`
 }
 
 // fetchInfo is GET /rooms/{id}: it keeps the limits and the rights and counts as room activity
@@ -284,19 +285,35 @@ func (s snapshotSink) PutSnapshot(ctx context.Context, upToSeq int64, blob strin
 	return err
 }
 
-// Snapshot is GET /rooms/{id}/snapshot; blob null → mcp.ErrNoSnapshot (PROTOCOL.md §6.1).
-func (r *Room) Snapshot(ctx context.Context) (int64, string, error) {
+// Snapshot is GET /rooms/{id}/snapshot, with ?before= when before > 0; blob null →
+// mcp.ErrNoSnapshot (PROTOCOL.md §6.1).
+func (r *Room) Snapshot(ctx context.Context, before int64) (mcp.StoredSnapshot, error) {
 	var out struct {
-		UpToSeq int64   `json:"upToSeq"`
-		Blob    *string `json:"blob"`
+		UpToSeq       int64   `json:"upToSeq"`
+		Blob          *string `json:"blob"`
+		FormatVersion int     `json:"formatVersion"`
 	}
-	if err := r.api.do(ctx, http.MethodGet, r.roomPath("/snapshot"), nil, &out); err != nil {
-		return 0, "", err
+	path := r.roomPath("/snapshot")
+	if before > 0 {
+		path += "?before=" + strconv.FormatInt(before, 10)
+	}
+	if err := r.api.do(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return mcp.StoredSnapshot{}, err
 	}
 	if out.Blob == nil {
-		return 0, "", mcp.ErrNoSnapshot
+		return mcp.StoredSnapshot{}, mcp.ErrNoSnapshot
 	}
-	return out.UpToSeq, *out.Blob, nil
+	return mcp.StoredSnapshot{UpToSeq: out.UpToSeq, Blob: *out.Blob, FormatVersion: out.FormatVersion}, nil
+}
+
+// FormatVersion asks the server for its format version (PROTOCOL.md §4.6). A server from before the
+// field existed runs version 1.
+func (r *Room) FormatVersion(ctx context.Context) (int, error) {
+	info, err := r.fetchInfo(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return max(info.FormatVersion, 1), nil
 }
 
 // Events is GET /rooms/{id}/events?after=&limit=.

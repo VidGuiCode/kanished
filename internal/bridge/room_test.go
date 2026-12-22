@@ -35,7 +35,10 @@ type fakeAPI struct {
 	methods    []string // "METHOD path" of every request
 	snapSeq    int64
 	snapBlob   *string
-	snapStatus int // the answer of PUT snapshot (0 → 204)
+	older      map[int64]string // snapshots behind the newest one, by upToSeq
+	first      int64            // the oldest stored seq (0 → 1): the events before it were compacted
+	format     int              // formatVersion of the room info (0 leaves it out)
+	snapStatus int              // the answer of PUT snapshot (0 → 204)
 	puts       []int64
 }
 
@@ -57,8 +60,22 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if f.rights != "" {
 			info["rights"] = f.rights
 		}
+		if f.format != 0 {
+			info["formatVersion"] = f.format
+		}
 		_ = json.NewEncoder(w).Encode(info)
 	case r.Method == "GET" && r.URL.Path == base+"/snapshot":
+		if q := r.URL.Query().Get("before"); q != "" {
+			before, _ := strconv.ParseInt(q, 10, 64)
+			answer := map[string]any{"upToSeq": 0, "blob": nil, "formatVersion": 0}
+			for seq, blob := range f.older {
+				if seq < before {
+					answer = map[string]any{"upToSeq": seq, "blob": blob, "formatVersion": 1}
+				}
+			}
+			_ = json.NewEncoder(w).Encode(answer)
+			return
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"upToSeq": f.snapSeq, "blob": f.snapBlob, "formatVersion": 1})
 	case r.Method == "GET" && r.URL.Path == base+"/events":
 		after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
@@ -66,7 +83,7 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.afters = append(f.afters, r.URL.Query().Get("after"))
 		out := []events.Envelope{}
 		for _, e := range f.envs {
-			if e.Seq > after && len(out) < limit {
+			if e.Seq > after && e.Seq >= f.first && len(out) < limit {
 				out = append(out, e)
 			}
 		}
@@ -122,6 +139,28 @@ func (f *fakeAPI) seed(t *testing.T, k crypto.Key, n int) {
 		}
 		f.envs = append(f.envs, events.Envelope{Seq: seq, ID: fmt.Sprintf("evt%019d", seq), Actor: events.ActorLinkOwner, TS: 1795770000000 + seq, Blob: blob})
 	}
+}
+
+// snapshot seals the state of the first n events.
+func (f *fakeAPI) snapshot(t *testing.T, k crypto.Key, n int) string {
+	t.Helper()
+	st := events.NewState(events.Limits{})
+	for _, e := range f.envs[:n] {
+		p, err := events.Decrypt(k, testRoomID, e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.Apply(e, p)
+	}
+	plain, err := st.CanonicalJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob, err := crypto.Seal(k, testRoomID, crypto.PurposeSnapshot, plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return blob
 }
 
 func TestNewRefuses(t *testing.T) {
@@ -204,22 +243,7 @@ func TestLoadFromSnapshot(t *testing.T) {
 	tok := testToken(t, srv.URL)
 	f.seed(t, tok.Key, 4)
 	// A snapshot of the first 3 events, written as the browser would.
-	st := events.NewState(events.Limits{})
-	for _, e := range f.envs[:3] {
-		p, err := events.Decrypt(tok.Key, testRoomID, e)
-		if err != nil {
-			t.Fatal(err)
-		}
-		st.Apply(e, p)
-	}
-	plain, err := st.CanonicalJSON()
-	if err != nil {
-		t.Fatal(err)
-	}
-	blob, err := crypto.Seal(tok.Key, testRoomID, crypto.PurposeSnapshot, plain)
-	if err != nil {
-		t.Fatal(err)
-	}
+	blob := f.snapshot(t, tok.Key, 3)
 	f.snapSeq, f.snapBlob = 3, &blob
 	r, _ := newTestRoom(t, srv, tok, nil)
 	got, err := r.Load(context.Background())
@@ -354,6 +378,65 @@ func TestAppendWritesSnapshot(t *testing.T) {
 	r.snapshotIfDue(context.Background())
 	if len(f.puts) != 0 {
 		t.Fatalf("a read token wrote a snapshot: %v", f.puts)
+	}
+}
+
+// TestAppendAfterCompaction: a bridge that was idle while the server compacted the log, and whose
+// newest snapshot is unreadable too, still stores a snapshot with every card. With no readable
+// snapshot at all it answers with an error and stores nothing.
+func TestAppendAfterCompaction(t *testing.T) {
+	f := newFakeAPI("edit")
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	tok := testToken(t, srv.URL)
+	f.seed(t, tok.Key, 5)
+	r, _ := newTestRoom(t, srv, tok, nil)
+	if _, err := r.Load(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f.seed(t, tok.Key, 1395)
+	junk := "AAAA"
+	f.snapSeq, f.snapBlob = 1300, &junk
+	f.older = map[int64]string{800: f.snapshot(t, tok.Key, 800)}
+	f.first = 301
+	st, err := r.Load(t.Context())
+	if err != nil || len(st.Cards) != 1399 {
+		t.Fatalf("load: %v", err)
+	}
+	if _, err := r.Append(t.Context(), testPayload("New")); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.puts) != 1 || f.puts[0] != 1401 {
+		t.Fatalf("puts = %v, want [1401]", f.puts)
+	}
+	fresh, _ := newTestRoom(t, srv, tok, nil)
+	if st, err := fresh.Load(t.Context()); err != nil || len(st.Cards) != 1400 {
+		t.Fatalf("a fresh client does not see the full board: %v", err)
+	}
+
+	f.snapBlob, f.older, f.puts = &junk, nil, nil
+	lost, _ := newTestRoom(t, srv, tok, nil)
+	if _, err := lost.Load(t.Context()); err == nil || !strings.Contains(err.Error(), "history before #301 is not available") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := lost.Append(t.Context(), testPayload("x")); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.puts) != 0 {
+		t.Fatalf("a snapshot was stored over the hole: %v", f.puts)
+	}
+}
+
+func TestFormatVersion(t *testing.T) {
+	f := newFakeAPI("edit")
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	r, _ := newTestRoom(t, srv, testToken(t, srv.URL), nil)
+	for sent, want := range map[int]int{0: 1, 1: 1, 2: 2} {
+		f.format = sent
+		if v, err := r.FormatVersion(t.Context()); err != nil || v != want {
+			t.Errorf("formatVersion %d: %d, %v; want %d", sent, v, err, want)
+		}
 	}
 }
 

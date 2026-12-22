@@ -417,7 +417,12 @@ an agent cannot create or revoke tokens.
   `lastSeq` → apply.
 - A snapshot that fails to decrypt or parse is ignored; the client then loads
   `GET snapshot?before=<its upToSeq>` once (the snapshot behind it) and falls back to the oldest
-  available event, reporting "history before #<seq> is not available".
+  available event, reporting "history before #<seq> is not available". The MCP tools then answer
+  with that error instead of an incomplete board.
+- A client that is already loaded and finds that the first stored event is beyond its
+  `lastSeq + 1` (the events between were deleted while it was idle) drops its state and loads the
+  room again. The bridge does the same when the room's `lastSeq` is below its own (a restored
+  backup). A state with missing history is never written as a snapshot.
 - A snapshot is accepted only when its content follows the reducer rules (§4.3, §4.5). Any edit
   credential may store one, so a reader refuses a snapshot it could not have produced:
   - every record key is an id of §1 (`validMemberId` for members, `validShortId` for labels, cards

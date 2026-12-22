@@ -21,19 +21,34 @@ type fakeSource struct {
 	envs      []events.Envelope
 	snapSeq   int64
 	snapBlob  string
+	older     *StoredSnapshot // the snapshot behind the newest one
+	befores   []int64         // the `before` of every Snapshot call
+	format    int             // the server's format version (0 → 1)
+	formats   int             // number of FormatVersion calls
+	formatErr error
 	calls     []int64 // the `after` of every Events call
 	failAfter int     // when > 0, the Events call with this number (1-based) fails once
 	snapErr   error
+	lastSeq   int64 // the room's lastSeq when envs is empty
 }
 
-func (f *fakeSource) Snapshot(_ context.Context) (int64, string, error) {
+func (f *fakeSource) Snapshot(_ context.Context, before int64) (StoredSnapshot, error) {
+	f.befores = append(f.befores, before)
 	if f.snapErr != nil {
-		return 0, "", f.snapErr
+		return StoredSnapshot{}, f.snapErr
 	}
-	if f.snapBlob == "" {
-		return 0, "", ErrNoSnapshot
+	if f.snapBlob != "" && (before == 0 || f.snapSeq < before) {
+		return StoredSnapshot{UpToSeq: f.snapSeq, Blob: f.snapBlob, FormatVersion: 1}, nil
 	}
-	return f.snapSeq, f.snapBlob, nil
+	if f.older != nil && f.older.UpToSeq < before {
+		return *f.older, nil
+	}
+	return StoredSnapshot{}, ErrNoSnapshot
+}
+
+func (f *fakeSource) FormatVersion(_ context.Context) (int, error) {
+	f.formats++
+	return max(f.format, 1), f.formatErr
 }
 
 func (f *fakeSource) Events(_ context.Context, after int64, limit int) ([]events.Envelope, int64, error) {
@@ -42,7 +57,7 @@ func (f *fakeSource) Events(_ context.Context, after int64, limit int) ([]events
 		f.failAfter = 0
 		return nil, 0, errors.New("connection reset")
 	}
-	var last int64
+	last := f.lastSeq
 	if n := len(f.envs); n > 0 {
 		last = f.envs[n-1].Seq
 	}

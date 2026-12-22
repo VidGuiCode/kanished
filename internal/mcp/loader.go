@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 
@@ -10,15 +11,25 @@ import (
 	"github.com/VidGuiCode/kanished/internal/events"
 )
 
-// EventSource reads ciphertext from a room (the HTTP API for the bridge, the store for /mcp).
-type EventSource interface {
-	// Snapshot returns the newest snapshot, or ErrNoSnapshot when the room has none.
-	Snapshot(ctx context.Context) (upToSeq int64, blob string, err error)
-	// Events returns up to limit envelopes after seq `after`, in seq order, and the room's lastSeq.
-	Events(ctx context.Context, after int64, limit int) (envs []events.Envelope, lastSeq int64, err error)
+// StoredSnapshot is one encrypted snapshot of a room (PROTOCOL.md §6.1).
+type StoredSnapshot struct {
+	UpToSeq       int64
+	Blob          string
+	FormatVersion int // of the client that wrote it; 0 means 1 (PROTOCOL.md §4.6)
 }
 
-// ErrNoSnapshot is returned by EventSource.Snapshot when the room has no snapshot.
+// EventSource reads ciphertext from a room (the HTTP API for the bridge, the store for /mcp).
+type EventSource interface {
+	// Snapshot returns the newest snapshot, or with before > 0 the newest one whose UpToSeq is
+	// below it. ErrNoSnapshot when there is none.
+	Snapshot(ctx context.Context, before int64) (StoredSnapshot, error)
+	// Events returns up to limit envelopes after seq `after`, in seq order, and the room's lastSeq.
+	Events(ctx context.Context, after int64, limit int) (envs []events.Envelope, lastSeq int64, err error)
+	// FormatVersion returns the server's format version as it is now (PROTOCOL.md §4.6).
+	FormatVersion(ctx context.Context) (int, error)
+}
+
+// ErrNoSnapshot is returned by EventSource.Snapshot when the room has no such snapshot.
 var ErrNoSnapshot = errors.New("no snapshot")
 
 // eventPage is the number of events the Loader asks for at once (the API maximum, PROTOCOL.md §6.1).
@@ -38,7 +49,9 @@ type Loader struct {
 	cursor    int64
 	started   bool
 	skipped   int
-	snapUpTo  int64 // upToSeq of the snapshot the state started from (0: none or unreadable), then of the last one written
+	unknown   bool  // a skipped event opened but its payload is unknown: perhaps a newer format (PROTOCOL.md §4.6)
+	outdated  bool  // the server runs a newer format version: this program writes no snapshot any more
+	snapUpTo  int64 // upToSeq of the snapshot the state started from (0: none), then of the last one written
 	decrypted int   // snapshot or events that opened with the key, over the Loader's life
 	failed    int   // snapshot or events that did not open (authentication failed)
 }
@@ -51,65 +64,163 @@ func NewLoader(src EventSource, key crypto.Key, roomID string, l events.Limits, 
 	return &Loader{src: src, key: key, roomID: roomID, limits: l, log: log}
 }
 
+// errBehind reports that the server's log ends before the cursor: the room was restored from a
+// backup, so the state holds events that no longer exist.
+var errBehind = errors.New("the log ends before the last applied event")
+
+// historyGap reports that the events between the cursor and from are not stored any more.
+type historyGap struct{ from int64 }
+
+func (g *historyGap) Error() string { return fmt.Sprintf("events before %d are missing", g.from) }
+
 // Refresh brings the state up to date and returns it. Not safe for concurrent use. A transport
 // error is returned as it is; the next call continues from the last applied event. When nothing
 // at all opened with the key but something failed, it returns ErrWrongKey.
+//
+// The state is never built over a hole. When the server compacted events this Loader did not see
+// yet, or its log ends before the cursor (a restored backup), the state is dropped and loaded
+// again from the snapshot. When no readable snapshot covers the hole, the error says from which
+// event on the history exists, and the next call starts over.
 func (l *Loader) Refresh(ctx context.Context) (*events.State, error) {
-	if !l.started {
-		if err := l.loadSnapshot(ctx); err != nil {
+	fresh := !l.started
+	if fresh {
+		if err := l.start(ctx); err != nil {
 			return nil, err
 		}
-		l.started = true
 	}
-	for {
-		envs, lastSeq, err := l.src.Events(ctx, l.cursor, eventPage)
-		if err != nil {
+	var gap *historyGap
+	err := l.catchUp(ctx)
+	if !fresh && (errors.As(err, &gap) || errors.Is(err, errBehind)) {
+		l.log.Warn("the event log does not continue the loaded board, loading it again")
+		if err := l.start(ctx); err != nil {
 			return nil, err
 		}
-		for _, env := range envs {
-			if env.Seq <= l.cursor {
-				continue
-			}
-			l.applyOne(env)
-			l.cursor = env.Seq
-		}
-		if len(envs) == 0 || l.cursor >= lastSeq {
-			break
-		}
+		err = l.catchUp(ctx)
 	}
-	if l.decrypted == 0 && l.failed > 0 {
+	wrongKey := l.decrypted == 0 && l.failed > 0
+	if errors.As(err, &gap) {
+		l.started = false
+		if wrongKey {
+			return nil, ErrWrongKey
+		}
+		l.log.Warn("history is incomplete", "first_event", gap.from)
+		return nil, errHistoryMissing(gap.from)
+	}
+	if err != nil && !errors.Is(err, errBehind) {
+		return nil, err
+	}
+	if wrongKey {
 		return nil, ErrWrongKey
 	}
 	return l.state, nil
 }
 
+// start drops the state and begins again from the newest readable snapshot, or from nothing. A
+// failed start leaves the Loader unstarted, so the next Refresh starts over.
+func (l *Loader) start(ctx context.Context) error {
+	l.started = false
+	if err := l.loadSnapshot(ctx); err != nil {
+		return err
+	}
+	l.skipped, l.unknown = 0, false
+	l.started = true
+	return nil
+}
+
+// catchUp applies the events after the cursor. It stops with a *historyGap at the first event that
+// does not follow the cursor, and with errBehind when the log ends before the cursor.
+func (l *Loader) catchUp(ctx context.Context) error {
+	for {
+		envs, lastSeq, err := l.src.Events(ctx, l.cursor, eventPage)
+		if err != nil {
+			return err
+		}
+		if lastSeq < l.cursor {
+			return errBehind
+		}
+		for _, env := range envs {
+			if env.Seq <= l.cursor {
+				continue
+			}
+			if env.Seq != l.cursor+1 {
+				l.testKey(env)
+				return &historyGap{from: env.Seq}
+			}
+			l.applyOne(env)
+			l.cursor = env.Seq
+		}
+		if l.cursor >= lastSeq {
+			return nil
+		}
+		if len(envs) == 0 {
+			return &historyGap{from: lastSeq + 1}
+		}
+	}
+}
+
+// testKey opens an event that is not applied, only to tell a wrong key from a missing history.
+func (l *Loader) testKey(env events.Envelope) {
+	switch _, err := crypto.Open(l.key, l.roomID, crypto.PurposeEvent, env.Blob); {
+	case err == nil:
+		l.decrypted++
+	case errors.Is(err, crypto.ErrDecrypt):
+		l.failed++
+	}
+}
+
 // Skipped counts events that could not be decrypted or decoded.
 func (l *Loader) Skipped() int { return l.skipped }
 
-// loadSnapshot starts the state from the newest snapshot, or from nothing.
+// loadSnapshot starts the state from the newest snapshot. When that one is unreadable it tries the
+// one behind it, once, and else starts from nothing (PROTOCOL.md §6.3). A snapshot of a newer
+// format version is refused: this program cannot know what it holds.
 func (l *Loader) loadSnapshot(ctx context.Context) error {
-	upTo, blob, err := l.src.Snapshot(ctx)
-	if errors.Is(err, ErrNoSnapshot) {
-		l.state, l.cursor = events.NewState(l.limits), 0
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	plain, err := crypto.Open(l.key, l.roomID, crypto.PurposeSnapshot, blob)
-	if err == nil {
-		l.decrypted++
-		st, perr := events.LoadState(plain, l.limits)
-		if perr == nil {
-			l.state, l.cursor, l.snapUpTo = st, upTo, upTo
+	l.state, l.cursor, l.snapUpTo = events.NewState(l.limits), 0, 0
+	var before int64
+	for range 2 {
+		snap, err := l.src.Snapshot(ctx, before)
+		if errors.Is(err, ErrNoSnapshot) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if snap.FormatVersion > events.FormatVersion {
+			l.outdated = true
+			return ErrOutdated
+		}
+		if st := l.readSnapshot(snap); st != nil {
+			l.state, l.cursor, l.snapUpTo = st, snap.UpToSeq, snap.UpToSeq
 			return nil
 		}
-	} else if errors.Is(err, crypto.ErrDecrypt) {
-		l.failed++
+		l.log.Warn("snapshot unreadable", "up_to_seq", snap.UpToSeq)
+		before = snap.UpToSeq
+		if before < 1 {
+			break
+		}
 	}
-	l.log.Warn("snapshot unreadable, loading from events")
-	l.state, l.cursor = events.NewState(l.limits), 0
+	if before > 0 {
+		l.log.Warn("snapshot unreadable, loading from events")
+	}
 	return nil
+}
+
+// readSnapshot opens and parses one snapshot, or returns nil when it does not open, does not parse
+// or does not cover its own position.
+func (l *Loader) readSnapshot(snap StoredSnapshot) *events.State {
+	plain, err := crypto.Open(l.key, l.roomID, crypto.PurposeSnapshot, snap.Blob)
+	if err != nil {
+		if errors.Is(err, crypto.ErrDecrypt) {
+			l.failed++
+		}
+		return nil
+	}
+	l.decrypted++
+	st, err := events.LoadState(plain, l.limits)
+	if err != nil || st.LastSeq != snap.UpToSeq {
+		return nil
+	}
+	return st
 }
 
 // applyOne decrypts and applies one envelope. An event that does not open or decode is skipped,
@@ -120,7 +231,10 @@ func (l *Loader) applyOne(env events.Envelope) {
 		if errors.Is(err, crypto.ErrDecrypt) {
 			l.failed++
 		} else if !errors.Is(err, crypto.ErrBadBlob) && !errors.Is(err, crypto.ErrUnsupportedVersion) {
-			l.decrypted++ // it opened; the payload inside is bad
+			// It opened, but this program does not know the payload inside: junk, or an event of a
+			// newer format version. SnapshotIfDue asks the server which (PROTOCOL.md §4.6).
+			l.decrypted++
+			l.unknown = true
 		}
 		l.skipped++
 		l.log.Warn("event unreadable", "seq", env.Seq)
