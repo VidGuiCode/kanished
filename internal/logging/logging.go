@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"reflect"
 	"regexp"
 	"strings"
@@ -61,6 +62,17 @@ func Path(p string) string {
 		p = p[:maxPath] + "..."
 	}
 	return p
+}
+
+// Method returns a request method for the log. A client can send any word of any length as one, so
+// all but the standard ones are logged as "other".
+func Method(m string) string {
+	switch m {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch,
+		http.MethodDelete, http.MethodConnect, http.MethodOptions, http.MethodTrace:
+		return m
+	}
+	return "other"
 }
 
 // New returns a JSON slog logger writing to w at the given level (debug, info, warn, error).

@@ -242,7 +242,7 @@ func (s *Server) requestLog(next http.Handler) http.Handler {
 			status = http.StatusOK
 		}
 		s.log.Info("request",
-			"method", r.Method,
+			"method", logging.Method(r.Method),
 			"path", logging.Path(r.URL.Path),
 			"status", status,
 			"duration", time.Since(start).String(),

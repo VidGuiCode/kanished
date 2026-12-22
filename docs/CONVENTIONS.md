@@ -78,7 +78,7 @@ command, fix this table.
 - Never log: room keys, access secrets, API tokens, link fragments, `Authorization` headers, query
   strings, request bodies, decrypted content, display names, `KANISHED_CREATE_PASSWORD`.
 - Log a request path only through `logging.Path`: a room link whose `#` arrives as `%23` carries its
-  secrets in the path.
+  secrets in the path. Log a request method only through `logging.Method`: it can be any word.
 - Log room ids only where needed; they are not secret, but keep them out of `info` noise.
 - Byte arrays, byte slices and structs are replaced by `[redacted]`; `crypto.Key`, `Link` and
   `Token` implement `LogValue`. Log ids and fixed texts, never values of those types (P2-FIX-07).
