@@ -456,7 +456,9 @@ while the body was still on its way, the answer is `401 unauthorized` and nothin
   room again. A state with missing history is never written as a snapshot.
 - The bridge also loads the room again when the log is not the one it applied (a restored backup):
   the room's `lastSeq` is below its own, or another event `id` stands at its `lastSeq`. A loaded
-  bridge therefore asks for the events after `lastSeq - 1`.
+  bridge therefore asks for the events after `lastSeq - 1`. After a snapshot it asks for the events
+  after `upToSeq - 1`: the snapshot does not name its last event, and the bridge learns the `id`
+  there. When that request fails, the next one starts again with the snapshot.
 - `GET events` may count an event in `lastSeq` that its page does not hold yet, because another
   client stored it at that moment. A page without a new event is a gap only when the next request
   has none either.
@@ -642,7 +644,8 @@ Titles, names and checklist items stand on one line in the output. A text that h
 lines (`**`, a separate `·`, an id in backticks, a backslash at the end), or that would itself read as
 an escaped one, is shown with a backslash before every `\`, `*`, `` ` `` and `·`; every other text is
 shown as it is. In a list of names a comma is escaped as well. The inputs take both forms: a title,
-a new label name or a checklist item sent back as shown is stored without the escapes.
+a label name or a checklist item sent back as shown means the text without the escapes, and the
+length limits count that text.
 
 ## 12. OAuth for `/mcp` (FR-MCP-10)
 

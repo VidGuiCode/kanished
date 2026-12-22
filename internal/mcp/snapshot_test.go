@@ -133,8 +133,8 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if src.calls[0] != 500 || canon(t, fresh) != canon(t, st) {
-		t.Fatalf("fresh loader: first after = %d, want 500, or state differs", src.calls[0])
+	if src.calls[0] != 499 || canon(t, fresh) != canon(t, st) {
+		t.Fatalf("fresh loader: first after = %d, want 499, or state differs", src.calls[0])
 	}
 }
 
@@ -371,7 +371,7 @@ func TestUnreadableNewestSnapshot(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if fmt.Sprint(src.befores) != "[0 600]" || src.calls[0] != 500 {
+			if fmt.Sprint(src.befores) != "[0 600]" || src.calls[0] != 499 {
 				t.Fatalf("snapshots asked before %v, events after %v", src.befores, src.calls)
 			}
 			if canon(t, st) != want {
@@ -496,12 +496,25 @@ func TestRestoredBackupThatGrewAgain(t *testing.T) {
 }
 
 // TestRestoredBackupAtSnapshot: the same for a Loader whose state ends with its snapshot. It learns
-// the id of that last event with the first refresh after the load.
+// the id of that last event with the load itself, so one call before the restore is enough. A call
+// that failed after the snapshot was read knows no id, so the next one starts again.
 func TestRestoredBackupAtSnapshot(t *testing.T) {
+	for name, calls := range map[string]int{"one call": 1, "two calls": 2, "a failed call": 0} {
+		t.Run(name, func(t *testing.T) { restoredAtSnapshot(t, calls) })
+	}
+}
+
+func restoredAtSnapshot(t *testing.T, calls int) {
 	k := testKey(t)
 	src, all := compacted(t, k, 10, 1, 10)
 	l := newTestLoader(src, k, &bytes.Buffer{})
-	for range 2 {
+	if calls == 0 {
+		src.failAfter = 1
+		if _, err := l.Refresh(context.Background()); err == nil {
+			t.Fatal("the failed events request gave no error")
+		}
+	}
+	for range calls {
 		if _, err := l.Refresh(context.Background()); err != nil {
 			t.Fatal(err)
 		}
@@ -518,6 +531,12 @@ func TestRestoredBackupAtSnapshot(t *testing.T) {
 	st, err := l.Refresh(context.Background())
 	if err != nil || canon(t, st) != canon(t, replay(t, src.envs, k)) {
 		t.Fatalf("the board mixes the time before and after the restore: %v", err)
+	}
+	// The next snapshot, which every new client starts from, holds nothing from before the restore.
+	grow(t, k, src, 500)
+	sink := &fakeSink{}
+	if !snapshotDue(t, l, sink) || canon(t, writtenState(t, k, sink)) != canon(t, replay(t, src.envs, k)) {
+		t.Fatal("the written snapshot mixes the boards before and after the restore")
 	}
 }
 

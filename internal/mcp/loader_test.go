@@ -262,8 +262,9 @@ func TestLoaderSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if src.calls[0] != 10 {
-		t.Fatalf("events asked after %d, want 10", src.calls[0])
+	// The first page asks for the snapshot's last event as well, so that its id is known.
+	if src.calls[0] != 9 {
+		t.Fatalf("events asked after %d, want 9", src.calls[0])
 	}
 	if canon(t, st) != canon(t, replay(t, all, k)) {
 		t.Fatal("snapshot + events differ from the full replay")

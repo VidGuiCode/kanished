@@ -255,7 +255,8 @@ func TestLoadFromSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Cards) != 3 || strings.Join(f.afters, ",") != "3" {
+	// From the snapshot's last event on, whose id the next load compares.
+	if len(got.Cards) != 3 || strings.Join(f.afters, ",") != "2" {
 		t.Fatalf("cards %d, afters %v", len(got.Cards), f.afters)
 	}
 }
