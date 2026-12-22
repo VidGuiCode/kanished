@@ -50,7 +50,7 @@ func TestStoreTotalSizeAndCount(t *testing.T) {
 	const a, b = "AAAAAAAAAAAAAAAAAAAAAA", "BBBBBBBBBBBBBBBBBBBBBA"
 	createTestRoom(t, st, a)
 	createTestRoom(t, st, b)
-	if _, _, _, err := st.AppendEvent(ctx, a, "CCCCCCCCCCCCCCCCCCCCCA", "link:edit", strings.Repeat("x", 10_000), 1); err != nil {
+	if _, _, _, err := st.AppendEvent(ctx, a, "CCCCCCCCCCCCCCCCCCCCCA", linkCred(st, a, RoleEdit), strings.Repeat("x", 10_000), 1); err != nil {
 		t.Fatal(err)
 	}
 	// Foreign files: never counted as rooms; a foreign .db file in rooms/ counts toward the size,
@@ -200,6 +200,22 @@ func TestMapDiskFull(t *testing.T) {
 	}
 }
 
+func TestDiskFullCode(t *testing.T) {
+	for code, want := range map[int]bool{
+		13:         true,  // SQLITE_FULL
+		13 | 1<<8:  true,  // an extended code of it
+		10 | 19<<8: true,  // SQLITE_IOERR_SHMSIZE
+		10:         false, // SQLITE_IOERR
+		10 | 3<<8:  false, // SQLITE_IOERR_WRITE
+		14:         false, // SQLITE_CANTOPEN
+		0:          false,
+	} {
+		if got := diskFullCode(code); got != want {
+			t.Errorf("diskFullCode(%d) = %t, want %t", code, got, want)
+		}
+	}
+}
+
 // capRoom limits the room's open connection to its current page count, so the next write that
 // needs a new page fails with SQLITE_FULL — a disk-full simulation through the real store path.
 func capRoom(t *testing.T, st *Store, roomID string) {
@@ -225,16 +241,16 @@ func TestDiskFullStoreWrites(t *testing.T) {
 	ctx := context.Background()
 	st := newTestStore(t)
 	createTestRoom(t, st, testRoomID)
-	if _, _, _, err := st.AppendEvent(ctx, testRoomID, "EEEEEEEEEEEEEEEEEEEEEA", "link:edit", "small", 1); err != nil {
+	if _, _, _, err := st.AppendEvent(ctx, testRoomID, "EEEEEEEEEEEEEEEEEEEEEA", linkCred(st, testRoomID, RoleEdit), "small", 1); err != nil {
 		t.Fatal(err)
 	}
 	capRoom(t, st, testRoomID)
 	big := strings.Repeat("x", 200_000)
-	_, _, _, err := st.AppendEvent(ctx, testRoomID, "FFFFFFFFFFFFFFFFFFFFFA", "link:edit", big, 2)
+	_, _, _, err := st.AppendEvent(ctx, testRoomID, "FFFFFFFFFFFFFFFFFFFFFA", linkCred(st, testRoomID, RoleEdit), big, 2)
 	if !errors.Is(err, ErrStorageFull) {
 		t.Fatalf("AppendEvent on a full disk: %v, want ErrStorageFull", err)
 	}
-	if err := st.PutSnapshot(ctx, testRoomID, 1, big, 1, 3); !errors.Is(err, ErrStorageFull) {
+	if _, err := st.PutSnapshot(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), 1, big, 1, 3); !errors.Is(err, ErrStorageFull) {
 		t.Fatalf("PutSnapshot on a full disk: %v, want ErrStorageFull", err)
 	}
 	evs, lastSeq, err := st.Events(ctx, testRoomID, 0, 100)
@@ -242,7 +258,7 @@ func TestDiskFullStoreWrites(t *testing.T) {
 		t.Fatalf("room after the failed writes: %d events, lastSeq %d, err %v", len(evs), lastSeq, err)
 	}
 	// An idempotent retry of the stored event still answers without a write.
-	seq, _, found, err := st.EventByID(ctx, testRoomID, "EEEEEEEEEEEEEEEEEEEEEA")
+	seq, _, found, err := st.EventByID(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), "EEEEEEEEEEEEEEEEEEEEEA")
 	if err != nil || !found || seq != 1 {
 		t.Errorf("EventByID = %d %v %v", seq, found, err)
 	}
@@ -252,20 +268,20 @@ func TestEventByID(t *testing.T) {
 	ctx := context.Background()
 	st := newTestStore(t)
 	createTestRoom(t, st, testRoomID)
-	if _, _, _, err := st.AppendEvent(ctx, testRoomID, "EEEEEEEEEEEEEEEEEEEEEA", "link:edit", "b", 42); err != nil {
+	if _, _, _, err := st.AppendEvent(ctx, testRoomID, "EEEEEEEEEEEEEEEEEEEEEA", linkCred(st, testRoomID, RoleEdit), "b", 42); err != nil {
 		t.Fatal(err)
 	}
-	seq, ts, found, err := st.EventByID(ctx, testRoomID, "EEEEEEEEEEEEEEEEEEEEEA")
+	seq, ts, found, err := st.EventByID(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), "EEEEEEEEEEEEEEEEEEEEEA")
 	if err != nil || !found || seq != 1 || ts != 42 {
 		t.Errorf("stored id: %d %d %v %v", seq, ts, found, err)
 	}
-	if _, _, found, err := st.EventByID(ctx, testRoomID, "GGGGGGGGGGGGGGGGGGGGGA"); err != nil || found {
+	if _, _, found, err := st.EventByID(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), "GGGGGGGGGGGGGGGGGGGGGA"); err != nil || found {
 		t.Errorf("unknown id: found %v err %v", found, err)
 	}
-	if _, _, _, err := st.EventByID(ctx, testRoomID, "short"); !errors.Is(err, ErrBadInput) {
+	if _, _, _, err := st.EventByID(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), "short"); !errors.Is(err, ErrBadInput) {
 		t.Errorf("bad id: %v, want ErrBadInput", err)
 	}
-	if _, _, _, err := st.EventByID(ctx, "HHHHHHHHHHHHHHHHHHHHHA", "EEEEEEEEEEEEEEEEEEEEEA"); !errors.Is(err, ErrRoomNotFound) {
+	if _, _, _, err := st.EventByID(ctx, "HHHHHHHHHHHHHHHHHHHHHA", linkCred(st, "HHHHHHHHHHHHHHHHHHHHHA", RoleEdit), "EEEEEEEEEEEEEEEEEEEEEA"); !errors.Is(err, ErrRoomNotFound) {
 		t.Errorf("unknown room: %v, want ErrRoomNotFound", err)
 	}
 }
@@ -312,8 +328,9 @@ func TestStoreRoomSize(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := checkedRoomSize(t, st)
-		seq, _, existed, err := st.AppendEvent(ctx, testRoomID, id, "link:edit", blob, int64(i))
-		if before+int64(len(blob)) <= maxBytes {
+		wal := sumFiles(t, filepath.Join(st.dataDir, "rooms"), testRoomID+".db-wal")
+		seq, _, existed, err := st.AppendEvent(ctx, testRoomID, id, linkCred(st, testRoomID, RoleEdit), blob, int64(i))
+		if before-wal+int64(len(blob)) <= maxBytes { // the WAL never fills a room
 			if err != nil || existed || seq != int64(i) {
 				t.Fatalf("append %d: seq %d, existed %t, err %v", i, seq, existed, err)
 			}
@@ -322,18 +339,21 @@ func TestStoreRoomSize(t *testing.T) {
 		if !errors.Is(err, ErrRoomFull) || existed || before <= initial || checkedRoomSize(t, st) != before {
 			t.Fatalf("expected a full, unchanged room after %d writes, size %d, err %v", i-1, before, err)
 		}
+		if i <= 28 { // 28 of the 32 blobs that make up 1 MiB; the rest is SQLite's own pages
+			t.Fatalf("room full after %d events of 32 KiB, limit 1 MiB", i-1)
+		}
 		rows, last, err := st.Events(ctx, testRoomID, 0, 1000)
 		if err != nil || last != int64(i-1) || len(rows) != i-1 || len(rows) == 0 {
 			t.Fatalf("reading full room: seq %d, rows %d, err %v", last, len(rows), err)
 		}
-		if _, _, found, err := st.EventByID(ctx, testRoomID, id); err != nil || found {
+		if _, _, found, err := st.EventByID(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), id); err != nil || found {
 			t.Fatalf("refused event found %t, err %v", found, err)
 		}
-		seq, ts, existed, err := st.AppendEvent(ctx, testRoomID, rows[0].ID, "link:edit", blob, 999)
+		seq, ts, existed, err := st.AppendEvent(ctx, testRoomID, rows[0].ID, linkCred(st, testRoomID, RoleEdit), blob, 999)
 		if err != nil || !existed || seq != 1 || ts != 1 {
 			t.Fatalf("retry in full room: seq %d, ts %d, existed %t, err %v", seq, ts, existed, err)
 		}
-		if err := st.PutSnapshot(ctx, testRoomID, last, blob, 1, 1000); err != nil {
+		if _, err := st.PutSnapshot(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), last, blob, 1, 1000); err != nil {
 			t.Fatal(err)
 		}
 		if snap, err := st.Snapshot(ctx, testRoomID, 0); err != nil || snap.UpToSeq != last || snap.Blob != blob {
@@ -353,7 +373,7 @@ func TestRoomSizeAfterOtherWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkedRoomSize(t, st)
-	if err := st.ReplaceLink(ctx, testRoomID, RoleEdit, strings.Repeat("a", 64), 1); err != nil {
+	if err := st.ReplaceLink(ctx, testRoomID, linkCred(st, testRoomID, RoleOwner), RoleEdit, strings.Repeat("a", 64), 1); err != nil {
 		t.Fatal(err)
 	}
 	checkedRoomSize(t, st)
@@ -364,7 +384,7 @@ func TestRoomSizeAfterOtherWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkedRoomSize(t, st)
-	if err := st.RevokeToken(ctx, testRoomID, id, 101); err != nil {
+	if err := st.RevokeToken(ctx, testRoomID, linkCred(st, testRoomID, RoleOwner), id, 101); err != nil {
 		t.Fatal(err)
 	}
 	checkedRoomSize(t, st)
@@ -372,7 +392,7 @@ func TestRoomSizeAfterOtherWrites(t *testing.T) {
 	st.closeIdle(time.Now().Add(time.Hour), time.Minute)
 	size := checkedRoomSize(t, st)
 	st.SetLimits(size + 1)
-	if _, _, _, err := st.AppendEvent(ctx, testRoomID, "EEEEEEEEEEEEEEEEEEEEEA", "link:edit", "x", 1); err != nil {
+	if _, _, _, err := st.AppendEvent(ctx, testRoomID, "EEEEEEEEEEEEEEEEEEEEEA", linkCred(st, testRoomID, RoleEdit), "x", 1); err != nil {
 		t.Fatalf("an event exactly at the limit was refused: %v", err)
 	}
 }
@@ -381,6 +401,7 @@ func TestRoomSizeRefreshFailure(t *testing.T) {
 	ctx := t.Context()
 	st := newTestStore(t)
 	createTestRoom(t, st, testRoomID)
+	st.closeIdle(time.Now().Add(time.Hour), time.Minute) // empties the WAL, so the size is pages only
 	size := checkedRoomSize(t, st)
 	r, err := st.acquire(ctx, testRoomID)
 	if err != nil {
@@ -398,7 +419,7 @@ func TestRoomSizeRefreshFailure(t *testing.T) {
 		t.Fatal("failed size refresh did not invalidate cache")
 	}
 	st.SetLimits(size)
-	if _, _, _, err := st.AppendEvent(ctx, testRoomID, "EEEEEEEEEEEEEEEEEEEEEA", "link:edit", "x", 1); !errors.Is(err, ErrRoomFull) {
+	if _, _, _, err := st.AppendEvent(ctx, testRoomID, "EEEEEEEEEEEEEEEEEEEEEA", linkCred(st, testRoomID, RoleEdit), "x", 1); !errors.Is(err, ErrRoomFull) {
 		t.Fatalf("append after cache invalidation: %v, want ErrRoomFull", err)
 	}
 	r.mu.Lock()
@@ -431,4 +452,35 @@ func TestRoomSizeExcludesFreelist(t *testing.T) {
 	if used >= physical {
 		t.Fatalf("free pages still counted: used %d, physical %d", used, physical)
 	}
+}
+
+// TestSmallRoomLimitCountsContent: with a limit below the size a WAL file grows to, small events
+// fill the room with their content, not with the WAL.
+func TestSmallRoomLimitCountsContent(t *testing.T) {
+	ctx := t.Context()
+	st := newTestStore(t)
+	createTestRoom(t, st, testRoomID)
+	const maxBytes = 1 << 20
+	st.SetLimits(maxBytes)
+	edit := linkCred(st, testRoomID, RoleEdit)
+	blob := strings.Repeat("x", 400)
+	for i := 1; i <= 4000; i++ {
+		id, err := crypto.NewID(16)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _, _, err = st.AppendEvent(ctx, testRoomID, id, edit, blob, int64(i))
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, ErrRoomFull) || i <= 1500 {
+			t.Fatalf("event %d of 400 bytes: %v, want ErrRoomFull only near the 1 MiB limit", i, err)
+		}
+		wal := sumFiles(t, filepath.Join(st.dataDir, "rooms"), testRoomID+".db-wal")
+		if used := checkedRoomSize(t, st) - wal; used > maxBytes {
+			t.Errorf("%d bytes of content are above the limit", used)
+		}
+		return
+	}
+	t.Fatal("the room never filled")
 }

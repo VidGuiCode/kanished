@@ -258,12 +258,19 @@ describe("openShareDialog", () => {
   });
 });
 
+// storedBefore is what the fake server has stored until the first reset arrives; from then on the
+// handler of the test answers. openOwnerShare sets it to the versions the dialog opens with.
+let storedBefore: { view: number; edit: number } | null = null;
+
 // fakeApiClient builds an ApiClient whose fetch is the given handler and records every call.
 function fakeApiClient(handler: (call: { url: string; init: RequestInit }) => Response | Promise<Response>) {
   const calls: { url: string; init: RequestInit }[] = [];
   const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const call = { url: String(input), init: init ?? {} };
     calls.push(call);
+    if (storedBefore !== null && call.url.endsWith(`/rooms/${TEST_ROOM}`) && !calls.some((c) => c.url.includes("/links/"))) {
+      return jsonResponse(200, roomInfoBody(storedBefore));
+    }
     return handler(call);
   });
   return { calls, api: new ApiClient({ secret: OWNER, fetchFn: fetchFn as unknown as typeof fetch }) };
@@ -292,6 +299,7 @@ function roomInfoBody(linkVersions: { view: number; edit: number }) {
 
 describe("openShareDialog reset link (P2-18)", () => {
   afterEach(() => {
+    storedBefore = null;
     vi.unstubAllGlobals();
     document.body.replaceChildren();
     localStorage.clear();
@@ -321,6 +329,7 @@ describe("openShareDialog reset link (P2-18)", () => {
     linkVersions: { view: number; edit: number },
     role: "edit" | "view" = "edit",
   ): Promise<HTMLElement> {
+    storedBefore = linkVersions;
     void openShareDialog(fakeSession("owner"), {
       device: device("owner"),
       roomInfo: { role: "owner", linkVersions } as unknown as RoomInfo,
@@ -717,8 +726,236 @@ describe("openShareDialog reset link (P2-18)", () => {
     await waitUntil(() => document.querySelector(".share-revoke-done") !== null, "the revoke result");
     expect(resets(calls)).toHaveLength(2);
     expect(revoked(calls)).toEqual(["tokenid0001"]);
-    // The retry asked nothing again and read the list only once.
-    expect(calls.filter((c) => c.url.endsWith("/tokens"))).toHaveLength(1);
+    // The retry asked nothing again: the list was read once for the question and once after the reset.
+    expect(calls.filter((c) => c.url.endsWith("/tokens"))).toHaveLength(2);
+  });
+
+  it("a 409 keeps the chosen tokens: Reload revokes them, because the old link is gone", async () => {
+    const { calls, row } = await conflictWithChosenToken(3);
+    (row.querySelector(".share-reset-status .retry-button") as HTMLElement).click();
+    await waitUntil(() => document.querySelector(".share-revoke-done") !== null, "the revoke result");
+    expect(revoked(calls)).toEqual(["tokenid0001"]);
+    expect(resets(calls)).toHaveLength(1);
+  });
+
+  it("Reload revokes nothing while the server still has the old link version", async () => {
+    const { calls, row } = await conflictWithChosenToken(1);
+    (row.querySelector(".share-reset-status .retry-button") as HTMLElement).click();
+    await waitUntil(() => !row.isConnected, "the rebuilt rows");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(revoked(calls)).toEqual([]);
+  });
+
+  // conflictWithChosenToken answers "Reset and revoke these" for one token of join link version 1;
+  // the server refuses the reset with a 409 and then reports editVersion as the stored version.
+  async function conflictWithChosenToken(editVersion: number) {
+    const tokens = [await tokenRow("tokenid0001", "Agent A", { role: "edit", linkVersion: 1 })];
+    const { calls, api } = fakeApiClient((call) => {
+      const method = call.init.method ?? "GET";
+      if (call.url.endsWith("/tokens")) return jsonResponse(200, { tokens });
+      if (method === "DELETE") return new Response(null, { status: 204 });
+      if (method === "POST") return jsonResponse(409, { error: { code: "conflict", message: "x" } });
+      return jsonResponse(200, roomInfoBody({ view: 1, edit: editVersion }));
+    });
+    const row = await openOwnerShare(api, { view: 1, edit: 1 });
+    await confirmOpen(row);
+    (resetDialog().querySelector(".dialog-confirm") as HTMLElement).click();
+    await retryShown(row);
+    expect(revoked(calls)).toEqual([]);
+    return { calls, row };
+  }
+
+  // resetWithLateToken opens the question with one token, lets the old link create a second one
+  // while the question is open, and answers "Reset and revoke these". listAfter is the answer to
+  // every token list after the question.
+  async function resetWithLateToken(listAfter: (tokens: unknown[]) => Response): Promise<Call[]> {
+    const first = await tokenRow("tokenid0001", "Agent A", { role: "edit", linkVersion: 1 });
+    const late = await tokenRow("tokenid0002", "Late", { role: "edit", linkVersion: 1 });
+    const newLink = await tokenRow("tokenid0003", "New link", { role: "edit", linkVersion: 2 });
+    let lists = 0;
+    const { calls, api } = fakeApiClient((call) => {
+      const method = call.init.method ?? "GET";
+      if (call.url.endsWith("/tokens")) {
+        lists += 1;
+        return lists === 1 ? jsonResponse(200, { tokens: [first] }) : listAfter([first, late, newLink]);
+      }
+      if (method === "DELETE" || method === "POST") return new Response(null, { status: 204 });
+      return jsonResponse(200, roomInfoBody({ view: 1, edit: 2 }));
+    });
+    const row = await openOwnerShare(api, { view: 1, edit: 1 });
+    await confirmOpen(row);
+    (resetDialog().querySelector(".dialog-confirm") as HTMLElement).click();
+    await waitUntil(() => document.querySelector(".share-revoke-done") !== null, "the revoke result");
+    return calls;
+  }
+
+  it("a token the old link created after the question was opened is revoked as well", async () => {
+    const calls = await resetWithLateToken((tokens) => jsonResponse(200, { tokens }));
+    expect(revoked(calls)).toEqual(["tokenid0001", "tokenid0002"]);
+    expect(revokeStatus().textContent).toBe("The API tokens of the old link were revoked.");
+  });
+
+  it("when the list cannot be read after the reset, the named tokens are revoked and the line says to look for others", async () => {
+    const calls = await resetWithLateToken(() => jsonResponse(500, { error: { code: "internal", message: "x" } }));
+    expect(revoked(calls)).toEqual(["tokenid0001"]);
+    expect(revokeStatus().textContent).toBe("The listed API tokens were revoked. Look at the API tokens page for others.");
+  });
+
+  // ---- A reset from an old page, and a reset whose answer got lost ----
+
+  // linkServer behaves like the real server for the join link: a reset must send the stored version
+  // + 1, everything else is a 409. onReset may lose the answer or act before the request is handled.
+  // versionReads "fail" makes the room info fail until the first reset.
+  function linkServer(
+    stored: number,
+    o: { tokens?: unknown[]; onReset?: (nth: number, server: { stored: number }) => "lost" | void; versionReads?: "fail" } = {},
+  ) {
+    const server = { stored };
+    let nth = 0;
+    const { calls, api } = fakeApiClient((call) => {
+      const method = call.init.method ?? "GET";
+      if (call.url.endsWith("/tokens")) return jsonResponse(200, { tokens: o.tokens ?? [] });
+      if (method === "DELETE") return new Response(null, { status: 204 });
+      if (method === "POST") {
+        nth += 1;
+        const answer = o.onReset?.(nth, server);
+        const { version } = JSON.parse(String(call.init.body)) as { version: number };
+        const ok = version === server.stored + 1;
+        if (ok) server.stored = version;
+        if (answer === "lost") throw new TypeError("connection lost");
+        return ok ? new Response(null, { status: 204 }) : jsonResponse(409, { error: { code: "conflict", message: "x" } });
+      }
+      if (o.versionReads === "fail" && nth === 0) return jsonResponse(500, { error: { code: "internal", message: "x" } });
+      return jsonResponse(200, roomInfoBody({ view: 1, edit: server.stored }));
+    });
+    return { calls, api, server };
+  }
+
+  // openStale opens the dialog with join link version 1, whatever the server has stored.
+  async function openStale(api: ApiClient): Promise<HTMLElement> {
+    const row = await openOwnerShare(api, { view: 1, edit: 1 });
+    storedBefore = null; // linkServer answers every read itself
+    return row;
+  }
+  const confirmReset = (): void => (resetDialog().querySelector(".dialog-confirm") as HTMLElement).click();
+  const joinRow = (): HTMLElement => document.querySelector('.share-row[data-role="edit"]') as HTMLElement;
+  const joinSecret = (): string => b64u(parseLink((joinRow().querySelector(".share-link") as HTMLInputElement).value).secret);
+  const sentVersions = (calls: Call[]): number[] =>
+    resets(calls).map((c) => (JSON.parse(String(c.init.body)) as { version: number }).version);
+
+  it("a page that still shows an old version resets the link the server has now", async () => {
+    const { calls, api, server } = linkServer(2, {
+      tokens: [
+        await tokenRow("tokenid0001", "Old link", { role: "edit", linkVersion: 1 }),
+        await tokenRow("tokenid0002", "Carol", { role: "edit", linkVersion: 2 }),
+      ],
+    });
+    await openStale(api);
+    await confirmOpen(joinRow());
+    // The question names the tokens of the link that stops working.
+    expect(resetDialog().querySelector(".share-reset-tokens")?.textContent).toBe(oldTokensLine(["Carol"]));
+    confirmReset();
+    await waitUntil(() => document.querySelector(".share-revoke-done") !== null, "the revoke result");
+    expect(sentVersions(calls)).toEqual([3]);
+    expect(server.stored).toBe(3);
+    expect(joinSecret()).toBe(b64u(await deriveLinkSecret(OWNER, "edit", 3)));
+    expect(revoked(calls)).toEqual(["tokenid0002"]);
+  });
+
+  it("the answer to a reset got lost: Try again finds it stored, shows the new link and revokes the chosen tokens", async () => {
+    const { calls, api, server } = linkServer(1, {
+      tokens: [await tokenRow("tokenid0001", "Agent A", { role: "edit", linkVersion: 1 })],
+      onReset: (nth) => (nth === 1 ? "lost" : undefined),
+    });
+    await openStale(api);
+    await confirmOpen(joinRow());
+    confirmReset();
+    await retryShown(joinRow());
+    expect(joinRow().querySelector(".share-reset-status .retry-button")?.textContent).toBe("Try again");
+    (joinRow().querySelector(".share-reset-status .retry-button") as HTMLElement).click();
+    await waitUntil(() => document.querySelector(".share-revoke-done") !== null, "the revoke result");
+    expect(sentVersions(calls)).toEqual([2, 2]);
+    expect(server.stored).toBe(2);
+    expect(joinRow().querySelector(".share-reset-note")).not.toBeNull();
+    expect(joinSecret()).toBe(b64u(await deriveLinkSecret(OWNER, "edit", 2)));
+    expect(revoked(calls)).toEqual(["tokenid0001"]);
+  });
+
+  // A 409 stays a conflict with Reload, never a success, in each of these cases.
+  it.each([
+    // Another device was faster while the question was open; no answer of this page got lost.
+    { name: "another device reset first", stored: 1, versionReads: undefined, lost: false, otherDevice: 2 },
+    // This page's answer got lost, and another device reset the link once more after it.
+    { name: "another device reset after a lost answer", stored: 1, versionReads: undefined, lost: true, otherDevice: 3 },
+    // The server could not name the version before the question, so version 2 may be older than it.
+    { name: "the old version is not known for sure", stored: 2, versionReads: "fail" as const, lost: true, otherDevice: 2 },
+  ])("a 409 is no success: $name", async (c) => {
+    const { api } = linkServer(c.stored, {
+      versionReads: c.versionReads,
+      onReset: (nth, server) => {
+        if (c.lost && nth === 1) return "lost";
+        server.stored = c.otherDevice;
+      },
+    });
+    await openStale(api);
+    await confirmOpen(joinRow());
+    confirmReset();
+    await retryShown(joinRow());
+    if (c.lost) {
+      (joinRow().querySelector(".share-reset-status .retry-button") as HTMLElement).click();
+      await waitUntil(() => joinRow().querySelector(".share-reset-status .retry-button")?.textContent === "Reload", "Reload");
+    }
+    expect(joinRow().querySelector(".share-reset-status .retry-button")?.textContent).toBe("Reload");
+    expect(document.querySelector(".share-reset-note")).toBeNull();
+  });
+
+  // ---- A token the old link made while the question was open, after a reset that revokes nothing ----
+
+  // resetWithout answers the question with the given button; before are the tokens it can name, after
+  // are the tokens the server lists from then on ("fail" = the list cannot be read).
+  async function resetWithout(button: string, before: unknown[], after: unknown[] | "fail"): Promise<Call[]> {
+    let lists = 0;
+    const { calls, api } = fakeApiClient((call) => {
+      const method = call.init.method ?? "GET";
+      if (call.url.endsWith("/tokens")) {
+        lists += 1;
+        const tokens = lists === 1 ? before : after;
+        return tokens === "fail" ? jsonResponse(500, { error: { code: "internal", message: "x" } }) : jsonResponse(200, { tokens });
+      }
+      if (method === "DELETE" || method === "POST") return new Response(null, { status: 204 });
+      return jsonResponse(200, roomInfoBody({ view: 1, edit: 2 }));
+    });
+    const row = await openOwnerShare(api, { view: 1, edit: 1 });
+    await confirmOpen(row);
+    (resetDialog().querySelector(button) as HTMLElement).click();
+    await waitUntil(() => revokeStatus()?.textContent !== "", "the line about the tokens");
+    return calls;
+  }
+
+  it.each([
+    { name: "Reset", button: ".dialog-confirm", named: false, done: "The API tokens of the old link were revoked." },
+    {
+      name: "Reset only",
+      button: ".share-reset-only",
+      named: true,
+      done: "The listed API tokens were revoked. Look at the API tokens page for others.",
+    },
+  ])("after '$name' a token made while the question was open is named and can be revoked", async (c) => {
+    const known = c.named ? [await tokenRow("tokenid0001", "Agent A", { role: "edit", linkVersion: 1 })] : [];
+    const late = await tokenRow("tokenid0002", "Late", { role: "edit", linkVersion: 1 });
+    const newLink = await tokenRow("tokenid0003", "New link", { role: "edit", linkVersion: 2 });
+    const calls = await resetWithout(c.button, known, [...known, late, newLink]);
+    expect(revokeStatus().querySelector(".share-revoke-named")?.textContent).toBe("1 API token was created with the old link: Late. It still works.");
+    expect(revoked(calls)).toEqual([]);
+    (revokeStatus().querySelector(".share-revoke-left") as HTMLElement).click();
+    await waitUntil(() => document.querySelector(".share-revoke-done") !== null, "the revoke result");
+    expect(revoked(calls)).toEqual(["tokenid0002"]);
+    expect(revokeStatus().textContent).toBe(c.done);
+  });
+
+  it("the token list cannot be read after a plain reset: the dialog says so", async () => {
+    await resetWithout(".dialog-confirm", [], "fail");
+    expect(revokeStatus().textContent).toBe(TOKENS_NOT_CHECKED);
   });
 
   it("a member gets no Reset button", async () => {

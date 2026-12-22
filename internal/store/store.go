@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -65,7 +66,10 @@ func (r Role) Allows(need Role) bool {
 
 // Credential is one access credential. ID is the envelope actor ("link:view", …, "token:<id>").
 // Kind is "" for a link and "local" or "web" for an API token; LinkVersion is the row's
-// link_version (tokens 0). Burn is always false: tokens have no burn right (OQ-10).
+// link_version (tokens 0). Burn is always false: tokens have no burn right (OQ-10). Only
+// Authenticate returns one that the write methods accept: they check its hash again inside their
+// own transaction, because a request body can arrive long after the credential was replaced or
+// revoked.
 type Credential struct {
 	ID          string
 	Role        Role
@@ -74,6 +78,8 @@ type Credential struct {
 	Burn        bool
 	Kind        string
 	LinkVersion int
+
+	hash string // the secret hash Authenticate matched; never exposed (checkCredential)
 }
 
 // RoomMeta is the room row plus its used page and WAL bytes (PROTOCOL.md §6.1).
@@ -117,6 +123,7 @@ type roomDB struct {
 	db        *sql.DB
 	mu        sync.Mutex // writer lock: serialises event appends and snapshot writes
 	sizeBytes int64      // used pages plus WAL, guarded by mu; zero means refresh before use
+	walBytes  int64      // the WAL's part of sizeBytes, guarded by mu
 	refs      int
 	lastUsed  time.Time
 	memAct    atomic.Int64 // newest activity time seen while open; written to disk at most once a minute
@@ -230,7 +237,9 @@ func (st *Store) closeIdle(now time.Time, maxIdle time.Duration) {
 // acquire validates the room id (before building any path — this blocks path traversal), opens
 // the room file if needed and takes a reference. release drops it. Opening and the schema check
 // run under st.mu: two concurrent first opens of an old room would otherwise both migrate it, and
-// the second ALTER TABLE / CREATE TABLE would fail on the already migrated file.
+// the second ALTER TABLE / CREATE TABLE would fail on the already migrated file. A room can be opened
+// on a full disk too (dsnFullDisk), except one of an older schema, which needs space to migrate →
+// ErrStorageFull.
 func (st *Store) acquire(ctx context.Context, roomID string) (*roomDB, error) {
 	if !crypto.ValidRoomID(roomID) {
 		return nil, ErrRoomNotFound
@@ -251,13 +260,12 @@ func (st *Store) acquire(ctx context.Context, roomID string) (*roomDB, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, ErrRoomNotFound
 	}
-	db, err := sql.Open("sqlite", dsn(path, false))
-	if err != nil {
-		return nil, fmt.Errorf("open room: %w", err)
+	db, err := openRoomFile(ctx, dsn(path, false))
+	if err = mapDiskFull(err); errors.Is(err, ErrStorageFull) {
+		db, err = openRoomFile(ctx, dsnFullDisk(path))
+		err = mapDiskFull(err)
 	}
-	db.SetMaxOpenConns(1)
-	if err := checkSchema(ctx, db); err != nil {
-		_ = db.Close()
+	if err != nil {
 		return nil, err
 	}
 	r := &roomDB{db: db, refs: 1, lastUsed: time.Now()}
@@ -266,6 +274,20 @@ func (st *Store) acquire(ctx context.Context, roomID string) (*roomDB, error) {
 	}
 	st.rooms[roomID] = r
 	return r, nil
+}
+
+// openRoomFile opens an existing room file with one connection and checks its schema.
+func openRoomFile(ctx context.Context, dsn string) (*sql.DB, error) {
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open room: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	if err := checkSchema(ctx, db); err != nil {
+		_ = db.Close() // the schema error says more
+		return nil, err
+	}
+	return db, nil
 }
 
 // release drops a reference taken by acquire.
@@ -283,6 +305,10 @@ func (st *Store) roomPath(roomID string) string {
 	return filepath.Join(st.dataDir, "rooms", roomID+".db")
 }
 
+// uriPath escapes the characters that end or change the path of a SQLite file: URI, so a data
+// directory whose name has one of them is opened as it is written.
+var uriPath = strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23")
+
 // dsn builds the SQLite DSN: busy timeout 5 s, synchronous FULL (an acknowledged event survives
 // power loss). mode=rw never creates a file; mode=rwc is used only when creating. WAL journal is
 // set in the DSN for existing rooms; a NEW room must not open in WAL yet: PRAGMA auto_vacuum is a
@@ -292,7 +318,7 @@ func dsn(path string, create bool) string {
 	if create {
 		mode = "rwc"
 	}
-	d := "file:" + filepath.ToSlash(path) +
+	d := "file:" + uriPath.Replace(filepath.ToSlash(path)) +
 		"?mode=" + mode +
 		"&_pragma=busy_timeout(5000)" +
 		"&_pragma=synchronous(FULL)"
@@ -300,6 +326,20 @@ func dsn(path string, create bool) string {
 		d += "&_pragma=journal_mode(WAL)"
 	}
 	return d
+}
+
+// dsnFullDisk is the DSN for an existing room on a full disk. SQLite normally needs a new -shm file
+// before it can read a room in WAL mode, and a full disk has no space for it; with exclusive
+// locking it keeps that index in memory instead. Exclusive locking must be set before the file is
+// first read, so journal_mode is left out: the file is in WAL mode already. The room keeps this
+// mode until it is closed for being idle, also when there is space again; only other programs
+// notice, because they cannot open the file meanwhile.
+func dsnFullDisk(path string) string {
+	return "file:" + uriPath.Replace(filepath.ToSlash(path)) +
+		"?mode=rw" +
+		"&_pragma=busy_timeout(5000)" +
+		"&_pragma=locking_mode(EXCLUSIVE)" +
+		"&_pragma=synchronous(FULL)"
 }
 
 // removeRoomFiles removes the room's .db, -wal and -shm; missing files are fine (PROTOCOL.md §8).

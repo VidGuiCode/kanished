@@ -12,8 +12,8 @@ import (
 
 // EventByID returns the seq and ts of the stored event with eventID, found=false when the room
 // has no such event. The server uses it to answer an idempotent retry before the storage check
-// (P3-15).
-func (st *Store) EventByID(ctx context.Context, roomID, eventID string) (seq, ts int64, found bool, err error) {
+// (P3-15), so it checks by like AppendEvent does: no longer valid → ErrUnauthorized.
+func (st *Store) EventByID(ctx context.Context, roomID string, by Credential, eventID string) (seq, ts int64, found bool, err error) {
 	if !crypto.ValidRoomID(eventID) {
 		return 0, 0, false, ErrBadInput
 	}
@@ -22,7 +22,15 @@ func (st *Store) EventByID(ctx context.Context, roomID, eventID string) (seq, ts
 		return 0, 0, false, err
 	}
 	defer st.release(r)
-	err = r.db.QueryRowContext(ctx, `SELECT seq, ts FROM events WHERE id = ?`, eventID).Scan(&seq, &ts)
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, 0, false, fmt.Errorf("begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }() // read only
+	if err := checkCredential(ctx, tx, by); err != nil {
+		return 0, 0, false, err
+	}
+	err = tx.QueryRowContext(ctx, `SELECT seq, ts FROM events WHERE id = ?`, eventID).Scan(&seq, &ts)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, 0, false, nil
 	}
@@ -32,13 +40,14 @@ func (st *Store) EventByID(ctx context.Context, roomID, eventID string) (seq, ts
 	return seq, ts, true, nil
 }
 
-// AppendEvent stores one event under the room's writer lock in one transaction. Posting the same
+// AppendEvent stores one event of by under the room's writer lock in one transaction; by.ID is the
+// event's actor, and a credential that is no longer valid → ErrUnauthorized. Posting the same
 // event id twice returns the existing seq and ts with existed = true (idempotent retry,
 // PROTOCOL.md §4.1). seq starts at 1 and is strictly increasing per room. A full disk →
 // ErrStorageFull; the transaction is rolled back and the room stays readable.
-func (st *Store) AppendEvent(ctx context.Context, roomID, eventID, actor, blob string, now int64) (seq, ts int64, existed bool, err error) {
+func (st *Store) AppendEvent(ctx context.Context, roomID, eventID string, by Credential, blob string, now int64) (seq, ts int64, existed bool, err error) {
 	defer func() { err = mapDiskFull(err) }()
-	if !crypto.ValidRoomID(eventID) || actor == "" || len(actor) > 64 || blob == "" {
+	if !crypto.ValidRoomID(eventID) || by.ID == "" || len(by.ID) > 64 || blob == "" {
 		return 0, 0, false, ErrBadInput
 	}
 	r, err := st.acquire(ctx, roomID)
@@ -49,6 +58,7 @@ func (st *Store) AppendEvent(ctx context.Context, roomID, eventID, actor, blob s
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	st.reclaimWAL(ctx, r, roomID, int64(len(blob)))
 
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -56,6 +66,9 @@ func (st *Store) AppendEvent(ctx context.Context, roomID, eventID, actor, blob s
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	if err := checkCredential(ctx, tx, by); err != nil {
+		return 0, 0, false, err
+	}
 	var existingSeq, existingTS int64
 	err = tx.QueryRowContext(ctx, `SELECT seq, ts FROM events WHERE id = ?`, eventID).
 		Scan(&existingSeq, &existingTS)
@@ -69,17 +82,9 @@ func (st *Store) AppendEvent(ctx context.Context, roomID, eventID, actor, blob s
 		return 0, 0, false, fmt.Errorf("lookup event id: %w", err)
 	}
 
-	// Retries above add no data. Check only new events, under the same lock
-	// as the write, and use subtraction to avoid overflowing the sum.
-	if maxBytes := st.maxRoomSize.Load(); maxBytes > 0 {
-		if r.sizeBytes == 0 {
-			if err := st.loadSize(ctx, r, roomID, tx); err != nil {
-				return 0, 0, false, err
-			}
-		}
-		if int64(len(blob)) > maxBytes-r.sizeBytes {
-			return 0, 0, false, ErrRoomFull
-		}
+	// Retries above add no data, so only a new event is checked, under the same lock as the write.
+	if err := st.checkRoomSize(ctx, r, roomID, tx, int64(len(blob))); err != nil {
+		return 0, 0, false, err
 	}
 
 	var lastSeq int64
@@ -89,7 +94,7 @@ func (st *Store) AppendEvent(ctx context.Context, roomID, eventID, actor, blob s
 	seq = lastSeq + 1
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO events (seq, id, actor, ts, blob) VALUES (?, ?, ?, ?, ?)`,
-		seq, eventID, actor, now, blob); err != nil {
+		seq, eventID, by.ID, now, blob); err != nil {
 		return 0, 0, false, fmt.Errorf("insert event: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE room SET last_seq = ? WHERE id = 1`, seq); err != nil {
@@ -191,25 +196,25 @@ const snapshotOverlap = 1000
 // for a day still finds the events it needs.
 const eventMinAgeMillis = 7 * 24 * 60 * 60 * 1000
 
-// PutSnapshot stores a snapshot under the writer lock, then keeps the snapshotsKept newest
+// PutSnapshot stores a snapshot of by (no longer valid → ErrUnauthorized) under the writer lock, then keeps the snapshotsKept newest
 // snapshots and compacts old events (PROTOCOL.md §6.3): an event is deleted only when its seq is
 // at or below the oldest kept snapshot minus snapshotOverlap and it is older than
 // eventMinAgeMillis at now. upToSeq < 1, an empty blob or formatVersion < 1 → ErrBadInput;
 // upToSeq > lastSeq or at or below the newest stored snapshot → ErrConflict; an upToSeq that is
-// already stored commits nothing and returns nil, so the stored snapshot always wins. now is the
-// server clock in milliseconds. After the commit it runs PRAGMA incremental_vacuum (outside the
+// already stored commits nothing and returns stored = false, so the stored snapshot always wins. now
+// is the server clock in milliseconds. After the commit it runs PRAGMA incremental_vacuum (outside the
 // transaction) to give the freed pages back to the file; a vacuum error is logged with the room id
 // and does not fail the request. last_seq and idempotency for recent event ids are unaffected —
 // note that an event id older than the compaction point may be appended again (accepted: clients
 // retry within seconds, not after 1 000 events). A full disk → ErrStorageFull.
-func (st *Store) PutSnapshot(ctx context.Context, roomID string, upToSeq int64, blob string, formatVersion int, now int64) (err error) {
+func (st *Store) PutSnapshot(ctx context.Context, roomID string, by Credential, upToSeq int64, blob string, formatVersion int, now int64) (stored bool, err error) {
 	defer func() { err = mapDiskFull(err) }()
 	if upToSeq < 1 || blob == "" || formatVersion < 1 {
-		return ErrBadInput
+		return false, ErrBadInput
 	}
 	r, err := st.acquire(ctx, roomID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer st.release(r)
 
@@ -218,16 +223,19 @@ func (st *Store) PutSnapshot(ctx context.Context, roomID string, upToSeq int64, 
 
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("begin snapshot tx: %w", err)
+		return false, fmt.Errorf("begin snapshot tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	if err := checkCredential(ctx, tx, by); err != nil {
+		return false, err
+	}
 	var lastSeq int64
 	if err := tx.QueryRowContext(ctx, `SELECT last_seq FROM room WHERE id = 1`).Scan(&lastSeq); err != nil {
-		return fmt.Errorf("read last_seq: %w", err)
+		return false, fmt.Errorf("read last_seq: %w", err)
 	}
 	if upToSeq > lastSeq {
-		return ErrConflict
+		return false, ErrConflict
 	}
 	var newest int64
 	err = tx.QueryRowContext(ctx, `SELECT up_to_seq FROM snapshots ORDER BY up_to_seq DESC LIMIT 1`).Scan(&newest)
@@ -236,39 +244,39 @@ func (st *Store) PutSnapshot(ctx context.Context, roomID string, upToSeq int64, 
 		// Older than the stored snapshot → refused. At the same position → the stored snapshot
 		// stays and nothing is written (a second writer at the same point may be wrong).
 		if upToSeq == newest {
-			return nil
+			return false, nil
 		}
-		return ErrConflict
+		return false, ErrConflict
 	case err != nil && !errors.Is(err, sql.ErrNoRows):
-		return fmt.Errorf("read snapshot: %w", err)
+		return false, fmt.Errorf("read snapshot: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO snapshots (up_to_seq, blob, ts, format_version) VALUES (?, ?, ?, ?)`,
 		upToSeq, blob, now, formatVersion); err != nil {
-		return fmt.Errorf("write snapshot: %w", err)
+		return false, fmt.Errorf("write snapshot: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM snapshots WHERE up_to_seq NOT IN (SELECT up_to_seq FROM snapshots ORDER BY up_to_seq DESC LIMIT ?)`,
 		snapshotsKept); err != nil {
-		return fmt.Errorf("prune snapshots: %w", err)
+		return false, fmt.Errorf("prune snapshots: %w", err)
 	}
 	var oldest int64
 	if err := tx.QueryRowContext(ctx, `SELECT MIN(up_to_seq) FROM snapshots`).Scan(&oldest); err != nil {
-		return fmt.Errorf("read oldest snapshot: %w", err)
+		return false, fmt.Errorf("read oldest snapshot: %w", err)
 	}
 	if cutoff := oldest - snapshotOverlap; cutoff > 0 {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM events WHERE seq <= ? AND ts < ?`,
 			cutoff, now-eventMinAgeMillis); err != nil {
-			return fmt.Errorf("compact events: %w", err)
+			return false, fmt.Errorf("compact events: %w", err)
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit snapshot tx: %w", err)
+		return false, fmt.Errorf("commit snapshot tx: %w", err)
 	}
 
 	if _, err := r.db.ExecContext(ctx, `PRAGMA incremental_vacuum`); err != nil {
 		st.log.Warn("incremental_vacuum after snapshot", "room", roomID, "err", err)
 	}
 	st.refreshSize(ctx, r, roomID)
-	return nil
+	return true, nil
 }

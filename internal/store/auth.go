@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"database/sql"
+	"errors"
 	"fmt"
 )
 
@@ -46,6 +47,7 @@ func (st *Store) Authenticate(ctx context.Context, roomID, secretHash string) (C
 				Burn:        burn == 1,
 				Kind:        kind.String,
 				LinkVersion: linkVersion,
+				hash:        hash,
 			}
 			found = true
 		}
@@ -57,4 +59,23 @@ func (st *Store) Authenticate(ctx context.Context, roomID, secretHash string) (C
 		return Credential{}, ErrUnauthorized
 	}
 	return cred, nil
+}
+
+// checkCredential reports whether by, as Authenticate returned it, is still valid: its row exists,
+// is not revoked and holds the same hash. Every method that changes a room for a caller runs it
+// first, inside its own transaction, so a link reset or a token revocation that was committed
+// before always wins over a request that started earlier. No longer valid → ErrUnauthorized.
+func checkCredential(ctx context.Context, tx *sql.Tx, by Credential) error {
+	var hash string
+	err := tx.QueryRowContext(ctx, `SELECT hash FROM credentials WHERE id = ? AND revoked = 0`, by.ID).Scan(&hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrUnauthorized
+	}
+	if err != nil {
+		return fmt.Errorf("check credential: %w", err)
+	}
+	if subtle.ConstantTimeCompare([]byte(hash), []byte(by.hash)) != 1 {
+		return ErrUnauthorized
+	}
+	return nil
 }

@@ -18,21 +18,31 @@ import (
 // stays readable: the failed transaction is rolled back (FR-LIMIT-01).
 var ErrStorageFull = errors.New("storage full")
 
-// sqliteFull is the primary result code SQLITE_FULL.
-const sqliteFull = 13
+const (
+	// sqliteFull is the primary result code SQLITE_FULL.
+	sqliteFull = 13
+	// sqliteShmSize is the extended code SQLITE_IOERR_SHMSIZE: the -shm file could not grow, which
+	// is how a full disk shows when a closed room is opened.
+	sqliteShmSize = 4874
+)
+
+// diskFullCode reports whether a SQLite result code means that the disk is full.
+func diskFullCode(code int) bool {
+	return code&0xff == sqliteFull || code == sqliteShmSize
+}
 
 // roomFileRe matches a room database file name: a 22-character room id plus ".db".
 var roomFileRe = regexp.MustCompile(`^[A-Za-z0-9_-]{22}\.db$`)
 
 // mapDiskFull turns a disk-full error into ErrStorageFull: a SQLite error with the result code
-// SQLITE_FULL (also as the primary part of an extended code) or the message "database or disk is
+// SQLITE_FULL (also as the primary part of an extended code) or SQLITE_IOERR_SHMSIZE, the message "database or disk is
 // full", and ENOSPC from a file operation. Every other error is returned unchanged.
 func mapDiskFull(err error) error {
 	if err == nil {
 		return nil
 	}
 	var se *sqlite.Error
-	if errors.As(err, &se) && se.Code()&0xff == sqliteFull {
+	if errors.As(err, &se) && diskFullCode(se.Code()) {
 		return fmt.Errorf("%w: %w", ErrStorageFull, err)
 	}
 	if errors.Is(err, syscall.ENOSPC) || strings.Contains(err.Error(), "database or disk is full") {
@@ -63,13 +73,59 @@ func (st *Store) loadSize(ctx context.Context, r *roomDB, roomID string, db size
 	if err := db.QueryRowContext(ctx, q).Scan(&size); err != nil {
 		return fmt.Errorf("read used room pages: %w", err)
 	}
+	var wal int64
 	info, err := os.Stat(st.roomPath(roomID) + "-wal")
 	if err == nil {
-		size += info.Size()
+		wal = info.Size()
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("stat room WAL: %w", err)
 	}
-	r.sizeBytes = size
+	r.sizeBytes, r.walBytes = size+wal, wal
+	return nil
+}
+
+// reclaimWAL makes room for n more bytes under the room size limit: when the room is over the limit
+// only because of its WAL file, it moves the WAL into the room file and empties it. The WAL holds
+// copies of pages that are counted already and grows to about 4 MB before SQLite does this itself,
+// so without this step a small limit would refuse a nearly empty room. It runs before the
+// transaction that writes, because SQLite cannot checkpoint inside one. A failure is logged only:
+// the write then meets checkRoomSize with the old size. The caller holds r.mu.
+func (st *Store) reclaimWAL(ctx context.Context, r *roomDB, roomID string, n int64) {
+	maxBytes := st.maxRoomSize.Load()
+	if maxBytes <= 0 {
+		return
+	}
+	if r.sizeBytes == 0 {
+		if err := st.loadSize(ctx, r, roomID, r.db); err != nil {
+			return // checkRoomSize measures again and reports the error
+		}
+	}
+	if n <= maxBytes-r.sizeBytes || n > maxBytes-(r.sizeBytes-r.walBytes) {
+		return // fits already, or would not fit with an empty WAL either
+	}
+	if _, err := r.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		st.log.Warn("empty the WAL of a full room", "room", roomID, "err", err)
+		return
+	}
+	st.refreshSize(ctx, r, roomID)
+}
+
+// checkRoomSize returns ErrRoomFull when n more bytes would exceed the room size limit. It runs
+// inside the transaction tx that writes them, under r.mu.
+func (st *Store) checkRoomSize(ctx context.Context, r *roomDB, roomID string, tx *sql.Tx, n int64) error {
+	maxBytes := st.maxRoomSize.Load()
+	if maxBytes <= 0 {
+		return nil
+	}
+	if r.sizeBytes == 0 {
+		if err := st.loadSize(ctx, r, roomID, tx); err != nil {
+			return err
+		}
+	}
+	// A subtraction, so the sum cannot overflow.
+	if n > maxBytes-r.sizeBytes {
+		return ErrRoomFull
+	}
 	return nil
 }
 

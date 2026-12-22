@@ -8,14 +8,18 @@ import (
 )
 
 // ReplaceLink swaps the secret hash of the view or edit link and stores its new link version, in
-// one transaction (PROTOCOL.md §2, §6.1). The browser derives the next secret from the owner
+// one transaction (PROTOCOL.md §2, §6.1). by is the caller's credential; no longer valid →
+// ErrUnauthorized. The browser derives the next secret from the owner
 // secret, so only its hash arrives here. version must be exactly the stored version + 1: two owner
-// devices resetting at the same time then fail cleanly instead of overwriting silently. A hash that
+// devices resetting at the same time then fail cleanly instead of overwriting silently. The stored
+// version with the stored hash is refused as well: every owner page derives the same secret for a
+// version, so a reset from a page that still has the version before it looks like a repeat, and a
+// success would hide that nothing was reset. A hash that
 // another credential of the room already uses is refused too (ErrConflict). The owner link cannot
 // be reset (ErrBadInput); an unknown room is ErrRoomNotFound. Only the link credential is read and
 // written: the API tokens of P3-01 carry the same role as the link they belong to, and their rows
 // keep their hash and version.
-func (st *Store) ReplaceLink(ctx context.Context, roomID string, role Role, secretHash string, version int) error {
+func (st *Store) ReplaceLink(ctx context.Context, roomID string, by Credential, role Role, secretHash string, version int) error {
 	if (role != RoleView && role != RoleEdit) || !validHash(secretHash) || version < 1 {
 		return ErrBadInput
 	}
@@ -33,6 +37,9 @@ func (st *Store) ReplaceLink(ctx context.Context, roomID string, role Role, secr
 		return fmt.Errorf("begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := checkCredential(ctx, tx, by); err != nil {
+		return err
+	}
 
 	// A credential's id is its envelope actor (PROTOCOL.md §4.1), so the link is selected by that
 	// id: P3-01's token rows share the role view or edit, and selecting by role alone would read

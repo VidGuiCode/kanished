@@ -171,18 +171,18 @@ func (s *Server) createRoomCapped(w http.ResponseWriter, r *http.Request, hashes
 }
 
 // handleRoomInfo answers GET /api/v1/rooms/{id} (view role) with the room info of PROTOCOL.md
-// §6.1. It records room activity.
+// §6.1. It records room activity first, so the answer holds the timer this visit has just reset.
 func (s *Server) handleRoomInfo(w http.ResponseWriter, r *http.Request) {
 	roomID, cred, ok := s.authenticate(w, r, store.RoleView)
 	if !ok {
 		return
 	}
+	s.touch(r.Context(), roomID)
 	m, err := s.st.Room(r.Context(), roomID)
 	if err != nil {
 		s.writeStoreError(w, err)
 		return
 	}
-	s.touch(r.Context(), roomID)
 	// linkVersions only for the owner: the join/view link versions let the owner rebuild the
 	// links from the owner secret (PROTOCOL.md §2, §6.1); other roles get no such field.
 	var lvs *linkVersJSON

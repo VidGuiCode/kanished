@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/VidGuiCode/kanished/internal/config"
 	"github.com/VidGuiCode/kanished/internal/crypto"
 	"github.com/VidGuiCode/kanished/internal/store"
 )
@@ -492,5 +493,28 @@ func TestTokenAPINoSecretsInLogs(t *testing.T) {
 	}
 	if !strings.Contains(logs, "/tokens") {
 		t.Errorf("no token request was logged, so the check proves nothing:\n%s", logs)
+	}
+}
+
+// TestCreateTokenStorageFull: a new token is refused at the total storage limit and at the room
+// size limit; revoking one still works.
+func TestCreateTokenStorageFull(t *testing.T) {
+	s, clock := newCapServer(t, 500, config.Default().MaxTotalStorage)
+	roomID, secrets := newTestRoom(t, s)
+	edit := secrets[store.RoleEdit]
+	id, _ := mustToken(t, s, roomID, edit, "local", "edit")
+
+	s.st.SetLimits(1)
+	rec, _, _ := postToken(t, s, roomID, edit, "local", "edit")
+	if status, code, _ := errorBody(t, rec); status != 507 || code != "room_full" {
+		t.Errorf("token in a full room: %d %s, want 507 room_full", status, code)
+	}
+	fillStorage(s, clock)
+	rec, _, _ = postToken(t, s, roomID, edit, "local", "edit")
+	if status, code, msg := errorBody(t, rec); status != 507 || code != "storage_full" || msg != storageFullMessage {
+		t.Errorf("token on full storage: %d %s %q, want 507 storage_full", status, code, msg)
+	}
+	if rec := doReq(t, s, "DELETE", "/api/v1/rooms/"+roomID+"/tokens/"+id, nil, bearer(edit)); rec.Code != 204 {
+		t.Errorf("revoke on full storage: %d", rec.Code)
 	}
 }

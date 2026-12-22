@@ -833,15 +833,13 @@ func TestTouchOnRequest(t *testing.T) {
 	edit := bearer(secrets[store.RoleEdit])
 
 	base := time.UnixMilli(1_800_000_000_000)
-	// Each GET info response shows the value stored before its own touch, so read the stored
-	// value with a following GET.
+	// GET info is activity itself, so the value is read from the store.
 	lastActivity := func() int64 {
-		rec := doReq(t, s, "GET", "/api/v1/rooms/"+roomID, nil, view)
-		var info map[string]any
-		if err := json.Unmarshal(rec.Body.Bytes(), &info); err != nil {
+		m, err := s.st.Room(t.Context(), roomID)
+		if err != nil {
 			t.Fatal(err)
 		}
-		return int64(info["lastActivityAt"].(float64))
+		return m.LastActivityAt
 	}
 
 	s.now = func() time.Time { return base }
@@ -874,6 +872,22 @@ func TestTouchOnRequest(t *testing.T) {
 	doReq(t, s, "PUT", "/api/v1/rooms/"+roomID+"/snapshot", snapBody, edit)
 	if got := lastActivity(); got != base.Add(30*time.Minute).UnixMilli() {
 		t.Errorf("after PUT snapshot: lastActivityAt = %d, want %d", got, base.Add(30*time.Minute).UnixMilli())
+	}
+}
+
+// TestRoomInfoCountsItsOwnVisit: the visit that resets the timer already sees the new expiry.
+func TestRoomInfoCountsItsOwnVisit(t *testing.T) {
+	s, clock := newCapServer(t, 500, config.Default().MaxTotalStorage)
+	roomID, secrets := newTestRoom(t, s)
+	clock.add(29 * 24 * time.Hour)
+	rec := doReq(t, s, "GET", "/api/v1/rooms/"+roomID, nil, bearer(secrets[store.RoleView]))
+	var info roomInfoResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &info); err != nil {
+		t.Fatal(err)
+	}
+	now := clock.now()
+	if info.LastActivityAt != now.UnixMilli() || info.ExpiresAt != now.Add(30*24*time.Hour).UnixMilli() {
+		t.Errorf("lastActivityAt %d, expiresAt %d; want now (%d) and 30 days later", info.LastActivityAt, info.ExpiresAt, now.UnixMilli())
 	}
 }
 

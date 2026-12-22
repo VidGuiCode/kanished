@@ -78,14 +78,14 @@ func (s *Server) handlePostEvent(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "blob is not a valid encrypted blob")
 		return
 	}
-	if done := s.refuseEventWhenFull(w, r, roomID, req.ID); done {
+	if done := s.refuseEventWhenFull(w, r, roomID, cred, req.ID); done {
 		return
 	}
 	var seq, ts int64
 	var existed bool
 	err := s.hub.WithRoomLock(roomID, func() error {
 		var err error
-		seq, ts, existed, err = s.writer.AppendEvent(r.Context(), roomID, req.ID, cred.ID, req.Blob, s.nowMillis())
+		seq, ts, existed, err = s.writer.AppendEvent(r.Context(), roomID, req.ID, cred, req.Blob, s.nowMillis())
 		if err != nil {
 			return err
 		}
@@ -196,7 +196,7 @@ func (s *Server) handleGetSnapshot(w http.ResponseWriter, r *http.Request) {
 // format (409 outdated_client) and of a newer one (400), so an out-of-date page cannot overwrite
 // the snapshots of the running format (PROTOCOL.md §4.6, §6.1). It records room activity.
 func (s *Server) handlePutSnapshot(w http.ResponseWriter, r *http.Request) {
-	roomID, _, ok := s.authenticate(w, r, store.RoleEdit)
+	roomID, cred, ok := s.authenticate(w, r, store.RoleEdit)
 	if !ok {
 		return
 	}
@@ -228,7 +228,7 @@ func (s *Server) handlePutSnapshot(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "formatVersion is newer than this server")
 		return
 	}
-	if err := s.storeSnapshot(r.Context(), roomID, req.UpToSeq, req.Blob); err != nil {
+	if err := s.storeSnapshot(r.Context(), roomID, cred, req.UpToSeq, req.Blob); err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			httpx.WriteError(w, http.StatusConflict, "conflict", "snapshot is older than the stored one or ahead of the log")
 			return
@@ -244,11 +244,14 @@ func (s *Server) handlePutSnapshot(w http.ResponseWriter, r *http.Request) {
 // checks the request and maps the errors (store.ErrConflict: a newer snapshot exists or upToSeq is
 // ahead of the log). Never refused for the total size: a snapshot lets the server drop old events
 // (P3-15); a full disk is still an error.
-func (s *Server) storeSnapshot(ctx context.Context, roomID string, upToSeq int64, blob string) error {
-	if err := s.writer.PutSnapshot(ctx, roomID, upToSeq, blob, s.formatVersion, s.nowMillis()); err != nil {
+func (s *Server) storeSnapshot(ctx context.Context, roomID string, cred store.Credential, upToSeq int64, blob string) error {
+	stored, err := s.writer.PutSnapshot(ctx, roomID, cred, upToSeq, blob, s.formatVersion, s.nowMillis())
+	if err != nil {
 		return err
 	}
-	s.storage.Add(int64(len(blob)))
+	if stored { // a repeat of the newest snapshot adds no data
+		s.storage.Add(int64(len(blob)))
+	}
 	s.touch(ctx, roomID)
 	return nil
 }
