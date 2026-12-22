@@ -368,14 +368,19 @@ func TestUploadsInTime(t *testing.T) {
 	add := func(got, held int64, age time.Duration) (u *upload, stopped *bool) {
 		stopped = new(bool)
 		u = &upload{from: us, ctx: t.Context(), got: got, held: held, began: now.Add(-age), stop: func() { *stopped = true }}
-		us.active[u] = struct{}{}
+		us.start(u)
 		return u, stopped
 	}
 	_, fresh := add(1, 50, 900*time.Millisecond)
 	_, inTime := add(10*uploadRate, 50, 10*time.Second)
 	_, small := add(1, 0, 25*time.Second) // holds nothing: ending it frees nothing
 	late, lateEnded := add(10*uploadRate, 50, 12*time.Second)
-	us.endLate(now)
+	if !us.budget.TryAcquire("", 100) {
+		t.Fatal("budget not free")
+	}
+	asks, _ := add(0, 0, 0)
+	us.makeRoom(asks, 50, now)
+	us.budget.Release("", 100)
 	if *fresh || *inTime || *small || !*lateEnded {
 		t.Errorf("ended: fresh %v, in time %v, small %v, late %v; want only the late one", *fresh, *inTime, *small, *lateEnded)
 	}

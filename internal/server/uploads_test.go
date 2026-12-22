@@ -1,0 +1,402 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/VidGuiCode/kanished/internal/store"
+)
+
+// slowSource sends size bytes at rate bytes per second, in pieces as they come from a network. It
+// ends when stop is closed, as a read does at its deadline.
+type slowSource struct {
+	left, rate int
+	stalls     int // this many bytes before the end nothing more comes
+	stop       chan struct{}
+}
+
+func (r *slowSource) Read(p []byte) (int, error) {
+	if r.left == 0 {
+		return 0, io.EOF
+	}
+	if r.left <= r.stalls {
+		<-r.stop
+		return 0, os.ErrDeadlineExceeded
+	}
+	n := min(len(p), r.left-r.stalls)
+	select {
+	case <-time.After(time.Duration(n) * time.Second / time.Duration(r.rate)):
+	case <-r.stop:
+		return 0, os.ErrDeadlineExceeded
+	}
+	r.left -= n
+	return n, nil
+}
+
+// client is one upload of TestUploadsTogether.
+type client struct {
+	key        string
+	size, rate int
+	after      time.Duration // when it starts
+	stalls     int           // the last bytes, which never come
+}
+
+// uploadAll runs the uploads against us with the server's times and returns how many were stored
+// and when the last one ended.
+func uploadAll(us *uploads, clients []client) (stored int, took time.Duration) {
+	var wg sync.WaitGroup
+	var n atomic.Int64
+	start := time.Now()
+	for _, c := range clients {
+		wg.Go(func() {
+			time.Sleep(c.after)
+			src := &slowSource{left: c.size, rate: c.rate, stalls: c.stalls, stop: make(chan struct{})}
+			end := sync.OnceFunc(func() { close(src.stop) })
+			timeout := time.AfterFunc(30*time.Second, end) // the server's ReadTimeout
+			defer timeout.Stop()
+			u := &upload{from: us, src: src, ctx: context.Background(), key: c.key, wait: memoryWait, began: time.Now(), stop: end}
+			us.start(u)
+			defer us.release(u)
+			var err error
+			for buf := make([]byte, 64<<10); err == nil; {
+				_, err = u.Read(buf)
+			}
+			if u.arrived() || err != io.EOF {
+				return
+			}
+			time.Sleep(100 * time.Millisecond) // the store writes it
+			n.Add(1)
+		})
+	}
+	wg.Wait()
+	return int(n.Load()), time.Since(start)
+}
+
+// TestUploadsTogether sends uploads that need more memory together than there is, at every speed:
+// at least one is always stored, and no more are refused than the memory asks for.
+func TestUploadsTogether(t *testing.T) {
+	const kb, mb = 1000, 1000 * 1000
+	run := func(t *testing.T, us func() *uploads, clients []client, atLeast int) {
+		t.Helper()
+		synctest.Test(t, func(t *testing.T) {
+			us := us()
+			stored, took := uploadAll(us, clients)
+			if stored < atLeast {
+				t.Errorf("%d of %d stored after %s, want at least %d", stored, len(clients), took, atLeast)
+			}
+			if used := us.budget.Used(); used != 0 || len(us.active) != 0 {
+				t.Errorf("%d bytes and %d uploads left at the end", used, len(us.active))
+			}
+		})
+	}
+	snapshots := func() *uploads { return newUploads(snapshotBodyMemory, snapshotBodyMemory) }
+	changes := func() *uploads { return newUploads(apiBodyMemory, apiBodyMemoryPerClient) }
+
+	for _, size := range []int{2_000 * kb, 2_670 * kb, 4_270 * kb, 8_270 * kb} {
+		for _, rate := range []int{100 * kb, 200 * kb, 260 * kb, 300 * kb, 1 * mb, 20 * mb, 1000 * mb} {
+			if time.Duration(size)*time.Second/time.Duration(rate) > 29*time.Second {
+				continue // it does not arrive in time alone either
+			}
+			for _, n := range []int{2, 3, 4, 6, 12} {
+				t.Run(fmt.Sprintf("%d x %d kB at %d kB/s", n, size/kb, rate/kb), func(t *testing.T) {
+					clients := make([]client, n)
+					for i := range clients {
+						clients[i] = client{key: fmt.Sprint(i), size: size, rate: rate}
+					}
+					run(t, snapshots, clients, min(n, max(1, snapshotBodyLimit/size-1)))
+				})
+			}
+		}
+	}
+	t.Run("changes of one address", func(t *testing.T) {
+		for _, rate := range []int{10 * kb, 50 * kb, 1 * mb, 100 * mb} {
+			clients := make([]client, 40)
+			for i := range clients {
+				clients[i] = client{key: "a", size: 87 * kb, rate: rate}
+			}
+			run(t, changes, clients, 6)
+		}
+	})
+	t.Run("two wait beside one that stalls", func(t *testing.T) {
+		clients := []client{
+			{key: "a", size: 8 * mb, rate: 20 * mb, stalls: 5 * mb},
+			{key: "b", size: 4_270 * kb, rate: 20 * mb},
+			{key: "c", size: 4_270 * kb, rate: 20 * mb},
+		}
+		run(t, snapshots, clients, 1)
+	})
+	t.Run("different starts and speeds", func(t *testing.T) {
+		rnd := rand.New(rand.NewPCG(1, 2))
+		for range 100 {
+			size := 1_000*kb + rnd.IntN(7_300*kb)
+			slowest := max(100*kb, size/20) // each would arrive in 20 s alone
+			clients := make([]client, 2+rnd.IntN(8))
+			for i := range clients {
+				rate := slowest + rnd.IntN(slowest)
+				if rnd.IntN(4) == 0 {
+					rate = 5 * mb
+				}
+				clients[i] = client{key: fmt.Sprint(i % 3), size: size, rate: rate, after: time.Duration(rnd.Int64N(int64(time.Second)))}
+			}
+			run(t, snapshots, clients, 1)
+		}
+	})
+}
+
+// holder adds an upload of key that holds memory and waits for more since waits ago; 0: it does not
+// wait.
+func holder(us *uploads, key string, held int64, waits time.Duration) (u *upload, ended *bool) {
+	ended = new(bool)
+	u = &upload{from: us, ctx: context.Background(), key: key, wait: time.Second, stop: func() { *ended = true }}
+	us.start(u)
+	now := time.Now()
+	u.began = now
+	if waits > 0 {
+		u.since = now.Add(-waits)
+	}
+	if !us.budget.TryAcquire(key, held) {
+		panic("the test holds more than there is")
+	}
+	u.held = held
+	return u, ended
+}
+
+// TestWhichUploadGivesWay checks the choice between uploads that are all in time.
+func TestWhichUploadGivesWay(t *testing.T) {
+	const ms = time.Millisecond
+	type up struct {
+		key   string
+		held  int64
+		waits time.Duration
+	}
+	cases := []struct {
+		name string
+		ups  []up // oldest first; the total is 100, 60 for one key
+		asks int  // this one asks for need
+		need int64
+		ends []int
+	}{
+		{"the newer one", []up{{"a", 50, ms}, {"b", 50, ms}}, 0, 10, []int{1}},
+		{"not the older one", []up{{"a", 50, ms}, {"b", 50, ms}}, 1, 10, nil},
+		{"the newest first", []up{{"a", 20, ms}, {"b", 40, ms}, {"c", 40, ms}}, 0, 10, []int{2}},
+		{"as many as it takes", []up{{"a", 20, ms}, {"b", 30, ms}, {"c", 20, ms}, {"d", 30, ms}}, 0, 40, []int{2, 3}},
+		{"nobody while one arrives", []up{{"a", 40, ms}, {"b", 30, 0}, {"c", 30, ms}}, 0, 10, nil},
+		{"one arrives for too long", []up{{"a", 40, 600 * ms}, {"b", 30, 0}, {"c", 30, ms}}, 0, 10, []int{2}},
+		{"never one that arrives", []up{{"a", 40, 600 * ms}, {"b", 60, 0}}, 0, 10, nil},
+		{"own share: no other key", []up{{"a", 60, 600 * ms}, {"b", 20, ms}, {"b", 20, ms}}, 0, 10, nil},
+		{"own share: own uploads", []up{{"a", 30, ms}, {"a", 30, ms}, {"b", 30, ms}}, 0, 10, []int{1}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			us := newUploads(100, 60)
+			var ups []*upload
+			var ended []*bool
+			for _, h := range c.ups {
+				u, e := holder(us, h.key, h.held, h.waits)
+				ups, ended = append(ups, u), append(ended, e)
+			}
+			us.makeRoom(ups[c.asks], c.need, time.Now())
+			us.makeRoom(ups[c.asks], c.need, time.Now()) // what was ended is on its way back: no more end
+			var got []int
+			for i, e := range ended {
+				if *e {
+					got = append(got, i)
+				}
+			}
+			if fmt.Sprint(got) != fmt.Sprint(c.ends) {
+				t.Errorf("ended %v, want %v", got, c.ends)
+			}
+		})
+	}
+}
+
+// TestOwnShareSparesOthers uses up the share of one client: an upload of another client that is late
+// goes on. It ends once the total is used up.
+func TestOwnShareSparesOthers(t *testing.T) {
+	us := newUploads(100, 60)
+	other, ended := holder(us, "b", 30, 0)
+	other.began = time.Now().Add(-10 * time.Second)
+	own, ownEnded := holder(us, "a", 50, 0)
+	own.began = time.Now().Add(-5 * time.Second)
+	asks, _ := holder(us, "a", 5, time.Millisecond)
+
+	us.makeRoom(asks, 30, time.Now()) // more than a's share and more than the total has left
+	if *ended || !*ownEnded {
+		t.Fatalf("with the own share used up: other client ended %v, own late upload ended %v; want only the own one", *ended, *ownEnded)
+	}
+	us.release(own)
+	if us.makeRoom(asks, 20, time.Now()); *ended {
+		t.Fatal("the other client's upload ended although there is room")
+	}
+	if !us.budget.TryAcquire("c", 60) {
+		t.Fatal("no room for a third client")
+	}
+	if us.makeRoom(asks, 20, time.Now()); !*ended {
+		t.Error("the late upload goes on although the total is used up")
+	}
+}
+
+// TestEndedUploadStopsWaiting ends an upload while it waits for memory: it does not hold its part
+// until its own wait is over.
+func TestEndedUploadStopsWaiting(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		us := newUploads(100, 100)
+		old, _ := holder(us, "a", 60, 0)
+		waiting, _ := holder(us, "b", 40, 0)
+		waiting.wait, old.wait = memoryWait, memoryWait
+		start := time.Now()
+		go func() {
+			if waiting.take(10) {
+				t.Error("the newer upload got memory")
+			}
+			us.release(waiting)
+		}()
+		synctest.Wait()
+		if !old.take(10) {
+			t.Error("the older upload was refused")
+		}
+		if took := time.Since(start); took > 100*time.Millisecond {
+			t.Errorf("the older upload waited %s", took)
+		}
+	})
+}
+
+// snapshotBody returns the body of a PUT …/snapshot of about size bytes.
+func snapshotBody(size int) string {
+	head := `{"upToSeq":1,"formatVersion":1,"blob":"`
+	return head + testBlobOf((size-len(head)-2)/4*4) + `"}`
+}
+
+// send writes text on the connection at rate bytes per second (0: at once). A server that ended the
+// upload may have closed the connection, so errors say nothing here.
+func send(c net.Conn, text string, rate int) {
+	const part = 2 << 10
+	for rate > 0 && len(text) > part {
+		_, _ = io.WriteString(c, text[:part])
+		text = text[part:]
+		time.Sleep(part * time.Second / time.Duration(rate))
+	}
+	_, _ = io.WriteString(c, text)
+}
+
+// TestSnapshotsWaitForEachOther sends two uploads that hold all memory together and both need more:
+// the older one is stored at once, and only the newer one is refused.
+func TestSnapshotsWaitForEachOther(t *testing.T) {
+	t.Parallel()
+	s := newTestServerWithLog(t, &bytes.Buffer{})
+	const size = 150_000
+	s.snapshotBodies = newUploads(bodyCost*size, bodyCost*size)
+	roomID, secrets := newTestRoom(t, s)
+	fillRoom(t, s, roomID, secrets, 1, 40)
+	addr := runServer(t, s)
+	body := snapshotBody(size)
+	head := uploadHead("PUT", "/api/v1/rooms/"+roomID+"/snapshot", bearer(secrets[store.RoleEdit]), len(body))
+	held := func(n int) func() bool {
+		return func() bool { return s.snapshotBodies.budget.Used() == int64(bodyCost*n) }
+	}
+	const part = 80_000
+	older := rawRequest(t, addr, head+body[:part])
+	waitFor(t, 2*time.Second, held(part-smallBody), "the first part did not arrive")
+	newer := rawRequest(t, addr, head+body[:part])
+	waitFor(t, 2*time.Second, held(2*(part-smallBody)), "the second part did not arrive")
+
+	start := time.Now()
+	go send(newer, body[part:], 0)
+	go send(older, body[part:], 0)
+	if res := answerOf(t, older); res.StatusCode != http.StatusNoContent {
+		t.Errorf("older upload: %d, want 204", res.StatusCode)
+	}
+	if res := answerOf(t, newer); res.StatusCode != http.StatusTooManyRequests {
+		t.Errorf("newer upload: %d, want 429", res.StatusCode)
+	}
+	if took := time.Since(start); took > memoryWait/2 {
+		t.Errorf("they waited %s for each other", took)
+	}
+}
+
+// TestSlowSnapshotsTogether sends equal uploads that are all late when the memory is used up: only
+// as many end as needed.
+func TestSlowSnapshotsTogether(t *testing.T) {
+	t.Parallel()
+	s := newTestServerWithLog(t, &bytes.Buffer{})
+	const size, n = 90_000, 4
+	s.snapshotBodies = newUploads(bodyCost*3*size, bodyCost*3*size) // for three of the four
+	roomID, secrets := newTestRoom(t, s)
+	fillRoom(t, s, roomID, secrets, 1, 40)
+	addr := runServer(t, s)
+	body := snapshotBody(size)
+	head := uploadHead("PUT", "/api/v1/rooms/"+roomID+"/snapshot", bearer(secrets[store.RoleEdit]), len(body))
+	var conns []net.Conn
+	for range n {
+		c := rawRequest(t, addr, head)
+		conns = append(conns, c)
+		go send(c, body, 40_000)
+	}
+	stored := 0
+	for _, c := range conns {
+		if res := answerOf(t, c); res.StatusCode == http.StatusNoContent {
+			stored++
+		}
+	}
+	if stored < n-2 {
+		t.Errorf("%d of %d slow uploads stored, want at least %d", stored, n, n-2)
+	}
+}
+
+// TestOtherClientsUploadSurvives lets one address use up its share with unfinished uploads while
+// another address sends a change slowly: the change is stored.
+func TestOtherClientsUploadSurvives(t *testing.T) {
+	t.Parallel()
+	s := newTestServerWithLog(t, &bytes.Buffer{})
+	s.rl.trusted = []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}
+	roomID, secrets := newTestRoom(t, s)
+	addr := runServer(t, s)
+	head := func(ip string, size int) string {
+		h := uploadHead("POST", "/api/v1/rooms/"+roomID+"/events", bearer(secrets[store.RoleEdit]), size)
+		return strings.Replace(h, "\r\n", "\r\nX-Forwarded-For: "+ip+"\r\n", 1)
+	}
+	event := `{"id":"` + newEventID(t) + `","blob":"` + testBlobOf(60_000) + `"}`
+	slow := rawRequest(t, addr, head("198.51.100.1", len(event))+event[:20_000])
+	time.Sleep(uploadGrace + 200*time.Millisecond) // late from here on
+
+	var greedy []net.Conn
+	for range 8 {
+		c := rawRequest(t, addr, head("203.0.113.9", apiBodyLimit))
+		greedy = append(greedy, c)
+		go send(c, strings.Repeat(" ", apiBodyLimit-1), 0)
+	}
+	refused := make(chan struct{}, len(greedy))
+	for _, c := range greedy {
+		go func() {
+			if _, err := c.Read(make([]byte, 1)); err == nil || errors.Is(err, io.EOF) {
+				refused <- struct{}{}
+			}
+		}()
+	}
+	select {
+	case <-refused: // the address has used up its share
+	case <-time.After(10 * time.Second):
+		t.Fatal("no upload of the greedy address was refused")
+	}
+	if used := s.apiBodies.budget.Used(); used > apiBodyMemory/2 {
+		t.Fatalf("%d bytes in use: the total was to have room", used)
+	}
+	send(slow, event[20_000:], 0)
+	if res := answerOf(t, slow); res.StatusCode != http.StatusCreated {
+		t.Errorf("slow change of another address: %d, want 201", res.StatusCode)
+	}
+}

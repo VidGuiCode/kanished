@@ -36,11 +36,15 @@ const (
 	uploadRate  = 256 << 10 // bytes per second
 )
 
-// uploads shares memory between the request bodies of one kind.
+// uploads shares memory between the request bodies of one kind. Every body holds the part that
+// arrived and asks for more, so bodies that arrive together could wait for each other until all are
+// refused. makeRoom decides which one ends instead, and never ends the last one.
 type uploads struct {
-	budget *limits.Budget
-	mu     sync.Mutex
-	active map[*upload]struct{} // bodies that are still arriving
+	budget  *limits.Budget
+	mu      sync.Mutex
+	active  map[*upload]struct{} // bodies that hold memory, or will
+	started int64                // number of uploads so far
+	changed chan struct{}        // closed and replaced when memory gets free or an upload ends; nil without waiters
 }
 
 func newUploads(total, perClient int64) *uploads {
@@ -50,17 +54,22 @@ func newUploads(total, perClient int64) *uploads {
 // upload reads one request body and takes memory for it as its bytes arrive, so a client holds
 // only what it really sent.
 type upload struct {
-	from  *uploads
-	src   io.Reader
-	ctx   context.Context
-	conn  *limitedConn
-	key   string
-	wait  time.Duration
-	stop  func()    // ends a Read that waits for the client
-	began time.Time // when the body began to arrive; guarded by from.mu
-	got   int64     // bytes that arrived; guarded by from.mu
-	held  int64     // memory it holds; guarded by from.mu
-	busy  bool      // refused for lack of memory; guarded by from.mu
+	from *uploads
+	src  io.Reader
+	ctx  context.Context
+	conn *limitedConn
+	key  string
+	wait time.Duration
+	stop func() // ends a Read that waits for the client
+
+	// Guarded by from.mu:
+	order int64     // its place among all uploads; a lower one is older
+	began time.Time // when the body began to arrive, without the time it waited for memory
+	got   int64     // bytes that arrived
+	held  int64     // memory it holds
+	since time.Time // since when it waits for memory; zero: it does not
+	busy  bool      // refused for lack of memory
+	done  bool      // the body is not read any more
 }
 
 // errBusy ends an upload for which there is no memory.
@@ -80,52 +89,139 @@ func (u *upload) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// take reserves n more bytes. When they are not free it ends the uploads that are late and waits.
+// take reserves n more bytes and waits for them when they are not free.
 func (u *upload) take(n int64) bool {
-	if u.from.budget.TryAcquire(u.key, n) {
-		u.add(n)
-		return true
+	ok, again := u.from.reserve(u, n)
+	if again == nil {
+		return ok
 	}
-	start := time.Now()
-	u.conn.stall(start)
+	u.conn.stall(time.Now())
 	defer u.conn.busy()
-	for time.Since(start) < u.wait && u.ctx.Err() == nil {
-		turn := time.Now()
-		u.from.endLate(turn)
-		ctx, cancel := context.WithTimeout(u.ctx, min(50*time.Millisecond, u.wait))
-		ok := u.from.budget.Acquire(ctx, u.key, n)
-		cancel()
-		// The client is not late for the time it waited here.
-		u.from.mu.Lock()
-		u.began = u.began.Add(time.Since(turn))
-		u.from.mu.Unlock()
-		if ok {
-			u.add(n)
-			return true
+	tick := time.NewTicker(min(50*time.Millisecond, u.wait)) // an upload may be late meanwhile
+	defer tick.Stop()
+	for again != nil {
+		select {
+		case <-again:
+		case <-tick.C:
+		case <-u.ctx.Done():
 		}
+		ok, again = u.from.reserve(u, n)
 	}
-	u.from.mu.Lock()
-	u.busy = true
-	u.from.mu.Unlock()
-	return false
+	return ok
 }
 
-func (u *upload) add(n int64) {
-	u.from.mu.Lock()
-	u.held += n
-	u.from.mu.Unlock()
-}
-
-// endLate ends every upload that holds memory and arrives more slowly than uploadRate.
-func (us *uploads) endLate(now time.Time) {
+// start adds an upload.
+func (us *uploads) start(u *upload) {
 	us.mu.Lock()
 	defer us.mu.Unlock()
-	for u := range us.active {
-		due := uploadGrace + time.Duration(u.got)*time.Second/uploadRate
-		if u.held > 0 && !u.busy && now.Sub(u.began) > due {
-			u.busy = true
-			u.stop() // under the lock, so never after arrived
+	us.started++
+	u.order = us.started
+	us.active[u] = struct{}{}
+}
+
+// reserve takes n more bytes for u. When they are not free, it makes room for them and returns a
+// channel: u asks again when that is closed, or after a moment. Without a channel the answer is final.
+func (us *uploads) reserve(u *upload, n int64) (ok bool, again <-chan struct{}) {
+	us.mu.Lock()
+	defer us.mu.Unlock()
+	now := time.Now()
+	if u.since.IsZero() {
+		u.since = now
+	}
+	if !u.busy {
+		if ok = us.budget.TryAcquire(u.key, n); ok {
+			u.held += n
+		} else if u.ctx.Err() != nil || now.Sub(u.since) >= u.wait {
+			us.refuse(u)
+		} else {
+			us.makeRoom(u, n, now)
 		}
+	}
+	if ok || u.busy {
+		// The client is not late for the time it waited here.
+		u.began = u.began.Add(now.Sub(u.since))
+		u.since = time.Time{}
+		return ok, nil
+	}
+	if us.changed == nil {
+		us.changed = make(chan struct{})
+	}
+	return false, us.changed
+}
+
+// makeRoom ends as many uploads as it takes for u to get n more bytes, and none when what is
+// already on its way back is enough. The caller holds us.mu.
+func (us *uploads) makeRoom(u *upload, n int64, now time.Time) {
+	missing, own := us.budget.Missing(u.key, n)
+	for v := range us.active {
+		if (v.busy || v.done) && (!own || v.key == u.key) {
+			missing -= v.held
+		}
+	}
+	for missing > 0 && !u.busy {
+		v := us.giveWay(u, own, now)
+		if v == nil {
+			return
+		}
+		us.refuse(v)
+		v.stop() // under the lock, so never after arrived
+		missing -= v.held
+	}
+}
+
+// giveWay returns the upload that has to end so that u gets memory, or nil when u has to wait. With
+// own u's client has used up its own share, and only its own uploads count: ending one of
+// another client would not help u.
+//
+// The upload that is furthest behind uploadRate goes first, which can be u itself. When all are in
+// time, they may only wait for each other: then the newest that waits goes, if it is newer than u.
+// While another one still arrives and may be done soon, that happens after half of u's wait only.
+func (us *uploads) giveWay(u *upload, own bool, now time.Time) *upload {
+	var latest, newest *upload
+	var most time.Duration
+	arriving := false
+	for v := range us.active {
+		if v.held == 0 || v.busy || v.done || own && v.key != u.key {
+			continue
+		}
+		if late := v.late(now); late > most {
+			latest, most = v, late
+		}
+		if v.since.IsZero() {
+			arriving = true
+		} else if v.order > u.order && (newest == nil || v.order > newest.order) {
+			newest = v
+		}
+	}
+	if latest != nil {
+		return latest
+	}
+	if arriving && now.Sub(u.since) < u.wait/2 {
+		return nil
+	}
+	return newest
+}
+
+// late returns how far the upload is behind uploadRate; 0 or less is in time. The caller holds
+// from.mu.
+func (u *upload) late(now time.Time) time.Duration {
+	if !u.since.IsZero() {
+		now = u.since
+	}
+	return now.Sub(u.began) - uploadGrace - time.Duration(u.got)*time.Second/uploadRate
+}
+
+// refuse marks an upload as ended for lack of memory. The caller holds us.mu.
+func (us *uploads) refuse(u *upload) {
+	u.busy = true
+	us.wake()
+}
+
+// wake lets the waiting uploads look again. The caller holds us.mu.
+func (us *uploads) wake() {
+	if us.changed != nil {
+		close(us.changed)
+		us.changed = nil
 	}
 }
 
@@ -133,8 +229,18 @@ func (us *uploads) endLate(now time.Time) {
 func (u *upload) arrived() (refused bool) {
 	u.from.mu.Lock()
 	defer u.from.mu.Unlock()
-	delete(u.from.active, u)
+	u.done = true
 	return u.busy
+}
+
+// release gives back the memory of an upload.
+func (us *uploads) release(u *upload) {
+	us.mu.Lock()
+	defer us.mu.Unlock()
+	u.done = true // it is already, unless the handler panicked
+	delete(us.active, u)
+	us.budget.Release(u.key, u.held)
+	us.wake()
 }
 
 // requestMemory is what the server remembers about one request's memory.
@@ -158,8 +264,7 @@ func (s *Server) shareMemory(next http.Handler) http.Handler {
 
 func (m *requestMemory) release() {
 	if m.upload != nil {
-		m.upload.arrived() // it is already, unless the handler panicked
-		m.upload.from.budget.Release(m.upload.key, m.upload.held)
+		m.upload.from.release(m.upload)
 	}
 }
 
@@ -186,9 +291,7 @@ func limitBody(w http.ResponseWriter, r *http.Request, limit int64) *upload {
 		u.from = m.s.snapshotBodies
 	}
 	m.upload = u
-	u.from.mu.Lock()
-	u.from.active[u] = struct{}{}
-	u.from.mu.Unlock()
+	u.from.start(u)
 	return u
 }
 
