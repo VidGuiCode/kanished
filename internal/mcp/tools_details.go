@@ -183,6 +183,7 @@ func pickLabels(st *events.State, names []string) ([]labelPick, error) {
 			}
 			continue
 		}
+		name = fromInline(name)
 		key := events.LabelKey(name)
 		if newKeys[key] {
 			continue
@@ -344,7 +345,7 @@ type checklistPlan struct {
 func planChecklist(card *events.Card, cid string, in UpdateChecklistInput) (*checklistPlan, error) {
 	p := &checklistPlan{}
 	for _, raw := range in.Add {
-		text, err := checkText("checklist item", raw, events.MaxChecklist, true)
+		text, err := checkText("checklist item", fromInline(raw), events.MaxChecklist, true)
 		if err != nil {
 			return nil, err
 		}

@@ -1,6 +1,8 @@
 package mcp
 
 import (
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/VidGuiCode/kanished/internal/events"
@@ -73,35 +75,71 @@ func oneLine(s string) string {
 	return strings.NewReplacer("\r", " ", "\n", " ").Replace(s)
 }
 
-// inlineSpecials are the characters that would end or start Markdown inside a line of get_board or
-// get_card: bold, code and link text, and the escape character itself.
-const inlineSpecials = "\\*`[]"
+// escaper marks the characters that could end the place of a text in a line of get_board or
+// get_card. unescapable holds the same ones, the comma of listed and the brackets of linkText.
+var escaper = strings.NewReplacer(`\`, `\\`, `*`, `\*`, "`", "\\`", `·`, `\·`)
 
-// inline puts a title or a name on one line and escapes inlineSpecials, so that the text cannot pass
-// for a fact of the line it stands in.
+const unescapable = "\\*`·,[]"
+
+// shownID is an id as the output prints it: a code span with a short id, a token's member id or "ai".
+var shownID = regexp.MustCompile("`((tok_)?[A-Za-z0-9_-]{11}|ai)`")
+
+// inline puts a title, a name or a checklist item on one line. When the text holds one of the marks
+// that separate the facts of a line (see forges), it is escaped. Every other text stays as it is,
+// because agents copy it back into the tools; fromInline is the exact inverse for both.
 func inline(s string) string {
 	s = oneLine(s)
-	if !strings.ContainsAny(s, inlineSpecials) {
-		return s
+	if forges(s) || fromInline(s) != s {
+		return escaper.Replace(s)
 	}
-	var b strings.Builder
-	for _, r := range s {
-		if strings.ContainsRune(inlineSpecials, r) {
-			b.WriteByte('\\')
-		}
-		b.WriteRune(r)
-	}
-	return b.String()
+	return s
 }
 
-// unescapeInline takes the escapes of inline out again, for a name an agent copied from the text.
+// forges reports whether a one-line text holds a mark that the lines of the output use themselves:
+// the end of bold, the dot between two facts, an id in backticks, or a last backslash, which would
+// escape the mark after it.
+func forges(s string) bool {
+	if strings.Contains(s, "**") || shownID.MatchString(s) || slices.Contains(strings.Fields(s), "·") {
+		return true
+	}
+	return (len(s)-len(strings.TrimRight(s, `\`)))%2 == 1
+}
+
+// fromInline returns the text an agent means by a title, a name or a checklist item: the text without
+// its escapes when inline would have escaped it, else the text as it is. So "C:\*" stays "C:\*".
+func fromInline(s string) string {
+	plain := unescapeInline(s)
+	if plain == s || forges(oneLine(s)) {
+		return s
+	}
+	if forges(oneLine(plain)) || fromInline(plain) != plain {
+		return plain
+	}
+	return s
+}
+
+// listed is inline for a name in a list, where a comma would start another entry.
+func listed(s string) string { return strings.ReplaceAll(inline(s), ",", `\,`) }
+
+// linkText is a title inside the brackets of a Markdown link.
+func linkText(s string) string {
+	return strings.NewReplacer(`[`, `\[`, `]`, `\]`).Replace(escaper.Replace(oneLine(s)))
+}
+
+// unescapeInline takes every escape out, for a name an agent copied from the text.
 func unescapeInline(s string) string {
 	var b strings.Builder
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\\' && i+1 < len(s) && strings.IndexByte(inlineSpecials, s[i+1]) >= 0 {
-			i++
+	escaped := false
+	for _, r := range s {
+		if escaped && !strings.ContainsRune(unescapable, r) {
+			b.WriteByte('\\')
 		}
-		b.WriteByte(s[i])
+		if escaped = !escaped && r == '\\'; !escaped {
+			b.WriteRune(r)
+		}
+	}
+	if escaped {
+		b.WriteByte('\\')
 	}
 	return b.String()
 }

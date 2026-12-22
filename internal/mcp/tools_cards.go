@@ -122,7 +122,7 @@ func (t *Tools) planCreate(st *events.State, in CreateCardInput) (*createPlan, e
 	if in.Title == "" {
 		return nil, errMissing("title")
 	}
-	title, err := checkText("title", in.Title, events.MaxCardTitle, true)
+	title, err := checkText("title", fromInline(in.Title), events.MaxCardTitle, true)
 	if err != nil {
 		return nil, err
 	}
@@ -329,7 +329,7 @@ func (t *Tools) UpdateCard(ctx context.Context, in UpdateCardInput) (string, err
 	}
 	u := events.CardUpdated{CardID: cid}
 	if in.Title != nil {
-		title, err := checkText("title", *in.Title, events.MaxCardTitle, true)
+		title, err := checkText("title", fromInline(*in.Title), events.MaxCardTitle, true)
 		if err != nil {
 			return "", err
 		}

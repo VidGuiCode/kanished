@@ -136,7 +136,7 @@ func cardLine(st *events.State, cid string, c *events.Card, today string) string
 	if len(c.Assignees) > 0 {
 		names := make([]string, 0, len(c.Assignees))
 		for _, a := range c.Assignees {
-			names = append(names, inlineMember(st, a))
+			names = append(names, listed(memberName(st, a)))
 		}
 		parts = append(parts, "assigned: "+strings.Join(names, ", "))
 	}
@@ -197,10 +197,10 @@ func checklistDone(c *events.Card) int {
 // inlineMember is memberName for a Markdown line.
 func inlineMember(st *events.State, id string) string { return inline(memberName(st, id)) }
 
-// labelName is a label's name on one line, or its id when the label is unknown.
+// labelName is a label's name in a list, or its id when the label is unknown.
 func labelName(st *events.State, lid string) string {
 	if l, ok := st.Labels[lid]; ok {
-		return inline(l.Name)
+		return listed(l.Name)
 	}
 	return lid
 }
@@ -234,7 +234,7 @@ func sortedKeys[V any](m map[string]V) []string {
 
 // CardMarkdown is the get_card answer: one card as a Markdown document (FR-MCP-02). A description
 // and a comment are put verbatim under their own heading, never into the fact lines. Titles, names
-// and checklist items stay on their one line, escaped (inline). An unknown card gives "".
+// and checklist items stay on their one line (inline). An unknown card gives "".
 func CardMarkdown(st *events.State, cardID, today string) string {
 	c, ok := st.Cards[cardID]
 	if !ok || c == nil {
@@ -300,7 +300,7 @@ func writeCardSections(b *strings.Builder, st *events.State, c *events.Card) {
 			if l.Title == "" {
 				fmt.Fprintf(b, "- %s\n", l.URL)
 			} else {
-				fmt.Fprintf(b, "- [%s](%s)\n", inline(l.Title), l.URL)
+				fmt.Fprintf(b, "- [%s](%s)\n", linkText(l.Title), l.URL)
 			}
 		}
 	}
@@ -370,7 +370,7 @@ func cardDates(st *events.State, cid string, c *events.Card, today string) strin
 func cardAssigned(st *events.State, c *events.Card) string {
 	parts := make([]string, 0, len(c.Assignees))
 	for _, a := range c.Assignees {
-		parts = append(parts, fmt.Sprintf("%s (`%s`)", inlineMember(st, a), a))
+		parts = append(parts, fmt.Sprintf("%s (`%s`)", listed(memberName(st, a)), a))
 	}
 	return orNone(strings.Join(parts, ", "), "nobody")
 }
@@ -380,7 +380,7 @@ func cardLabels(st *events.State, c *events.Card) string {
 	parts := make([]string, 0, len(c.Labels))
 	for _, lid := range c.Labels {
 		if l, ok := st.Labels[lid]; ok {
-			parts = append(parts, fmt.Sprintf("%s (%s)", inline(l.Name), l.Color))
+			parts = append(parts, fmt.Sprintf("%s (%s)", listed(l.Name), l.Color))
 		} else {
 			parts = append(parts, lid)
 		}
