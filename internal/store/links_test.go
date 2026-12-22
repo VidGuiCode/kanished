@@ -25,7 +25,7 @@ func TestReplaceLink(t *testing.T) {
 
 	// A room created before link versions (v0) gets a derivable link by its first reset.
 	hash := newHash(t)
-	if err := st.ReplaceLink(ctx, testRoomID, RoleEdit, hash, 1); err != nil {
+	if err := st.ReplaceLink(ctx, testRoomID, linkCred(st, testRoomID, RoleOwner), RoleEdit, hash, 1); err != nil {
 		t.Fatalf("ReplaceLink(edit, v1): %v", err)
 	}
 	if _, err := st.Authenticate(ctx, testRoomID, hash); err != nil {
@@ -43,14 +43,14 @@ func TestReplaceLink(t *testing.T) {
 	}
 
 	// The next reset must claim exactly the stored version + 1.
-	if err := st.ReplaceLink(ctx, testRoomID, RoleEdit, newHash(t), 3); !errors.Is(err, ErrConflict) {
+	if err := st.ReplaceLink(ctx, testRoomID, linkCred(st, testRoomID, RoleOwner), RoleEdit, newHash(t), 3); !errors.Is(err, ErrConflict) {
 		t.Errorf("ReplaceLink(version 3) = %v, want ErrConflict", err)
 	}
-	if err := st.ReplaceLink(ctx, testRoomID, RoleEdit, newHash(t), 1); !errors.Is(err, ErrConflict) {
+	if err := st.ReplaceLink(ctx, testRoomID, linkCred(st, testRoomID, RoleOwner), RoleEdit, newHash(t), 1); !errors.Is(err, ErrConflict) {
 		t.Errorf("ReplaceLink(version 1 again) = %v, want ErrConflict", err)
 	}
 	second := newHash(t)
-	if err := st.ReplaceLink(ctx, testRoomID, RoleEdit, second, 2); err != nil {
+	if err := st.ReplaceLink(ctx, testRoomID, linkCred(st, testRoomID, RoleOwner), RoleEdit, second, 2); err != nil {
 		t.Fatalf("ReplaceLink(edit, v2): %v", err)
 	}
 	if _, err := st.Authenticate(ctx, testRoomID, hash); !errors.Is(err, ErrUnauthorized) {
@@ -62,7 +62,7 @@ func TestReplaceLink(t *testing.T) {
 
 	// A hash another credential uses is refused (the roles must stay unambiguous).
 	ownerHash := createTestRoomHash(t, st)
-	if err := st.ReplaceLink(ctx, testRoomID, RoleView, ownerHash, 1); !errors.Is(err, ErrConflict) {
+	if err := st.ReplaceLink(ctx, testRoomID, linkCred(st, testRoomID, RoleOwner), RoleView, ownerHash, 1); !errors.Is(err, ErrConflict) {
 		t.Errorf("ReplaceLink with a taken hash = %v, want ErrConflict", err)
 	}
 }
@@ -103,11 +103,11 @@ func TestReplaceLinkErrors(t *testing.T) {
 		{"a negative version", testRoomID, RoleView, newHash(t), -1},
 	}
 	for _, c := range bad {
-		if err := st.ReplaceLink(ctx, c.room, c.role, c.hash, c.version); !errors.Is(err, ErrBadInput) {
+		if err := st.ReplaceLink(ctx, c.room, linkCred(st, c.room, RoleOwner), c.role, c.hash, c.version); !errors.Is(err, ErrBadInput) {
 			t.Errorf("ReplaceLink(%s) = %v, want ErrBadInput", c.name, err)
 		}
 	}
-	if err := st.ReplaceLink(ctx, "AQIDBAUGBwgJCgsMDQ4PEA", RoleView, newHash(t), 1); !errors.Is(err, ErrRoomNotFound) {
+	if err := st.ReplaceLink(ctx, "AQIDBAUGBwgJCgsMDQ4PEA", linkCred(st, "AQIDBAUGBwgJCgsMDQ4PEA", RoleOwner), RoleView, newHash(t), 1); !errors.Is(err, ErrRoomNotFound) {
 		t.Errorf("ReplaceLink on an unknown room = %v, want ErrRoomNotFound", err)
 	}
 	// Nothing changed.
@@ -144,7 +144,7 @@ func TestReplaceLinkKeepsTokenCredentials(t *testing.T) {
 	}
 
 	editHash := newHash(t)
-	if err := st.ReplaceLink(ctx, testRoomID, RoleEdit, editHash, 1); err != nil {
+	if err := st.ReplaceLink(ctx, testRoomID, linkCred(st, testRoomID, RoleOwner), RoleEdit, editHash, 1); err != nil {
 		t.Fatalf("ReplaceLink(edit, v1) with a token credential: %v", err)
 	}
 

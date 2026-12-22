@@ -44,6 +44,10 @@ type OldToken = { tokenId: string; name: string };
 // revoking the listed tokens.
 type ResetChoice = "cancel" | "reset" | "revoke";
 
+// Revocation is what "Reset and revoke these" chose: the tokens the question named, and the version
+// of the link they were created with.
+type Revocation = { tokens: OldToken[]; linkVersion: number };
+
 // oldTokensLine says which API tokens were created with the old link.
 export function oldTokensLine(names: string[]): string {
   const count = names.length === 1 ? "1 API token was" : `${names.length} API tokens were`;
@@ -145,11 +149,10 @@ export async function openShareDialog(
   const dialog = openDialog(`Share “${name}”`, body, () => body.querySelector<HTMLElement>(".share-copy") ?? closeBtn, () => dialog.close());
   closeBtn.addEventListener("click", () => dialog.close());
 
-  // tokensOfLink lists the API tokens that were created with the current link of role: the tokens
-  // whose createdBy names that role and its stored link version (OQ-19). A token the owner made and
+  // tokensOfLink lists the API tokens that were created with the given version of role's link: the
+  // tokens whose createdBy names that role and version (OQ-19). A token the owner made and
   // a token of an older or newer version are never listed. It throws when the list cannot be read.
-  async function tokensOfLink(role: "edit" | "view"): Promise<OldToken[]> {
-    const version = info.linkVersions?.[role] ?? 0;
+  async function tokensOfLink(role: "edit" | "view", version: number): Promise<OldToken[]> {
     const tokens = await api.listTokens(session.roomId);
     const mine = tokens.filter((t) => t.createdBy?.role === role && t.createdBy.linkVersion === version);
     if (mine.length === 0) return [];
@@ -157,10 +160,25 @@ export async function openShareDialog(
     return Promise.all(mine.map(async (t) => ({ tokenId: t.tokenId, name: await tokenName(key, session.roomId, t.nameBlob) })));
   }
 
+  // revokeOld revokes the chosen tokens after their link was reset. It reads the token list again
+  // first: the old link could create tokens until the reset, also while the question was open, and
+  // no later reset dialog would name them.
+  async function revokeOld(role: "edit" | "view", chosen: Revocation): Promise<void> {
+    let now: OldToken[];
+    try {
+      now = await tokensOfLink(role, chosen.linkVersion);
+    } catch {
+      await revokeListed(chosen.tokens, false);
+      return;
+    }
+    const known = new Set(chosen.tokens.map((t) => t.tokenId));
+    await revokeListed([...chosen.tokens, ...now.filter((t) => !known.has(t.tokenId))]);
+  }
+
   // revokeListed revokes exactly the listed tokens, one after the other, after their link was
-  // reset. A failure stops there and offers "Try again" for the tokens that are left; the reset is
+  // reset. complete is false when the old link may have more tokens than the list. A failure stops there and offers "Try again" for the tokens that are left; the reset is
   // never repeated. A token that is gone already counts as revoked.
-  async function revokeListed(list: OldToken[]): Promise<void> {
+  async function revokeListed(list: OldToken[], complete = true): Promise<void> {
     clear(revokeBox);
     for (let i = 0; i < list.length; i++) {
       const token = list[i] as OldToken;
@@ -171,7 +189,7 @@ export async function openShareDialog(
         const message = rateLimitText(err) ?? `Could not revoke ${token.name}.`;
         const retry = h("button", { type: "button", class: "retry-button" }, "Try again");
         const rest = list.slice(i);
-        retry.addEventListener("click", () => void revokeListed(rest));
+        retry.addEventListener("click", () => void revokeListed(rest, complete));
         clear(revokeBox);
         revokeBox.append(h("span", { class: "state-error-inline" }, message), retry);
         announceAlert(message);
@@ -179,7 +197,9 @@ export async function openShareDialog(
       }
     }
     void session.checkTokens(); // their agents are "(revoked)" from now on (P2-FIX-36)
-    const text = "The API tokens of the old link were revoked.";
+    const text = complete
+      ? "The API tokens of the old link were revoked."
+      : "The listed API tokens were revoked. Look at the API tokens page for others.";
     clear(revokeBox);
     revokeBox.append(h("span", { class: "share-revoke-done" }, text));
     announce(text);
@@ -195,8 +215,9 @@ export async function openShareDialog(
     row: HTMLElement,
     status: HTMLElement,
     alreadyConfirmed = false,
-    revoke: OldToken[] = [],
+    revoke: Revocation | null = null,
   ): Promise<void> {
+    const linkVersion = info.linkVersions?.[role] ?? 0;
     const button = row.querySelector<HTMLButtonElement>(".share-reset");
     if (!alreadyConfirmed) {
       // The list is read before the question opens; the button waits meanwhile, so a second press
@@ -205,7 +226,7 @@ export async function openShareDialog(
       let old: OldToken[] = [];
       let checkFailed = false;
       try {
-        old = await tokensOfLink(role);
+        old = await tokensOfLink(role, linkVersion);
       } catch {
         checkFailed = true;
       }
@@ -217,9 +238,9 @@ export async function openShareDialog(
       }
       if (button !== null) button.disabled = false;
       if (choice === "cancel") return;
-      revoke = choice === "revoke" ? old : [];
+      revoke = choice === "revoke" ? { tokens: old, linkVersion } : null;
     }
-    const version = (info.linkVersions?.[role] ?? 0) + 1;
+    const version = linkVersion + 1;
     if (button !== null) {
       button.disabled = true;
       button.textContent = "Resetting…";
@@ -250,7 +271,7 @@ export async function openShareDialog(
       info = { ...info, linkVersions: { ...versions, [role]: version } };
     }
     await renderRows(role);
-    if (revoke.length > 0) await revokeListed(revoke);
+    if (revoke !== null) await revokeOld(role, revoke);
   }
 
   // showResetError shows a failed reset in the row: the plain-words message plus Try again, or
@@ -260,7 +281,7 @@ export async function openShareDialog(
     role: "edit" | "view",
     row: HTMLElement,
     status: HTMLElement,
-    revoke: OldToken[],
+    revoke: Revocation | null,
   ): void {
     const msg = h("span", { class: "state-error-inline", role: "alert" }, rateLimitText(err) ?? messageFor(errorCode(err)));
     status.append(msg);

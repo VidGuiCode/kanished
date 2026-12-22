@@ -29,7 +29,7 @@ type replaceLinkRequest struct {
 // plus one; a reset from another owner device therefore fails with 409 instead of overwriting. A
 // reset is not room activity (PROTOCOL.md §6).
 func (s *Server) handleReplaceLink(w http.ResponseWriter, r *http.Request) {
-	roomID, _, ok := s.authenticate(w, r, store.RoleOwner)
+	roomID, cred, ok := s.authenticate(w, r, store.RoleOwner)
 	if !ok {
 		return
 	}
@@ -50,7 +50,7 @@ func (s *Server) handleReplaceLink(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "version must be between 1 and 1000000")
 		return
 	}
-	err := s.st.ReplaceLink(r.Context(), roomID, role, req.SecretHash, req.Version)
+	err := s.st.ReplaceLink(r.Context(), roomID, cred, role, req.SecretHash, req.Version)
 	if errors.Is(err, store.ErrConflict) {
 		httpx.WriteError(w, http.StatusConflict, "conflict", "This link was reset on another device. Reload and try again.")
 		return

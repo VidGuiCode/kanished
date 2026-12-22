@@ -112,6 +112,8 @@ type Opt[T any] struct{ Set, Null bool; Value T }    // absent / null / value; I
 // the v2 → v3 migration moves the single `snapshot` row into it with format version 1.
 type Role string // "view" | "edit" | "owner"
 type Credential struct{ ID string; Role Role; TokenID string; Rights string; Burn bool; Kind string; LinkVersion int } // ID = actor; Kind "" = link, "local"/"web" = token; Burn always false (OQ-10)
+// by is the Credential that Authenticate returned: the methods that take one check its hash again inside their
+// own transaction (checkCredential) and return ErrUnauthorized when the link was reset or the token revoked since.
 type RoomMeta struct{ ID string; CreatedAt, LastActivityAt int64; InactivityDays int; LastSeq int64; SizeBytes int64; WebConnectorActive bool; WebConnectorSince int64; LinkVersions LinkVersions }
 // Schema v4 (P3-01) adds room.web_connector_since and credentials.created_by_role / created_by_link_version.
 // API tokens are rows of `credentials` (id "token:<tokenId>", role view or edit, token_id, kind, rights, name_blob,
@@ -125,18 +127,18 @@ func (st *Store) SetLimits(maxRoomSize int64)
 func (st *Store) CreateRoom(ctx context.Context, roomID string, hashes map[Role]string, now int64) error
 func (st *Store) Room(ctx context.Context, roomID string) (RoomMeta, error)
 func (st *Store) Authenticate(ctx context.Context, roomID, secretHash string) (Credential, error)
-func (st *Store) ReplaceLink(ctx context.Context, roomID string, role Role, secretHash string, version int) error // view/edit only; version must be stored+1, else ErrConflict (P2-18)
-func (st *Store) AppendEvent(ctx context.Context, roomID, eventID, actor, blob string, now int64) (seq, ts int64, existed bool, err error)
+func (st *Store) ReplaceLink(ctx context.Context, roomID string, by Credential, role Role, secretHash string, version int) error // view/edit only; version must be stored+1, else ErrConflict (P2-18)
+func (st *Store) AppendEvent(ctx context.Context, roomID, eventID string, by Credential, blob string, now int64) (seq, ts int64, existed bool, err error)
 func (st *Store) Events(ctx context.Context, roomID string, after int64, limit int) ([]events.Envelope, int64, error)
 func (st *Store) Snapshot(ctx context.Context, roomID string, before int64) (SnapshotRow, error) // before <= 0: newest (P2-FIX-09a)
-func (st *Store) PutSnapshot(ctx context.Context, roomID string, upToSeq int64, blob string, formatVersion int, now int64) error
+func (st *Store) PutSnapshot(ctx context.Context, roomID string, by Credential, upToSeq int64, blob string, formatVersion int, now int64) error
 func (st *Store) Touch(ctx context.Context, roomID string, now int64) error
-func (st *Store) CreateToken(ctx context.Context, roomID string, t NewToken, maxTokens int, now int64) (tokenID string, err error) // ErrTokenLimit, ErrConflict (P3-01)
+func (st *Store) CreateToken(ctx context.Context, roomID string, by Credential, t NewToken, maxTokens int, now int64) (tokenID string, err error) // ErrTokenLimit, ErrConflict (P3-01)
 func (st *Store) Tokens(ctx context.Context, roomID string) ([]TokenMeta, error)    // active tokens, never a hash
-func (st *Store) RevokeToken(ctx context.Context, roomID, tokenID string, now int64) error // ErrTokenNotFound; the row stays
+func (st *Store) RevokeToken(ctx context.Context, roomID string, by Credential, tokenID string, now int64) error // ErrTokenNotFound; the row stays
 func (st *Store) TouchToken(ctx context.Context, roomID, tokenID string, now int64) error  // last_used_at, at most once a minute
 func (st *Store) DeleteRoom(ctx context.Context, roomID string) error
-func (st *Store) EventByID(ctx context.Context, roomID, eventID string) (seq, ts int64, found bool, err error) // idempotent retry when storage is full (P3-15)
+func (st *Store) EventByID(ctx context.Context, roomID string, by Credential, eventID string) (seq, ts int64, found bool, err error) // idempotent retry when storage is full (P3-15)
 func (st *Store) TotalSize(ctx context.Context) (int64, error) // bytes of rooms/*.db, *.db-wal, *.db-shm and instance.db*; opens no database (P3-15)
 func (st *Store) CountRooms(ctx context.Context) (int, error)  // number of rooms/<roomId>.db files (P3-15)
 func (st *Store) Close() error
@@ -180,7 +182,7 @@ func (h *Hub) Subscribers(roomID string) int
 func (h *Hub) CloseAll()                                      // shutdown: closes every subscription
 //   Lifecycle (P3-01: NewLifecycle, Burn — the only delete path; P4-01: Touch, Meta, ExpiresAt), Toucher and Sweeper (P4-01)
 // internal/server — handlers in api_rooms.go, api_events.go, stream.go + presence.go (P2), api_links.go (P2-18), api_tokens.go (P3), mcp.go (P3), oauth.go (P3)
-// Server.storeSnapshot(ctx, roomID, upToSeq, blob) (api_events.go, P3-11): stores a checked snapshot and records
+// Server.storeSnapshot(ctx, roomID, cred, upToSeq, blob) (api_events.go, P3-11): stores a checked snapshot and records
 // activity; PUT …/snapshot and the /mcp snapshot sink share it, store.ErrConflict = newer snapshot or ahead of the log.
 // internal/mcp — the MCP tools once for both transports (P3-04). SDK imported as mcpsdk (D-015).
 type Identity struct{ RoomID, TokenID, Rights string }      // the calling API token; Rights "read" | "edit"; no burn flag (OQ-10)

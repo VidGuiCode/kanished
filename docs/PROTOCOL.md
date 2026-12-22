@@ -404,6 +404,11 @@ inside the batch), `413 payload_too_large`, `507 room_full` / `storage_full` (no
 API tokens never manage tokens (`GET`/`POST`/`DELETE …/tokens` with a token → `403 forbidden`):
 an agent cannot create or revoke tokens.
 
+**A credential is checked twice.** Every request is authenticated when its headers arrive. A request
+that stores something (event, snapshot, token create or revoke, link reset) is checked again in the
+transaction that stores it: when the link was reset or the token was revoked in between, for example
+while the body was still on its way, the answer is `401 unauthorized` and nothing is stored.
+
 ### 6.3 Snapshots
 
 - A client with edit role writes a snapshot when `lastSeq - upToSeq ≥ 500`: the full board state

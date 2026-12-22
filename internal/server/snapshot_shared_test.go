@@ -47,7 +47,15 @@ func TestStoreSnapshotShared(t *testing.T) {
 	if rec := doReq(t, s, "PUT", "/api/v1/rooms/"+httpRoom.id+"/snapshot", put, httpRoom.edit); rec.Code != 204 {
 		t.Fatalf("PUT snapshot: %d %s", rec.Code, rec.Body.String())
 	}
-	if err := s.storeSnapshot(t.Context(), sharedRoom.id, 2, sharedBlob); err != nil {
+	secret, err := crypto.DecodeB64U(sharedRoom.edit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred, err := s.st.Authenticate(t.Context(), sharedRoom.id, crypto.HashSecret(secret))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.storeSnapshot(t.Context(), sharedRoom.id, cred, 2, sharedBlob); err != nil {
 		t.Fatalf("storeSnapshot: %v", err)
 	}
 
@@ -78,7 +86,7 @@ func TestStoreSnapshotShared(t *testing.T) {
 	if code, c, _ := errorBody(t, rec); code != 409 || c != "conflict" {
 		t.Errorf("ahead over HTTP: %d %s", code, c)
 	}
-	if err := s.storeSnapshot(t.Context(), sharedRoom.id, 99, sharedBlob); !errors.Is(err, store.ErrConflict) {
+	if err := s.storeSnapshot(t.Context(), sharedRoom.id, cred, 99, sharedBlob); !errors.Is(err, store.ErrConflict) {
 		t.Errorf("ahead through storeSnapshot: %v, want store.ErrConflict", err)
 	}
 }

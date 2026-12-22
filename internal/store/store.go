@@ -65,7 +65,10 @@ func (r Role) Allows(need Role) bool {
 
 // Credential is one access credential. ID is the envelope actor ("link:view", …, "token:<id>").
 // Kind is "" for a link and "local" or "web" for an API token; LinkVersion is the row's
-// link_version (tokens 0). Burn is always false: tokens have no burn right (OQ-10).
+// link_version (tokens 0). Burn is always false: tokens have no burn right (OQ-10). Only
+// Authenticate returns one that the write methods accept: they check its hash again inside their
+// own transaction, because a request body can arrive long after the credential was replaced or
+// revoked.
 type Credential struct {
 	ID          string
 	Role        Role
@@ -74,6 +77,8 @@ type Credential struct {
 	Burn        bool
 	Kind        string
 	LinkVersion int
+
+	hash string // the secret hash Authenticate matched; never exposed (checkCredential)
 }
 
 // RoomMeta is the room row plus its used page and WAL bytes (PROTOCOL.md §6.1).

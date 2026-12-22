@@ -68,11 +68,11 @@ func newTokenID() (string, error) {
 	return crypto.B64U(b), nil
 }
 
-// CreateToken stores a new API token in one transaction and returns its id. It counts the
-// active tokens first: maxTokens or more → ErrTokenLimit. A web token also sets the room's
+// CreateToken stores a new API token in one transaction and returns its id. by is the credential of
+// the link that creates it; no longer valid → ErrUnauthorized. It counts the active tokens first: maxTokens or more → ErrTokenLimit. A web token also sets the room's
 // web_connector_since when it is not set yet (the first web token; never cleared, OQ-09). A hash
 // already used by any credential, also a revoked one → ErrConflict. A full disk → ErrStorageFull.
-func (st *Store) CreateToken(ctx context.Context, roomID string, t NewToken, maxTokens int, now int64) (tokenID string, err error) {
+func (st *Store) CreateToken(ctx context.Context, roomID string, by Credential, t NewToken, maxTokens int, now int64) (tokenID string, err error) {
 	defer func() { err = mapDiskFull(err) }()
 	if !validToken(t) {
 		return "", ErrBadInput
@@ -86,7 +86,7 @@ func (st *Store) CreateToken(ctx context.Context, roomID string, t NewToken, max
 	defer r.mu.Unlock()
 
 	for attempt := 0; ; attempt++ {
-		tokenID, err = st.insertToken(ctx, r, t, maxTokens, now)
+		tokenID, err = st.insertToken(ctx, r, by, t, maxTokens, now)
 		if errors.Is(err, errTokenIDTaken) && attempt == 0 {
 			continue // a random id clash: one more try with a fresh id
 		}
@@ -101,7 +101,7 @@ func (st *Store) CreateToken(ctx context.Context, roomID string, t NewToken, max
 var errTokenIDTaken = errors.New("token id taken")
 
 // insertToken runs one CreateToken transaction with a fresh id. The caller holds r.mu.
-func (st *Store) insertToken(ctx context.Context, r *roomDB, t NewToken, maxTokens int, now int64) (string, error) {
+func (st *Store) insertToken(ctx context.Context, r *roomDB, by Credential, t NewToken, maxTokens int, now int64) (string, error) {
 	id, err := newTokenID()
 	if err != nil {
 		return "", err
@@ -111,6 +111,9 @@ func (st *Store) insertToken(ctx context.Context, r *roomDB, t NewToken, maxToke
 		return "", fmt.Errorf("begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := checkCredential(ctx, tx, by); err != nil {
+		return "", err
+	}
 	var active int
 	if err := tx.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM credentials WHERE token_id IS NOT NULL AND revoked = 0`).Scan(&active); err != nil {
@@ -182,9 +185,10 @@ func (st *Store) Tokens(ctx context.Context, roomID string) ([]TokenMeta, error)
 }
 
 // RevokeToken marks the token revoked; its row stays (the hash can never be reused) and
-// web_connector_since is not changed (OQ-09). An unknown or already revoked token →
-// ErrTokenNotFound.
-func (st *Store) RevokeToken(ctx context.Context, roomID, tokenID string, _ int64) error {
+// web_connector_since is not changed (OQ-09). by is the caller's credential; no longer valid →
+// ErrUnauthorized. An unknown or already revoked token → ErrTokenNotFound.
+func (st *Store) RevokeToken(ctx context.Context, roomID string, by Credential, tokenID string, _ int64) (err error) {
+	defer func() { err = mapDiskFull(err) }()
 	r, err := st.acquire(ctx, roomID)
 	if err != nil {
 		return err
@@ -192,11 +196,18 @@ func (st *Store) RevokeToken(ctx context.Context, roomID, tokenID string, _ int6
 	defer st.release(r)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	res, err := r.db.ExecContext(ctx, `UPDATE credentials SET revoked = 1 WHERE token_id = ? AND revoked = 0`, tokenID)
+	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("revoke token: %w", mapDiskFull(err))
+		return fmt.Errorf("begin: %w", err)
 	}
-	st.refreshSize(ctx, r, roomID)
+	defer func() { _ = tx.Rollback() }()
+	if err := checkCredential(ctx, tx, by); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE credentials SET revoked = 1 WHERE token_id = ? AND revoked = 0`, tokenID)
+	if err != nil {
+		return fmt.Errorf("revoke token: %w", err)
+	}
 	n, err := res.RowsAffected()
 	if err != nil {
 		return fmt.Errorf("revoke token: %w", err)
@@ -204,6 +215,10 @@ func (st *Store) RevokeToken(ctx context.Context, roomID, tokenID string, _ int6
 	if n == 0 {
 		return ErrTokenNotFound
 	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit: %w", err)
+	}
+	st.refreshSize(ctx, r, roomID)
 	return nil
 }
 

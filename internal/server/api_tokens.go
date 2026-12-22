@@ -130,7 +130,7 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusForbidden, "forbidden", "Only the owner can create a web connector token.")
 		return
 	}
-	tokenID, err := s.st.CreateToken(r.Context(), roomID, store.NewToken{
+	tokenID, err := s.st.CreateToken(r.Context(), roomID, cred, store.NewToken{
 		SecretHash:           req.SecretHash,
 		Kind:                 req.Kind,
 		Rights:               req.Rights,
@@ -166,7 +166,7 @@ func validTokenID(s string) bool {
 // handleRevokeToken answers DELETE /api/v1/rooms/{id}/tokens/{tokenId} → 204. The token's open
 // streams end at once and its next request is 401 (FR-TOKEN-06).
 func (s *Server) handleRevokeToken(w http.ResponseWriter, r *http.Request) {
-	roomID, _, ok := s.authenticateTokenManager(w, r)
+	roomID, cred, ok := s.authenticateTokenManager(w, r)
 	if !ok {
 		return
 	}
@@ -187,7 +187,7 @@ func (s *Server) handleRevokeToken(w http.ResponseWriter, r *http.Request) {
 			web = t.Kind == "web"
 		}
 	}
-	err = s.st.RevokeToken(r.Context(), roomID, tokenID, s.nowMillis())
+	err = s.st.RevokeToken(r.Context(), roomID, cred, tokenID, s.nowMillis())
 	if errors.Is(err, store.ErrTokenNotFound) {
 		httpx.WriteError(w, http.StatusNotFound, "not_found", "token not found")
 		return

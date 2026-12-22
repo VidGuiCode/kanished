@@ -717,8 +717,44 @@ describe("openShareDialog reset link (P2-18)", () => {
     await waitUntil(() => document.querySelector(".share-revoke-done") !== null, "the revoke result");
     expect(resets(calls)).toHaveLength(2);
     expect(revoked(calls)).toEqual(["tokenid0001"]);
-    // The retry asked nothing again and read the list only once.
-    expect(calls.filter((c) => c.url.endsWith("/tokens"))).toHaveLength(1);
+    // The retry asked nothing again: the list was read once for the question and once after the reset.
+    expect(calls.filter((c) => c.url.endsWith("/tokens"))).toHaveLength(2);
+  });
+
+  // resetWithLateToken opens the question with one token, lets the old link create a second one
+  // while the question is open, and answers "Reset and revoke these". listAfter is the answer to
+  // every token list after the question.
+  async function resetWithLateToken(listAfter: (tokens: unknown[]) => Response): Promise<Call[]> {
+    const first = await tokenRow("tokenid0001", "Agent A", { role: "edit", linkVersion: 1 });
+    const late = await tokenRow("tokenid0002", "Late", { role: "edit", linkVersion: 1 });
+    const newLink = await tokenRow("tokenid0003", "New link", { role: "edit", linkVersion: 2 });
+    let lists = 0;
+    const { calls, api } = fakeApiClient((call) => {
+      const method = call.init.method ?? "GET";
+      if (call.url.endsWith("/tokens")) {
+        lists += 1;
+        return lists === 1 ? jsonResponse(200, { tokens: [first] }) : listAfter([first, late, newLink]);
+      }
+      if (method === "DELETE" || method === "POST") return new Response(null, { status: 204 });
+      return jsonResponse(200, roomInfoBody({ view: 1, edit: 2 }));
+    });
+    const row = await openOwnerShare(api, { view: 1, edit: 1 });
+    await confirmOpen(row);
+    (resetDialog().querySelector(".dialog-confirm") as HTMLElement).click();
+    await waitUntil(() => document.querySelector(".share-revoke-done") !== null, "the revoke result");
+    return calls;
+  }
+
+  it("a token the old link created after the question was opened is revoked as well", async () => {
+    const calls = await resetWithLateToken((tokens) => jsonResponse(200, { tokens }));
+    expect(revoked(calls)).toEqual(["tokenid0001", "tokenid0002"]);
+    expect(revokeStatus().textContent).toBe("The API tokens of the old link were revoked.");
+  });
+
+  it("when the list cannot be read after the reset, the named tokens are revoked and the line says to look for others", async () => {
+    const calls = await resetWithLateToken(() => jsonResponse(500, { error: { code: "internal", message: "x" } }));
+    expect(revoked(calls)).toEqual(["tokenid0001"]);
+    expect(revokeStatus().textContent).toBe("The listed API tokens were revoked. Look at the API tokens page for others.");
   });
 
   it("a member gets no Reset button", async () => {

@@ -219,11 +219,11 @@ func (fullWriter) CreateRoom(context.Context, string, map[store.Role]string, int
 	return fmt.Errorf("commit: %w", store.ErrStorageFull)
 }
 
-func (fullWriter) AppendEvent(context.Context, string, string, string, string, int64) (int64, int64, bool, error) {
+func (fullWriter) AppendEvent(context.Context, string, string, store.Credential, string, int64) (int64, int64, bool, error) {
 	return 0, 0, false, fmt.Errorf("insert event: %w", store.ErrStorageFull)
 }
 
-func (fullWriter) PutSnapshot(context.Context, string, int64, string, int, int64) error {
+func (fullWriter) PutSnapshot(context.Context, string, store.Credential, int64, string, int, int64) error {
 	return fmt.Errorf("write snapshot: %w", store.ErrStorageFull)
 }
 

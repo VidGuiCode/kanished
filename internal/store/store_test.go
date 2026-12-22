@@ -50,6 +50,20 @@ func createTestRoom(t *testing.T, st *Store, roomID string) map[Role]string {
 	return hashes
 }
 
+// linkCred returns the room's current credential of a link role, as Authenticate returns it. For a
+// room that cannot be opened it holds only the actor id.
+func linkCred(st *Store, roomID string, role Role) Credential {
+	cred := Credential{ID: linkActors[role], Role: role}
+	r, err := st.acquire(context.Background(), roomID)
+	if err != nil {
+		return cred
+	}
+	defer st.release(r)
+	// A missing row leaves the hash empty, which no write method accepts.
+	_ = r.db.QueryRow(`SELECT hash, link_version FROM credentials WHERE id = ?`, cred.ID).Scan(&cred.hash, &cred.LinkVersion)
+	return cred
+}
+
 func TestOpenCreatesRoomsDir(t *testing.T) {
 	dir := t.TempDir()
 	st, err := Open(dir, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -192,7 +206,7 @@ func TestUnknownRoomCreatesNoFile(t *testing.T) {
 		if _, err := st.Authenticate(ctx, id, strings.Repeat("a", 64)); !errors.Is(err, ErrRoomNotFound) {
 			t.Errorf("Authenticate(%q) = %v, want ErrRoomNotFound", id, err)
 		}
-		if _, _, _, err := st.AppendEvent(ctx, id, "AAAAAAAAAAAAAAAAAAAAAA", "link:edit", "blob", 1); !errors.Is(err, ErrRoomNotFound) {
+		if _, _, _, err := st.AppendEvent(ctx, id, "AAAAAAAAAAAAAAAAAAAAAA", linkCred(st, id, RoleEdit), "blob", 1); !errors.Is(err, ErrRoomNotFound) {
 			t.Errorf("AppendEvent(%q) = %v, want ErrRoomNotFound", id, err)
 		}
 	}
@@ -263,7 +277,7 @@ func TestAppendEventOrder(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		seq, ts, existed, err := st.AppendEvent(ctx, testRoomID, id, "link:edit", fmt.Sprintf("blob-%d", i), int64(1000+i))
+		seq, ts, existed, err := st.AppendEvent(ctx, testRoomID, id, linkCred(st, testRoomID, RoleEdit), fmt.Sprintf("blob-%d", i), int64(1000+i))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -300,7 +314,7 @@ func TestAppendEventConcurrent(t *testing.T) {
 					errs <- err
 					return
 				}
-				seq, _, _, err := st.AppendEvent(ctx, testRoomID, id, "link:edit", fmt.Sprintf("b-%d-%d", w, i), 1)
+				seq, _, _, err := st.AppendEvent(ctx, testRoomID, id, linkCred(st, testRoomID, RoleEdit), fmt.Sprintf("b-%d-%d", w, i), 1)
 				if err != nil {
 					errs <- err
 					return
@@ -345,11 +359,11 @@ func TestAppendEventIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seq1, ts1, existed1, err := st.AppendEvent(ctx, testRoomID, id, "link:edit", "blob", 111)
+	seq1, ts1, existed1, err := st.AppendEvent(ctx, testRoomID, id, linkCred(st, testRoomID, RoleEdit), "blob", 111)
 	if err != nil || existed1 {
 		t.Fatalf("first append: %v existed=%v", err, existed1)
 	}
-	seq2, ts2, existed2, err := st.AppendEvent(ctx, testRoomID, id, "link:edit", "blob", 222)
+	seq2, ts2, existed2, err := st.AppendEvent(ctx, testRoomID, id, linkCred(st, testRoomID, RoleEdit), "blob", 222)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -364,7 +378,7 @@ func TestAppendEventIdempotent(t *testing.T) {
 		{"AAAAAAAAAAAAAAAAAAAAAA", strings.Repeat("x", 65), "blob"},
 		{"AAAAAAAAAAAAAAAAAAAAAA", "link:edit", ""},
 	} {
-		if _, _, _, err := st.AppendEvent(ctx, testRoomID, args[0], args[1], args[2], 1); !errors.Is(err, ErrBadInput) {
+		if _, _, _, err := st.AppendEvent(ctx, testRoomID, args[0], Credential{ID: args[1]}, args[2], 1); !errors.Is(err, ErrBadInput) {
 			t.Errorf("AppendEvent(%q, %d-char actor, %d-char blob) = %v, want ErrBadInput", args[0], len(args[1]), len(args[2]), err)
 		}
 	}
@@ -376,7 +390,7 @@ func TestEventsPaging(t *testing.T) {
 	createTestRoom(t, st, testRoomID)
 	for i := 1; i <= 5; i++ {
 		id, _ := crypto.NewID(16)
-		if _, _, _, err := st.AppendEvent(ctx, testRoomID, id, "link:owner", fmt.Sprintf("b%d", i), int64(i)); err != nil {
+		if _, _, _, err := st.AppendEvent(ctx, testRoomID, id, linkCred(st, testRoomID, RoleOwner), fmt.Sprintf("b%d", i), int64(i)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -423,7 +437,7 @@ func TestSnapshotBefore(t *testing.T) {
 	}
 	appendNEvents(t, st, testRoomID, 30, 8)
 	for _, upToSeq := range []int64{10, 20, 30} {
-		if err := st.PutSnapshot(ctx, testRoomID, upToSeq, fmt.Sprintf("blob-%d", upToSeq), 1, testDayMillis); err != nil {
+		if err := st.PutSnapshot(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), upToSeq, fmt.Sprintf("blob-%d", upToSeq), 1, testDayMillis); err != nil {
 			t.Fatalf("PutSnapshot(%d): %v", upToSeq, err)
 		}
 	}
@@ -457,7 +471,7 @@ func TestPutSnapshotKeepsThree(t *testing.T) {
 	appendNEvents(t, st, testRoomID, 4, 8)
 
 	for seq := int64(1); seq <= 4; seq++ {
-		if err := st.PutSnapshot(ctx, testRoomID, seq, fmt.Sprintf("blob-%d", seq), 1, testDayMillis); err != nil {
+		if err := st.PutSnapshot(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), seq, fmt.Sprintf("blob-%d", seq), 1, testDayMillis); err != nil {
 			t.Fatalf("PutSnapshot(%d): %v", seq, err)
 		}
 	}
@@ -474,7 +488,7 @@ func TestPutSnapshotKeepsThree(t *testing.T) {
 	}
 	// A late snapshot at a pruned position is below the stored ones → conflict, so it can never
 	// fill the gap again.
-	if err := st.PutSnapshot(ctx, testRoomID, 1, "late", 1, testDayMillis); !errors.Is(err, ErrConflict) {
+	if err := st.PutSnapshot(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), 1, "late", 1, testDayMillis); !errors.Is(err, ErrConflict) {
 		t.Errorf("PutSnapshot(1) after pruning = %v, want ErrConflict", err)
 	}
 }
@@ -485,10 +499,10 @@ func TestPutSnapshotEqualSeqKeepsStored(t *testing.T) {
 	createTestRoom(t, st, testRoomID)
 	appendNEvents(t, st, testRoomID, 5, 8)
 
-	if err := st.PutSnapshot(ctx, testRoomID, 3, "first", 1, testDayMillis); err != nil {
+	if err := st.PutSnapshot(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), 3, "first", 1, testDayMillis); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.PutSnapshot(ctx, testRoomID, 3, "second", 1, testDayMillis+1); err != nil {
+	if err := st.PutSnapshot(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), 3, "second", 1, testDayMillis+1); err != nil {
 		t.Errorf("PutSnapshot at the stored position = %v, want nil", err)
 	}
 	if got := snapshotSeqs(t, st, testRoomID); !slices.Equal(got, []int64{3}) {
@@ -506,11 +520,11 @@ func TestPutSnapshotOlderConflict(t *testing.T) {
 	createTestRoom(t, st, testRoomID)
 	appendNEvents(t, st, testRoomID, 10, 8)
 
-	if err := st.PutSnapshot(ctx, testRoomID, 10, "newest", 1, testDayMillis); err != nil {
+	if err := st.PutSnapshot(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), 10, "newest", 1, testDayMillis); err != nil {
 		t.Fatal(err)
 	}
 	for _, seq := range []int64{9, 1} {
-		if err := st.PutSnapshot(ctx, testRoomID, seq, "old", 1, testDayMillis); !errors.Is(err, ErrConflict) {
+		if err := st.PutSnapshot(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), seq, "old", 1, testDayMillis); !errors.Is(err, ErrConflict) {
 			t.Errorf("PutSnapshot(%d) below the newest stored = %v, want ErrConflict", seq, err)
 		}
 	}
@@ -518,7 +532,7 @@ func TestPutSnapshotOlderConflict(t *testing.T) {
 		t.Errorf("snapshots after refused writes = %v, want [10]", got)
 	}
 	// Ahead of the log is a conflict too.
-	if err := st.PutSnapshot(ctx, testRoomID, 11, "ahead", 1, testDayMillis); !errors.Is(err, ErrConflict) {
+	if err := st.PutSnapshot(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), 11, "ahead", 1, testDayMillis); !errors.Is(err, ErrConflict) {
 		t.Errorf("PutSnapshot ahead of the log = %v, want ErrConflict", err)
 	}
 }
@@ -542,7 +556,7 @@ func TestPutSnapshotBadInput(t *testing.T) {
 		{"negative format", 1, "b", -1},
 	}
 	for _, c := range cases {
-		if err := st.PutSnapshot(ctx, testRoomID, c.upToSeq, c.blob, c.format, testDayMillis); !errors.Is(err, ErrBadInput) {
+		if err := st.PutSnapshot(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), c.upToSeq, c.blob, c.format, testDayMillis); !errors.Is(err, ErrBadInput) {
 			t.Errorf("PutSnapshot(%s) = %v, want ErrBadInput", c.name, err)
 		}
 	}
@@ -563,7 +577,7 @@ func appendEventsAt(t *testing.T, st *Store, roomID string, n int, ts int64) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, _, _, err := st.AppendEvent(ctx, roomID, id, "link:edit", "b", ts); err != nil {
+		if _, _, _, err := st.AppendEvent(ctx, roomID, id, linkCred(st, roomID, RoleEdit), "b", ts); err != nil {
 			t.Fatalf("append %d: %v", i, err)
 		}
 	}
@@ -622,7 +636,7 @@ func TestCompactionAgeGuard(t *testing.T) {
 		createTestRoom(t, st, testRoomID)
 		appendEventsAt(t, st, testRoomID, 1500, 1000) // ts just after day 0
 
-		if err := st.PutSnapshot(ctx, testRoomID, 1200, "s1", 1, testDayMillis); err != nil {
+		if err := st.PutSnapshot(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), 1200, "s1", 1, testDayMillis); err != nil {
 			t.Fatal(err)
 		}
 		if first, last := firstSeqAfter(t, st, testRoomID, 0); first != 1 || last != 1500 {
@@ -642,7 +656,7 @@ func TestCompactionAgeGuard(t *testing.T) {
 		appendEventsAt(t, st, testRoomID, 100, 8*testDayMillis) // seq 1-100: young
 		appendEventsAt(t, st, testRoomID, 2400, 1000)           // seq 101-2500: old
 
-		if err := st.PutSnapshot(ctx, testRoomID, 2500, "s1", 1, 8*testDayMillis); err != nil {
+		if err := st.PutSnapshot(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), 2500, "s1", 1, 8*testDayMillis); err != nil {
 			t.Fatal(err)
 		}
 		if first, last := firstSeqAfter(t, st, testRoomID, 0); first != 1 || last != 2500 {
@@ -658,7 +672,7 @@ func TestCompactionAgeGuard(t *testing.T) {
 		// A second snapshot later that day deletes nothing more: what is left is young (seq 1-100)
 		// or above the new cutoff (2505 - 1000 = 1505).
 		appendEventsAt(t, st, testRoomID, 5, 1000) // seq 2501-2505, old
-		if err := st.PutSnapshot(ctx, testRoomID, 2505, "s2", 1, 8*testDayMillis); err != nil {
+		if err := st.PutSnapshot(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), 2505, "s2", 1, 8*testDayMillis); err != nil {
 			t.Fatal(err)
 		}
 		if got, want := countEvents(t, st, testRoomID), 100+1000+5; got != want {
@@ -724,10 +738,10 @@ func TestDeleteRoom(t *testing.T) {
 	ctx := context.Background()
 	createTestRoom(t, st, testRoomID)
 	id, _ := crypto.NewID(16)
-	if _, _, _, err := st.AppendEvent(ctx, testRoomID, id, "link:edit", "blob", 1); err != nil {
+	if _, _, _, err := st.AppendEvent(ctx, testRoomID, id, linkCred(st, testRoomID, RoleEdit), "blob", 1); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.PutSnapshot(ctx, testRoomID, 1, "snap", 1, testDayMillis); err != nil {
+	if err := st.PutSnapshot(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), 1, "snap", 1, testDayMillis); err != nil {
 		t.Fatal(err)
 	}
 	// Make sure the three files exist, so the delete is actually proven.
@@ -803,10 +817,10 @@ func TestReopenPersists(t *testing.T) {
 	}
 	hashes := createTestRoom(t, st, testRoomID)
 	id, _ := crypto.NewID(16)
-	if _, _, _, err := st.AppendEvent(ctx, testRoomID, id, "link:edit", "secret-blob", 42); err != nil {
+	if _, _, _, err := st.AppendEvent(ctx, testRoomID, id, linkCred(st, testRoomID, RoleEdit), "secret-blob", 42); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.PutSnapshot(ctx, testRoomID, 1, "snap-blob", 1, 42); err != nil {
+	if err := st.PutSnapshot(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), 1, "snap-blob", 1, 42); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.Close(); err != nil {
@@ -852,7 +866,7 @@ func TestNoSecretInFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	id, _ := crypto.NewID(16)
-	if _, _, _, err := st.AppendEvent(ctx, testRoomID, id, "link:owner", "opaque-blob", 1); err != nil {
+	if _, _, _, err := st.AppendEvent(ctx, testRoomID, id, linkCred(st, testRoomID, RoleOwner), "opaque-blob", 1); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.Close(); err != nil {
@@ -972,7 +986,7 @@ func TestUnknownRoomMethodErrors(t *testing.T) {
 	if err := st.Touch(ctx, id, 1); !errors.Is(err, ErrRoomNotFound) {
 		t.Errorf("Touch unknown = %v", err)
 	}
-	if err := st.PutSnapshot(ctx, id, 1, "b", 1, 1); !errors.Is(err, ErrRoomNotFound) {
+	if err := st.PutSnapshot(ctx, id, linkCred(st, id, RoleEdit), 1, "b", 1, 1); !errors.Is(err, ErrRoomNotFound) {
 		t.Errorf("PutSnapshot unknown = %v", err)
 	}
 	if _, err := st.Snapshot(ctx, id, 0); !errors.Is(err, ErrRoomNotFound) {
@@ -999,7 +1013,7 @@ func appendNEvents(t *testing.T, st *Store, roomID string, n, blobSize int) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, _, _, err := st.AppendEvent(ctx, roomID, id, "link:edit", blob, int64(1000+i)); err != nil {
+		if _, _, _, err := st.AppendEvent(ctx, roomID, id, linkCred(st, roomID, RoleEdit), blob, int64(1000+i)); err != nil {
 			t.Fatalf("append %d: %v", i, err)
 		}
 	}
@@ -1039,14 +1053,14 @@ func TestPutSnapshotCompacts(t *testing.T) {
 	now := 8 * testDayMillis                  // so every event above is older than 7 days
 
 	// upToSeq 999 → oldest kept 999, cutoff -1: nothing deleted.
-	if err := st.PutSnapshot(ctx, testRoomID, 999, "s1", 1, now); err != nil {
+	if err := st.PutSnapshot(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), 999, "s1", 1, now); err != nil {
 		t.Fatal(err)
 	}
 	if first, last := firstSeqAfter(t, st, testRoomID, 0); first != 1 || last != 2600 {
 		t.Errorf("after upToSeq 999: first %d last %d, want 1 2600", first, last)
 	}
 	// An equal upToSeq keeps the stored snapshot, still nothing deleted.
-	if err := st.PutSnapshot(ctx, testRoomID, 999, "s1b", 1, now); err != nil {
+	if err := st.PutSnapshot(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), 999, "s1b", 1, now); err != nil {
 		t.Fatal(err)
 	}
 	if row, err := st.Snapshot(ctx, testRoomID, 0); err != nil || row.Blob != "s1" {
@@ -1054,7 +1068,7 @@ func TestPutSnapshotCompacts(t *testing.T) {
 	}
 	// Two more snapshots: the oldest kept stays 999, so nothing is deleted yet.
 	for _, seq := range []int64{1501, 2001} {
-		if err := st.PutSnapshot(ctx, testRoomID, seq, fmt.Sprintf("s%d", seq), 1, now); err != nil {
+		if err := st.PutSnapshot(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), seq, fmt.Sprintf("s%d", seq), 1, now); err != nil {
 			t.Fatalf("PutSnapshot(%d): %v", seq, err)
 		}
 	}
@@ -1062,7 +1076,7 @@ func TestPutSnapshotCompacts(t *testing.T) {
 		t.Errorf("after upToSeq 2001: first %d, want 1 (oldest kept is 999)", first)
 	}
 	// upToSeq 2501 prunes the 999 snapshot; oldest kept is 1501, so the cutoff is 501.
-	if err := st.PutSnapshot(ctx, testRoomID, 2501, "s4", 1, now); err != nil {
+	if err := st.PutSnapshot(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), 2501, "s4", 1, now); err != nil {
 		t.Fatal(err)
 	}
 	if got := snapshotSeqs(t, st, testRoomID); !slices.Equal(got, []int64{1501, 2001, 2501}) {
@@ -1080,12 +1094,12 @@ func TestPutSnapshotCompacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seq, _, existed, err := st.AppendEvent(ctx, testRoomID, id, "link:edit", "b", 2000)
+	seq, _, existed, err := st.AppendEvent(ctx, testRoomID, id, linkCred(st, testRoomID, RoleEdit), "b", 2000)
 	if err != nil || seq != 2601 || existed {
 		t.Errorf("append after compaction = %d existed=%v err=%v, want 2601 false", seq, existed, err)
 	}
 	// Idempotent append of a recent id still returns its seq.
-	seq2, _, existed2, err := st.AppendEvent(ctx, testRoomID, id, "link:edit", "b", 2001)
+	seq2, _, existed2, err := st.AppendEvent(ctx, testRoomID, id, linkCred(st, testRoomID, RoleEdit), "b", 2001)
 	if err != nil || seq2 != 2601 || !existed2 {
 		t.Errorf("re-append recent id = %d existed=%v err=%v, want 2601 true", seq2, existed2, err)
 	}
@@ -1111,7 +1125,7 @@ func TestIncrementalVacuumShrinks(t *testing.T) {
 	before := fi.Size()
 
 	// The events are all older than 7 days at this clock, so the snapshot may compact them.
-	if err := st.PutSnapshot(ctx, testRoomID, 2500, strings.Repeat("s", 64), 1, 8*testDayMillis); err != nil {
+	if err := st.PutSnapshot(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), 2500, strings.Repeat("s", 64), 1, 8*testDayMillis); err != nil {
 		t.Fatal(err)
 	}
 	checkpointWal(t, st, testRoomID)

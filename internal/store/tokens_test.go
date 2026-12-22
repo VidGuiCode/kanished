@@ -22,7 +22,7 @@ func tokenFor(t *testing.T, kind, rights, byRole string, byVersion int) (NewToke
 
 func mustCreateToken(t *testing.T, st *Store, nt NewToken, now int64) string {
 	t.Helper()
-	id, err := st.CreateToken(context.Background(), testRoomID, nt, 20, now)
+	id, err := st.CreateToken(context.Background(), testRoomID, linkCred(st, testRoomID, RoleOwner), nt, 20, now)
 	if err != nil {
 		t.Fatalf("CreateToken: %v", err)
 	}
@@ -75,7 +75,7 @@ func TestCreateTokenAndList(t *testing.T) {
 	} {
 		nt, _ := tokenFor(t, "local", "read", "edit", 0)
 		mut(&nt)
-		if _, err := st.CreateToken(ctx, testRoomID, nt, 20, 1); !errors.Is(err, ErrBadInput) {
+		if _, err := st.CreateToken(ctx, testRoomID, linkCred(st, testRoomID, RoleOwner), nt, 20, 1); !errors.Is(err, ErrBadInput) {
 			t.Errorf("%s: %v, want ErrBadInput", name, err)
 		}
 	}
@@ -88,7 +88,7 @@ func TestCreateTokenLimit(t *testing.T) {
 	var first string
 	for i := 0; i < 3; i++ {
 		nt, _ := tokenFor(t, "local", "read", "edit", 0)
-		id, err := st.CreateToken(ctx, testRoomID, nt, 3, int64(i))
+		id, err := st.CreateToken(ctx, testRoomID, linkCred(st, testRoomID, RoleOwner), nt, 3, int64(i))
 		if err != nil {
 			t.Fatalf("token %d: %v", i, err)
 		}
@@ -97,13 +97,13 @@ func TestCreateTokenLimit(t *testing.T) {
 		}
 	}
 	nt, _ := tokenFor(t, "local", "read", "edit", 0)
-	if _, err := st.CreateToken(ctx, testRoomID, nt, 3, 9); !errors.Is(err, ErrTokenLimit) {
+	if _, err := st.CreateToken(ctx, testRoomID, linkCred(st, testRoomID, RoleOwner), nt, 3, 9); !errors.Is(err, ErrTokenLimit) {
 		t.Fatalf("4th token: %v, want ErrTokenLimit", err)
 	}
-	if err := st.RevokeToken(ctx, testRoomID, first, 10); err != nil {
+	if err := st.RevokeToken(ctx, testRoomID, linkCred(st, testRoomID, RoleOwner), first, 10); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.CreateToken(ctx, testRoomID, nt, 3, 11); err != nil {
+	if _, err := st.CreateToken(ctx, testRoomID, linkCred(st, testRoomID, RoleOwner), nt, 3, 11); err != nil {
 		t.Errorf("after a revoke: %v, want success", err)
 	}
 }
@@ -115,19 +115,19 @@ func TestCreateTokenDuplicateHash(t *testing.T) {
 	// Same hash as a link.
 	nt, _ := tokenFor(t, "local", "read", "edit", 0)
 	nt.SecretHash = hashes[RoleEdit]
-	if _, err := st.CreateToken(ctx, testRoomID, nt, 20, 1); !errors.Is(err, ErrConflict) {
+	if _, err := st.CreateToken(ctx, testRoomID, linkCred(st, testRoomID, RoleOwner), nt, 20, 1); !errors.Is(err, ErrConflict) {
 		t.Errorf("hash of a link: %v, want ErrConflict", err)
 	}
 	// Same hash as a token, and as a revoked token.
 	nt2, _ := tokenFor(t, "local", "read", "edit", 0)
 	id := mustCreateToken(t, st, nt2, 2)
-	if _, err := st.CreateToken(ctx, testRoomID, nt2, 20, 3); !errors.Is(err, ErrConflict) {
+	if _, err := st.CreateToken(ctx, testRoomID, linkCred(st, testRoomID, RoleOwner), nt2, 20, 3); !errors.Is(err, ErrConflict) {
 		t.Errorf("hash of a token: %v, want ErrConflict", err)
 	}
-	if err := st.RevokeToken(ctx, testRoomID, id, 4); err != nil {
+	if err := st.RevokeToken(ctx, testRoomID, linkCred(st, testRoomID, RoleOwner), id, 4); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.CreateToken(ctx, testRoomID, nt2, 20, 5); !errors.Is(err, ErrConflict) {
+	if _, err := st.CreateToken(ctx, testRoomID, linkCred(st, testRoomID, RoleOwner), nt2, 20, 5); !errors.Is(err, ErrConflict) {
 		t.Errorf("hash of a revoked token: %v, want ErrConflict", err)
 	}
 }
@@ -135,7 +135,7 @@ func TestCreateTokenDuplicateHash(t *testing.T) {
 func TestCreateTokenUnknownRoom(t *testing.T) {
 	st := newTestStore(t)
 	nt, _ := tokenFor(t, "local", "read", "edit", 0)
-	if _, err := st.CreateToken(context.Background(), testRoomID, nt, 20, 1); !errors.Is(err, ErrRoomNotFound) {
+	if _, err := st.CreateToken(context.Background(), testRoomID, linkCred(st, testRoomID, RoleOwner), nt, 20, 1); !errors.Is(err, ErrRoomNotFound) {
 		t.Errorf("unknown room: %v, want ErrRoomNotFound", err)
 	}
 	if _, err := st.Tokens(context.Background(), testRoomID); !errors.Is(err, ErrRoomNotFound) {
@@ -153,12 +153,12 @@ func TestAuthenticateToken(t *testing.T) {
 	editID := mustCreateToken(t, st, edit, 2)
 
 	cred, err := st.Authenticate(ctx, testRoomID, readHash)
-	want := Credential{ID: "token:" + readID, Role: RoleView, TokenID: readID, Rights: "read", Kind: "local"}
+	want := Credential{ID: "token:" + readID, Role: RoleView, TokenID: readID, Rights: "read", Kind: "local", hash: readHash}
 	if err != nil || cred != want {
 		t.Errorf("read token = %+v, %v; want %+v", cred, err, want)
 	}
 	cred, err = st.Authenticate(ctx, testRoomID, editHash)
-	want = Credential{ID: "token:" + editID, Role: RoleEdit, TokenID: editID, Rights: "edit", Kind: "web"}
+	want = Credential{ID: "token:" + editID, Role: RoleEdit, TokenID: editID, Rights: "edit", Kind: "web", hash: editHash}
 	if err != nil || cred != want {
 		t.Errorf("edit token = %+v, %v; want %+v", cred, err, want)
 	}
@@ -169,7 +169,7 @@ func TestAuthenticateToken(t *testing.T) {
 			t.Errorf("%s link = %+v, %v; want kind \"\" and link version %d", role, cred, err, lv)
 		}
 	}
-	if err := st.RevokeToken(ctx, testRoomID, readID, 3); err != nil {
+	if err := st.RevokeToken(ctx, testRoomID, linkCred(st, testRoomID, RoleOwner), readID, 3); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.Authenticate(ctx, testRoomID, readHash); !errors.Is(err, ErrUnauthorized) {
@@ -200,16 +200,16 @@ func TestRevokeToken(t *testing.T) {
 	createTestRoom(t, st, testRoomID)
 	nt, _ := tokenFor(t, "local", "edit", "edit", 0)
 	id := mustCreateToken(t, st, nt, 1)
-	if err := st.RevokeToken(ctx, testRoomID, id, 2); err != nil {
+	if err := st.RevokeToken(ctx, testRoomID, linkCred(st, testRoomID, RoleOwner), id, 2); err != nil {
 		t.Fatalf("revoke: %v", err)
 	}
 	if list, _ := st.Tokens(ctx, testRoomID); len(list) != 0 {
 		t.Errorf("list after revoke = %+v", list)
 	}
-	if err := st.RevokeToken(ctx, testRoomID, id, 3); !errors.Is(err, ErrTokenNotFound) {
+	if err := st.RevokeToken(ctx, testRoomID, linkCred(st, testRoomID, RoleOwner), id, 3); !errors.Is(err, ErrTokenNotFound) {
 		t.Errorf("second revoke: %v, want ErrTokenNotFound", err)
 	}
-	if err := st.RevokeToken(ctx, testRoomID, "AAAAAAAAAAA", 3); !errors.Is(err, ErrTokenNotFound) {
+	if err := st.RevokeToken(ctx, testRoomID, linkCred(st, testRoomID, RoleOwner), "AAAAAAAAAAA", 3); !errors.Is(err, ErrTokenNotFound) {
 		t.Errorf("unknown token: %v, want ErrTokenNotFound", err)
 	}
 }
@@ -248,7 +248,7 @@ func TestTouchTokenThrottle(t *testing.T) {
 	// A revoked token is not touched.
 	nt2, _ := tokenFor(t, "local", "read", "edit", 0)
 	id2 := mustCreateToken(t, st, nt2, 2)
-	if err := st.RevokeToken(ctx, testRoomID, id2, 3); err != nil {
+	if err := st.RevokeToken(ctx, testRoomID, linkCred(st, testRoomID, RoleOwner), id2, 3); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.TouchToken(ctx, testRoomID, id2, 500000); err != nil {
@@ -296,7 +296,7 @@ func TestWebConnectorState(t *testing.T) {
 		t.Errorf("second web token at 200: %v %d, want true 100", a, s)
 	}
 	for _, id := range []string{id1, id2} {
-		if err := st.RevokeToken(ctx, testRoomID, id, 300); err != nil {
+		if err := st.RevokeToken(ctx, testRoomID, linkCred(st, testRoomID, RoleOwner), id, 300); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -319,5 +319,63 @@ func TestRoomLinkVersionsIgnoreTokens(t *testing.T) {
 	}
 	if m.LinkVersions != (LinkVersions{View: 1, Edit: 1}) {
 		t.Errorf("LinkVersions = %+v, want {1 1}", m.LinkVersions)
+	}
+}
+
+// TestWritesNeedCurrentCredential: a credential that was authenticated and then replaced or
+// revoked changes nothing any more, whichever write it calls.
+func TestWritesNeedCurrentCredential(t *testing.T) {
+	ctx := t.Context()
+	st := newTestStore(t)
+	hashes := createTestRoom(t, st, testRoomID)
+	keep, _ := tokenFor(t, "local", "read", "edit", 0)
+	keepID := mustCreateToken(t, st, keep, 1)
+	tok, tokHash := tokenFor(t, "local", "edit", "edit", 0)
+	tokID := mustCreateToken(t, st, tok, 1)
+	owner := linkCred(st, testRoomID, RoleOwner)
+	const eventID = "EEEEEEEEEEEEEEEEEEEEEA"
+	if _, _, _, err := st.AppendEvent(ctx, testRoomID, eventID, owner, "b", 1); err != nil {
+		t.Fatal(err)
+	}
+
+	stale := map[string]Credential{"no hash": {ID: "link:owner", Role: RoleOwner}, "unknown id": {ID: "link:x", hash: hashes[RoleOwner]}}
+	var err error
+	if stale["replaced link"], err = st.Authenticate(ctx, testRoomID, hashes[RoleEdit]); err != nil {
+		t.Fatal(err)
+	}
+	if stale["revoked token"], err = st.Authenticate(ctx, testRoomID, tokHash); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ReplaceLink(ctx, testRoomID, owner, RoleEdit, newHash(t), 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RevokeToken(ctx, testRoomID, owner, tokID, 2); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, by := range stale {
+		nt, _ := tokenFor(t, "local", "edit", "edit", 0)
+		_, createErr := st.CreateToken(ctx, testRoomID, by, nt, 20, 3)
+		_, _, _, appendErr := st.AppendEvent(ctx, testRoomID, "FFFFFFFFFFFFFFFFFFFFFA", by, "b", 3)
+		_, _, _, retryErr := st.AppendEvent(ctx, testRoomID, eventID, by, "b", 3)
+		_, _, _, byIDErr := st.EventByID(ctx, testRoomID, by, eventID)
+		for call, err := range map[string]error{
+			"CreateToken": createErr, "AppendEvent": appendErr, "AppendEvent again": retryErr, "EventByID": byIDErr,
+			"PutSnapshot": st.PutSnapshot(ctx, testRoomID, by, 1, "s", 1, 3),
+			"RevokeToken": st.RevokeToken(ctx, testRoomID, by, keepID, 3),
+			"ReplaceLink": st.ReplaceLink(ctx, testRoomID, by, RoleView, newHash(t), 1),
+		} {
+			if !errors.Is(err, ErrUnauthorized) {
+				t.Errorf("%s with %s: %v, want ErrUnauthorized", call, name, err)
+			}
+		}
+	}
+	m, err := st.Room(ctx, testRoomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := st.Tokens(ctx, testRoomID)
+	if err != nil || len(list) != 1 || list[0].ID != keepID || m.LastSeq != 1 || m.LinkVersions.View != 0 {
+		t.Errorf("room changed: tokens %+v, lastSeq %d, link versions %+v, err %v", list, m.LastSeq, m.LinkVersions, err)
 	}
 }
