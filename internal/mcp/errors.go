@@ -52,6 +52,12 @@ func errHistoryMissing(seq int64) error {
 		"Ask a person to check the board in the browser.", seq)
 }
 
+// errBoardReplaced says that the log changed under the load twice in one call (PROTOCOL.md §6.3): what
+// was read belongs to a board that is gone.
+func errBoardReplaced() error {
+	return &ToolError{Msg: "The board was replaced on the server while it was read. Try again."}
+}
+
 // errMissing names a required input field.
 func errMissing(field string) error { return toolErrorf("%s is required.", field) }
 

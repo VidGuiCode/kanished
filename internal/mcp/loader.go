@@ -84,8 +84,10 @@ func (g *historyGap) Error() string { return fmt.Sprintf("events before %d are m
 //
 // The state is never built over a hole. When the server compacted events this Loader did not see
 // yet, or no longer holds the last applied event (a restored backup), the state is dropped and
-// loaded again from the snapshot. When no readable snapshot covers the hole, the error says from which
-// event on the history exists, and the next call starts over.
+// loaded again from the snapshot, once in a call. The first load does the same when the backup was
+// restored between two of its requests. When no readable snapshot covers the hole, the error says from
+// which event on the history exists; when the log was replaced once more, the error asks to try
+// again. The next call then starts over.
 func (l *Loader) Refresh(ctx context.Context) (*events.State, error) {
 	fresh := !l.started
 	if fresh {
@@ -95,7 +97,7 @@ func (l *Loader) Refresh(ctx context.Context) (*events.State, error) {
 	}
 	var gap *historyGap
 	err := l.catchUp(ctx, !fresh)
-	if !fresh && (errors.As(err, &gap) || errors.Is(err, errReplaced)) {
+	if errors.Is(err, errReplaced) || (!fresh && errors.As(err, &gap)) {
 		l.log.Warn("the event log does not continue the loaded board, loading it again")
 		if err := l.start(ctx); err != nil {
 			return nil, err
@@ -111,14 +113,17 @@ func (l *Loader) Refresh(ctx context.Context) (*events.State, error) {
 		l.log.Warn("history is incomplete", "first_event", gap.from)
 		return nil, errHistoryMissing(gap.from)
 	}
-	if err != nil && !errors.Is(err, errReplaced) {
-		if l.lastID == "" {
-			l.started = false
-		}
-		return nil, err
+	replaced := errors.Is(err, errReplaced)
+	if err != nil && (replaced || l.lastID == "") {
+		l.started = false
 	}
-	if wrongKey {
+	switch {
+	case err != nil && !replaced:
+		return nil, err
+	case wrongKey:
 		return nil, ErrWrongKey
+	case replaced:
+		return nil, errBoardReplaced()
 	}
 	return l.state, nil
 }

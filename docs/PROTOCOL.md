@@ -458,7 +458,11 @@ while the body was still on its way, the answer is `401 unauthorized` and nothin
   the room's `lastSeq` is below its own, or another event `id` stands at its `lastSeq`. A loaded
   bridge therefore asks for the events after `lastSeq - 1`. After a snapshot it asks for the events
   after `upToSeq - 1`: the snapshot does not name its last event, and the bridge learns the `id`
-  there. When that request fails, the next one starts again with the snapshot.
+  there. When that request fails, the next one starts again with the snapshot. A first load does the
+  same: a backup that was restored between two of its requests is noticed when the room's `lastSeq`
+  is below what the bridge has read already. One call loads the room again once; when the log was
+  replaced once more by then, the tool answers "The board was replaced on the server while it was
+  read. Try again." and the next call starts over.
 - `GET events` may count an event in `lastSeq` that its page does not hold yet, because another
   client stored it at that moment. A page without a new event is a gap only when the next request
   has none either.
