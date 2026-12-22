@@ -702,6 +702,20 @@ describe("RoomSession event size (PROTOCOL.md §4.1)", () => {
     expect((await describeWith(16_000)).ok).toBe(true);
     s.stop();
   });
+
+  // The numbers in PROTOCOL.md §4.1.
+  it.each([
+    ["1 byte", "a", 20_000, true],
+    ["2 bytes", "ж", 20_000, true],
+    ["3 bytes", "漢", 16_000, true],
+    ["3 bytes", "漢", 16_500, false],
+    ["4 bytes", "🙂", 12_000, true],
+    ["4 bytes", "🙂", 12_400, false],
+  ])("a description of characters of %s (%s) times %i fits: %s", async (_size, ch, n, fits) => {
+    const { s } = await openRoomWithCard(newKey(), fakeApi("edit"));
+    expect((await s.send("card.updated", { cardId: CARD, description: ch.repeat(n) })).ok).toBe(fits);
+    s.stop();
+  });
 });
 
 // remoteEnv builds a valid encrypted envelope as if the server stored it.

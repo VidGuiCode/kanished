@@ -85,8 +85,9 @@ without a prototype; `constructor` is a valid id, `__proto__` is not).
 - `actor`: assigned by the server: `link:view` / `link:edit` / `link:owner` or `token:<tokenId>`.
 - `ts`: server time when stored.
 - `blob`: encrypted payload (§4.2), max **64 KiB** encoded. The sender checks this before it sends:
-  a text within the character limits of §4.3 can still be too large (a description of more than
-  about 16,000 characters outside Latin script).
+  a text within the character limits of §4.3 can still be too large. The limit is on bytes: a
+  description fits up to about 16,000 characters of 3 bytes in UTF-8 (Chinese, Japanese, Korean) or
+  12,000 of 4 bytes (emoji); all 20,000 fit in Latin, Cyrillic or Greek script (1 or 2 bytes).
 
 ### 4.2 Payload (inside the blob)
 
