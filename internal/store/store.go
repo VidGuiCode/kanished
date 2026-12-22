@@ -122,6 +122,7 @@ type roomDB struct {
 	db        *sql.DB
 	mu        sync.Mutex // writer lock: serialises event appends and snapshot writes
 	sizeBytes int64      // used pages plus WAL, guarded by mu; zero means refresh before use
+	walBytes  int64      // the WAL's part of sizeBytes, guarded by mu
 	refs      int
 	lastUsed  time.Time
 	memAct    atomic.Int64 // newest activity time seen while open; written to disk at most once a minute

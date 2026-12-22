@@ -63,13 +63,59 @@ func (st *Store) loadSize(ctx context.Context, r *roomDB, roomID string, db size
 	if err := db.QueryRowContext(ctx, q).Scan(&size); err != nil {
 		return fmt.Errorf("read used room pages: %w", err)
 	}
+	var wal int64
 	info, err := os.Stat(st.roomPath(roomID) + "-wal")
 	if err == nil {
-		size += info.Size()
+		wal = info.Size()
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("stat room WAL: %w", err)
 	}
-	r.sizeBytes = size
+	r.sizeBytes, r.walBytes = size+wal, wal
+	return nil
+}
+
+// reclaimWAL makes room for n more bytes under the room size limit: when the room is over the limit
+// only because of its WAL file, it moves the WAL into the room file and empties it. The WAL holds
+// copies of pages that are counted already and grows to about 4 MB before SQLite does this itself,
+// so without this step a small limit would refuse a nearly empty room. It runs before the
+// transaction that writes, because SQLite cannot checkpoint inside one. A failure is logged only:
+// the write then meets checkRoomSize with the old size. The caller holds r.mu.
+func (st *Store) reclaimWAL(ctx context.Context, r *roomDB, roomID string, n int64) {
+	maxBytes := st.maxRoomSize.Load()
+	if maxBytes <= 0 {
+		return
+	}
+	if r.sizeBytes == 0 {
+		if err := st.loadSize(ctx, r, roomID, r.db); err != nil {
+			return // checkRoomSize measures again and reports the error
+		}
+	}
+	if n <= maxBytes-r.sizeBytes || n > maxBytes-(r.sizeBytes-r.walBytes) {
+		return // fits already, or would not fit with an empty WAL either
+	}
+	if _, err := r.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		st.log.Warn("empty the WAL of a full room", "room", roomID, "err", err)
+		return
+	}
+	st.refreshSize(ctx, r, roomID)
+}
+
+// checkRoomSize returns ErrRoomFull when n more bytes would exceed the room size limit. It runs
+// inside the transaction tx that writes them, under r.mu.
+func (st *Store) checkRoomSize(ctx context.Context, r *roomDB, roomID string, tx *sql.Tx, n int64) error {
+	maxBytes := st.maxRoomSize.Load()
+	if maxBytes <= 0 {
+		return nil
+	}
+	if r.sizeBytes == 0 {
+		if err := st.loadSize(ctx, r, roomID, tx); err != nil {
+			return err
+		}
+	}
+	// A subtraction, so the sum cannot overflow.
+	if n > maxBytes-r.sizeBytes {
+		return ErrRoomFull
+	}
 	return nil
 }
 

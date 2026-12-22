@@ -312,8 +312,9 @@ func TestStoreRoomSize(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := checkedRoomSize(t, st)
+		wal := sumFiles(t, filepath.Join(st.dataDir, "rooms"), testRoomID+".db-wal")
 		seq, _, existed, err := st.AppendEvent(ctx, testRoomID, id, linkCred(st, testRoomID, RoleEdit), blob, int64(i))
-		if before+int64(len(blob)) <= maxBytes {
+		if before-wal+int64(len(blob)) <= maxBytes { // the WAL never fills a room
 			if err != nil || existed || seq != int64(i) {
 				t.Fatalf("append %d: seq %d, existed %t, err %v", i, seq, existed, err)
 			}
@@ -321,6 +322,9 @@ func TestStoreRoomSize(t *testing.T) {
 		}
 		if !errors.Is(err, ErrRoomFull) || existed || before <= initial || checkedRoomSize(t, st) != before {
 			t.Fatalf("expected a full, unchanged room after %d writes, size %d, err %v", i-1, before, err)
+		}
+		if i <= 28 { // 28 of the 32 blobs that make up 1 MiB; the rest is SQLite's own pages
+			t.Fatalf("room full after %d events of 32 KiB, limit 1 MiB", i-1)
 		}
 		rows, last, err := st.Events(ctx, testRoomID, 0, 1000)
 		if err != nil || last != int64(i-1) || len(rows) != i-1 || len(rows) == 0 {
@@ -381,6 +385,7 @@ func TestRoomSizeRefreshFailure(t *testing.T) {
 	ctx := t.Context()
 	st := newTestStore(t)
 	createTestRoom(t, st, testRoomID)
+	st.closeIdle(time.Now().Add(time.Hour), time.Minute) // empties the WAL, so the size is pages only
 	size := checkedRoomSize(t, st)
 	r, err := st.acquire(ctx, testRoomID)
 	if err != nil {
@@ -431,4 +436,35 @@ func TestRoomSizeExcludesFreelist(t *testing.T) {
 	if used >= physical {
 		t.Fatalf("free pages still counted: used %d, physical %d", used, physical)
 	}
+}
+
+// TestSmallRoomLimitCountsContent: with a limit below the size a WAL file grows to, small events
+// fill the room with their content, not with the WAL.
+func TestSmallRoomLimitCountsContent(t *testing.T) {
+	ctx := t.Context()
+	st := newTestStore(t)
+	createTestRoom(t, st, testRoomID)
+	const maxBytes = 1 << 20
+	st.SetLimits(maxBytes)
+	edit := linkCred(st, testRoomID, RoleEdit)
+	blob := strings.Repeat("x", 400)
+	for i := 1; i <= 4000; i++ {
+		id, err := crypto.NewID(16)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _, _, err = st.AppendEvent(ctx, testRoomID, id, edit, blob, int64(i))
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, ErrRoomFull) || i <= 1500 {
+			t.Fatalf("event %d of 400 bytes: %v, want ErrRoomFull only near the 1 MiB limit", i, err)
+		}
+		wal := sumFiles(t, filepath.Join(st.dataDir, "rooms"), testRoomID+".db-wal")
+		if used := checkedRoomSize(t, st) - wal; used > maxBytes {
+			t.Errorf("%d bytes of content are above the limit", used)
+		}
+		return
+	}
+	t.Fatal("the room never filled")
 }

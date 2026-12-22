@@ -58,6 +58,7 @@ func (st *Store) AppendEvent(ctx context.Context, roomID, eventID string, by Cre
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	st.reclaimWAL(ctx, r, roomID, int64(len(blob)))
 
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -81,17 +82,9 @@ func (st *Store) AppendEvent(ctx context.Context, roomID, eventID string, by Cre
 		return 0, 0, false, fmt.Errorf("lookup event id: %w", err)
 	}
 
-	// Retries above add no data. Check only new events, under the same lock
-	// as the write, and use subtraction to avoid overflowing the sum.
-	if maxBytes := st.maxRoomSize.Load(); maxBytes > 0 {
-		if r.sizeBytes == 0 {
-			if err := st.loadSize(ctx, r, roomID, tx); err != nil {
-				return 0, 0, false, err
-			}
-		}
-		if int64(len(blob)) > maxBytes-r.sizeBytes {
-			return 0, 0, false, ErrRoomFull
-		}
+	// Retries above add no data, so only a new event is checked, under the same lock as the write.
+	if err := st.checkRoomSize(ctx, r, roomID, tx, int64(len(blob))); err != nil {
+		return 0, 0, false, err
 	}
 
 	var lastSeq int64

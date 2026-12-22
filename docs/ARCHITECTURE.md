@@ -60,7 +60,8 @@ task uses. A task may add functions; it does not rename these without a DECISION
 Room creation uses an in-memory `limits.DailyCounter` per network. The server releases a
 reservation if creation fails. Each open room caches its live SQLite pages plus WAL bytes.
 `Store.AppendEvent` checks the room budget under the writer lock after looking up duplicate
-event IDs. Reads and snapshots remain available at the limit.
+event IDs. The WAL is emptied into the room file before a write is refused because of it, so a small
+`KANISHED_MAX_ROOM_SIZE` counts content and not the WAL. Reads and snapshots remain available at the limit.
 
 ```go
 // internal/crypto — PROTOCOL.md §1–3, §9
