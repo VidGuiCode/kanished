@@ -188,6 +188,30 @@ test("a refused text does not replace what someone else saved while it was waiti
   }
 });
 
+test("the message of a refusal follows the text that is left when the other one was discarded", async ({ page }) => {
+  await createRoom(page, { roomName: `Two texts ${mark()}` });
+  await waitForStoredChanges(page);
+  const net = await holdChanges(page);
+  const column = `Column ${mark()}`;
+  const typed = `Typed card ${mark()}`;
+  await page.locator(".add-column-button").click();
+  await page.locator(".add-column-input").fill(column);
+  await page.locator(".add-column-submit").click();
+  await net.waiting();
+  // A card for the column that still waits.
+  const waiting = page.locator("section.column", { has: page.locator(".column-title", { hasText: column }) });
+  await waiting.locator(".add-card").click();
+  await waiting.locator(".add-card-input").fill(typed);
+  net.refuse();
+  await expect(page.locator(".msg-bar-text")).toHaveText("This room is full (50 MB). Your text is back in its field.", { timeout: T });
+  await expect(page.locator(".add-column-input")).toHaveValue(column);
+  await expect(page.locator(".unsaved-text-value")).toHaveValue(typed);
+  await page.locator(".add-column-cancel").click();
+  await expect(page.locator(".msg-bar-text")).toHaveText("This room is full (50 MB). Your text is on the board, above the columns.");
+  await expect(page.locator(".unsaved-text-value")).toHaveValue(typed);
+  await net.allow();
+});
+
 test("the message of a refusal goes when its text was discarded and the card is closed", async ({ page }) => {
   await createRoom(page, { roomName: `Discard ${mark()}` });
   const title = `Card ${mark()}`;

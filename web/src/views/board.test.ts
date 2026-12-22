@@ -2994,6 +2994,40 @@ describe("the message of a refused change", () => {
     cleanup();
   });
 
+  // The person typed a card into a column that waits; the server refuses the column.
+  it.each([
+    ["is cancelled", (root: HTMLElement) => root.querySelector<HTMLElement>(".add-column-cancel")?.click()],
+    ["is emptied by hand", (root: HTMLElement, redraw: () => void) => {
+      const input = root.querySelector<HTMLInputElement>(".add-column-input")!;
+      input.value = "";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      redraw();
+    }],
+  ])("no longer says that the text is in its field when that %s and another text is listed", (_how, discard) => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState());
+    const cleanup = renderBoard(root, session);
+    const waiting = { columnId: "colN", title: "Later", done: false, limit: null, cards: [] };
+    session.state.columns.push(waiting);
+    session.notify();
+    root.querySelector<HTMLElement>('[data-column-id="colN"] .add-card')?.click();
+    const field = root.querySelector<HTMLTextAreaElement>(".add-card-input")!;
+    field.value = "typed card";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    session.state.columns.pop();
+    session.notify({ kind: "state", rollback: true });
+    session.notify({ kind: "rejected", message: "Full.", change: { type: "column.created", data: { columnId: "colN", title: "Later", after: null } } });
+    const text = (): string | null | undefined => root.querySelector(".msg-bar-text")?.textContent;
+    expect(text()).toBe("Full. Your text is back in its field.");
+    expect(root.querySelector<HTMLInputElement>(".add-column-input")?.value).toBe("Later");
+    discard(root, () => session.notify());
+    expect(text()).toBe("Full. Your text is on the board, above the columns.");
+    expect(root.querySelector<HTMLTextAreaElement>(".unsaved-text-value")?.value).toBe("typed card");
+    cleanup();
+    root.remove();
+  });
+
   it("a refused next change leaves the newer message", () => {
     const root = document.createElement("div");
     const session = makeFakeSession(makeState());

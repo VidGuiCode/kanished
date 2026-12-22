@@ -74,6 +74,10 @@ const LEAVE_FLUSH_MS = 1000;
 // FORM_NAMES are the inline forms of the board that hold typed text, by the start of their key.
 const FORM_NAMES: Record<string, string> = { addcard: "New card", rename: "Column name", "add-column": "New column" };
 
+// TEXT_PLACES say where the typed text of a refused change is now.
+const TEXT_PLACES = { field: "Your text is back in its field.", above: "Your text is on the board, above the columns." };
+type TextPlace = keyof typeof TEXT_PLACES;
+
 // LeaveGuard stands before every way out of the board inside the app: needed says whether leaving
 // now would lose something, leave runs go at once or after the person agreed to lose it.
 export type LeaveGuard = { needed(): boolean; leave(go: () => void): void };
@@ -824,12 +828,13 @@ export function renderBoard(
     if (tabsMenu !== null) tabsMenu.disabled = on;
   }
 
-  // The message bar of a refused change. refusal is its message, kept are the cards that got typed
-  // text back, keptForm is the form of the board that got the text of the last refusal, refused the
-  // typed texts without a field. The bar stays while text depends on it: until "Dismiss", or until
-  // the kept texts were saved or discarded. Without text it goes when the person's next change is
-  // saved.
+  // The message bar of a refused change. refusal is its message, place says where its typed text is
+  // (null for a change without text), kept are the cards that got typed text back, keptForm is the
+  // form of the board that got the text of the last refusal, refused the typed texts without a
+  // field. The bar stays while text depends on it: until "Dismiss", or until the kept texts were
+  // saved or discarded. Without text it goes when the person's next change is saved.
   let refusal: string | null = null;
+  let place: TextPlace | null = null;
   const kept = new Set<string>();
   let keptForm: string | null = null;
   let refused: UnsavedText[] = [];
@@ -855,7 +860,7 @@ export function renderBoard(
   function showRejected(text: string, change?: Change): void {
     refusals += 1;
     newerChange = false;
-    let spoken = text;
+    let where: TextPlace | null = null;
     let cardId: string | null = null;
     keptForm = null;
     if (change !== undefined) {
@@ -875,15 +880,22 @@ export function renderBoard(
       if (cardId !== null) kept.add(cardId);
       refused = refused.concat(back.left);
       if (inForm && !dragActive) renderContent();
-      if (back.left.length > 0) spoken += " Your text is on the board, above the columns.";
-      else if (cardId !== null || inForm) spoken += " Your text is back in its field.";
+      if (back.left.length > 0) where = "above";
+      else if (cardId !== null || inForm) where = "field";
     }
-    showRefusal(spoken, cardId);
+    showRefusal(text, where, cardId);
+  }
+
+  // refusalText is the message with the place of the text.
+  function refusalText(): string {
+    return `${refusal ?? ""}${place === null ? "" : ` ${TEXT_PLACES[place]}`}`;
   }
 
   // showRefusal shows and speaks the message; cardId is the card that holds the text.
-  function showRefusal(text: string, cardId: string | null): void {
-    refusal = text;
+  function showRefusal(message: string, where: TextPlace | null, cardId: string | null): void {
+    refusal = message;
+    place = where;
+    const text = refusalText();
     renderRefusal();
     if (topPanel() === null) {
       announceAlert(text);
@@ -922,7 +934,7 @@ export function renderBoard(
       forms.delete(key);
       for (const k of [key, `base:${key}`, `told:${key}`, `error:${key}`]) drafts.delete(k);
     }
-    if (found) showRefusal("The column was deleted. Your text is on the board, above the columns.", null);
+    if (found) showRefusal("The column was deleted.", "above", null);
   }
 
   // openCard opens a card that holds text given back; its editors open with that text.
@@ -936,6 +948,7 @@ export function renderBoard(
 
   function hideRefusal(): void {
     refusal = null;
+    place = null;
     kept.clear();
     keptForm = null;
     refused = [];
@@ -944,7 +957,8 @@ export function renderBoard(
 
   // updateRefusal drops the cards and the form whose text was saved or discarded meanwhile, and the
   // bar with the last of them. It runs with every change of the board and when a card closes,
-  // because "Discard" in a card changes nothing on the board.
+  // because "Discard" in a card changes nothing on the board. Texts above the columns keep the bar,
+  // which then no longer says that a text is back in its field.
   function updateRefusal(): void {
     const before = kept.size;
     const formDone = keptForm !== null && typedInForm(keptForm) === "";
@@ -953,15 +967,20 @@ export function renderBoard(
       if (session.state.cards[id] === undefined || draftFields(session, id, "").length === 0) kept.delete(id);
     }
     if (kept.size === before && !formDone) return;
-    if (kept.size === 0 && keptForm === null && refused.length === 0) hideRefusal();
-    else renderRefusal();
+    const inField = kept.size > 0 || keptForm !== null;
+    if (!inField && refused.length === 0) {
+      hideRefusal();
+      return;
+    }
+    if (!inField) place = "above";
+    renderRefusal();
   }
 
   function renderRefusal(): void {
     const snap = captureFocus(msgSlot);
     clear(msgSlot);
     if (refusal === null) return;
-    const bar = h("div", { class: "msg-bar" }, h("span", { class: "msg-bar-text" }, refusal));
+    const bar = h("div", { class: "msg-bar" }, h("span", { class: "msg-bar-text" }, refusalText()));
     for (const id of kept) {
       const open = h("button", { type: "button", class: "msg-open-card secondary-button compact-button", "data-focus-key": `refused:${id}` });
       open.textContent = `Open “${session.state.cards[id]?.title ?? ""}”`;
