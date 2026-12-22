@@ -3,7 +3,7 @@
 // the panel's own 60 s re-render (P2-FIX-04a); the "Show all" depth survives those re-renders
 // (it is kept per open card).
 import { h, clear } from "../../ui/dom";
-import { formatDateTime, formatRelative } from "../../ui/time";
+import { formatDateTime, formatRelative, isoDateTime } from "../../ui/time";
 import { cardHistory } from "../../model/activity";
 import type { ActivityLine } from "../../model/activity";
 import type { CardSectionContext } from "./context";
@@ -79,7 +79,7 @@ export function renderWhen(kind: "history" | "activity", line: ActivityLine, now
   const when = h(
     "span",
     { class: `${kind}-when line-when` },
-    h("time", { class: `${kind}-time`, datetime: new Date(line.at).toISOString(), title: formatDateTime(line.at) }, formatRelative(line.at, now)),
+    h("time", { class: `${kind}-time`, datetime: isoDateTime(line.at), title: formatDateTime(line.at) }, formatRelative(line.at, now)),
   );
   if (line.via !== "") when.append(h("span", { class: `${kind}-via` }, ` ${line.via}`));
   return when;

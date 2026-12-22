@@ -4,6 +4,7 @@
 // loading from the events.
 import { MAX_AUDIT, MAX_HISTORY_PER_CARD, withLimits } from "./reducer";
 import { isCalendarDate } from "./dates";
+import { parseJson } from "./json";
 import { isLinkUrl } from "./links";
 import { labelKey } from "./labels";
 import { emptyRecord, getOwn } from "./records";
@@ -58,8 +59,17 @@ function isBool(v: unknown): v is boolean {
   return typeof v === "boolean";
 }
 
+// isInt reports an integer a double holds exactly (|v| <= 2^53 - 1), like Go's asInt.
 function isInt(v: unknown): v is number {
-  return typeof v === "number" && Number.isInteger(v);
+  return typeof v === "number" && Number.isSafeInteger(v);
+}
+
+// MAX_TIME is the last millisecond a JavaScript Date can hold.
+const MAX_TIME = 8_640_000_000_000_000;
+
+// isTime reports a time of the state (§6.3): 0 to MAX_TIME, so every view can show it.
+function isTime(v: unknown): v is number {
+  return isInt(v) && v >= 0 && v <= MAX_TIME;
 }
 
 function isStrArray(v: unknown): v is string[] {
@@ -112,8 +122,7 @@ function parseComment(v: unknown): v is Comment {
     hasExactlyKeys(v, ["commentId", "by", "at", "text", "edited"]) &&
     isStr(v.commentId) &&
     isStr(v.by) &&
-    isInt(v.at) &&
-    v.at >= 0 &&
+    isTime(v.at) &&
     isStr(v.text) &&
     isBool(v.edited)
   );
@@ -140,7 +149,7 @@ function parseHistoryEntry(v: unknown): v is HistoryEntry {
   for (const k of Object.keys(v)) {
     if (k !== "seq" && k !== "type" && k !== "by" && k !== "at" && k !== "cardId" && k !== "columnId") return false;
   }
-  if (!isInt(v.seq) || v.seq < 1 || !isStr(v.type) || !actorId(v.by) || !isInt(v.at) || v.at < 0) return false;
+  if (!isInt(v.seq) || v.seq < 1 || !isStr(v.type) || !actorId(v.by) || !isTime(v.at)) return false;
   if (v.cardId !== undefined && !recordId(v.cardId)) return false;
   if (v.columnId !== undefined && !recordId(v.columnId)) return false;
   return true;
@@ -153,7 +162,7 @@ function parseAuditEntry(v: unknown): v is AuditEntry {
       return false;
     }
   }
-  if (!isInt(v.seq) || v.seq < 1 || !isStr(v.type) || !actorId(v.by) || !isInt(v.at) || v.at < 0) return false;
+  if (!isInt(v.seq) || v.seq < 1 || !isStr(v.type) || !actorId(v.by) || !isTime(v.at)) return false;
   if (!isStr(v.actor)) return false;
   if (v.cardId !== undefined && !recordId(v.cardId)) return false;
   if (v.columnId !== undefined && !recordId(v.columnId)) return false;
@@ -191,7 +200,7 @@ function parseCard(v: unknown): Card | null {
   if (!Array.isArray(v.checklist) || !v.checklist.every(parseChecklistItem)) return null;
   if (!Array.isArray(v.comments) || !v.comments.every(parseComment)) return null;
   if (!Array.isArray(v.links) || !v.links.every(parseCardLink)) return null;
-  if (!isStr(v.createdBy) || !isInt(v.createdAt) || v.createdAt < 0) return null;
+  if (!isStr(v.createdBy) || !isTime(v.createdAt)) return null;
   if (!Array.isArray(v.history) || !v.history.every(parseHistoryEntry)) return null;
   return v as unknown as Card;
 }
@@ -303,7 +312,9 @@ function checkStateRules(s: BoardState): boolean {
     if (!validShortId(id) || !trimmedText(l.name, MAX_LABEL_NAME)) return false;
     if (!LABEL_COLOR_SET.has(l.color)) return false;
     const key = labelKey(l.name);
-    if (keys.has(key)) return false;
+    // Two names that differed only in a broken character are both U+FFFD once decoded. Snapshots
+    // hold such labels from before the rule of §4.2, and their rooms must still open.
+    if (keys.has(key) && !key.includes("\ufffd")) return false;
     keys.add(key);
   }
 
@@ -333,12 +344,7 @@ function checkStateRules(s: BoardState): boolean {
 // limits (the hidden symbol is not serialised).
 export function parseSnapshotState(text: string, limits: Limits): BoardState | null {
   if (typeof text !== "string" || text.length > MAX_SNAPSHOT_TEXT) return null;
-  let raw: unknown;
-  try {
-    raw = JSON.parse(text);
-  } catch {
-    return null;
-  }
+  const raw = parseJson(text);
   if (!isObj(raw)) return null;
   if (!hasExactlyKeys(raw, ["name", "members", "columns", "cards", "labels", "audit", "lastSeq", "ignored"])) {
     return null;

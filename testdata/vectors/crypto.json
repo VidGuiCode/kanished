@@ -422,6 +422,10 @@
       "input": "kan_local_bm90IGpzb24"
     },
     {
+      "name": "byte order mark before the JSON",
+      "input": "kan_local_77u_eyJ1IjoiaHR0cHM6Ly9ib2FyZC5leGFtcGxlLmNvbSIsInIiOiJBQUFBQUFBQUFBQUFBQUFBQUFBQUFBIiwidCI6InRva0FBQUFBQUFBIiwicyI6IlFFRkNRMFJGUmtkSVNVcExURTFPVDFCUlVsTlVWVlpYV0ZsYVcxeGRYbDgiLCJrIjoiQUFFQ0F3UUZCZ2NJQ1FvTERBME9EeEFSRWhNVUZSWVhHQmthR3h3ZEhoOCJ9"
+    },
+    {
       "name": "missing k",
       "input": "kan_local_eyJyIjoiQUFBQUFBQUFBQUFBQUFBQUFBQUFBQSIsInMiOiJRRUZDUTBSRlJrZElTVXBMVEUxT1QxQlJVbE5VVlZaWFdGbGFXMXhkWGw4IiwidCI6InRva0FBQUFBQUFBIiwidSI6Imh0dHBzOi8vYm9hcmQuZXhhbXBsZS5jb20ifQ"
     },

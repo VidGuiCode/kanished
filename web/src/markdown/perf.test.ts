@@ -34,4 +34,37 @@ describe("performance (hostile input stays linear)", () => {
       expect(elapsed, `${name} took ${elapsed} ms`).toBeLessThan(200);
     });
   }
+
+  // Runs of spaces and '#', which several parts of a block rule can match (websec-01). The short
+  // input comes first: a rule that backtracks fails there after seconds, while the long input would
+  // never come back.
+  const growing: [string, (n: number) => string][] = [
+    ["heading with inner spaces", (n) => `# x${" ".repeat(n)}y`],
+    ["heading with space-hash pairs", (n) => `# ${" #".repeat(n / 2)}y`],
+    ["heading with a run of hashes, then spaces", (n) => `# x ${"#".repeat(n / 2)}${" ".repeat(n / 2)}y`],
+    ["heading as a list continuation", (n) => `- a\n  # x${" ".repeat(n)}y`],
+    ["heading behind a paragraph", (n) => `a\n# x${" ".repeat(n)}y`],
+    ["horizontal rule characters, then text", (n) => `${"- ".repeat(n / 2)}y`],
+    ["bullet with inner spaces", (n) => `- x${" ".repeat(n)}y`],
+    // U+2028 is no line end for the renderer, but "." does not match it: the item rules refuse the line.
+    ["bullet with spaces before U+2028", (n) => `- ${" ".repeat(n)}\u2028`],
+    ["bullet with spaces and text before U+2028", (n) => `- ${" ".repeat(n)}x\u2028`],
+    ["ordered item with spaces before U+2028", (n) => `1. ${" ".repeat(n)}\u2028`],
+    ["ordered item as a list continuation", (n) => `- a\n  1. ${" ".repeat(n)}\u2028`],
+  ];
+  for (const [name, make] of growing) {
+    it(`${name} renders in under 200 ms`, () => {
+      for (const n of [2_000, 19_980]) {
+        const input = make(n);
+        let elapsed = Infinity;
+        for (let k = 0; k < 5; k++) {
+          const start = performance.now();
+          renderMarkdown(input);
+          elapsed = Math.min(elapsed, performance.now() - start);
+          if (elapsed > 1000) break; // already failed: do not wait for the other runs
+        }
+        expect(elapsed, `${name} (${n}) took ${elapsed} ms`).toBeLessThan(200);
+      }
+    });
+  }
 });

@@ -41,8 +41,9 @@ export function parseToken(s: string): ApiToken {
   } catch {
     throw new CryptoError("bad_token");
   }
-  // Non-fatal decode, like Go's json package replacing invalid UTF-8.
-  const text = new TextDecoder("utf-8", { fatal: false }).decode(body);
+  // Broken UTF-8 becomes U+FFFD, and a byte order mark stays in the text, where JSON refuses it:
+  // both as Go's json package does.
+  const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(body);
   let obj: unknown;
   try {
     obj = JSON.parse(text);

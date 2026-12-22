@@ -14,15 +14,24 @@ export function formatRelative(ms: number, now: number): string {
   return formatDate(ms);
 }
 
-// formatDate renders the local date as "27 Nov 2026".
+// isoDateTime renders ms for the datetime attribute of a <time>, or "" when no Date holds it:
+// toISOString throws there, and one bad time must not stop a whole panel.
+export function isoDateTime(ms: number): string {
+  const d = new Date(ms);
+  return Number.isNaN(d.getTime()) ? "" : d.toISOString();
+}
+
+// formatDate renders the local date as "27 Nov 2026", or "unknown date" when no Date holds ms.
 export function formatDate(ms: number): string {
   const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return "unknown date";
   return `${d.getDate()} ${MONTHS[d.getMonth() ?? 0] ?? ""} ${d.getFullYear()}`;
 }
 
 // formatDateTime renders the local date and time as "27 Nov 2026, 14:05" (24 h, zero-padded minutes).
 export function formatDateTime(ms: number): string {
   const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return "unknown date";
   const hh = String(d.getHours()).padStart(2, "0");
   const mm = String(d.getMinutes()).padStart(2, "0");
   return `${formatDate(ms)}, ${hh}:${mm}`;

@@ -3,9 +3,10 @@
 // PROTOCOL.md §13) against this reducer. The input state is deep-frozen before each apply, so a
 // reducer that mutates its input throws in strict mode and the vector comparison catches it.
 import { describe, expect, it } from "vitest";
-import { apply, initialState } from "./reducer";
+import { apply, applyToDraft, draftOf, initialState } from "./reducer";
 import { isBlocked, isOverdue } from "./derived";
-import { parsePayloadText } from "./codec";
+import { fromB64u } from "../crypto/b64u";
+import { parsePayload } from "./codec";
 import { KNOWN_TYPES } from "./types";
 import type { BoardState, Envelope } from "./types";
 
@@ -91,6 +92,13 @@ describe("event vectors (testdata/vectors/events)", () => {
           expect(Object.getPrototypeOf(state.labels)).toBeNull();
           // JSON.stringify drops the non-enumerable limits symbol, like Go's unexported field.
           expect(JSON.parse(JSON.stringify(state))).toEqual(c.expectedState);
+          // A replay into one draft reaches the same state and leaves its start state alone.
+          const start = deepFreeze(initialState(c.limits));
+          const draft = draftOf(start);
+          for (const e of c.events) {
+            applyToDraft(draft, { seq: e.seq, id: e.id, actor: e.actor, ts: e.ts, blob: "" }, e.payload);
+          }
+          expect(draft).toEqual(state);
           // PROTOCOL.md §13: when the case has expectedDerived, compute the derived flags for
           // every card and compare the sorted id lists (same as Go's checkDerived).
           if (c.expectedDerived !== undefined) {
@@ -116,8 +124,8 @@ describe("event vectors (testdata/vectors/events)", () => {
 });
 
 // The decode vectors (testdata/vectors/decode.json, PROTOCOL.md §4.2 "Decoding the payload"):
-// raw payload text, parsed here with JSON.parse and in Go with DecodePayload. Case i's event j is
-// applied at seq j, with the id and ts the file's note gives.
+// raw payload text (or bytes, as base64url), decoded here with parsePayload and in Go with
+// DecodePayload. Case i's event j is applied at seq j, with the id and ts the file's note gives.
 const decodeModules = import.meta.glob("../../../testdata/vectors/decode.json", {
   eager: true,
   import: "default",
@@ -125,7 +133,7 @@ const decodeModules = import.meta.glob("../../../testdata/vectors/decode.json", 
 
 type DecodeVectorCase = {
   name: string;
-  events: string[];
+  events: Array<string | { b64u: string }>;
   expect: {
     lastSeq?: number;
     ignored?: number;
@@ -133,6 +141,7 @@ type DecodeVectorCase = {
     columns?: string[];
     cards?: Record<string, { title: string; archived: boolean }>;
     members?: Record<string, { name: string }>;
+    labels?: Record<string, { name: string }>;
   };
 };
 
@@ -153,7 +162,7 @@ describe("decode vectors (testdata/vectors/decode.json)", () => {
     it(c.name, () => {
       expect(c.events.length).toBeGreaterThan(0);
       let state: BoardState = initialState();
-      c.events.forEach((text, i) => {
+      c.events.forEach((event, i) => {
         const seq = i + 1;
         const env: Envelope = {
           seq,
@@ -162,7 +171,8 @@ describe("decode vectors (testdata/vectors/decode.json)", () => {
           ts: 1795770000000 + seq * 1000,
           blob: "",
         };
-        state = apply(deepFreeze(state), env, parsePayloadText(text)).state;
+        const bytes = typeof event === "string" ? new TextEncoder().encode(event) : fromB64u(event.b64u);
+        state = apply(deepFreeze(state), env, parsePayload(bytes)).state;
       });
       const e = c.expect;
       if (e.lastSeq !== undefined) expect(state.lastSeq).toBe(e.lastSeq);
@@ -179,6 +189,12 @@ describe("decode vectors (testdata/vectors/decode.json)", () => {
         expect(Object.keys(state.members).sort()).toEqual(Object.keys(e.members).sort());
         for (const [id, want] of Object.entries(e.members)) {
           expect({ name: state.members[id]?.name }).toEqual(want);
+        }
+      }
+      if (e.labels !== undefined) {
+        expect(Object.keys(state.labels).sort()).toEqual(Object.keys(e.labels).sort());
+        for (const [id, want] of Object.entries(e.labels)) {
+          expect({ name: state.labels[id]?.name }).toEqual(want);
         }
       }
     });

@@ -1,6 +1,7 @@
 // Payload encryption (PROTOCOL.md §3–4): the blob of an envelope holds the UTF-8 JSON of a
 // validated payload, sealed with purpose "event". A port of Go internal/events/codec.go.
 import { open, seal } from "../crypto/aead";
+import { decodeUtf8, parseJson } from "./json";
 import { validatePayload } from "./validate";
 import type { Envelope, Payload } from "./types";
 
@@ -35,22 +36,17 @@ export async function encryptPayload(key: CryptoKey, roomId: string, payload: Pa
   return seal(key, roomId, "event", new TextEncoder().encode(JSON.stringify(payload)));
 }
 
-// parsePayloadText parses a decrypted payload's text with JSON.parse (exact keys, last duplicate
-// key wins: PROTOCOL.md §4.2 "Decoding the payload"). Returns undefined when the text is not
-// JSON; apply() then counts the event as ignored.
-export function parsePayloadText(text: string): unknown {
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    return undefined;
-  }
+// parsePayload reads a decrypted payload's bytes as Go DecodePayload does (PROTOCOL.md §4.2
+// "Decoding the payload"). Returns undefined when they are not JSON; apply() then counts the event
+// as ignored.
+export function parsePayload(plaintext: Uint8Array): unknown {
+  return parseJson(decodeUtf8(plaintext));
 }
 
 // decryptEnvelope opens the envelope's blob and decodes and validates the payload.
 export async function decryptEnvelope(key: CryptoKey, roomId: string, env: Envelope): Promise<Payload> {
   const pt = await open(key, roomId, "event", env.blob);
-  const text = new TextDecoder("utf-8", { fatal: false }).decode(pt);
-  const raw = parsePayloadText(text);
+  const raw = parsePayload(pt);
   if (raw === undefined) throw new PayloadError("not JSON");
   const v = validatePayload(raw);
   if (!v.ok) throw new PayloadError(v.reason);

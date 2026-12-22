@@ -497,6 +497,44 @@ describe("RoomSession snapshots", () => {
     expect(fake.putSnapshotCalls.length).toBe(1);
   }, 120_000);
 
+  it("loading a room copies the board once, not once per event (reducer-10)", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("view");
+    await pushN(key, fake.events, 1);
+    for (let i = 0; i < 100; i++) {
+      await pushEvent(key, fake.events, payload("card.created", MEMBER, { cardId: `card${String(i).padStart(7, "0")}`, columnId: "AAAAAAAAAAA", title: "T", after: null }));
+    }
+    // copyRecord (model/records.ts) copies the members, cards and labels of a board with
+    // Object.assign. Counting the copies gives the same answer on a busy machine; a clock does not.
+    const assign = vi.spyOn(Object, "assign");
+    const s = await openWith(keyBytes, fake);
+    const cardCopies = assign.mock.calls.filter(([, from]) => typeof from === "object" && from !== null && "card0000000" in from).length;
+    const copies = assign.mock.calls.length;
+    assign.mockRestore();
+    expect(Object.keys(s.state.cards)).toHaveLength(100);
+    expect(copies).toBeGreaterThan(0); // the board is still copied this way, so the count means something
+    expect(cardCopies).toBeLessThan(3);
+  });
+
+  it("a page of missed events is one step for the reader: the old state object never changes", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("edit");
+    await pushN(key, fake.events, 3);
+    const s = await openWith(keyBytes, fake);
+    const before = s.state;
+    const text = serializeState(before);
+    await pushEvent(key, fake.events, payload("member.joined", MEMBER, { memberId: MEMBER, name: "Ana", kind: "human" }), { seq: 4 });
+    await pushEvent(key, fake.events, payload("room.renamed", MEMBER, { name: "after" }), { seq: 5, actor: "link:owner" });
+    await pushEvent(key, fake.events, payload("room.renamed", MEMBER, { name: "last" }), { seq: 6, actor: "link:owner" });
+    await s.receive(fake.events[5]!); // 4 and 5 are missing: a catch-up fetches them
+    expect(s.state.lastSeq).toBe(6);
+    expect(s.state.name).toBe("last");
+    expect(s.entryDetail(6)).toEqual({ from: "after", to: "last" });
+    expect(serializeState(before)).toBe(text);
+  });
+
   it("a board without a snapshot loads from events without an error", async () => {
     const keyBytes = newKey();
     const key = await importKey(keyBytes);
@@ -521,6 +559,7 @@ describe("RoomSession snapshots", () => {
       ["bad blob", { upToSeq: 3, blob: "!!!not-base64!!!" }],
       ["wrong key", await sealSnapshot(keyBytes, 3, { wrongKey: true, raw: "anything" })],
       ["invalid JSON", await sealSnapshot(keyBytes, 3, { raw: "not json" })],
+      ["byte order mark", await sealSnapshot(keyBytes, 3, { raw: `\ufeff${serializeState(st3)}` })],
       ["wrong shape", await sealSnapshot(keyBytes, 3, { raw: '{"foo":1}' })],
       ["upToSeq mismatch", await sealSnapshot(keyBytes, 2, { raw: serializeState(st3) })],
     ];
@@ -535,6 +574,22 @@ describe("RoomSession snapshots", () => {
       expect(s.historyGapFrom, name).toBeNull();
       expect(s.unreadable, name).toBe(0);
     }
+  });
+
+  it("a compacted room whose snapshot holds lone surrogates still opens", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const probe = fakeApi("edit");
+    await pushN(key, probe.events, 3);
+    const st = structuredClone((await openWith(keyBytes, probe)).state);
+    // Older browsers kept lone surrogates, so these were two names for them.
+    st.labels = { labX0000001: { name: "\ud800", color: "red" }, labX0000002: { name: "\ud801", color: "red" } };
+    const fake = fakeApi("edit"); // the events are gone: only the snapshot holds the board
+    fake.setSnapshot(await sealSnapshot(keyBytes, 3, { raw: serializeState(st) }));
+    const s = await openWith(keyBytes, fake);
+    expect(s.snapshotFailed).toBe(false);
+    expect(s.state.lastSeq).toBe(3);
+    expect(Object.values(s.state.labels).map((l) => l.name)).toEqual(["\ufffd", "\ufffd"]);
   });
 
   it("wrong-key snapshot and no decryptable event → key_mismatch", async () => {

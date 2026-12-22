@@ -98,15 +98,27 @@ without a prototype; `constructor` is a valid id, `__proto__` is not).
 value and must be an object; anything else makes the event invalid.
 - Key names are compared exactly, with case. A key that differs only in case (`Type`,
   `CARDID`) is an unknown key and is ignored. This holds at every level.
-- A key that occurs twice in one object: the **last** occurrence counts (as `JSON.parse`).
-  This holds at every level.
+- A key that occurs twice in one object: the **last** occurrence counts (as `JSON.parse`), and the
+  earlier ones count for nothing, also when their value has the wrong type. This holds at every
+  level.
 - Unknown keys are ignored at every level.
+- The text is UTF-8 without a byte order mark; a byte order mark in front makes the event invalid.
+  Every byte that is not part of a valid UTF-8 sequence reads as one U+FFFD.
+- A `\u` escape of a surrogate that forms no pair reads as U+FFFD, so no stored text holds a lone
+  surrogate. Limits and label names are checked on the text after this.
+- Objects and arrays are nested at most 10 000 levels deep, the payload object included and also
+  under unknown keys. Deeper nesting makes the event invalid.
 - `v`: a JSON number equal to 1 (`1`, `1.0`, `1e0` are the same). Anything else, also a
   missing `v`, makes the event invalid.
 - `at`: required; a JSON number with an integer value 0 … 2^53 − 1 (`1000`, `1000.0`, `1e3`
   are the same). Missing, `null`, a string, a fraction or a value out of range makes the
   event invalid.
 - `type` and `by`: JSON strings (`null` is invalid). `data`: a JSON object.
+
+The three text rules (bytes, surrogates, depth) describe what Go always did; older web apps read
+such text differently. They do not raise the format version (§4.6): the Go reducer did not change,
+and Kanished clients do not write such payloads in normal use. A snapshot plaintext is read by the
+same rules (§6.3).
 
 An invalid event is counted in `ignored` (§4.5 rule 2). `testdata/vectors/decode.json` (§13)
 proves the rule on raw text.
@@ -128,8 +140,8 @@ where a string, a bool or a number is typed; the refusal is `ignored`, like any 
 payload.
 
 **Trimming:** only ASCII whitespace (space, `\t`, `\n`, `\v`, `\f`, `\r`) is removed, on both
-sides. Go uses `strings.Trim(s, " \t\n\v\f\r")` (not `strings.TrimSpace`); TypeScript uses an
-equivalent regex (not `String.prototype.trim`, which also removes U+0085, U+00A0, U+FEFF and
+sides. Go uses `strings.Trim(s, " \t\n\v\f\r")` (not `strings.TrimSpace`); TypeScript scans
+from both ends (not `String.prototype.trim`, which also removes U+0085, U+00A0, U+FEFF and
 others). Length limits are checked after trimming. Titles, names (room, member, label), label
 names, checklist items, link URLs and link titles are **stored trimmed**; card descriptions and
 comments are **stored unchanged** (limits and the non-empty check of comments still use the
@@ -425,10 +437,14 @@ an agent cannot create or revoke tokens.
   - text the reducer stores trimmed is trimmed, non-empty where it is required, and within its
     §4.3 limit: room, member, label, column and card names, checklist items, card links (URL and
     title); a comment has 1 … 5 000 code points after trimming, a card description at most 20 000;
-  - a label colour is one of the nine, and no two labels share a `labelKey`;
+  - a label colour is one of the nine, and no two labels share a `labelKey`, except names that
+    hold U+FFFD: older browsers stored names that differ only in a lone surrogate, which now read
+    as the same text (§4.2), and their rooms must still open;
   - a card's `columnId`, every label on it, every `blockedBy` (never the card itself) and every
     assignee point at an entry of this state; no list repeats an id; checklist item ids, comment
     ids and link ids are unique in their card; a link URL passes the link rule;
+  - every time (`createdAt`, comment, history and audit `at`) is an integer 0 … 8.64 · 10^15, the
+    range of a JavaScript `Date`; every other number is an integer of at most 2^53 − 1;
   - `startDate` and `dueDate` are calendar dates, and `startDate <= dueDate` when both are set;
   - a card has at most 100 history entries, the room at most 2 000 audit entries.
   Card and column counts are **not** checked: the limits may be lowered later and existing cards
@@ -629,7 +645,7 @@ public (PKCE, no client secret). OAuth endpoints answer errors in the RFC 6749 f
 | `crypto.json` | fixed key, nonce, AAD, plaintext → blob; hash(S); link and token encode/parse cases; derived link secrets (§2); bad blobs that must fail | Go `internal/crypto`, TS `web/src/crypto` |
 | `events/*.json` | one file per area (room, columns, cards, ordering, archive, limits, invalid, checklist, comments, assignees, labels, priority-dates, links, dependencies, actors, …), each with one or more cases (format below) | Go `internal/events`, TS `web/src/model` |
 | `format.json` | the format version and the sorted list of every event type of it (§4.6) | Go `internal/events`, TS `web/src/model` |
-| `decode.json` | raw payload **text** (not parsed JSON): case-variant keys, duplicate keys, number forms of `v` and `at`, missing fields, non-objects; expected results written by hand (§4.2 "Decoding the payload") | Go `internal/events`, TS `web/src/model` |
+| `decode.json` | raw payload **text** (not parsed JSON): case-variant keys, duplicate keys, number forms of `v` and `at`, missing fields, non-objects, a byte order mark, broken UTF-8 (an event given as `{"b64u": "…"}`), lone surrogates, nesting depth; expected results written by hand (§4.2 "Decoding the payload") | Go `internal/events`, TS `web/src/model` |
 | `markdown.json` | Markdown input → expected HTML-equivalent tree, including XSS cases | TS `web/src/markdown` (and Go `get_card` text cases) |
 
 **`crypto.json` layout** (camelCase; every byte value base64url unless the field is named `hex`;

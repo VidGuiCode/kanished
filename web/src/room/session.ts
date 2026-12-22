@@ -13,10 +13,11 @@ import type { RoomInfo, SnapshotBody } from "../api/client";
 import { messageFor } from "../api/messages";
 import { checkCanCreate } from "../model/limits";
 import type { BoardLimits } from "../model/limits";
-import { advanceSeq, apply, DEFAULT_LIMITS, initialState } from "../model/reducer";
+import { decodeUtf8 } from "../model/json";
+import { advanceSeq, apply, applyToDraft, DEFAULT_LIMITS, draftOf, initialState } from "../model/reducer";
 import { decryptEnvelope, encryptPayload, isFutureEvent, validatePayload } from "../model/codec";
 import { FORMAT_VERSION } from "../model/format";
-import { entryDetail } from "../model/activity";
+import { entryBefore, entryDetail } from "../model/activity";
 import type { EntryDetail } from "../model/activity";
 import { parseSnapshotState, serializeState } from "../model/snapshot";
 import { T_CARD_CREATED, T_COLUMN_CREATED, T_MEMBER_JOINED } from "../model/types";
@@ -72,21 +73,14 @@ type FetchResult = {
   details: Map<number, EntryDetail>;
 };
 
-// applyRecording applies one event like apply and, when the reducer applied it, records what the
-// event says beyond its stored entry (the assignee, the changed fields, old and new name, the
-// column setting) under its seq in details (P2-FIX-25). Returns the new state.
-function applyRecording(
-  state: BoardState,
-  env: Envelope,
-  payload: unknown,
-  details: Map<number, EntryDetail>,
-): BoardState {
-  const r = apply(state, env, payload);
-  if (r.applied) {
-    const d = entryDetail(state, r.state, payload);
-    if (d !== null) details.set(env.seq, d);
-  }
-  return r.state;
+// applyRecording applies one event to a draft (draftOf) and, when the reducer applied it, records
+// what the event says beyond its stored entry (the assignee, the changed fields, old and new name,
+// the column setting) under its seq in details (P2-FIX-25).
+function applyRecording(draft: BoardState, env: Envelope, payload: unknown, details: Map<number, EntryDetail>): void {
+  const before = entryBefore(draft, payload);
+  if (!applyToDraft(draft, env, payload)) return;
+  const d = entryDetail(before, draft, payload);
+  if (d !== null) details.set(env.seq, d);
 }
 
 // canEdit reports whether the session's role may change the board (edit or owner). A view link is
@@ -514,7 +508,7 @@ export class RoomSession {
   // When the first stored event is beyond cursor + 1 the older events were compacted: gapFrom is
   // set (PROTOCOL.md §6.3).
   private async fetchEvents(base: BoardState, cursor: number, gapFrom: number | null): Promise<FetchResult> {
-    let state = base;
+    const state = draftOf(base); // one copy for all pages; nobody sees it before the fetch is done
     let cur = cursor;
     let gap = gapFrom;
     let fetched = 0;
@@ -530,11 +524,11 @@ export class RoomSession {
         fetched += 1;
         try {
           const payload = await decryptEnvelope(this.key, this.roomId, env);
-          state = applyRecording(state, env, payload, details);
+          applyRecording(state, env, payload, details);
         } catch (err) {
           if (err instanceof CryptoError && err.code === "decrypt") decryptFails += 1;
           unreadable += 1;
-          state = advanceSeq(state, env.seq);
+          state.lastSeq = Math.max(state.lastSeq, env.seq);
           this.onUnreadable(err);
         }
       }
@@ -576,7 +570,9 @@ export class RoomSession {
     try {
       const payload = await decryptEnvelope(this.key, this.roomId, env);
       if (env.seq <= this.lastSeq) return; // a reload moved past it while decrypting
-      this._confirmed = applyRecording(this._confirmed, env, payload, this.confirmedDetails);
+      const next = draftOf(this._confirmed);
+      applyRecording(next, env, payload, this.confirmedDetails);
+      this._confirmed = next;
     } catch (err) {
       if (env.seq <= this.lastSeq) return;
       // Undecryptable: count it, show "Some data could not be read", still advance lastSeq.
@@ -603,19 +599,26 @@ export class RoomSession {
         await this.reloadFromSnapshot();
         return;
       }
+      // The page goes into one draft, which becomes the confirmed state when it is complete.
+      const next = draftOf(this._confirmed);
+      const covered: string[] = [];
       for (const env of page.events) {
-        if (env.seq <= this.lastSeq) continue;
+        if (env.seq <= next.lastSeq) continue;
         try {
           const payload = await decryptEnvelope(this.key, this.roomId, env);
-          this._confirmed = applyRecording(this._confirmed, env, payload, this.confirmedDetails);
+          applyRecording(next, env, payload, this.confirmedDetails);
         } catch (err) {
           this._unreadable += 1;
-          this._confirmed = advanceSeq(this._confirmed, env.seq);
+          next.lastSeq = env.seq;
           this.onUnreadable(err);
         }
-        this.cursor = Math.max(this.cursor, env.seq);
-        this.queue.confirm(env.id);
-        this.clearConfirmTimer(env.id);
+        covered.push(env.id);
+      }
+      this._confirmed = next;
+      this.cursor = Math.max(this.cursor, next.lastSeq);
+      for (const id of covered) {
+        this.queue.confirm(id);
+        this.clearConfirmTimer(id);
       }
       this.confirmApplied();
       this.recompute();
@@ -686,7 +689,7 @@ export class RoomSession {
     try {
       const plaintext = await aeadOpen(this.key, this.roomId, "snapshot", snap.blob);
       this.snapshotDecrypted = true;
-      const parsed = parseSnapshotState(new TextDecoder().decode(plaintext), this.limits);
+      const parsed = parseSnapshotState(decodeUtf8(plaintext), this.limits);
       if (parsed !== null && parsed.lastSeq === snap.upToSeq) return { state: parsed, upToSeq: snap.upToSeq };
       this._snapshotFailed = true;
       return null;
@@ -745,10 +748,11 @@ export class RoomSession {
 
   // recompute rebuilds the displayed state: confirmed + pending re-applied in queue order.
   private recompute(): void {
-    let s = this._confirmed;
+    const items = this.queue.items();
+    const s = items.length === 0 ? this._confirmed : draftOf(this._confirmed);
     const pending = new Map<number, EntryDetail>();
-    this.queue.items().forEach((item, i) => {
-      s = applyRecording(s, this.pendingEnvelope(item.id, item.payload, i), item.payload, pending);
+    items.forEach((item, i) => {
+      applyRecording(s, this.pendingEnvelope(item.id, item.payload, i), item.payload, pending);
     });
     this._displayed = s;
     this.pendingDetails = pending;

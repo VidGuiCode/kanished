@@ -83,15 +83,41 @@ function isBlank(line: string): boolean {
 
 const fenceRe = /^ {0,3}(`{3,}|~{3,})/;
 const hrRe = /^ {0,3}([-*_])(?: *\1){2,} *$/;
-const headingRe = /^ {0,3}(#{1,3}) +(.*?)(?: +#*)? *$/;
+const headingStartRe = /^ {0,3}(#{1,3}) /;
 const quoteRe = /^ {0,3}> ?(.*)$/;
-const bulletRe = /^ {0,3}[-*+] +(.*)$/;
-const orderedRe = /^ {0,3}(\d{1,9})[.)] +(.*)$/;
+// (?! ) makes " +" take the whole run of spaces. Without it, a line that "." cannot match to the end
+// (U+2028) makes the regex try every way to share the run between " +" and "(.*)".
+const bulletRe = /^ {0,3}[-*+] +(?! )(.*)$/;
+const orderedRe = /^ {0,3}(\d{1,9})[.)] +(?! )(.*)$/;
+
+const SPACE = 0x20;
+const HASH = 0x23;
+
+// parseHeading reads an ATX heading line: up to 3 spaces, 1 to 3 '#', a space, the content, and an
+// optional closing run of '#' behind a space, which is dropped with the spaces around it. It scans
+// from the ends instead of using one regex for the whole line: the content, the spaces before the
+// closing run and the spaces after it can all match the same run of spaces, and a regex tries every
+// way to share it out. null means the line is no heading.
+function parseHeading(line: string): { level: number; content: string } | null {
+  const m = headingStartRe.exec(line);
+  if (m === null || /[\u2028\u2029]/.test(line)) return null;
+  let start = m[0].length;
+  while (line.charCodeAt(start) === SPACE) start += 1;
+  let end = line.length;
+  while (end > start && line.charCodeAt(end - 1) === SPACE) end -= 1;
+  let k = end;
+  while (k > start && line.charCodeAt(k - 1) === HASH) k -= 1;
+  if (k > start && k < end && line.charCodeAt(k - 1) === SPACE) {
+    end = k;
+    while (end > start && line.charCodeAt(end - 1) === SPACE) end -= 1;
+  }
+  return { level: (m[1] ?? "").length, content: line.slice(start, end) };
+}
 
 // isBlockStart reports whether the line starts a non-paragraph block.
 function isBlockStart(line: string): boolean {
   return (
-    fenceRe.test(line) || hrRe.test(line) || headingRe.test(line) || quoteRe.test(line) || bulletRe.test(line) || orderedRe.test(line)
+    fenceRe.test(line) || hrRe.test(line) || parseHeading(line) !== null || quoteRe.test(line) || bulletRe.test(line) || orderedRe.test(line)
   );
 }
 
@@ -153,11 +179,10 @@ function parseBlocksInto(src: string, out: DocumentFragment | HTMLElement, quote
     }
 
     // ATX heading.
-    const heading = headingRe.exec(line);
+    const heading = parseHeading(line);
     if (heading !== null) {
-      const level = (heading[1] ?? "").length;
-      const h = el(`h${level}` as "h1");
-      renderInlineInto(heading[2] ?? "", h, 0, false, new Map());
+      const h = el(`h${heading.level}`);
+      renderInlineInto(heading.content, h, 0, false, new Map());
       out.append(h);
       i += 1;
       continue;

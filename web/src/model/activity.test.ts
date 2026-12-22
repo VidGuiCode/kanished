@@ -4,7 +4,7 @@
 // P2-FIX-25: the lines that say who and what changed. Every expected line below is written by
 // hand from the wording rule, never copied from the function's output.
 import { describe, expect, it } from "vitest";
-import { actorText, cardHistory, describeEntry, entryDetail, roomActivity } from "./activity";
+import { actorText, cardHistory, describeEntry, entryBefore, entryDetail, roomActivity } from "./activity";
 import type { EntryDetail, EntryLike } from "./activity";
 import type { BoardState, Envelope, HistoryEntry, AuditEntry, Payload } from "./types";
 import { apply, initialState } from "./reducer";
@@ -326,6 +326,7 @@ describe("P2-FIX-25 — entryDetail from real events, through cardHistory and ro
       if (!r.applied) throw new Error(`event ${i + 1} (${type}) was ignored`);
       const d = entryDetail(state, r.state, p);
       if (d !== null) details.set(i + 1, d);
+      expect(entryDetail(entryBefore(state, p), r.state, p)).toEqual(d); // what a replay records
       state = r.state;
     });
     return { state, details };

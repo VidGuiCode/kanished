@@ -351,6 +351,7 @@ func buildVectors(t *testing.T) vectorFile {
 		{"body not base64url", "kan_local_!!!"},
 		{"body is a JSON array", "kan_local_" + B64U([]byte("[1,2]"))},
 		{"body is not JSON", "kan_local_" + B64U([]byte("not json"))},
+		{"byte order mark before the JSON", "kan_local_" + B64U(append([]byte("\uFEFF"), jsonOf(t, tokLocal.String())...))},
 		{"missing k", payload(func(m map[string]any) { delete(m, "k") })},
 		{"extra key x", payload(func(m map[string]any) { m["x"] = "1" })},
 		{"key U instead of u", payload(func(m map[string]any) { m["U"] = m["u"]; delete(m, "u") })},
@@ -367,6 +368,16 @@ func buildVectors(t *testing.T) vectorFile {
 		vf.TokenErrors = append(vf.TokenErrors, inputErrCase{Name: c.name, Input: c.input})
 	}
 	return vf
+}
+
+// jsonOf returns the JSON inside a local token string.
+func jsonOf(t *testing.T, token string) []byte {
+	t.Helper()
+	b, err := DecodeB64U(strings.TrimPrefix(token, "kan_local_"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }
 
 func TestVectors(t *testing.T) {

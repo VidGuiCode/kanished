@@ -60,6 +60,12 @@ describe("Activity in the Room menu is owner-only", () => {
 });
 
 describe("renderActivityPanel", () => {
+  it("a time no Date can hold does not stop the panel (reducer-7)", () => {
+    const state = stateWithAudit(3);
+    state.audit[1]!.at = 9e15;
+    expect(mountPanel(state).panel.querySelectorAll(".activity-line")).toHaveLength(3);
+  });
+
   it("shows 50 lines, Show more pages by 50 until the end", () => {
     const { panel } = mountPanel(stateWithAudit(120));
     expect(panel.querySelectorAll(".activity-line")).toHaveLength(50);

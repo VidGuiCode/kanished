@@ -216,6 +216,30 @@ describe("field helpers", () => {
     expect(trimAscii("　x　")).toBe("　x　"); // U+3000 kept
   });
 
+  it("trimAscii of only whitespace is empty", () => {
+    expect(trimAscii("")).toBe("");
+    expect(trimAscii(" \t\n\v\f\r ")).toBe("");
+  });
+
+  // The trim runs before the length check, so its cost must not grow with the square of an inner
+  // run of whitespace (reducer-3, websec-02). The minimum of 5 runs measures the code, not the
+  // machine; the regex this replaced took seconds.
+  it("a long inner run of whitespace costs linear time", () => {
+    const inner = `a${" ".repeat(48_900)}b`;
+    const big = pl("room.renamed", ana, { name: inner });
+    const description = pl("card.updated", ana, { cardId: "card0000001", description: `a${" ".repeat(19_998)}b` });
+    let elapsed = Infinity;
+    for (let k = 0; k < 5; k++) {
+      const start = performance.now();
+      expect(trimAscii(inner)).toBe(inner);
+      expect(validatePayload(big)).toEqual({ ok: false, reason: "name too long" });
+      expect(validatePayload(description).ok).toBe(true);
+      elapsed = Math.min(elapsed, performance.now() - start);
+      if (elapsed > 1000) break; // already failed: do not wait for the other runs
+    }
+    expect(elapsed).toBeLessThan(50);
+  });
+
   it("codePoints counts code points, not UTF-16 units", () => {
     expect(codePoints("🚀")).toBe(1);
     expect(codePoints("a🚀b")).toBe(3);
