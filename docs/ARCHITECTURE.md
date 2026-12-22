@@ -134,9 +134,9 @@ func (st *Store) Events(ctx context.Context, roomID string, after int64, limit i
 func (st *Store) Snapshot(ctx context.Context, roomID string, before int64) (SnapshotRow, error) // before <= 0: newest (P2-FIX-09a)
 func (st *Store) PutSnapshot(ctx context.Context, roomID string, by Credential, upToSeq int64, blob string, formatVersion int, now int64) error
 func (st *Store) Touch(ctx context.Context, roomID string, now int64) error
-func (st *Store) CreateToken(ctx context.Context, roomID string, by Credential, t NewToken, maxTokens int, now int64) (tokenID string, err error) // ErrTokenLimit, ErrConflict (P3-01)
+func (st *Store) CreateToken(ctx context.Context, roomID string, by Credential, t NewToken, maxTokens int, now int64) (tokenID string, err error) // ErrTokenLimit, ErrConflict (P3-01), ErrRoomFull
 func (st *Store) Tokens(ctx context.Context, roomID string) ([]TokenMeta, error)    // active tokens, never a hash
-func (st *Store) RevokeToken(ctx context.Context, roomID string, by Credential, tokenID string, now int64) error // ErrTokenNotFound; the row stays
+func (st *Store) RevokeToken(ctx context.Context, roomID string, by Credential, tokenID string, now int64) error // ErrTokenNotFound; name_blob is cleared, the 200 newest revoked rows stay
 func (st *Store) TouchToken(ctx context.Context, roomID, tokenID string, now int64) error  // last_used_at, at most once a minute
 func (st *Store) DeleteRoom(ctx context.Context, roomID string) error
 func (st *Store) EventByID(ctx context.Context, roomID string, by Credential, eventID string) (seq, ts int64, found bool, err error) // idempotent retry when storage is full (P3-15)
@@ -147,7 +147,7 @@ var ErrRoomNotFound, ErrUnauthorized, ErrConflict, ErrRoomFull, ErrStorageFull, 
 // ErrStorageFull: CreateRoom, AppendEvent and PutSnapshot map SQLITE_FULL, "database or disk is full"
 // and ENOSPC to it (mapDiskFull); the transaction is rolled back and the room stays readable (P3-15).
 // The server checks KANISHED_MAX_ROOMS and KANISHED_MAX_TOTAL_STORAGE before a creation (under one
-// mutex) and the total size before a new event, through a 10 s cache of TotalSize (storagecache.go).
+// mutex) and the total size before a new event or API token, through a 10 s cache of TotalSize (storagecache.go).
 // Phase 3 adds: Instance, OpenInstance, OAuthClient (P3-08).
 // Phase 4 adds: AppendEvents (P4-09), ListRooms, SetInactivity (P4-01).
 

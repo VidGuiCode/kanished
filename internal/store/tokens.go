@@ -45,6 +45,14 @@ var (
 // tokenRoles maps a token's rights to the role stored on its row.
 var tokenRoles = map[string]Role{"read": RoleView, "edit": RoleEdit}
 
+// revokedKept is how many revoked token rows a room keeps, the newest ones: their hashes stay
+// refused, and creating and revoking tokens cannot grow the room or slow Authenticate down without
+// end (PROTOCOL.md §6.1).
+const revokedKept = 200
+
+// tokenRowBytes is what a token row takes beside its name blob, indexes included, rounded up.
+const tokenRowBytes = 512
+
 // touchTokenEvery is the shortest time between two last_used_at writes of one token.
 const touchTokenEvery = 60_000
 
@@ -59,6 +67,9 @@ func validToken(t NewToken) bool {
 	return true
 }
 
+// tokenBytes is the room size a new token needs.
+func tokenBytes(t NewToken) int64 { return int64(len(t.NameBlob)) + tokenRowBytes }
+
 // newTokenID returns 8 random bytes in base64url (11 characters).
 func newTokenID() (string, error) {
 	b := make([]byte, 8)
@@ -69,9 +80,9 @@ func newTokenID() (string, error) {
 }
 
 // CreateToken stores a new API token in one transaction and returns its id. by is the credential of
-// the link that creates it; no longer valid → ErrUnauthorized. It counts the active tokens first: maxTokens or more → ErrTokenLimit. A web token also sets the room's
+// the link that creates it; no longer valid → ErrUnauthorized. It counts the active tokens first: maxTokens or more → ErrTokenLimit; a room at its size limit → ErrRoomFull. A web token also sets the room's
 // web_connector_since when it is not set yet (the first web token; never cleared, OQ-09). A hash
-// already used by any credential, also a revoked one → ErrConflict. A full disk → ErrStorageFull.
+// already used by any credential, also a revoked one the room still keeps → ErrConflict. A full disk → ErrStorageFull.
 func (st *Store) CreateToken(ctx context.Context, roomID string, by Credential, t NewToken, maxTokens int, now int64) (tokenID string, err error) {
 	defer func() { err = mapDiskFull(err) }()
 	if !validToken(t) {
@@ -84,9 +95,10 @@ func (st *Store) CreateToken(ctx context.Context, roomID string, by Credential, 
 	defer st.release(r)
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	st.reclaimWAL(ctx, r, roomID, tokenBytes(t))
 
 	for attempt := 0; ; attempt++ {
-		tokenID, err = st.insertToken(ctx, r, by, t, maxTokens, now)
+		tokenID, err = st.insertToken(ctx, r, roomID, by, t, maxTokens, now)
 		if errors.Is(err, errTokenIDTaken) && attempt == 0 {
 			continue // a random id clash: one more try with a fresh id
 		}
@@ -101,7 +113,7 @@ func (st *Store) CreateToken(ctx context.Context, roomID string, by Credential, 
 var errTokenIDTaken = errors.New("token id taken")
 
 // insertToken runs one CreateToken transaction with a fresh id. The caller holds r.mu.
-func (st *Store) insertToken(ctx context.Context, r *roomDB, by Credential, t NewToken, maxTokens int, now int64) (string, error) {
+func (st *Store) insertToken(ctx context.Context, r *roomDB, roomID string, by Credential, t NewToken, maxTokens int, now int64) (string, error) {
 	id, err := newTokenID()
 	if err != nil {
 		return "", err
@@ -121,6 +133,9 @@ func (st *Store) insertToken(ctx context.Context, r *roomDB, by Credential, t Ne
 	}
 	if active >= maxTokens {
 		return "", ErrTokenLimit
+	}
+	if err := st.checkRoomSize(ctx, r, roomID, tx, tokenBytes(t)); err != nil {
+		return "", err
 	}
 	_, err = tx.ExecContext(ctx,
 		`INSERT INTO credentials (id, hash, role, link_version, token_id, kind, rights, burn, name_blob, created_at,
@@ -184,8 +199,9 @@ func (st *Store) Tokens(ctx context.Context, roomID string) ([]TokenMeta, error)
 	return out, nil
 }
 
-// RevokeToken marks the token revoked; its row stays (the hash can never be reused) and
-// web_connector_since is not changed (OQ-09). by is the caller's credential; no longer valid →
+// RevokeToken marks the token revoked and clears its name. The row stays, so the hash is refused
+// for a new token, until revokedKept newer tokens were revoked. web_connector_since is not changed
+// (OQ-09). by is the caller's credential; no longer valid →
 // ErrUnauthorized. An unknown or already revoked token → ErrTokenNotFound.
 func (st *Store) RevokeToken(ctx context.Context, roomID string, by Credential, tokenID string, _ int64) (err error) {
 	defer func() { err = mapDiskFull(err) }()
@@ -215,10 +231,29 @@ func (st *Store) RevokeToken(ctx context.Context, roomID string, by Credential, 
 	if n == 0 {
 		return ErrTokenNotFound
 	}
+	if err := trimRevoked(ctx, tx); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit: %w", err)
 	}
 	st.refreshSize(ctx, r, roomID)
+	return nil
+}
+
+// trimRevoked clears the names of all revoked tokens, also of those revoked by an older version,
+// and deletes all but the revokedKept newest revoked rows.
+func trimRevoked(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE credentials SET name_blob = NULL WHERE token_id IS NOT NULL AND revoked = 1 AND name_blob IS NOT NULL`); err != nil {
+		return fmt.Errorf("clear revoked token names: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM credentials WHERE token_id IS NOT NULL AND revoked = 1 AND rowid NOT IN
+		 (SELECT rowid FROM credentials WHERE token_id IS NOT NULL AND revoked = 1 ORDER BY rowid DESC LIMIT ?)`,
+		revokedKept); err != nil {
+		return fmt.Errorf("delete old revoked tokens: %w", err)
+	}
 	return nil
 }
 

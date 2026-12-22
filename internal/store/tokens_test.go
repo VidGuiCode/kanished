@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -377,5 +378,71 @@ func TestWritesNeedCurrentCredential(t *testing.T) {
 	list, err := st.Tokens(ctx, testRoomID)
 	if err != nil || len(list) != 1 || list[0].ID != keepID || m.LastSeq != 1 || m.LinkVersions.View != 0 {
 		t.Errorf("room changed: tokens %+v, lastSeq %d, link versions %+v, err %v", list, m.LastSeq, m.LinkVersions, err)
+	}
+}
+
+// TestTokenChurnStaysSmall: creating and revoking tokens again and again keeps the room small, the
+// names of revoked tokens are gone, and the hash of a recent one is still refused.
+func TestTokenChurnStaysSmall(t *testing.T) {
+	ctx := t.Context()
+	st := newTestStore(t)
+	createTestRoom(t, st, testRoomID)
+	owner := linkCred(st, testRoomID, RoleOwner)
+	first, firstHash := tokenFor(t, "local", "edit", "edit", 0)
+	mustCreateToken(t, st, first, 1) // stays active
+	used := func() int64 {
+		return checkedRoomSize(t, st) - sumFiles(t, filepath.Join(st.dataDir, "rooms"), testRoomID+".db-wal")
+	}
+	before := used()
+	var last NewToken
+	for i := 0; i < revokedKept+100; i++ {
+		last, _ = tokenFor(t, "local", "edit", "edit", 0)
+		last.NameBlob = strings.Repeat("n", 1024)
+		id, err := st.CreateToken(ctx, testRoomID, owner, last, 20, 2)
+		if err != nil {
+			t.Fatalf("token %d: %v", i, err)
+		}
+		if err := st.RevokeToken(ctx, testRoomID, owner, id, 3); err != nil {
+			t.Fatalf("revoke %d: %v", i, err)
+		}
+	}
+	if grown := used() - before; grown > 200<<10 {
+		t.Errorf("the room grew by %d bytes, want at most 200 KiB", grown)
+	}
+	r, err := st.acquire(ctx, testRoomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.release(r)
+	var rows, named int
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(name_blob) FROM credentials WHERE revoked = 1`).Scan(&rows, &named); err != nil {
+		t.Fatal(err)
+	}
+	if rows != revokedKept || named != 0 {
+		t.Errorf("revoked rows = %d, of them with a name %d; want %d and 0", rows, named, revokedKept)
+	}
+	if _, err := st.CreateToken(ctx, testRoomID, owner, last, 20, 4); !errors.Is(err, ErrConflict) {
+		t.Errorf("hash of the last revoked token: %v, want ErrConflict", err)
+	}
+	if _, err := st.Authenticate(ctx, testRoomID, firstHash); err != nil {
+		t.Errorf("the active token: %v", err)
+	}
+}
+
+// TestCreateTokenRoomFull: a new token needs space in the room like an event; revoking always works.
+func TestCreateTokenRoomFull(t *testing.T) {
+	ctx := t.Context()
+	st := newTestStore(t)
+	createTestRoom(t, st, testRoomID)
+	owner := linkCred(st, testRoomID, RoleOwner)
+	nt, _ := tokenFor(t, "local", "edit", "edit", 0)
+	id := mustCreateToken(t, st, nt, 1)
+	st.SetLimits(1)
+	next, _ := tokenFor(t, "local", "edit", "edit", 0)
+	if _, err := st.CreateToken(ctx, testRoomID, owner, next, 20, 2); !errors.Is(err, ErrRoomFull) {
+		t.Errorf("token in a full room: %v, want ErrRoomFull", err)
+	}
+	if err := st.RevokeToken(ctx, testRoomID, owner, id, 3); err != nil {
+		t.Errorf("revoke in a full room: %v", err)
 	}
 }

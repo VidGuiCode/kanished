@@ -130,6 +130,16 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusForbidden, "forbidden", "Only the owner can create a web connector token.")
 		return
 	}
+	// Like a new event, a new token needs space on the server; the store checks the room's own limit.
+	used, err := s.storage.Get(r.Context())
+	if err != nil {
+		s.writeStoreError(w, err)
+		return
+	}
+	if used >= s.cfg.MaxTotalStorage {
+		httpx.WriteError(w, http.StatusInsufficientStorage, "storage_full", storageFullMessage)
+		return
+	}
 	tokenID, err := s.st.CreateToken(r.Context(), roomID, cred, store.NewToken{
 		SecretHash:           req.SecretHash,
 		Kind:                 req.Kind,
@@ -150,6 +160,7 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 		s.writeStoreError(w, err)
 		return
 	}
+	s.storage.Add(int64(len(req.NameBlob)))
 	s.touch(r.Context(), roomID)
 	if req.Kind == "web" {
 		s.publishRoomInfo(r.Context(), roomID)
