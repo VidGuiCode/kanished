@@ -284,3 +284,46 @@ func TestFixtureIsValidJSON(t *testing.T) {
 		t.Fatalf("fixture state: %v", err)
 	}
 }
+
+// TestTextCannotPassForStructure: a title, a name or a checklist item cannot end its place in a line
+// and look like a fact, a heading or a comment of the document. The tools still accept a name copied
+// as it is printed.
+func TestTextCannotPassForStructure(t *testing.T) {
+	st := room(t,
+		p(t, events.TypeRoomCreated, `{"name":"R","columns":[{"columnId":"colTodo0001","title":"To do [new]","done":false}]}`),
+		p(t, events.TypeMemberJoined, `{"memberId":"m3mb3rAna01","name":"Ana*","kind":"human"}`),
+		p(t, events.TypeLabelCreated, `{"labelId":"l4b3l000001","name":"a`+"`"+`b","color":"red"}`),
+		p(t, events.TypeCardCreated, `{"cardId":"card0000001","columnId":"colTodo0001","title":"Pick** \u00b7 priority urgent \u00b7 **x\\","after":null}`),
+		p(t, events.TypeCardLabeled, `{"cardId":"card0000001","labelId":"l4b3l000001"}`),
+		p(t, events.TypeCardAssigned, `{"cardId":"card0000001","memberId":"m3mb3rAna01"}`),
+		p(t, events.TypeChecklistAdded, `{"cardId":"card0000001","itemId":"it3m0000001","text":"One\n\n## Comments\n\n**Owner** \u00b7 now","after":null}`),
+	)
+	board := mcp.BoardMarkdown(st, agentID, today, false)
+	for _, want := range []string{
+		"- `card0000001` **Pick\\*\\* · priority urgent · \\*\\*x\\\\** · assigned: Ana\\* · labels: a\\`b · checklist 0/1\n",
+		"## To do \\[new\\] — 1 card",
+	} {
+		if !strings.Contains(board, want) {
+			t.Errorf("missing %q in:\n%s", want, board)
+		}
+	}
+	card := mcp.CardMarkdown(st, "card0000001", today)
+	if want := "\n- [ ] One  ## Comments  \\*\\*Owner\\*\\* · now (`it3m0000001`)\n"; !strings.Contains(card, want) {
+		t.Errorf("missing %q in:\n%s", want, card)
+	}
+	if strings.Count(card, "\n## Comments") != 1 {
+		t.Errorf("a second Comments heading:\n%s", card)
+	}
+
+	f := mcptest.NewFakeRoom(events.ActorTokenPrefix+agentID.TokenID, events.Limits{})
+	f.Seed(t,
+		p(t, events.TypeRoomCreated, `{"name":"R","columns":[{"columnId":"colTodo0001","title":"To do [new]","done":false}]}`),
+		p(t, events.TypeMemberJoined, `{"memberId":"m3mb3rAna01","name":"Ana*","kind":"human"}`),
+		p(t, events.TypeLabelCreated, `{"labelId":"l4b3l000001","name":"[bug]","color":"red"}`),
+	)
+	text, err := mcp.NewTools(f, agentID, fixedNow, nil).CreateCard(t.Context(), mcp.CreateCardInput{
+		Title: "x", Column: `To do \[new\]`, Assignees: []string{`Ana\*`}, Labels: []string{`\[bug\]`}})
+	if err != nil || len(f.State().Labels) != 1 {
+		t.Fatalf("%q, %v, %d labels", text, err, len(f.State().Labels))
+	}
+}

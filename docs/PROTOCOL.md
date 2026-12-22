@@ -572,7 +572,8 @@ events with `by = tok_<tokenId>`. Other `by` values from a token are ignored (§
 `me` = the calling token's member. Tool errors are plain sentences: "Card abc not found.",
 "Column limit reached (5/5) in Doing.", "This token is read-only." A tool reports success only when
 the reducer applied its events, or the board already is as wanted. When it stays open whether the
-server stored a change, the tool says so.
+server stored a change, the tool says so. In titles, names and checklist items the output escapes
+`\`, `*`, `` ` ``, `[` and `]` with a backslash; inputs accept a name with or without these escapes.
 Archived cards count towards the card limit, so `delete_card` makes no room.
 
 ## 12. OAuth for `/mcp` (FR-MCP-10)

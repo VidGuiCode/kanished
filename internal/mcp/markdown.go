@@ -30,12 +30,12 @@ func plural(n int, word string) string {
 func ListBoardsText(st *events.State, roomID string) string {
 	counts := make([]string, 0, len(st.Columns))
 	for _, c := range st.Columns {
-		counts = append(counts, fmt.Sprintf("%s %d", oneLine(c.Title), len(c.Cards)))
+		counts = append(counts, fmt.Sprintf("%s %d", inline(c.Title), len(c.Cards)))
 	}
 	counts = append(counts, fmt.Sprintf("archived %d", archivedCount(st)))
 	var b strings.Builder
 	b.WriteString("1 board in this room:\n\n")
-	fmt.Fprintf(&b, "- **%s** (room `%s`): %s\n\n", oneLine(st.Name), roomID, strings.Join(counts, " · "))
+	fmt.Fprintf(&b, "- **%s** (room `%s`): %s\n\n", inline(st.Name), roomID, strings.Join(counts, " · "))
 	b.WriteString("Use get_board to see the cards.")
 	return b.String()
 }
@@ -55,11 +55,11 @@ func archivedCount(st *events.State) int {
 // members and the labels. today is YYYY-MM-DD (for "overdue").
 func BoardMarkdown(st *events.State, id Identity, today string, includeArchived bool) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# %s\n\n", oneLine(st.Name))
+	fmt.Fprintf(&b, "# %s\n\n", inline(st.Name))
 	fmt.Fprintf(&b, "Last change: #%d · Today: %s · You are: %s (`%s`)\n",
-		st.LastSeq, today, memberName(st, id.MemberID()), id.MemberID())
+		st.LastSeq, today, inlineMember(st, id.MemberID()), id.MemberID())
 	for _, col := range st.Columns {
-		head := fmt.Sprintf("## %s — %s", oneLine(col.Title), plural(len(col.Cards), "card"))
+		head := fmt.Sprintf("## %s — %s", inline(col.Title), plural(len(col.Cards), "card"))
 		if col.Limit != nil {
 			head += fmt.Sprintf(" · limit %d", *col.Limit)
 		}
@@ -83,7 +83,7 @@ func BoardMarkdown(st *events.State, id Identity, today string, includeArchived 
 	b.WriteString("\n## Members\n")
 	for _, mid := range sortedMembers(st) {
 		m := st.Members[mid]
-		fmt.Fprintf(&b, "- %s (`%s`, %s)\n", oneLine(m.Name), mid, m.Kind)
+		fmt.Fprintf(&b, "- %s (`%s`, %s)\n", inline(m.Name), mid, m.Kind)
 	}
 	b.WriteString("- any agent (`ai`)\n")
 	if len(st.Labels) > 0 {
@@ -91,7 +91,7 @@ func BoardMarkdown(st *events.State, id Identity, today string, includeArchived 
 		parts := make([]string, 0, len(ids))
 		for _, lid := range ids {
 			l := st.Labels[lid]
-			parts = append(parts, fmt.Sprintf("%s (%s)", oneLine(l.Name), l.Color))
+			parts = append(parts, fmt.Sprintf("%s (%s)", inline(l.Name), l.Color))
 		}
 		fmt.Fprintf(&b, "\n## Labels\n- %s\n", strings.Join(parts, " · "))
 	}
@@ -113,13 +113,13 @@ func writeArchived(b *strings.Builder, st *events.State, today string) {
 	}
 	for _, cid := range ids {
 		c := st.Cards[cid]
-		fmt.Fprintf(b, "%s · was in %s\n", cardLine(st, cid, c, today), columnTitle(st, c.ColumnID))
+		fmt.Fprintf(b, "%s · was in %s\n", cardLine(st, cid, c, today), inline(columnTitle(st, c.ColumnID)))
 	}
 }
 
 // cardLine is one card of get_board: id, title and the facts that are present, in a fixed order.
 func cardLine(st *events.State, cid string, c *events.Card, today string) string {
-	parts := []string{fmt.Sprintf("- `%s` **%s**", cid, oneLine(c.Title))}
+	parts := []string{fmt.Sprintf("- `%s` **%s**", cid, inline(c.Title))}
 	if c.Priority != "" && c.Priority != "none" {
 		parts = append(parts, "priority "+c.Priority)
 	}
@@ -136,7 +136,7 @@ func cardLine(st *events.State, cid string, c *events.Card, today string) string
 	if len(c.Assignees) > 0 {
 		names := make([]string, 0, len(c.Assignees))
 		for _, a := range c.Assignees {
-			names = append(names, memberName(st, a))
+			names = append(names, inlineMember(st, a))
 		}
 		parts = append(parts, "assigned: "+strings.Join(names, ", "))
 	}
@@ -194,10 +194,13 @@ func checklistDone(c *events.Card) int {
 	return n
 }
 
+// inlineMember is memberName for a Markdown line.
+func inlineMember(st *events.State, id string) string { return inline(memberName(st, id)) }
+
 // labelName is a label's name on one line, or its id when the label is unknown.
 func labelName(st *events.State, lid string) string {
 	if l, ok := st.Labels[lid]; ok {
-		return oneLine(l.Name)
+		return inline(l.Name)
 	}
 	return lid
 }
@@ -229,18 +232,18 @@ func sortedKeys[V any](m map[string]V) []string {
 	return keys
 }
 
-// CardMarkdown is the get_card answer: one card as a Markdown document (FR-MCP-02). User text
-// (description, checklist items, comments) is put verbatim under its own heading, never into the
-// fact lines (except the title). An unknown card gives "".
+// CardMarkdown is the get_card answer: one card as a Markdown document (FR-MCP-02). A description
+// and a comment are put verbatim under their own heading, never into the fact lines. Titles, names
+// and checklist items stay on their one line, escaped (inline). An unknown card gives "".
 func CardMarkdown(st *events.State, cardID, today string) string {
 	c, ok := st.Cards[cardID]
 	if !ok || c == nil {
 		return ""
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "# %s\n\n", oneLine(c.Title))
+	fmt.Fprintf(&b, "# %s\n\n", inline(c.Title))
 	fmt.Fprintf(&b, "- **Card:** `%s`\n", cardID)
-	fmt.Fprintf(&b, "- **Column:** %s (`%s`)\n", columnTitle(st, c.ColumnID), c.ColumnID)
+	fmt.Fprintf(&b, "- **Column:** %s (`%s`)\n", inline(columnTitle(st, c.ColumnID)), c.ColumnID)
 	fmt.Fprintf(&b, "- **Status:** %s\n", cardStatus(st, cardID, c))
 	fmt.Fprintf(&b, "- **Priority:** %s\n", orNone(c.Priority, "none"))
 	fmt.Fprintf(&b, "- **Dates:** %s\n", cardDates(st, cardID, c, today))
@@ -264,7 +267,7 @@ func CardMarkdown(st *events.State, cardID, today string) string {
 		}
 		fmt.Fprintf(&b, "- **Blocks:** %s\n", strings.Join(parts, ", "))
 	}
-	fmt.Fprintf(&b, "- **Created:** by %s, %s\n", memberName(st, c.CreatedBy), fmtTime(c.CreatedAt))
+	fmt.Fprintf(&b, "- **Created:** by %s, %s\n", inlineMember(st, c.CreatedBy), fmtTime(c.CreatedAt))
 	writeCardSections(&b, st, c)
 	return strings.TrimSuffix(b.String(), "\n")
 }
@@ -286,7 +289,7 @@ func writeCardSections(b *strings.Builder, st *events.State, c *events.Card) {
 			if it.Done {
 				box = "x"
 			}
-			fmt.Fprintf(b, "- [%s] %s (`%s`)\n", box, it.Text, it.ItemID)
+			fmt.Fprintf(b, "- [%s] %s (`%s`)\n", box, inline(it.Text), it.ItemID)
 		}
 	}
 	if len(c.Links) == 0 {
@@ -297,7 +300,7 @@ func writeCardSections(b *strings.Builder, st *events.State, c *events.Card) {
 			if l.Title == "" {
 				fmt.Fprintf(b, "- %s\n", l.URL)
 			} else {
-				fmt.Fprintf(b, "- [%s](%s)\n", oneLine(l.Title), l.URL)
+				fmt.Fprintf(b, "- [%s](%s)\n", inline(l.Title), l.URL)
 			}
 		}
 	}
@@ -310,7 +313,7 @@ func writeCardSections(b *strings.Builder, st *events.State, c *events.Card) {
 			if cm.Edited {
 				edited = " · edited"
 			}
-			fmt.Fprintf(b, "\n**%s** · %s%s · `%s`\n\n%s\n", memberName(st, cm.By), fmtTime(cm.At), edited, cm.CommentID, cm.Text)
+			fmt.Fprintf(b, "\n**%s** · %s%s · `%s`\n\n%s\n", inlineMember(st, cm.By), fmtTime(cm.At), edited, cm.CommentID, cm.Text)
 		}
 	}
 	writeHistory(b, st, c)
@@ -329,7 +332,7 @@ func writeHistory(b *strings.Builder, st *events.State, c *events.Card) {
 		b.WriteString("_None._\n")
 	}
 	for _, e := range h {
-		fmt.Fprintf(b, "- #%d · %s · %s · %s\n", e.Seq, fmtTime(e.At), memberName(st, e.By), e.Type)
+		fmt.Fprintf(b, "- #%d · %s · %s · %s\n", e.Seq, fmtTime(e.At), inlineMember(st, e.By), e.Type)
 	}
 }
 
@@ -367,7 +370,7 @@ func cardDates(st *events.State, cid string, c *events.Card, today string) strin
 func cardAssigned(st *events.State, c *events.Card) string {
 	parts := make([]string, 0, len(c.Assignees))
 	for _, a := range c.Assignees {
-		parts = append(parts, fmt.Sprintf("%s (`%s`)", memberName(st, a), a))
+		parts = append(parts, fmt.Sprintf("%s (`%s`)", inlineMember(st, a), a))
 	}
 	return orNone(strings.Join(parts, ", "), "nobody")
 }
@@ -377,7 +380,7 @@ func cardLabels(st *events.State, c *events.Card) string {
 	parts := make([]string, 0, len(c.Labels))
 	for _, lid := range c.Labels {
 		if l, ok := st.Labels[lid]; ok {
-			parts = append(parts, fmt.Sprintf("%s (%s)", oneLine(l.Name), l.Color))
+			parts = append(parts, fmt.Sprintf("%s (%s)", inline(l.Name), l.Color))
 		} else {
 			parts = append(parts, lid)
 		}
@@ -391,7 +394,7 @@ func cardRef(st *events.State, cid string) string {
 	if !ok {
 		return "`" + cid + "`"
 	}
-	return fmt.Sprintf("`%s` %s (%s)", cid, oneLine(c.Title), columnTitle(st, c.ColumnID))
+	return fmt.Sprintf("`%s` %s (%s)", cid, inline(c.Title), inline(columnTitle(st, c.ColumnID)))
 }
 
 // blockedCards are the cards that list cid in their blockedBy, by id.

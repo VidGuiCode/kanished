@@ -139,6 +139,18 @@ type labelPick struct {
 // matchLabel finds the label for a name: the one with exactly this name by the room's own rule
 // (events.LabelKey), else the only one that differs just in the case of other letters.
 func matchLabel(st *events.State, name string) (string, bool) {
+	if lid, ok := matchLabelName(st, name); ok {
+		return lid, true
+	}
+	// An agent may copy the name as get_board prints it.
+	if plain := unescapeInline(name); plain != name {
+		return matchLabelName(st, plain)
+	}
+	return "", false
+}
+
+// matchLabelName is matchLabel for the name as it is.
+func matchLabelName(st *events.State, name string) (string, bool) {
 	key := events.LabelKey(name)
 	var folded []string
 	for _, lid := range sortedKeys(st.Labels) {

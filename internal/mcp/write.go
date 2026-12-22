@@ -220,11 +220,9 @@ func (t *Tools) resolveMember(st *events.State, ref string) (id string, self boo
 		return r, false, nil
 	}
 	name := strings.TrimPrefix(strings.TrimSpace(ref), "@")
-	var ids []string
-	for _, mid := range sortedKeys(st.Members) {
-		if strings.EqualFold(st.Members[mid].Name, name) {
-			ids = append(ids, mid)
-		}
+	ids := membersNamed(st, name)
+	if len(ids) == 0 {
+		ids = membersNamed(st, unescapeInline(name))
 	}
 	switch len(ids) {
 	case 1:
@@ -239,6 +237,17 @@ func (t *Tools) resolveMember(st *events.State, ref string) (id string, self boo
 	default:
 		return "", false, toolErrorf("More than one member is named %q; use a member id: %s.", name, strings.Join(ids, ", "))
 	}
+}
+
+// membersNamed returns the ids of the members with the name (case-insensitive).
+func membersNamed(st *events.State, name string) []string {
+	var ids []string
+	for _, mid := range sortedKeys(st.Members) {
+		if strings.EqualFold(st.Members[mid].Name, name) {
+			ids = append(ids, mid)
+		}
+	}
+	return ids
 }
 
 // selfJoinNote is appended to a tool's text when it posted the token's member.joined.
