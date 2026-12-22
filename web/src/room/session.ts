@@ -376,6 +376,8 @@ export class RoomSession {
       onRoom: (msg) => this.handleRoom(msg),
       onStatus: (s) => {
         this._status = s;
+        // The connection is back: queued changes do not wait out the backoff of the time without it.
+        if (s === "online") this.queue.retryNow();
         this.emit({ kind: "status", status: s });
       },
       onFatal: (code) => this.fatal(code),
@@ -852,8 +854,8 @@ export class RoomSession {
     );
   }
 
-  // retryPending sends the queued events at once instead of waiting out the backoff. P2-FIX-03b
-  // calls it when the connection returns.
+  // retryPending sends the queued events at once instead of waiting out the backoff (the room
+  // creator's "Try again"). The session does the same itself when the stream is online again.
   retryPending(): void {
     this.queue.retryNow();
   }

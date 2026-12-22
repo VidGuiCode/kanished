@@ -1323,6 +1323,30 @@ describe("RoomSession serial apply and sync recovery (P2-FIX-03a)", () => {
     }
   });
 
+  it("a change that waits in the backoff is sent as soon as the stream is online again", async () => {
+    vi.useFakeTimers();
+    try {
+      const keyBytes = newKey();
+      const fake = fakeApi("edit");
+      const { s, streams } = await openStreamWithCard(keyBytes, fake);
+      await s.start();
+      fake.mocks.postEvent.mockRejectedValueOnce(new ApiError(0, "network", "network request failed"));
+      await s.send("card.updated", { cardId: CARD, title: "Kept" });
+      const posts = (): number => fake.mocks.postEvent.mock.calls.length;
+      await waitUntil(() => posts() === 1, "the first post");
+      await flushMicrotasks();
+      expect(s.unsentCount).toBe(1);
+      streams[0]!.onStatus("offline");
+      expect(posts()).toBe(1);
+      streams[0]!.onStatus("online"); // no timer runs in between
+      await flushMicrotasks();
+      expect(posts()).toBe(2);
+      s.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     ["bad_response", false],
     ["room_not_found", true],
