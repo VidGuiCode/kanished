@@ -294,7 +294,7 @@ class LinkResets {
         // the version just stored is known
       }
       run.sending = false;
-      delete this.runs[role];
+      if (this.runs[role] === run) delete this.runs[role]; // never another answer's run
       await this.view?.update([role]);
       await this.afterReset(role, run);
     }
@@ -514,17 +514,19 @@ export async function openShareDialog(
   // resetRow answers "Reset link": it asks, and sends the reset.
   async function resetRow(role: LinkRole): Promise<void> {
     if (asking !== null) return;
-    // The buttons wait until the question is answered, so a second press cannot open a second one.
+    // The buttons wait until the answer is sent. A second press cannot open a second question, and
+    // Try again cannot send the earlier answer while the owner gives a new one.
     asking = role;
     patch();
     let run: ResetRun | null;
     try {
       run = await askRow(role);
+      held = false;
+      if (notes.size > 0) await update(); // the other link was reset while the question was open
     } finally {
       asking = null;
       held = false;
     }
-    if (notes.size > 0) await update(); // the other link was reset while the question was open
     if (run !== null) {
       await resets.send(role, run);
       return;
@@ -595,9 +597,8 @@ export async function openShareDialog(
 
   const versionsKey = (): string => JSON.stringify(session.info.linkVersions ?? null);
 
-  // patch changes in place what does not need new rows: the Reset buttons, the messages of failed
-  // resets, the line over the links and the line about the tokens. A message that stays is not
-  // written again.
+  // patch changes in place what does not need new rows: the buttons, the messages of failed resets,
+  // the line over the links and the line about the tokens. A message that stays is not written again.
   function patch(): void {
     for (const row of body.querySelectorAll<HTMLElement>(".share-row")) {
       const role = row.dataset.role as LinkRole;
@@ -609,6 +610,8 @@ export async function openShareDialog(
       button.disabled = sending || asking !== null;
       button.textContent = sending ? "Resetting…" : "Reset link";
       patchStatus(status, role, run);
+      const retry = status.querySelector<HTMLButtonElement>(".retry-button");
+      if (retry !== null) retry.disabled = asking !== null;
     }
     patchCheckLine();
     patchTokens();

@@ -497,7 +497,7 @@ describe("openShareDialog reset link (P2-18)", () => {
 
   // ---- The API tokens of the old link (P3-02, OQ-19) ----
 
-  async function tokenRow(tokenId: string, name: string, createdBy?: { role: "edit" | "owner"; linkVersion: number }, keyBytes = KEY) {
+  async function tokenRow(tokenId: string, name: string, createdBy?: { role: "edit" | "view" | "owner"; linkVersion: number }, keyBytes = KEY) {
     const nameBlob = await seal(await importKey(keyBytes), TEST_ROOM, "token-name", new TextEncoder().encode(JSON.stringify({ name })));
     return { tokenId, kind: "local", rights: "edit", nameBlob, createdAt: 1, lastUsedAt: null, ...(createdBy ? { createdBy } : {}) };
   }
@@ -1011,9 +1011,9 @@ describe("openShareDialog reset link (P2-18)", () => {
   // ---- A reset whose answer got lost, and every way on from there ----
 
   // roomServer behaves like the real server for both links. fate says what happens to the nth reset:
-  // "lost" = stored, but no answer arrives; "dropped" = it never arrives; a promise = the answer
-  // waits for it. A gate, while set, holds back the room info as it was when it was asked for.
-  function roomServer(o: { tokens?: { tokenId: string }[]; stored?: { view: number; edit: number }; fate?: (nth: number) => "lost" | "dropped" | Promise<void> | void } = {}) {
+  // "lost" = stored, but no answer arrives; "dropped" = it never arrives; "refused" = a clear no
+  // (429); a promise = the answer waits for it. A gate, while set, holds back the room info as it was when it was asked for.
+  function roomServer(o: { tokens?: { tokenId: string }[]; stored?: { view: number; edit: number }; fate?: (nth: number) => "lost" | "dropped" | "refused" | Promise<void> | void } = {}) {
     const server = {
       stored: o.stored ?? { view: 1, edit: 1 },
       tokens: o.tokens ?? [],
@@ -1036,6 +1036,7 @@ describe("openShareDialog reset link (P2-18)", () => {
         nth += 1;
         const fate = o.fate?.(nth);
         if (fate === "dropped") throw new TypeError("connection lost");
+        if (fate === "refused") return jsonResponse(429, { error: { code: "rate_limited", message: "x" } });
         const role = call.url.endsWith("/view") ? "view" : "edit";
         const { version } = JSON.parse(String(call.init.body)) as { version: number };
         const ok = version === server.stored[role] + 1;
@@ -1251,6 +1252,134 @@ describe("openShareDialog reset link (P2-18)", () => {
     await waitUntil(() => document.querySelector(".share-revoke-done") !== null, "the revoke result");
     expect(rowOf("edit").querySelector(".share-reset-note")).not.toBeNull();
     await linkIs("edit", 2);
+    expect(revoked(calls)).toEqual(["tokenid0001"]);
+  });
+
+  // ---- Two answers about the same link ----
+
+  // refusedOnce opens Share with a join link reset that was answered "Reset only" and refused, so
+  // nothing of it is stored and the row offers Try again.
+  async function refusedOnce(fate?: (nth: number) => "refused" | Promise<void> | void) {
+    const made = roomServer({
+      tokens: [await tokenRow("tokenid0001", "Agent A", { role: "edit", linkVersion: 1 })],
+      fate: fate ?? ((nth) => (nth === 1 ? "refused" : undefined)),
+    });
+    const session = fakeSession("owner", OWNER, { view: 1, edit: 1 });
+    await openShare(session, made.api);
+    press("edit");
+    await waitUntil(questionOpen, "the question");
+    answer(".share-reset-only");
+    await waitUntil(() => retryOf("edit") !== null, "the failure");
+    return { ...made, session };
+  }
+
+  it("Try again waits while Reset link prepares and asks its question, so only the new answer is sent", async () => {
+    const { calls, server } = await refusedOnce();
+    const versions = gate();
+    server.gate = versions.wait;
+    press("edit");
+    await settled();
+    const retry = retryOf("edit") as HTMLButtonElement;
+    expect(retry.disabled).toBe(true);
+    retry.click();
+    server.gate = null;
+    versions.open();
+    await waitUntil(questionOpen, "the second question");
+    expect((retryOf("edit") as HTMLButtonElement).disabled).toBe(true);
+    expect(resets(calls)).toHaveLength(1);
+    answer(".dialog-confirm"); // Reset and revoke these
+    await waitUntil(() => document.querySelector(".share-revoke-done") !== null, "the revoke result");
+    expect(resets(calls)).toHaveLength(2);
+    expect(revoked(calls)).toEqual(["tokenid0001"]);
+    expect(rowOf("edit").querySelector(".share-reset-note")).not.toBeNull();
+    expect(retryOf("edit")).toBeNull();
+    await linkIs("edit", 2);
+  });
+
+  it("Try again works again after the second question was cancelled", async () => {
+    const { calls } = await refusedOnce();
+    press("edit");
+    await waitUntil(questionOpen, "the second question");
+    answer(".dialog-cancel");
+    await waitUntil(() => (retryOf("edit") as HTMLButtonElement | null)?.disabled === false, "the usable button");
+    retryOf("edit")?.click();
+    await resetDone();
+    expect(resets(calls)).toHaveLength(2);
+    expect(revoked(calls)).toEqual([]); // the first answer was "Reset only"
+  });
+
+  it("Try again also waits until the new answer is sent when the rows are rebuilt before it", async () => {
+    // The first reset of the join link is refused. The one of the view link waits for its answer until
+    // the join link's second question is open, so its new row is built after that question.
+    const hold = gate();
+    const { calls, api } = await refusedOnce((nth) => (nth === 1 ? "refused" : nth === 2 ? hold.wait : undefined));
+    press("view");
+    await waitUntil(questionOpen, "the question about the view link");
+    answer(".dialog-confirm");
+    await waitUntil(() => resets(calls).length === 2, "the view link's reset");
+    press("edit");
+    await waitUntil(questionOpen, "the second question about the join link");
+    const list = gate();
+    const listTokens = api.listTokens.bind(api);
+    const listing = vi.spyOn(api, "listTokens").mockImplementationOnce(async (roomId) => {
+      await list.wait;
+      return [...(await listTokens(roomId)), await tokenRow("tokenid0009", "Late", { role: "view", linkVersion: 1 })] as Awaited<ReturnType<typeof listTokens>>;
+    });
+    hold.open();
+    await waitUntil(() => listing.mock.calls.length === 1, "the token list after the view link's reset");
+    // The rows are being built (their links take time) when the line about the token appears, which
+    // brings the buttons up to date.
+    const derive = gate();
+    const deriveBits = crypto.subtle.deriveBits.bind(crypto.subtle);
+    const deriving = vi.spyOn(crypto.subtle, "deriveBits").mockImplementation(async (...args) => {
+      await derive.wait;
+      return deriveBits(...args);
+    });
+    try {
+      answer(".dialog-confirm");
+      list.open();
+      await waitUntil(() => revokeStatus().querySelector(".share-revoke-left") !== null, "the line about the token");
+      expect((retryOf("edit") as HTMLButtonElement).disabled).toBe(true);
+      derive.open();
+      await waitUntil(() => document.querySelector(".share-revoke-done") !== null, "the revoke result");
+    } finally {
+      deriving.mockRestore();
+    }
+    expect(resets(calls)).toHaveLength(3);
+    expect(revoked(calls)).toEqual(["tokenid0001"]);
+  });
+
+  it("a reset that finishes never drops a newer answer about the same link", async () => {
+    // Two Share dialogs of one session, each with its question: "Reset only" is sent first and waits,
+    // then "Reset and revoke these" is sent and loses against it.
+    const first = gate();
+    const second = gate();
+    const { calls, api } = roomServer({
+      tokens: [await tokenRow("tokenid0001", "Agent A", { role: "edit", linkVersion: 1 })],
+      fate: (nth) => (nth === 1 ? first.wait : second.wait),
+    });
+    const session = fakeSession("owner", OWNER, { view: 1, edit: 1 });
+    await openShare(session, api);
+    press("edit");
+    await waitUntil(questionOpen, "the question of the first dialog");
+    const older = document.querySelector(".share-reset-actions .dialog-confirm") as HTMLElement;
+    void openShareDialog(session, { device: device("owner"), api });
+    const newest = (): HTMLElement => Array.from(document.querySelectorAll<HTMLElement>(".share-dialog")).at(-1) as HTMLElement;
+    const row = (): HTMLElement => newest().querySelector('.share-row[data-role="edit"]') as HTMLElement;
+    await waitUntil(() => row() !== null, "the rows of the second dialog");
+    (row().querySelector(".share-reset") as HTMLElement).click();
+    await waitUntil(() => document.querySelectorAll(".share-reset-actions").length === 2, "the question of the second dialog");
+    (resetDialog().querySelector(".share-reset-only") as HTMLElement).click();
+    await waitUntil(() => resets(calls).length === 1, "the first reset");
+    older.click();
+    await waitUntil(() => resets(calls).length === 2, "the second reset");
+    first.open();
+    await waitUntil(() => row().querySelector(".share-reset-note") !== null, "the new link");
+    expect(revoked(calls)).toEqual([]);
+    second.open();
+    await waitUntil(() => row().querySelector(".share-reset-status .retry-button") !== null, "the refused second reset");
+    (row().querySelector(".share-reset-status .retry-button") as HTMLElement).click(); // Reload
+    await waitUntil(() => newest().querySelector(".share-revoke-done") !== null, "the revoke result");
     expect(revoked(calls)).toEqual(["tokenid0001"]);
   });
 

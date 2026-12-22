@@ -382,4 +382,27 @@ test.describe("a reset whose answer gets lost", () => {
     await expect(joinRow(page).locator(".share-link")).toHaveValue(await linkAtVersion(owner, "edit", 2));
     expect(await status()).toBe(401);
   });
+
+  test("Try again waits while Reset link asks again, so only the new answer is sent", async ({ page, browser }) => {
+    const { owner, status } = await loseReset(page, browser, false);
+    let sent = 0;
+    page.on("request", (req) => {
+      if (req.method() === "POST" && req.url().endsWith("/links/edit")) sent += 1;
+    });
+    let answerNow = (): void => {};
+    const held = new Promise<void>((resolve) => (answerNow = resolve));
+    await page.route(/\/api\/v1\/rooms\/[^/]+$/, async (route) => {
+      await held;
+      await route.continue();
+    });
+    await joinRow(page).locator(".share-reset").click();
+    await expect(joinRow(page).locator(".retry-button")).toBeDisabled();
+    answerNow();
+    await question(page, "join").locator(".dialog-confirm").click();
+    await expect(page.locator(".share-revoke-status")).toHaveText("The API tokens of the old link were revoked.");
+    await expect(joinRow(page).locator(".share-link")).toHaveValue(await linkAtVersion(owner, "edit", 2));
+    await expect(joinRow(page).locator(".retry-button")).toHaveCount(0);
+    expect(sent).toBe(1);
+    expect(await status()).toBe(401);
+  });
 });
