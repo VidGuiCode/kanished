@@ -1305,8 +1305,20 @@ describe("RoomSession live updates (P2-02)", () => {
     await waitUntil(() => fake.mocks.postEvent.mock.calls.length === 2, "the second request");
     refuse();
     await waitUntil(() => changes.length === 2, "both refusals");
-    expect(changes).toEqual([{ title: [before] }, { title: ["Mine", "Mine", before] }]);
+    expect(changes).toEqual([{ title: [before] }, { title: ["Mine", before] }]);
     expect(s.state.cards[CARD]?.title).toBe("Hers");
+    s.stop();
+  });
+
+  it("30 saves of one field are all taken while the server answers none of them", async () => {
+    const fake = fakeApi("edit");
+    const { s } = await openRoomWithCard(newKey(), fake);
+    fake.mocks.postEvent.mockImplementation(() => new Promise(() => {}));
+    for (let i = 1; i <= 30; i++) {
+      expect((await s.send("card.updated", { cardId: CARD, title: `Title ${i}` })).ok).toBe(true);
+    }
+    expect(s.pendingCount).toBe(30);
+    expect(s.state.cards[CARD]?.title).toBe("Title 30");
     s.stop();
   });
 

@@ -34,8 +34,20 @@ describe("what the author of a change knew of the texts it replaces", () => {
   it("own changes of the same field that still wait add what they wrote and what they replaced", () => {
     const own = (title: string, seen: string[], cardId = "c1"): Change => ({ type: "card.updated", data: { cardId, title }, seen: { title: seen } });
     const earlier = [own("first", ["Card one"]), own("other card", ["x"], "c2"), { type: "card.updated", data: { cardId: "c1", description: "text" }, seen: { description: ["about"] } }];
-    expect(seenTexts({ title: "first" }, own("second", []), earlier)).toEqual({ title: ["first", "first", "Card one"] });
+    expect(seenTexts({ title: "first" }, own("second", []), earlier)).toEqual({ title: ["first", "Card one"] });
     expect(seenTexts({}, { type: "card.moved", data: { cardId: "c1" } }, earlier)).toBeUndefined();
+  });
+
+  it("many own changes that wait: each text is kept once, the one on the board first", () => {
+    const earlier: Change[] = [];
+    for (let i = 1; i <= 40; i++) {
+      const change: Change = { type: "card.updated", data: { cardId: "c1", title: `Title ${i}` } };
+      const shown = i === 1 ? "Card one" : `Title ${i - 1}`;
+      earlier.push({ ...change, seen: seenTexts({ title: shown }, change, earlier) });
+    }
+    const last = earlier[39]!.seen!.title!;
+    expect(last[0]).toBe("Title 39");
+    expect([...last].sort()).toEqual(["Card one", ...Array.from({ length: 39 }, (_, i) => `Title ${i + 1}`)].sort());
   });
 });
 
