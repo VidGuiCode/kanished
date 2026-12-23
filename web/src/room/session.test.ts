@@ -1664,6 +1664,57 @@ describe("RoomSession live updates (P2-02)", () => {
       s.stop();
     });
 
+    // hold answers the nth getEvents call from now with the log of the moment it was asked, but late.
+    function hold(fake: ReturnType<typeof fakeApi>, nth: number, limit?: number): () => void {
+      const load = fake.mocks.getEvents.getMockImplementation()!;
+      let answer: () => void = () => {};
+      for (let i = 1; i < nth; i++) fake.mocks.getEvents.mockImplementationOnce(load);
+      fake.mocks.getEvents.mockImplementationOnce(async (r, after, n) => {
+        const page = await load(r, after, limit ?? n);
+        await new Promise<void>((resolve) => (answer = resolve));
+        return page;
+      });
+      return () => answer();
+    }
+
+    it("a stream that connects again while the backup is loaded: the page gets what was stored meanwhile", async () => {
+      const { s, o, key, fake } = await connected(); // page at 4
+      await restore(key, fake, ["new 3"]); // log 3
+      const answer = hold(fake, 2);
+      o.onOpen!(); // after=4, log 3: reset
+      o.onReset!(2);
+      await waitUntil(() => fake.mocks.getEvents.mock.calls.length === 2, "the reload");
+      await pushEvent(key, fake.events, payload("card.updated", MEMBER, { cardId: CARD, title: "new 4" }));
+      expect(o.after()).toBe(4); // the stream drops and connects again: after=4, log 4: no reset, no event
+      o.onOpen!();
+      answer();
+      await idle(s);
+      await idle(s);
+      expect([s.lastSeq, s.state.cards[CARD]?.title, s.syncError]).toEqual([4, "new 4", null]);
+      s.stop();
+    });
+
+    it("a restore during the catch-up for a gap: the event that showed the gap is gone too", async () => {
+      const { s, o, key, fake } = await connected(); // page at 4
+      const lost = [5, 6, 7, 8];
+      for (const n of lost) await rename(key, fake, `lost ${n}`);
+      const gap = fake.events[7]!; // 8 while the page is at 4: a gap
+      await restore(key, fake, []);
+      const answer = hold(fake, 1);
+      o.onEvent(gap); // arrived before the restart, its catch-up is answered by the restored log
+      await waitUntil(() => fake.mocks.getEvents.mock.calls.length === 1, "the catch-up");
+      o.onOpen!(); // after=4, log 2
+      o.onReset!(2);
+      answer();
+      await idle(s);
+      await idle(s);
+      await pushEvent(key, fake.events, payload("card.updated", MEMBER, { cardId: CARD, title: "new 3" }));
+      o.onEvent(fake.events[2]!);
+      await idle(s);
+      expect([s.lastSeq, s.state.name, s.state.cards[CARD]?.title]).toEqual([3, "T", "new 3"]);
+      s.stop();
+    });
+
     it("a page that wakes up long after its last check writes no snapshot of its old board", async () => {
       const { s, o, key, fake, open } = await connected();
       await pushN(key, fake.events, 495, 5);

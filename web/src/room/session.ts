@@ -696,7 +696,9 @@ export class RoomSession {
   private async receiveNow(env: Envelope): Promise<void> {
     if (!Number.isInteger(env.seq) || env.seq <= this.lastSeq) return;
     if (!this.checked) return; // the check failed: its retry catches up
+    const restores = this.restores;
     if (env.seq > this.lastSeq + 1) await this.catchUpNow();
+    if (this.restores !== restores) return; // it is from the log that is gone, or the reload read it
     if (env.seq <= this.lastSeq) return; // the catch-up applied it already
     if (this.isReplaced(env)) {
       await this.reloadFromSnapshot(true);
