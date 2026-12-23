@@ -11,6 +11,7 @@ import {
   baseUrl,
   boxOf,
   collectRequests,
+  connectAiApp,
   createRoom,
   mark,
   openAndJoin,
@@ -32,9 +33,8 @@ async function recordToken(token: string): Promise<void> {
 }
 
 // createToken fills the form on the open tokens page and returns the token that is shown once.
-async function createToken(page: Page, name: string, o: { web?: boolean } = {}): Promise<string> {
+async function createToken(page: Page, name: string): Promise<string> {
   await page.fill(".token-name-input", name);
-  if (o.web === true) await page.locator('.token-option-box input[value="web"]').check();
   await page.click(".token-create");
   await expect(page.locator(".token-once-title")).toHaveText("Copy your token now", { timeout: T });
   const token = await page.locator(".token-value").inputValue();
@@ -354,7 +354,7 @@ test.describe("connecting an AI agent (P3-FIX-03)", () => {
     await expect(row).toHaveCount(0, { timeout: T });
   });
 
-  test("a web connector token: the claude.ai block shows its steps and Copy takes only the connector address", async ({ page }) => {
+  test("the token of an AI app: Copy takes the address, the token and each setup text, one at a time", async ({ page }) => {
     // The page's own clipboard call is recorded: a test browser has no clipboard permission.
     await page.addInitScript(() => {
       const copied: string[] = [];
@@ -370,38 +370,33 @@ test.describe("connecting an AI agent (P3-FIX-03)", () => {
     });
     await createRoom(page, { roomName: `Web ${mark()}` });
     await roomMenu(page, "tokens");
-    const name = `Web ${mark()}`;
-    const token = await createToken(page, name, { web: true });
-    expect(token).toMatch(/^kan_web_[A-Za-z0-9_-]+$/);
+    const token = await connectAiApp(page, `Web ${mark()}`, { "This board": "read" });
 
-    await expect(page.locator(".token-snippet-title")).toHaveText([
-      "Claude Code (HTTP)",
-      "claude.ai (custom connector)",
-      "Other MCP clients (JSON config)",
-    ]);
-    const block = page.locator(".token-snippet", { hasText: "claude.ai (custom connector)" });
-    await expect(block.locator(".token-snippet-steps li")).toHaveText([
-      "In claude.ai, open Settings → Connectors → Add custom connector.",
-      "Name: Kanished. URL: the address below.",
-      "Click Connect. If the Kanished page that opens asks for a token, paste the token from above.",
-    ]);
-    await expect(page.locator(".token-snippet-steps")).toHaveCount(1);
-    await expect(block.locator(".token-snippet-text")).toHaveText(`${baseUrl()}/mcp`);
-    expect(await block.innerText()).not.toContain(token);
-    // The steps are above the address they name.
-    const steps = await boxOf(block.locator(".token-snippet-steps"));
-    const address = await boxOf(block.locator(".token-snippet-text"));
-    expect(steps.y + steps.height).toBeLessThanOrEqual(address.y + 1);
+    await expect(page.locator(".token-snippet-title")).toHaveText(["Claude Code", "Other apps"]);
+    await page.locator(".token-snippet > summary").nth(1).click();
+    const json = JSON.stringify(
+      { mcpServers: { "kanished-web": { type: "http", url: `${baseUrl()}/mcp`, headers: { Authorization: `Bearer ${token}` } } } },
+      null,
+      2,
+    );
+    const line = `claude mcp add --scope user --transport http kanished-web ${baseUrl()}/mcp --header "Authorization: Bearer ${token}"`;
+    for (const [button, text] of [
+      ["Copy the address", `${baseUrl()}/mcp`],
+      ["Copy the token", token],
+      ["Copy the line for Claude Code", line],
+      ["Copy the settings for other apps", json],
+    ] as const) {
+      const copy = page.getByRole("button", { name: button });
+      await copy.click();
+      await expect(copy).toHaveText("Copied");
+      expect(await page.evaluate(() => (window as unknown as { copied: string[] }).copied.pop())).toBe(text);
+    }
+    // claude.ai is not offered as long as it cannot connect.
+    await expect(page.locator(".token-once-foot")).toHaveText("claude.ai cannot connect yet.");
 
-    const copy = block.locator(".token-copy");
-    await expect(copy).toHaveAttribute("aria-label", "Copy the connector address");
-    await copy.click();
-    await expect(copy).toHaveText("Copied");
-    expect(await page.evaluate(() => (window as unknown as { copied: string[] }).copied)).toEqual([`${baseUrl()}/mcp`]);
-
-    // Clean up: the room has no active connector when the test ends.
+    // Clean up: the room has no AI app when the test ends.
     await page.click(".token-done");
-    await page.locator(".token-row", { hasText: name }).locator(".token-revoke").click();
+    await page.locator(".ai-disconnect").click();
     await page.locator(".dialog .dialog-confirm").click();
     await expect(page.locator(".tokens-list-slot .state-empty")).toHaveText("No API tokens yet.", { timeout: T });
   });

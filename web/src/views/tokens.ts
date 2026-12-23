@@ -1,7 +1,8 @@
 // The API tokens page (P3-02, FR-TOKEN-01/02/05/06/07): a view inside the room, opened from the
-// board header by an edit or owner link. It creates a token (name, rights, kind — the web connector
-// kind for the owner only, OQ-08), shows it once with copy buttons and setup lines, lists the
-// room's tokens and revokes them. Every new token also joins the board as an agent member.
+// board header by an edit or owner link. Its first part is "Claude and other web apps"
+// (views/ai-access.ts). Below it, the page creates a local token (name, rights), shows it once with
+// copy buttons and setup lines, lists the room's tokens and revokes them, also those of web AI apps.
+// Every new token also joins the board as an agent member.
 //
 // The token secret is made in this browser and only its hash is sent. The token string exists in
 // this view's memory and in the "Copy your token now" panel until "Done" is pressed: it is never
@@ -30,17 +31,17 @@ import { fieldError } from "../ui/field-error";
 import { focusOr, nothingFocused } from "../ui/focus-keep";
 import { renderEmpty, renderError, renderLoading } from "../ui/states";
 import { formatDateTime } from "../ui/time";
-import { snippetsFor } from "./snippets";
+import { renderAiAccess } from "./ai-access";
+import { localSnippets } from "./snippets";
+import { renderTokenOnce } from "./token-once";
+import type { TokenOnce } from "./token-once";
 
 export const MAX_TOKEN_NAME = 40; // code points: the name is also the token's member name (§4.3)
 export const TOKEN_NAME_ERROR = "Give the token a name (up to 40 characters).";
 export const UNREADABLE_TOKEN_NAME = "(name could not be read)";
-export const WEB_TRADE_OFF = "The server decrypts this room in memory while it answers this AI app.";
-export const WEB_OWNER_ONLY = "Only the owner can create a web connector token.";
 export const MEMBER_NOT_ADDED = "The token works, but it could not be added as a member of the room.";
-const COPY_HINT = "Press Ctrl+C (or ⌘C) to copy.";
 
-const KIND_TEXT: Record<TokenInfo["kind"], string> = { local: "Local", web: "Web connector" };
+const KIND_TEXT: Record<TokenInfo["kind"], string> = { local: "Local", web: "Web app" };
 const RIGHTS_TEXT: Record<TokenInfo["rights"], string> = { read: "Read only", edit: "Read and edit" };
 
 // Each view gets its own id prefix, so two of them never repeat an id.
@@ -64,7 +65,7 @@ export async function tokenName(key: CryptoKey, roomId: string, nameBlob: string
 }
 
 // CreateTokenInput is what the create form holds.
-export type CreateTokenInput = { name: string; kind: "local" | "web"; rights: "read" | "edit" };
+export type CreateTokenInput = { name: string; rights: "read" | "edit" };
 
 // CreateTokenResult is the outcome of createTokenFlow. On success it carries the token string
 // (shown once) and whether the token joined the board as a member; addMember sends the same
@@ -74,8 +75,8 @@ export type CreateTokenResult =
   | { ok: true; token: string; tokenId: string; name: string; memberAdded: boolean; addMember: () => Promise<boolean> }
   | { ok: false; field: "name" | "form"; message: string; retry?: boolean };
 
-// createTokenFlow creates one API token (PROTOCOL.md §6.1, §9): a fresh secret whose hash goes to
-// the server, the name sealed with the room key, then member.joined for "tok_<tokenId>" and the
+// createTokenFlow creates one local API token (PROTOCOL.md §6.1, §9): a fresh secret whose hash goes
+// to the server, the name sealed with the room key, then member.joined for "tok_<tokenId>" and the
 // token string for origin. The secret is wiped as soon as the string is built.
 export async function createTokenFlow(
   session: RoomSession,
@@ -91,7 +92,7 @@ export async function createTokenFlow(
     const key = await importKey(session.link.key);
     const secretHash = await hashSecret(secret);
     const nameBlob = await seal(key, session.roomId, "token-name", new TextEncoder().encode(JSON.stringify({ name })));
-    ({ tokenId } = await api.createToken(session.roomId, { secretHash, kind: input.kind, rights: input.rights, nameBlob }));
+    ({ tokenId } = await api.createToken(session.roomId, { secretHash, kind: "local", rights: input.rights, nameBlob }));
   } catch (err) {
     secret.fill(0);
     const wait = rateLimitText(err);
@@ -113,7 +114,7 @@ export async function createTokenFlow(
     }
   };
   const memberAdded = await addMember();
-  const token = formatToken({ kind: input.kind, url: origin, roomId: session.roomId, tokenId, secret, key: session.link.key });
+  const token = formatToken({ kind: "local", url: origin, roomId: session.roomId, tokenId, secret, key: session.link.key });
   secret.fill(0);
   return { ok: true, token, tokenId, name, memberAdded, addMember };
 }
@@ -124,6 +125,8 @@ export const LEAVE_MESSAGE = "It is not shown again.";
 export const LEAVE_CREATING_TITLE = "Leave before the token is shown?";
 export const LEAVE_CREATING_MESSAGE =
   "The token is still being created. If you leave now, you never see it and have to revoke it in the list.";
+export const LEAVE_CREATING_AI_MESSAGE =
+  "The token is still being created. If you leave now, you never see it. You can make a new one here later.";
 
 // TokensView is what renderTokensView returns: the cleanup function of the page, with the two
 // questions the board has for it.
@@ -144,7 +147,6 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
   clear(root);
   const id = `tokens-${++viewSeq}`;
   let closed = false;
-  const timers = new Set<ReturnType<typeof setTimeout>>();
   // The room key as a WebCrypto key, imported once for the names in the list.
   let roomKey: Promise<CryptoKey> | null = null;
   const key = (): Promise<CryptoKey> => (roomKey ??= importKey(session.link.key));
@@ -155,15 +157,15 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
   const memberSlot = h("div", { class: "tokens-member-slot" });
   const createSlot = h("div", { class: "tokens-create-slot" });
   const listSlot = h("div", { class: "tokens-list-slot" });
-  const page = h(
-    "section",
-    { class: "tokens-page", "aria-labelledby": title.id },
-    h("div", { class: "tokens-head" }, title, back),
-    h(
-      "p",
-      { class: "tokens-lead" },
-      "API tokens let AI apps read and change this board through MCP. Each token appears as a member of the room.",
-    ),
+  const lead = h(
+    "p",
+    { class: "tokens-lead" },
+    "Let AI apps read and change this board. Each one appears as a member of the room.",
+  );
+  // While an AI app is being connected, its steps are alone on the page.
+  const local = h(
+    "div",
+    { class: "tokens-local" },
     // One way first, so nobody has to choose before they know the choices (P3-FIX-03).
     h(
       "div",
@@ -183,6 +185,24 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
     h("h3", { class: "tokens-list-title" }, "Active tokens"),
     listSlot,
   );
+  const ai = renderAiAccess(session, {
+    onStep: (active) => {
+      local.hidden = active;
+      lead.hidden = active;
+    },
+    onChanged: () => {
+      void session.checkTokens();
+      void loadList(false);
+    },
+  });
+  const page = h(
+    "section",
+    { class: "tokens-page", "aria-labelledby": title.id },
+    h("div", { class: "tokens-head" }, title, back),
+    lead,
+    ai.el,
+    local,
+  );
   root.append(page);
   // Escape leaves the page like "Back to board". A dialog, a menu and a side panel take the key
   // before it gets here, and they are not inside the page.
@@ -199,40 +219,18 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
   const nameErr = fieldError(nameSlot, nameInput);
   const formErr = fieldError(formSlot);
 
-  // radio builds one choice. The words before " — " are the choice, the rest explains it; together
-  // they are the label's text.
   const radio = (group: string, value: string, label: string, checked: boolean): { input: HTMLInputElement; label: HTMLElement } => {
     const input = h("input", { type: "radio", name: `${id}-${group}`, value });
     input.checked = checked;
-    const cut = label.indexOf(" — ");
-    const text =
-      cut < 0
-        ? [h("span", { class: "token-option-name" }, label)]
-        : [h("span", { class: "token-option-name" }, label.slice(0, cut)), h("span", { class: "token-option-detail" }, label.slice(cut))];
-    return { input, label: h("label", { class: "token-option" }, input, h("span", { class: "token-option-text" }, ...text)) };
+    return { input, label: h("label", { class: "token-option" }, input, h("span", { class: "token-option-name" }, label)) };
   };
   const rightsRead = radio("rights", "read", "Read only", false);
   const rightsEdit = radio("rights", "edit", "Read and edit", true);
-  const kindLocal = radio("kind", "local", "Local — used with the kanished bridge; the server never sees the room key", true);
-  const kindWeb = radio("kind", "web", "Web connector — for claude.ai, Cursor and other apps that connect by URL", false);
-  // The trade-off of a web connector token is on the page before one is created (FR-TOKEN-05).
-  const tradeOff = h("p", { id: `${id}-trade-off`, class: "token-trade-off" }, WEB_TRADE_OFF);
-  const webBox = h("div", { class: "token-option-box" }, kindWeb.label, tradeOff);
-  if (session.role === "owner") {
-    kindWeb.input.setAttribute("aria-describedby", tradeOff.id);
-  } else {
-    // OQ-08: only the owner creates a web connector token.
-    const ownerOnly = h("p", { id: `${id}-owner-only`, class: "token-owner-only" }, WEB_OWNER_ONLY);
-    kindWeb.input.disabled = true;
-    kindWeb.input.setAttribute("aria-describedby", ownerOnly.id);
-    webBox.classList.add("is-disabled");
-    webBox.append(ownerOnly);
-  }
   const create = h("button", { type: "button", class: "token-create" }, "Create token");
   const form = h(
     "div",
     { class: "token-form panel-form" },
-    h("h3", { class: "token-form-title" }, "New token"),
+    h("h3", { class: "token-form-title" }, "New local token"),
     h("label", { class: "field-label", for: nameInput.id }, "Name"),
     nameInput,
     nameErr.el,
@@ -242,13 +240,6 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
       h("legend", { class: "field-label" }, "Rights"),
       rightsRead.label,
       rightsEdit.label,
-    ),
-    h(
-      "fieldset",
-      { class: "token-choice token-choice-kind" },
-      h("legend", { class: "field-label" }, "Kind"),
-      h("div", { class: "token-option-box" }, kindLocal.label),
-      webBox,
     ),
     formErr.el,
     create,
@@ -261,7 +252,6 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
     formErr.clear();
     const input: CreateTokenInput = {
       name: nameInput.value,
-      kind: kindWeb.input.checked && !kindWeb.input.disabled ? "web" : "local",
       rights: rightsRead.input.checked ? "read" : "edit",
     };
     creating = true;
@@ -285,15 +275,13 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
       }
       return;
     }
-    // The form starts over for the next token: no name, and the default choices again, so a second
-    // token is never a web connector token by leftover.
+    // The form starts over for the next token: no name, and the default choice again.
     nameErr.clear();
     nameInput.value = "";
     rightsEdit.input.checked = true;
-    kindLocal.input.checked = true;
-    showOnce(result.token, input.kind, input.rights);
+    showOnce(result.token, input.rights);
     if (!result.memberAdded) showMemberRetry(result.addMember);
-    void loadList();
+    void loadList(false);
   };
   create.addEventListener("click", () => void submit());
   nameInput.addEventListener("keydown", (ev) => {
@@ -327,65 +315,20 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
   }
 
   // ---- The token, shown once -------------------------------------------------------------------
-  // copyButton copies text() and says so for two seconds. Without the clipboard (an old browser, a
-  // refused permission) it selects the text in target and shows how to copy by hand.
-  function copyButton(label: string, text: () => string, target: HTMLElement): { button: HTMLButtonElement; note: HTMLElement } {
-    // The visible word is "Copy" on every button; label says what it copies.
-    const button = h("button", { type: "button", class: "token-copy secondary-button compact-button", "aria-label": label }, "Copy");
-    const note = h("span", { class: "token-copy-note" });
-    const byHand = (): void => {
-      if (target instanceof HTMLInputElement) {
-        target.focus();
-        target.select();
-      } else {
-        const selection = window.getSelection();
-        if (selection !== null) {
-          const range = document.createRange();
-          range.selectNodeContents(target);
-          selection.removeAllRanges();
-          selection.addRange(range);
-        }
-      }
-      note.textContent = COPY_HINT;
-      announce(COPY_HINT);
-    };
-    button.addEventListener("click", () => {
-      const value = text();
-      if (value === "") return;
-      if (navigator.clipboard === undefined) {
-        byHand();
-        return;
-      }
-      void navigator.clipboard.writeText(value).then(() => {
-        if (closed) return;
-        note.textContent = "";
-        button.textContent = "Copied";
-        announce("Copied.");
-        const timer = setTimeout(() => {
-          timers.delete(timer);
-          button.textContent = "Copy";
-        }, 2000);
-        timers.add(timer);
-      }, byHand);
-    });
-    return { button, note };
-  }
-
-  // hideOnce is set while the "Copy your token now" panel is open; it removes every copy of the
-  // token from this view and from the page.
-  let hideOnce: (() => void) | null = null;
-  // focusToken puts the focus on the shown token's Copy button.
-  let focusToken: (() => void) | null = null;
+  // once is the open "Copy your token now" panel.
+  let once: TokenOnce | null = null;
 
   // endOnce hides the token and brings the form back.
   function endOnce(): void {
-    hideOnce?.();
+    if (once === null) return;
+    once.wipe();
+    once = null;
     createSlot.append(form);
   }
 
   // leave: see TokensView. One question at a time, whatever asks.
   let asking = false;
-  const holdsToken = (): boolean => hideOnce !== null || (creating && !givenUp);
+  const holdsToken = (): boolean => once !== null || (creating && !givenUp) || ai.holds() !== null;
   function leave(then: () => void = onBack): void {
     if (closed) return;
     if (!holdsToken()) {
@@ -394,10 +337,11 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
     }
     if (asking) return;
     asking = true;
-    const shown = hideOnce !== null;
+    const shown = once !== null || ai.holds() === "token";
+    const creatingText = ai.holds() === "making" ? LEAVE_CREATING_AI_MESSAGE : LEAVE_CREATING_MESSAGE;
     void confirmDialog({
       title: shown ? LEAVE_TITLE : LEAVE_CREATING_TITLE,
-      message: shown ? LEAVE_MESSAGE : LEAVE_CREATING_MESSAGE,
+      message: shown ? LEAVE_MESSAGE : creatingText,
       confirmLabel: "Leave",
       cancelLabel: shown ? "Go back to the token" : "Stay",
       danger: true, // starts on "Go back to the token": one Enter loses nothing
@@ -406,11 +350,13 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
         asking = false;
         if (closed) return;
         if (!yes) {
-          focusToken?.();
+          if (ai.holds() === "token") ai.focusToken();
+          else once?.focusCopy();
           return;
         }
         givenUp = creating;
         endOnce();
+        ai.giveUp();
         then();
       },
       () => {
@@ -420,69 +366,21 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
   }
 
   // showOnce replaces the form with the "Copy your token now" panel until Done is pressed.
-  function showOnce(tokenString: string, kind: "local" | "web", rights: "read" | "edit"): void {
-    hideOnce?.();
-    let token = tokenString;
-    let snippets = snippetsFor(kind, token, location.origin);
-    const heading = h("h3", { id: `${id}-once-title`, class: "token-once-title", tabindex: "-1" }, "Copy your token now");
-    const field = h("input", { type: "text", readonly: true, class: "token-value", "aria-label": "API token", spellcheck: "false" });
-    field.value = token;
-    field.addEventListener("focus", () => field.select());
-    const fieldCopy = copyButton("Copy the token", () => token, field);
-    const panel = h(
-      "section",
-      { class: "token-once", "aria-labelledby": heading.id },
-      heading,
-      h(
-        "p",
-        { class: "token-once-lead" },
-        `It is shown only once. Anyone with this token can ${rights === "read" ? "read" : "read and change"} this board.`,
-      ),
-      h("div", { class: "token-once-field" }, field, fieldCopy.button),
-      fieldCopy.note,
-    );
-    const pres: HTMLElement[] = [];
-    snippets.forEach((snippet, i) => {
-      const pre = h("pre", { class: "token-snippet-text", tabindex: "0" });
-      fillSnippet(pre, snippet.text);
-      pres.push(pre);
-      const copy = copyButton(snippet.copyLabel ?? `Copy: ${snippet.title}`, () => snippets[i]?.text ?? "", pre);
-      const block = h(
-        "div",
-        { class: "token-snippet" },
-        h("div", { class: "token-snippet-head" }, h("h4", { class: "token-snippet-title" }, snippet.title), copy.button),
-      );
-      if (snippet.steps !== undefined) {
-        const steps = h("ol", { class: "token-snippet-steps" });
-        for (const step of snippet.steps) steps.append(h("li", {}, step));
-        block.append(steps);
-      }
-      block.append(pre, copy.note);
-      if (snippet.note !== undefined) block.append(h("p", { class: "hint token-snippet-note" }, snippet.note));
-      panel.append(block);
-    });
-    const done = h("button", { type: "button", class: "token-done" }, "Done — I copied it");
-    panel.append(done);
-    hideOnce = () => {
-      hideOnce = null;
-      // Nothing keeps the token: the variables are emptied, the nodes that showed it are emptied
-      // and removed, and the form comes back.
-      focusToken = null;
-      token = "";
-      snippets = [];
-      field.value = "";
-      for (const pre of pres) pre.textContent = "";
-      panel.remove();
-    };
-    focusToken = () => fieldCopy.button.focus();
-    done.addEventListener("click", () => {
-      endOnce();
-      focusOr(back, () => title); // a phone hides "Back to board": the arrow in the bar does it
-      announce("The token is hidden. It is not shown again.");
+  function showOnce(token: string, rights: "read" | "edit"): void {
+    once?.wipe();
+    once = renderTokenOnce({
+      token,
+      lead: `It is shown only once. Anyone with this token can ${rights === "read" ? "read" : "read and change"} this board.`,
+      snippets: localSnippets(token),
+      onDone: () => {
+        endOnce();
+        focusOr(back, () => title); // a phone hides "Back to board": the arrow in the bar does it
+        announce("The token is hidden. It is not shown again.");
+      },
     });
     form.remove();
-    createSlot.append(panel);
-    heading.focus();
+    createSlot.append(once.el);
+    once.focusTitle();
   }
 
   // ---- The list --------------------------------------------------------------------------------
@@ -490,9 +388,11 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
   let listShown = false; // rows or the empty line are on the page (a refresh keeps them meanwhile)
 
   // loadList reads the tokens and builds the rows. The first load shows the loading state; a
-  // refresh after a create or a revoke keeps the rows until the new ones are there.
-  async function loadList(): Promise<void> {
+  // refresh after a create or a revoke keeps the rows until the new ones are there. asked: the person
+  // waits for the list, so a failure gives the focus to its Try again. A refresh leaves it alone.
+  async function loadList(asked: boolean): Promise<void> {
     const run = ++listRun;
+    if (!listShown && listSlot.contains(document.activeElement)) asked = true; // Try again goes now
     if (!listShown) {
       clear(listSlot);
       listSlot.append(renderLoading("Loading the tokens…"));
@@ -505,12 +405,14 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
     } catch (err) {
       if (closed || run !== listRun) return;
       listShown = false;
+      const inside = listSlot.contains(document.activeElement);
       clear(listSlot);
-      listSlot.append(renderError(err, () => void loadList()));
+      listSlot.append(renderError(err, () => void loadList(true), asked || inside));
       return;
     }
     if (closed || run !== listRun) return;
     listShown = true;
+    ai.setListed(rows.some(({ info }) => info.kind === "web"));
     clear(listSlot);
     if (rows.length === 0) {
       listSlot.append(renderEmpty("No API tokens yet."));
@@ -554,7 +456,8 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
       // The row goes with the refresh; the heading takes the focus its button had.
       title.focus();
       announce(`The token “${name}” was revoked.`);
-      void loadList();
+      void loadList(false);
+      if (info.kind === "web") ai.refresh();
     };
     revoke.addEventListener("click", () => {
       void (async () => {
@@ -563,7 +466,7 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
           // The question names the token once: in its title (P3-FIX-03).
           yes = await confirmDialog({
             title: name === UNREADABLE_TOKEN_NAME ? "Revoke this token?" : `Revoke the token “${name}”?`,
-            message: "AI apps that use it stop working at once.",
+            message: info.kind === "web" ? "The AI app can't open this board any more." : "AI apps that use it stop working at once.",
             confirmLabel: "Revoke",
             danger: true,
           });
@@ -599,7 +502,7 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
     );
   }
 
-  void loadList();
+  void loadList(true);
   // The page replaced the board: its heading takes the focus, so a screen reader says where it is.
   queueMicrotask(() => {
     if (!closed && title.isConnected) title.focus();
@@ -607,27 +510,10 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
 
   const cleanup = (): void => {
     closed = true;
-    hideOnce?.();
-    for (const timer of timers) clearTimeout(timer);
-    timers.clear();
+    once?.wipe();
+    once = null;
+    ai.close();
     clear(root);
   };
   return Object.assign(cleanup, { leave, holdsToken });
-}
-
-// fillSnippet writes a setup text into its box, one element per line. A line that starts with
-// spaces (the JSON blocks) carries their number, so a part that wraps keeps the indent instead of
-// starting at the left edge (app.css, .token-snippet-line). The text of the box stays the text of
-// the snippet, line breaks and spaces included, for a copy by hand.
-function fillSnippet(pre: HTMLElement, text: string): void {
-  const lines = text.split("\n");
-  lines.forEach((line, i) => {
-    const span = h("span", { class: "token-snippet-line" }, i < lines.length - 1 ? `${line}\n` : line);
-    const indent = line.length - line.trimStart().length;
-    if (indent > 0) {
-      span.classList.add("is-indented");
-      span.style.setProperty("--indent", String(indent));
-    }
-    pre.append(span);
-  });
 }

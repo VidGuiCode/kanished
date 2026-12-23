@@ -3815,6 +3815,16 @@ button.card-panel-column {
   max-width: 60ch;
 }
 
+/* The local tokens: everything below "Claude and other web apps". */
+.tokens-local {
+  display: grid;
+  gap: var(--space);
+}
+
+.tokens-local[hidden] {
+  display: none;
+}
+
 /* The one recommended way (P3-FIX-03): a calm note between the lead and the form. */
 .tokens-recommended {
   display: grid;
@@ -3833,7 +3843,8 @@ button.card-panel-column {
   margin: 0;
 }
 
-.tokens-program code {
+.tokens-program code,
+.token-snippet-steps code {
   font-family: var(--font-mono);
   font-size: 0.95em;
 }
@@ -3923,54 +3934,10 @@ button.card-panel-column {
   font-weight: 600;
 }
 
-.token-option-detail {
-  color: var(--muted);
-}
-
-/* Kind: each choice is a box, so its explanation and the trade-off line of the web connector
-   visibly belong to it. A box is a well; the chosen one has the accent tint and line. */
-.token-option-box {
-  border-radius: var(--radius);
-  background: var(--field);
-  box-shadow: var(--elev-well);
-  padding: 0.65rem 0.8rem;
-  display: grid;
-  gap: 0.3rem;
-}
-
-.token-option-box:has(input:checked) {
-  background: var(--accent-soft);
-  box-shadow: inset 0 0 0 1.5px var(--accent);
-}
-
-.token-option-box:has(input:checked) .token-option-detail {
-  color: var(--text);
-}
-
-.token-option-box.is-disabled .token-option {
-  cursor: default;
-}
-
-.token-option-box.is-disabled .token-option-name,
-.token-option-box.is-disabled .token-option-detail {
-  color: var(--muted);
-}
-
-.token-trade-off,
-.token-owner-only {
-  margin: 0;
-  padding-left: 1.55rem;
-  font-size: 0.85rem;
-}
-
-.token-trade-off {
-  color: var(--text);
-  font-weight: 600;
-}
-
 /* The token, shown once. */
 .token-once {
   display: grid;
+  grid-template-columns: minmax(0, 1fr); /* a long line inside must not make the card wider */
   gap: var(--space);
 }
 
@@ -3990,8 +3957,10 @@ button.card-panel-column {
   min-width: 0;
 }
 
+/* Room for "Copied", so the field beside it keeps its size. */
 .token-copy {
   flex: none;
+  min-width: 4.75rem;
 }
 
 .token-copy-note {
@@ -4061,12 +4030,290 @@ button.card-panel-column {
   font-size: 0.9rem;
 }
 
+p.token-snippet-steps {
+  padding-left: 0;
+  color: var(--text);
+}
+
 .token-snippet-note {
   margin: 0;
 }
 
 .token-done {
   justify-self: start;
+}
+
+/* A new token for an AI app: its address and the token under each other, then one line per app. */
+.token-once-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.3rem;
+}
+
+.token-once-field .token-address {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
+.token-snippet-copy {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--space) / 2);
+}
+
+.token-once-foot {
+  margin: 0;
+}
+
+/* A line that opens what stands behind it. */
+.fold {
+  border-top: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
+}
+
+.fold > summary {
+  padding: 0.6rem 0;
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+}
+
+.fold > summary::marker {
+  color: var(--muted);
+}
+
+.fold > summary:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.fold-body {
+  display: grid;
+  gap: calc(var(--space) * 0.75);
+  padding-bottom: 0.6rem;
+  min-width: 0;
+}
+
+/* A heading that takes the focus after a step stops below the bar, which stays at the top. */
+.tokens-page :is(h3, h4)[tabindex="-1"] {
+  scroll-margin-top: 7rem;
+}
+
+/* "Claude and other web apps" (P3-19): what the server can see, the connected apps, and one button. */
+.ai-access,
+.ai-home,
+.ai-form {
+  display: grid;
+  gap: var(--space);
+  min-width: 0;
+}
+
+.ai-access {
+  margin-bottom: var(--space-4);
+}
+
+.ai-home[hidden],
+.ai-start-note:empty,
+.ai-left-slot:empty,
+.ai-step:empty,
+.ai-left-problem:empty,
+.ai-app-problem:empty {
+  display: none;
+}
+
+.ai-title {
+  margin: 0;
+  font-size: var(--text-lg);
+}
+
+.ai-title:focus,
+.ai-form .token-form-title:focus {
+  outline: none;
+}
+
+.ai-trade-off {
+  margin: 0;
+  max-width: 60ch;
+  color: var(--text);
+}
+
+.ai-access .state-empty {
+  padding: 0;
+}
+
+.ai-start {
+  display: grid;
+  gap: calc(var(--space) / 2);
+  justify-items: start;
+}
+
+.ai-start-note {
+  margin: 0;
+  max-width: 60ch;
+}
+
+.ai-field {
+  display: grid;
+  gap: 0.3rem;
+}
+
+.ai-field .field-error {
+  margin: 0;
+}
+
+.ai-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--space) / 2);
+}
+
+.ai-apps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space);
+}
+
+.ai-app {
+  display: grid;
+  gap: var(--space);
+  min-width: 0;
+  padding: 1rem;
+  border-radius: var(--radius-xl);
+  background: var(--bg-raised);
+  box-shadow: var(--elev-1);
+}
+
+.ai-app-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0 var(--space);
+}
+
+.ai-app-name {
+  margin: 0;
+  font-size: var(--text-lg);
+  overflow-wrap: anywhere;
+}
+
+.ai-app-used,
+.ai-app-line,
+.ai-app-problem {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+/* A message and its button: side by side, or one below the other at the same edge. */
+.ai-app-line,
+.ai-row-note.is-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(var(--space) / 2) var(--space);
+}
+
+:is(.ai-app-line, .ai-row-note) .retry-button {
+  margin-left: 0;
+}
+
+.ai-app-body .state-loading {
+  padding: 0;
+}
+
+/* Room for this board and the line of the others, so that the page does not move when they come. */
+.ai-app-body:has(> .state-loading) {
+  min-height: 7rem;
+}
+
+/* One board: its name, what the app may do there, and a line for what happened. */
+.ai-boards {
+  display: grid;
+  gap: calc(var(--space) * 0.75);
+  min-width: 0;
+}
+
+/* A name that does not fit beside the list box has a line of its own, with the box below it. */
+.ai-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.2rem var(--space);
+}
+
+.ai-access-select {
+  flex: 1 0 9.5rem;
+}
+
+.ai-row-name {
+  flex: 999 1 auto; /* beside the box it takes all the room; alone in its line it leaves the box its own */
+  min-width: 0;
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.ai-row.is-disabled .ai-row-name {
+  color: var(--muted);
+}
+
+.ai-row-note {
+  flex: 1 0 100%;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.ai-row-note.is-error {
+  color: var(--danger);
+}
+
+.ai-row-note:empty {
+  display: none;
+}
+
+/* In a connected app "Saving…" and "Saved" come and go: their line is always there, and the rows stand
+   closer for it. */
+.ai-app .ai-row-note:empty {
+  display: block;
+  min-height: calc(1em * var(--leading));
+}
+
+.ai-app :is(.ai-boards, .fold-body) {
+  gap: calc(var(--space) / 4);
+}
+
+.ai-others-count {
+  margin-left: 0.25rem;
+  color: var(--muted);
+  font-weight: var(--weight-regular);
+}
+
+.ai-warning,
+.ai-left {
+  margin: 0;
+  padding: calc(var(--space) * 0.75) var(--space);
+  border-radius: var(--radius);
+  background: var(--warning-bg);
+  color: var(--warning-fg);
+  font-size: var(--text-md);
+}
+
+.ai-warning[hidden] {
+  display: none;
+}
+
+.ai-left {
+  display: grid;
+  gap: var(--space);
+}
+
+.ai-left p {
+  margin: 0;
+  color: inherit;
 }
 
 /* The list: one row per token, the facts on the left, Revoke on the right. */
@@ -4141,6 +4388,15 @@ button.card-panel-column {
   }
 }
 
+@media (max-width: 640px), (pointer: coarse) {
+  .fold > summary {
+    display: list-item;
+    min-height: 44px;
+    box-sizing: border-box;
+    padding: 0.75rem 0;
+  }
+}
+
 @media (max-width: 640px) {
   .token-form,
   .token-once {
@@ -4154,7 +4410,8 @@ button.card-panel-column {
   flex-wrap: wrap;
 }
 
-.share-reset-tokens {
+.share-reset-tokens,
+.share-reset-apps {
   color: var(--text);
   overflow-wrap: anywhere;
 }

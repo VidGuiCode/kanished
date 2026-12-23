@@ -110,8 +110,11 @@ visible badge **"AI connector active"**, and the page states this in one line. A
 lost access, the room keeps the note `AI connector was used since <date>`: a changed server could have
 kept the room key. A connection that is not used for 90 days deletes itself.
 
-The storage, the tools and `/mcp` are built; the page comes with P3-19. It replaces the web
-connector token of one room (`kan_web_...`), which no server accepts.
+The part "Claude and other web apps" of the API tokens page does all this: the first connection, the
+boards and rights of each app, a new token, and the end. Only the owner of a board can open it to an app,
+and no board is chosen in advance. The page warns when an app may edit one board and reach others,
+because text on one board can lead it to copy from another. claude.ai itself needs the sign-in of P3-08,
+which is not built yet. The web connector token of one room (`kan_web_...`) is gone: no server accepts it.
 
 **Tools (both ways):** PROTOCOL.md §11 is the list. P3-05 narrows it to OQ-10: an agent's
   `delete_card` archives the card, and agents get no burn tool in v1.

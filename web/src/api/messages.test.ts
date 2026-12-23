@@ -30,6 +30,20 @@ const table: Record<string, string> = {
   read_only: "This link can only view the board.",
   no_member: "Set your name in this room first.",
   invalid_event: "This change is not valid and was not saved.",
+  record_limit_reached: "This server cannot take more AI connections or saved lists right now. Try again later.",
+  gone: "This code was replaced or deleted.",
+  method_not_allowed: "The server did not accept this request.",
+  unsupported_media_type: "The server did not accept this request.",
+  ai_gone: "This browser cannot manage this AI app any more. It was disconnected, not used for 90 days, or another browser manages it now.",
+  ai_busy: "Another tab is changing your AI apps right now. Try again in a moment.",
+  ai_full: "You can connect at most 20 AI apps. Disconnect one first.",
+  ai_no_board: "Choose at least one board.",
+  ai_boards_full: "An AI app can work on at most 20 boards. Remove one first.",
+  ai_board_closed: "This board is not open to the AI app any more. Choose again what it may do.",
+  ai_not_owner: "Only the owner can allow this.",
+  ai_unreadable: "The boards of this AI app could not be read. Reload the page, or disconnect the AI app and connect it again.",
+  browser_storage: "This browser cannot save your AI apps. Allow this site to save data and try again.",
+  list_newer: "Your list was saved by a newer version of Kanished. Reload this page.",
 };
 
 describe("messageFor", () => {

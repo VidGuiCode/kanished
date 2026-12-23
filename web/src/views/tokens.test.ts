@@ -10,6 +10,7 @@ import type { RoomSession } from "../room/session";
 import { makeFakeSession, makeState, TEST_ROOM } from "../testutil/fakes";
 import { waitUntil } from "../testutil/wait";
 import { closeAllDialogs } from "../ui/dialog";
+import { AI_TRADE_OFF } from "./ai-access";
 import {
   createTokenFlow,
   LEAVE_CREATING_MESSAGE,
@@ -21,8 +22,6 @@ import {
   TOKEN_NAME_ERROR,
   tokenName,
   UNREADABLE_TOKEN_NAME,
-  WEB_OWNER_ONLY,
-  WEB_TRADE_OFF,
 } from "./tokens";
 
 const KEY = new Uint8Array(32).fill(1);
@@ -125,7 +124,7 @@ describe("tokenName", () => {
 describe("createTokenFlow", () => {
   it("cleans a broken character in the name before it is sealed (P2-FIX-58)", async () => {
     const { api, createToken } = fakeApi();
-    const res = await createTokenFlow(session(), api, { name: "Agent \ud83d", kind: "local", rights: "edit" }, ORIGIN);
+    const res = await createTokenFlow(session(), api, { name: "Agent \ud83d", rights: "edit" }, ORIGIN);
     expect(res.ok).toBe(true);
     const [, body] = createToken.mock.calls[0] as [string, Body];
     const plain = await open(await importKey(KEY), TEST_ROOM, "token-name", body.nameBlob);
@@ -134,7 +133,7 @@ describe("createTokenFlow", () => {
   it("posts the hash of the secret, never the secret, and the name sealed with the room key", async () => {
     const s = session();
     const { api, createToken } = fakeApi();
-    const res = await createTokenFlow(s, api, { name: "Agent A", kind: "local", rights: "edit" }, ORIGIN);
+    const res = await createTokenFlow(s, api, { name: "Agent A", rights: "edit" }, ORIGIN);
     if (!res.ok) throw new Error("expected a token");
     expect(createToken).toHaveBeenCalledTimes(1);
     const [roomId, body] = createToken.mock.calls[0] as [string, Body];
@@ -155,7 +154,7 @@ describe("createTokenFlow", () => {
   it("adds the token as an agent member named like the token", async () => {
     const s = session();
     const { api } = fakeApi();
-    const res = await createTokenFlow(s, api, { name: "  Agent A  ", kind: "local", rights: "read" }, ORIGIN);
+    const res = await createTokenFlow(s, api, { name: "  Agent A  ", rights: "read" }, ORIGIN);
     expect(res).toMatchObject({ ok: true, tokenId: TOKEN_ID, name: "Agent A", memberAdded: true });
     expect(s.send).toHaveBeenCalledTimes(1);
     const [type, payload, eventId] = s.send.mock.calls[0] as [string, unknown, string];
@@ -165,24 +164,22 @@ describe("createTokenFlow", () => {
   });
 
   it("returns a token string that parses back to the origin, the room, the token id and the room key", async () => {
-    for (const kind of ["local", "web"] as const) {
-      const { api } = fakeApi();
-      const res = await createTokenFlow(session("owner"), api, { name: "Agent A", kind, rights: "edit" }, ORIGIN);
-      if (!res.ok) throw new Error("expected a token");
-      expect(res.token).toMatch(/^kan_(local|web)_[A-Za-z0-9_-]+$/);
-      const parsed = parseToken(res.token);
-      expect(parsed.kind).toBe(kind);
-      expect(parsed.url).toBe(ORIGIN);
-      expect(parsed.roomId).toBe(TEST_ROOM);
-      expect(parsed.tokenId).toBe(TOKEN_ID);
-      expect(b64u(parsed.key)).toBe(b64u(KEY));
-    }
+    const { api } = fakeApi();
+    const res = await createTokenFlow(session("owner"), api, { name: "Agent A", rights: "edit" }, ORIGIN);
+    if (!res.ok) throw new Error("expected a token");
+    expect(res.token).toMatch(/^kan_local_[A-Za-z0-9_-]+$/);
+    const parsed = parseToken(res.token);
+    expect(parsed.kind).toBe("local");
+    expect(parsed.url).toBe(ORIGIN);
+    expect(parsed.roomId).toBe(TEST_ROOM);
+    expect(parsed.tokenId).toBe(TOKEN_ID);
+    expect(b64u(parsed.key)).toBe(b64u(KEY));
   });
 
   it("makes a new secret for every token", async () => {
     const { api } = fakeApi();
-    const a = await createTokenFlow(session(), api, { name: "A", kind: "local", rights: "edit" }, ORIGIN);
-    const b = await createTokenFlow(session(), api, { name: "A", kind: "local", rights: "edit" }, ORIGIN);
+    const a = await createTokenFlow(session(), api, { name: "A", rights: "edit" }, ORIGIN);
+    const b = await createTokenFlow(session(), api, { name: "A", rights: "edit" }, ORIGIN);
     if (!a.ok || !b.ok) throw new Error("expected two tokens");
     expect(a.token).not.toBe(b.token);
   });
@@ -191,7 +188,7 @@ describe("createTokenFlow", () => {
     const s = session();
     const { api, createToken } = fakeApi();
     for (const name of ["", "   ", "x".repeat(41), "😀".repeat(41)]) {
-      expect(await createTokenFlow(s, api, { name, kind: "local", rights: "edit" }, ORIGIN)).toEqual({
+      expect(await createTokenFlow(s, api, { name, rights: "edit" }, ORIGIN)).toEqual({
         ok: false,
         field: "name",
         message: TOKEN_NAME_ERROR,
@@ -202,7 +199,7 @@ describe("createTokenFlow", () => {
     expect(s.send).not.toHaveBeenCalled();
     // The limit counts characters, not UTF-16 units: 40 emoji are 80 units.
     for (const name of ["x".repeat(40), "😀".repeat(40)]) {
-      expect((await createTokenFlow(s, api, { name, kind: "local", rights: "edit" }, ORIGIN)).ok).toBe(true);
+      expect((await createTokenFlow(s, api, { name, rights: "edit" }, ORIGIN)).ok).toBe(true);
     }
     expect(createToken).toHaveBeenCalledTimes(2);
   });
@@ -211,7 +208,7 @@ describe("createTokenFlow", () => {
     const s = session();
     const { api, createToken } = fakeApi();
     createToken.mockRejectedValueOnce(new ApiError(403, "token_limit_reached", LIMIT_TEXT));
-    expect(await createTokenFlow(s, api, { name: "Agent A", kind: "local", rights: "edit" }, ORIGIN)).toEqual({
+    expect(await createTokenFlow(s, api, { name: "Agent A", rights: "edit" }, ORIGIN)).toEqual({
       ok: false,
       field: "form",
       message: LIMIT_TEXT,
@@ -222,7 +219,7 @@ describe("createTokenFlow", () => {
   it("uses the token limit fallback when the server omits its sentence", async () => {
     const { api, createToken } = fakeApi();
     createToken.mockRejectedValueOnce(new ApiError(403, "token_limit_reached", ""));
-    expect(await createTokenFlow(session(), api, { name: "Agent A", kind: "local", rights: "edit" }, ORIGIN)).toEqual({
+    expect(await createTokenFlow(session(), api, { name: "Agent A", rights: "edit" }, ORIGIN)).toEqual({
       ok: false,
       field: "form",
       message: "This room already has the maximum number of API tokens. Revoke one first.",
@@ -231,14 +228,14 @@ describe("createTokenFlow", () => {
 
   it("gives the server's sentence when the role is refused, and a general text for other failures", async () => {
     const { api, createToken } = fakeApi();
-    createToken.mockRejectedValueOnce(new ApiError(403, "forbidden", "Only the owner can create a web connector token."));
-    expect(await createTokenFlow(session(), api, { name: "A", kind: "web", rights: "edit" }, ORIGIN)).toEqual({
+    createToken.mockRejectedValueOnce(new ApiError(403, "forbidden", "This needs an edit link."));
+    expect(await createTokenFlow(session(), api, { name: "A", rights: "edit" }, ORIGIN)).toEqual({
       ok: false,
       field: "form",
-      message: "Only the owner can create a web connector token.",
+      message: "This needs an edit link.",
     });
     createToken.mockRejectedValueOnce(new ApiError(0, "network", "fetch failed: secret detail"));
-    const res = await createTokenFlow(session(), api, { name: "A", kind: "local", rights: "edit" }, ORIGIN);
+    const res = await createTokenFlow(session(), api, { name: "A", rights: "edit" }, ORIGIN);
     if (res.ok) throw new Error("expected a refusal");
     expect(res.field).toBe("form");
     expect(res.message).not.toBe("");
@@ -249,7 +246,7 @@ describe("createTokenFlow", () => {
     const s = session();
     const { api, createToken } = fakeApi();
     s.send.mockResolvedValueOnce({ ok: false, code: "network", message: "x" });
-    const res = await createTokenFlow(s, api, { name: "Agent A", kind: "local", rights: "edit" }, ORIGIN);
+    const res = await createTokenFlow(s, api, { name: "Agent A", rights: "edit" }, ORIGIN);
     if (!res.ok) throw new Error("expected a token");
     expect(res.memberAdded).toBe(false);
     expect(parseToken(res.token).tokenId).toBe(TOKEN_ID);
@@ -269,23 +266,20 @@ describe("renderTokensView: the page and the form", () => {
     mount(session(), api);
     expect(need(".tokens-title").textContent).toBe("API tokens");
     expect(need(".tokens-lead").textContent).toBe(
-      "API tokens let AI apps read and change this board through MCP. Each token appears as a member of the room.",
+      "Let AI apps read and change this board. Each one appears as a member of the room.",
     );
     expect(texts(".token-choice-rights .token-option")).toEqual(["Read only", "Read and edit"]);
-    expect(texts(".token-choice-kind .token-option")).toEqual([
-      "Local — used with the kanished bridge; the server never sees the room key",
-      "Web connector — for claude.ai, Cursor and other apps that connect by URL",
-    ]);
     expect(need<HTMLInputElement>(`input[value="edit"]`).checked).toBe(true);
-    expect(need<HTMLInputElement>(`input[value="local"]`).checked).toBe(true);
     expect(need(".token-create").textContent).toBe("Create token");
-    // The trade-off of a web connector token is on the page before one is created (FR-TOKEN-05).
-    expect(need(".token-trade-off").textContent).toBe("The server decrypts this room in memory while it answers this AI app.");
-    expect(WEB_TRADE_OFF).toBe(need(".token-trade-off").textContent);
+    // Web AI apps have their own part above, with what the server can read (FR-TOKEN-05, P3-19); a
+    // token for one can not be made in the form any more.
+    expect(q(`input[value="web"]`)).toBeNull();
+    expect(need(".ai-access").compareDocumentPosition(need(".token-form")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(need(".ai-trade-off").textContent).toBe(AI_TRADE_OFF);
     // Tokens have no burn right (OQ-10): the page has no checkbox at all.
     expect(q(`input[type="checkbox"]`)).toBeNull();
-    await waitUntil(() => q(".state-empty") !== null, "the empty list");
-    expect(need(".state-empty").textContent).toBe("No API tokens yet.");
+    await waitUntil(() => q(".tokens-list-slot .state-empty") !== null, "the empty list");
+    expect(need(".tokens-list-slot .state-empty").textContent).toBe("No API tokens yet.");
     await waitUntil(() => document.activeElement === q(".tokens-title"), "focus on the title");
   });
 
@@ -307,44 +301,23 @@ describe("renderTokensView: the page and the form", () => {
     expect(onBack).toHaveBeenCalledTimes(1);
   });
 
-  it("edit role: the web connector choice is disabled with the owner-only line; a local token still works", async () => {
-    const { api, createToken } = fakeApi();
-    mount(session("edit"), api);
-    const web = need<HTMLInputElement>(`input[value="web"]`);
-    expect(web.disabled).toBe(true);
-    expect(need(".token-owner-only").textContent).toBe("Only the owner can create a web connector token.");
-    expect(WEB_OWNER_ONLY).toBe(need(".token-owner-only").textContent);
-    expect(web.getAttribute("aria-describedby")).toBe(need(".token-owner-only").id);
-    // Even a forced check never sends the web kind from a link that may not create it.
-    web.checked = true;
-    await createInUi();
-    expect((createToken.mock.calls[0] as [string, Body])[1].kind).toBe("local");
-  });
-
-  it("owner: the web connector choice is enabled and creates a web token without a burn field", async () => {
-    const { api, createToken } = fakeApi();
-    mount(session("owner"), api);
-    const web = need<HTMLInputElement>(`input[value="web"]`);
-    expect(web.disabled).toBe(false);
-    expect(q(".token-owner-only")).toBeNull();
-    expect(web.getAttribute("aria-describedby")).toBe(need(".token-trade-off").id);
-    web.checked = true;
-    need<HTMLInputElement>(`input[value="read"]`).checked = true;
-    const token = await createInUi("Web reader");
-    const body = (createToken.mock.calls[0] as [string, Body])[1];
-    expect(body.kind).toBe("web");
-    expect(body.rights).toBe("read");
-    expect("burn" in body).toBe(false);
-    expect(token).toMatch(/^kan_web_[A-Za-z0-9_-]+$/);
-    expect(need(".token-once-lead").textContent).toBe("It is shown only once. Anyone with this token can read this board.");
-    expect(texts(".token-snippet-title")).toEqual(["Claude Code (HTTP)", "claude.ai (custom connector)", "Other MCP clients (JSON config)"]);
-    expect(texts(".token-snippet-text")[1]).toContain(`${location.origin}/mcp`);
-    // The form starts over with its defaults: the next token is not a web token by leftover.
-    need(".token-done").click();
-    expect(need<HTMLInputElement>(`input[value="local"]`).checked).toBe(true);
-    expect(need<HTMLInputElement>(`input[value="web"]`).checked).toBe(false);
-    expect(need<HTMLInputElement>(`input[value="edit"]`).checked).toBe(true);
-    expect(need<HTMLInputElement>(".token-name-input").value).toBe("");
+  it("an edit link and the owner link both create local tokens; the form starts over with its defaults", async () => {
+    for (const role of ["edit", "owner"] as const) {
+      const { api, createToken } = fakeApi();
+      const { cleanup } = mount(session(role), api);
+      need<HTMLInputElement>(`input[value="read"]`).checked = true;
+      const token = await createInUi("Reader");
+      const body = (createToken.mock.calls[0] as [string, Body])[1];
+      expect(body.kind).toBe("local");
+      expect(body.rights).toBe("read");
+      expect("burn" in body).toBe(false);
+      expect(token).toMatch(/^kan_local_[A-Za-z0-9_-]+$/);
+      expect(need(".token-once-lead").textContent).toBe("It is shown only once. Anyone with this token can read this board.");
+      need(".token-done").click();
+      expect(need<HTMLInputElement>(`input[value="edit"]`).checked).toBe(true);
+      expect(need<HTMLInputElement>(".token-name-input").value).toBe("");
+      cleanup();
+    }
   });
 
   it("an empty name shows the name error under the field, keeps the choices and calls no API", async () => {
@@ -567,7 +540,7 @@ describe("renderTokensView: the list", () => {
     expect(q(".state-loading")).toBeNull();
     expect(listTokens).toHaveBeenCalledWith(TEST_ROOM);
     expect(texts(".token-row-name")).toEqual(["Agent A", "Web reader"]);
-    expect(texts(".token-row-kind")).toEqual(["Local", "Web connector"]);
+    expect(texts(".token-row-kind")).toEqual(["Local", "Web app"]);
     expect(texts(".token-row-rights")).toEqual(["Read and edit", "Read only"]);
     expect(texts(".token-row-used")[0]).toBe("Last used: Never");
     expect(texts(".token-row-used")[1]).toMatch(/^Last used: .*2026/);
@@ -580,8 +553,8 @@ describe("renderTokensView: the list", () => {
   it("shows the empty line when the room has no token", async () => {
     const { api } = fakeApi([]);
     mount(session(), api);
-    await waitUntil(() => q(".state-empty") !== null, "the empty line");
-    expect(need(".state-empty").textContent).toBe("No API tokens yet.");
+    await waitUntil(() => q(".tokens-list-slot .state-empty") !== null, "the empty line");
+    expect(need(".tokens-list-slot .state-empty").textContent).toBe("No API tokens yet.");
     expect(q(".token-list")).toBeNull();
   });
 
@@ -705,7 +678,7 @@ describe("renderTokensView: the list", () => {
     need(".token-revoke").click();
     await waitUntil(() => q(".dialog") !== null, "the confirm dialog");
     need(".dialog-confirm").click();
-    await waitUntil(() => q(".state-empty") !== null, "the empty list");
+    await waitUntil(() => q(".tokens-list-slot .state-empty") !== null, "the empty list");
     expect(q(".token-row-error .retry-button")).toBeNull();
   });
 
@@ -817,32 +790,19 @@ describe("renderTokensView: connecting an agent (P3-FIX-03)", () => {
     expect(shell[0]?.classList.contains("is-indented")).toBe(false);
   });
 
-  it("the claude.ai block shows its steps and copies only the connector address", async () => {
-    const writeText = vi.fn<(text: string) => Promise<void>>(async () => {});
-    setClipboard({ writeText });
-    const { api } = fakeApi();
-    mount(session("owner"), api);
-    need<HTMLInputElement>(`input[value="web"]`).checked = true;
-    const token = await createInUi("Web agent");
-    const block = Array.from(document.querySelectorAll<HTMLElement>(".token-snippet"))[1] as HTMLElement;
-    expect(block.querySelector(".token-snippet-title")?.textContent).toBe("claude.ai (custom connector)");
-    expect(Array.from(block.querySelectorAll(".token-snippet-steps li")).map((li) => li.textContent)).toEqual([
-      "In claude.ai, open Settings → Connectors → Add custom connector.",
-      "Name: Kanished. URL: the address below.",
-      "Click Connect. If the Kanished page that opens asks for a token, paste the token from above.",
-    ]);
-    expect(block.querySelector(".token-snippet-steps")?.tagName).toBe("OL");
-    expect(block.querySelector(".token-snippet-text")?.textContent).toBe(`${location.origin}/mcp`);
-    const copy = block.querySelector<HTMLButtonElement>(".token-copy") as HTMLButtonElement;
-    expect(copy.getAttribute("aria-label")).toBe("Copy the connector address");
-    expect(copy.textContent).toBe("Copy");
-    copy.click();
-    await waitUntil(() => copy.textContent === "Copied", "Copied on the claude.ai block");
-    expect(writeText).toHaveBeenCalledTimes(1);
-    expect(writeText).toHaveBeenCalledWith(`${location.origin}/mcp`);
-    expect(block.textContent).not.toContain(token);
-    // The other two blocks have no steps.
-    expect(document.querySelectorAll(".token-snippet-steps").length).toBe(1);
+  it("a token of a web AI app is listed and revoked here too, and the question says what stops", async () => {
+    const tokens = [await row("Claude", { kind: "web", rights: "read" })];
+    const { api, revokeToken } = fakeApi(tokens);
+    mount(session(), api);
+    await waitUntil(() => q(".token-row") !== null, "the row");
+    expect(texts(".token-row-kind")).toEqual(["Web app"]);
+    need(".token-revoke").click();
+    await waitUntil(() => q(".dialog") !== null, "the confirm dialog");
+    expect(need(".dialog .dialog-body p").textContent).toBe("The AI app can't open this board any more.");
+    tokens.length = 0;
+    need(".dialog .dialog-confirm").click();
+    await waitUntil(() => q(".tokens-list-slot .state-empty") !== null, "the empty list");
+    expect(revokeToken).toHaveBeenCalledWith(TEST_ROOM, TOKEN_ID);
   });
 
   it("a token whose name cannot be read is asked about without a name", async () => {

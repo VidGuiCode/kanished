@@ -967,6 +967,34 @@ func TestRecordTwoWriters(t *testing.T) {
 	}
 }
 
+// TestDeleteRecordVersion: a delete that names a version leaves a newer record as it is.
+func TestDeleteRecordVersion(t *testing.T) {
+	s, _ := newRecordServer(t, io.Discard, nil)
+	roomID, secrets := newTestRoom(t, s)
+	for path, body := range map[string]fields{
+		aiPath: newAIConnection(t, roomID, secrets[store.RoleOwner]), listPath: newList(t, roomID, secrets[store.RoleOwner]),
+	} {
+		auth, _ := newAuth(t)
+		wantVersion(t, "create", sendJSON(t, s, "POST", path, auth, body), 201, 1)
+		wantVersion(t, "change", sendJSON(t, s, "PUT", path, auth, fields{"ifVersion": 1, "list": sealed(t, 4096)}), 200, 2)
+		for _, bad := range []string{"", "0", "-1", "x", "1.5", "99999999999999999999"} {
+			wantError(t, path+" version "+bad, doReq(t, s, "DELETE", path+"?ifVersion="+bad, nil, auth), 400, "bad_request")
+		}
+		for _, other := range []string{"1", "3"} {
+			wantError(t, path+" version "+other, doReq(t, s, "DELETE", path+"?ifVersion="+other, nil, auth), 409, "conflict")
+		}
+		if rec := doReq(t, s, "GET", path, nil, auth); rec.Code != 200 {
+			t.Fatalf("%s: %d after a refused delete", path, rec.Code)
+		}
+		if rec := doReq(t, s, "DELETE", path+"?ifVersion=2", nil, auth); rec.Code != 204 || rec.Body.Len() != 0 {
+			t.Errorf("%s: delete: %d %s", path, rec.Code, rec.Body.String())
+		}
+		if rec := doReq(t, s, "GET", path, nil, auth); rec.Code == 200 {
+			t.Errorf("%s: it is still there", path)
+		}
+	}
+}
+
 // TestRecordRechecked: a change whose body arrives after its secret was replaced is refused.
 func TestRecordRechecked(t *testing.T) {
 	s, _ := newRecordServer(t, io.Discard, nil)

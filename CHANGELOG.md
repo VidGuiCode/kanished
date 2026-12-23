@@ -7,7 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
-- `/mcp`: a web AI app (claude.ai, for example) can work on the boards of its AI connection over HTTP, with one address and one token. The server decrypts one board in memory for each call and keeps nothing. A board that is closed for the app stops at once, and rights changed on the board count in the next call. A very long answer is cut and says what is missing, and one call changes at most 50 things. The page that makes such a connection follows (P3-07).
+- "Claude and other web apps" on the API tokens page: connect an AI app to the boards you choose, each with Read or Read and edit, and give it one address and one token that is shown once. Later you change the boards and rights, make a new token or disconnect the app, on any of your boards and without touching the app. Only the owner of a board can allow it, nothing is chosen in advance, and the page says before that the server can read a board while an AI app works on it. It replaces the kind "Web connector". Works with Claude Code and apps that take an address and a token; claude.ai needs a sign-in page that comes later (P3-19).
+- The question before a join or view link is reset names the AI apps that stay connected (P3-19).
+- `/mcp`: a web AI app (claude.ai, for example) can work on the boards of its AI connection over HTTP, with one address and one token. The server decrypts one board in memory for each call and keeps nothing. A board that is closed for the app stops at once, and rights changed on the board count in the next call. A very long answer is cut and says what is missing, and one call changes at most 50 things (P3-07).
 - `KANISHED_PUBLIC_URL`: the address people open, for a server behind a reverse proxy (P3-07).
 - The tools for AI agents can work on several boards: `list_boards` lists them, every other tool takes `board` (id or name), and every answer begins with the name and id of its board. When it is not clear which board is meant, the agent is told to ask you. The local bridge with its one board answers as before (P3-18).
 - The server keeps the encrypted lists of AI connections and personal codes in `instance.db` (`/api/v1/ai-connection`, `/api/v1/my-boards`), at most `KANISHED_MAX_RECORDS` (1000) of each kind. A new one needs a link of a board on the server, and what is replaced or deleted is overwritten in the file. No page uses them yet (P3-17).
@@ -136,8 +138,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   room or change once the data folder holds `KANISHED_MAX_TOTAL_STORAGE` (507 `storage_full`;
   snapshots and retries of stored changes still go through), and a full disk answers 507 instead of
   500; the start page and the board say so in plain words (P3-15)
-- API tokens: create, list and revoke tokens with read or edit rights; only the owner creates web connector tokens (P3-01)
-- API tokens page: create local or web connector tokens with setup lines for Claude Code, claude.ai and other MCP clients; revoke tokens; "AI connector active" badge and the lasting "AI connector was used" note; the reset dialog lists the tokens of the old link (P3-02)
+- API tokens: create, list and revoke tokens with read or edit rights; only the owner opens a board to a web AI app (P3-01)
+- API tokens page: create local tokens with setup lines for Claude Code and other MCP clients; revoke tokens; "AI connector active" badge and the lasting "AI connector was used" note; the reset dialog lists the tokens of the old link (P3-02)
 - Go event model parity check and helpers for the AI tools (P3-03)
 - MCP tools core with list_boards, get_board and get_card (P3-04)
 - MCP write tools (create, move, update, priority, dates, assign, labels, checklist, comments, dependencies, archive; delete archives) and next_task (P3-05)

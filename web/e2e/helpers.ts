@@ -8,6 +8,8 @@ import { appendFile, open, readFile, writeFile } from "node:fs/promises";
 import { kill } from "node:process";
 import { promisify } from "node:util";
 import { expect, type Locator, type Page, type Request } from "@playwright/test";
+import { b64u } from "../src/crypto/b64u";
+import { parseAiToken } from "../src/crypto/ai";
 import { formatLink, parseLink } from "../src/crypto/link";
 import { deriveLinkSecret } from "../src/crypto/secrets";
 
@@ -151,6 +153,32 @@ export async function isOnTop(loc: Locator): Promise<boolean> {
 // moment later), so a positive layer check polls until it holds (P2-FIX-26).
 export async function expectOnTop(loc: Locator, timeout = 5000): Promise<void> {
   await expect.poll(() => isOnTop(loc), { timeout }).toBe(true);
+}
+
+// connectAiApp fills the open form "Connect an AI app" on the API tokens page and returns the token that
+// is shown once (P3-19). boards names the rows: "This board" or the name of another board. The token and
+// its secret are recorded for the teardown scan.
+export async function connectAiApp(page: Page, name: string, boards: Record<string, "read" | "edit">): Promise<string> {
+  await page.click(".ai-connect");
+  await page.fill(".ai-name", name);
+  if (Object.keys(boards).some((b) => b !== "This board")) await page.locator(".ai-others > summary").click();
+  for (const [board, access] of Object.entries(boards)) await aiRow(page.locator(".ai-form"), board).locator("select").selectOption(access);
+  await page.click(".ai-submit");
+  return newAiToken(page);
+}
+
+// newAiToken reads and records the token of an AI app that is on screen.
+export async function newAiToken(page: Page): Promise<string> {
+  await expect(page.locator(".token-once-title")).toHaveText("Copy your token now", { timeout: 10_000 });
+  const token = await page.locator(".token-value").inputValue();
+  const file = process.env.KANISHED_E2E_SECRETS;
+  if (file !== undefined && file !== "") await appendFile(file, `${token}\n${b64u(parseAiToken(token))}\n`);
+  return token;
+}
+
+// aiRow is the row of one board, in the form or in the card of a connected AI app.
+export function aiRow(within: Locator, board: string): Locator {
+  return within.locator(".ai-row").filter({ has: within.page().locator(".ai-row-name", { hasText: board }) });
 }
 
 // The Room menu of the board header (P2-FIX-39): People, Labels, Archived, Activity, API tokens,

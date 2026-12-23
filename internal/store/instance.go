@@ -617,9 +617,9 @@ func (in *Instance) change(ctx context.Context, kind RecordKind, authHash string
 	return found.version + 1, nil
 }
 
-// DeleteRecord deletes a record; the code of a person's list is retired. Its errors are those of
-// CheckRecord.
-func (in *Instance) DeleteRecord(ctx context.Context, kind RecordKind, authHash string, now int64) (err error) {
+// DeleteRecord deletes a record; the code of a person's list is retired. ifVersion is as in
+// ReplaceList; 0 deletes any version. Its other errors are those of CheckRecord.
+func (in *Instance) DeleteRecord(ctx context.Context, kind RecordKind, authHash string, ifVersion, now int64) (err error) {
 	defer func() { err = mapInstance(err) }()
 	if recordLife[kind].day == "" || !validHash(authHash) {
 		return ErrBadInput
@@ -630,8 +630,12 @@ func (in *Instance) DeleteRecord(ctx context.Context, kind RecordKind, authHash 
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := lookup(ctx, tx, kind, authHash, today); err != nil {
+	found, err := lookup(ctx, tx, kind, authHash, today)
+	if err != nil {
 		return err
+	}
+	if ifVersion != 0 && found.version != ifVersion {
+		return ErrConflict
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM `+string(kind)+` WHERE auth_hash = ?`, authHash); err != nil {
 		return fmt.Errorf("delete record: %w", err)

@@ -84,15 +84,20 @@ claude mcp add kanished -e KANISHED_TOKEN="kan_local_..." -- kanished mcp
 (Use the equivalent `mcp add` command for your client.) `kanished mcp --token "kan_local_..."` works
 too, but other accounts on the same computer can read the arguments of a running program.
 
-**AI connection** (claude.ai and other web AI apps, several boards with one token):
+**AI connection** (web AI apps, several boards with one token) — in the room, open **Room → API
+tokens → Connect an AI app**, choose for each of your boards what the app may do, and give the app the
+address and the token that the page shows once:
 
 ```
 URL:    https://board.example.com/mcp
 Header: Authorization: Bearer kan_ai_...
 ```
 
-The server answers at this address, but the page that makes the connection and shows its token is not
-there yet. Older tokens that begin with `kan_web_` do not work any more.
+For Claude Code the page has a line to copy. Boards and rights are changed on the same page later, on
+any of your boards, without touching the AI app. Disconnect the app there too: removing it in the app
+alone does not end its access. While an AI app works on a board, the server can read that board; it
+keeps no readable copy. claude.ai cannot connect yet, because it needs a sign-in page that is not built.
+Older tokens that begin with `kan_web_` do not work any more.
 
 ### The kanished program
 

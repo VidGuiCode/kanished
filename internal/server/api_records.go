@@ -501,13 +501,24 @@ func (s *Server) handleReplaceList(w http.ResponseWriter, r *http.Request, rt re
 	s.writeVersion(w, rt, version, err)
 }
 
-// handleDeleteRecord answers DELETE /api/v1/ai-connection and DELETE /api/v1/my-boards → 204.
+// handleDeleteRecord answers DELETE /api/v1/ai-connection and DELETE /api/v1/my-boards → 204. With
+// ?ifVersion=<n> only that version is deleted, so a change that the browser has not seen is not lost.
 func (s *Server) handleDeleteRecord(w http.ResponseWriter, r *http.Request, rt recordRoute) {
 	authHash, ok := s.authenticateRecord(w, r, rt)
 	if !ok {
 		return
 	}
-	if err := s.instance.DeleteRecord(r.Context(), rt.kind, authHash, s.nowMillis()); err != nil {
+	var ifVersion int64 // 0 = any
+	if q := r.URL.Query(); q.Has("ifVersion") {
+		var err error
+		if ifVersion, err = strconv.ParseInt(q.Get("ifVersion"), 10, 64); err != nil {
+			ifVersion = 0
+		}
+		if !checkVersion(w, ifVersion) {
+			return
+		}
+	}
+	if err := s.instance.DeleteRecord(r.Context(), rt.kind, authHash, ifVersion, s.nowMillis()); err != nil {
 		s.writeRecordError(w, rt, err)
 		return
 	}

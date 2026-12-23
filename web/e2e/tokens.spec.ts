@@ -1,4 +1,4 @@
-// tokens.spec.ts (P3-02): the API tokens page against the real server. A web connector token turns
+// tokens.spec.ts (P3-02): the API tokens page against the real server. An AI app that may use the board turns
 // the "AI connector active" badge on in every open browser and leaves the lasting note when the
 // last one is revoked; the token is shown once and stays out of every request and of the browser's
 // storage; a member's local token is listed in the owner's reset dialog and revoked with the link.
@@ -6,8 +6,9 @@ import { appendFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import { b64u } from "../src/crypto/b64u";
+import { parseAiToken } from "../src/crypto/ai";
 import { parseToken } from "../src/crypto/token";
-import { baseUrl, collectRequests, createRoom, deliveryMs, joinRoom, linksOf, mark, roomMenu } from "./helpers";
+import { collectRequests, connectAiApp, createRoom, deliveryMs, joinRoom, linksOf, mark, roomMenu } from "./helpers";
 
 // recordToken adds the token string and its secret to the values the teardown looks for in the
 // server's files and log: neither may ever be there.
@@ -18,10 +19,9 @@ async function recordToken(token: string): Promise<void> {
 }
 
 // createToken fills the form on the open tokens page and returns the token that is shown once.
-async function createToken(page: Page, name: string, o: { web?: boolean; read?: boolean } = {}): Promise<string> {
+async function createToken(page: Page, name: string, o: { read?: boolean } = {}): Promise<string> {
   await page.fill(".token-name-input", name);
   if (o.read === true) await page.locator('.token-choice-rights input[value="read"]').check();
-  if (o.web === true) await page.locator('.token-option-box input[value="web"]').check();
   await page.click(".token-create");
   await expect(page.locator(".token-once-title")).toHaveText("Copy your token now");
   const token = await page.locator(".token-value").inputValue();
@@ -30,7 +30,7 @@ async function createToken(page: Page, name: string, o: { web?: boolean; read?: 
 }
 
 test.describe("API tokens page (P3-02)", () => {
-  test("a web connector token: shown once, badge in every browser, the lasting note after the revoke", async ({ page, browser }) => {
+  test("an AI app: its token shown once, badge in every browser, the lasting note after the revoke", async ({ page, browser }) => {
     const { owner } = await createRoom(page, { roomName: `Tokens ${mark()}` });
     const { edit } = await linksOf(owner);
     const memberCtx = await browser.newContext();
@@ -38,7 +38,7 @@ test.describe("API tokens page (P3-02)", () => {
     await memberPage.goto(edit);
     await joinRoom(memberPage, `Mem ${mark()}`);
 
-    // The room never had a web connector token: the header says nothing about one.
+    // The room was never open to an AI app: the header says nothing about one.
     await expect(page.locator(".connector-status")).toBeEmpty();
     await expect(memberPage.locator(".connector-status")).toBeEmpty();
 
@@ -46,12 +46,14 @@ test.describe("API tokens page (P3-02)", () => {
     await expect(page.locator(".tokens-title")).toHaveText("API tokens");
     await expect(page.locator(".tokens-title")).toBeFocused();
     await expect(page.locator(".tokens-lead")).toHaveText(
-      "API tokens let AI apps read and change this board through MCP. Each token appears as a member of the room.",
+      "Let AI apps read and change this board. Each one appears as a member of the room.",
     );
     await expect(page.locator(".tokens-list-slot .state-empty")).toHaveText("No API tokens yet.");
     await expect(page.locator("main.board")).toBeHidden();
     // The trade-off is on the page before the token exists.
-    await expect(page.locator(".token-trade-off")).toHaveText("The server decrypts this room in memory while it answers this AI app.");
+    await expect(page.locator(".ai-trade-off")).toHaveText(
+      "While an AI app works on a board, the server can read that board. It keeps no readable copy.",
+    );
 
     const requests = collectRequests(page);
     const name = `Web ${mark()}`;
@@ -61,7 +63,7 @@ test.describe("API tokens page (P3-02)", () => {
       page,
       { method: "POST", path: /^\/api\/v1\/rooms\/[^/]+\/tokens$/ },
       async () => {
-        token = await createToken(page, name, { web: true });
+        token = await connectAiApp(page, name, { "This board": "edit" });
       },
       [{ page: memberPage, selector: ".badge-ai", text: "AI connector active" }],
     );
@@ -69,23 +71,12 @@ test.describe("API tokens page (P3-02)", () => {
     await expect(memberPage.locator(".badge-ai")).toContainText("AI connector active");
     await expect(page.locator(".board-header .badge-ai")).toContainText("AI connector active");
 
-    // The token is a web token for this server and this room.
-    expect(token).toMatch(/^kan_web_[A-Za-z0-9_-]+$/);
-    const parsed = parseToken(token);
-    expect(parsed.url).toBe(baseUrl());
-    expect(parsed.roomId).toBe(new URL(owner).pathname.split("/").pop());
-    await expect(page.locator(".token-once-lead")).toHaveText("It is shown only once. Anyone with this token can read and change this board.");
-    await expect(page.locator(".token-snippet-title")).toHaveText([
-      "Claude Code (HTTP)",
-      "claude.ai (custom connector)",
-      "Other MCP clients (JSON config)",
-    ]);
-    await expect(page.locator(".token-snippet-text").first()).toHaveText(
-      `claude mcp add --transport http kanished ${baseUrl()}/mcp --header "Authorization: Bearer ${token}"`,
-    );
+    // The token names no server, room or key.
+    expect(token).toMatch(/^kan_ai_[A-Za-z0-9_-]{43}$/);
+    await expect(page.locator(".token-once-lead")).toHaveText(`Give it to “${name}”. It is shown only once, and anyone with it can use the boards you chose.`);
 
     // Only the hash of the secret went to the server: no request holds the secret or the token.
-    const secret = b64u(parsed.secret);
+    const secret = b64u(parseAiToken(token));
     const post = requests.find((r) => r.method === "POST" && r.url.endsWith("/tokens"));
     expect(post).toBeDefined();
     const body = JSON.parse(post?.postData ?? "{}") as Record<string, unknown>;
@@ -107,9 +98,9 @@ test.describe("API tokens page (P3-02)", () => {
     // Done hides it for good: not on the page, not in the storage, not after a reload.
     await page.click(".token-done");
     await expect(page.locator(".token-once")).toHaveCount(0);
-    await expect(page.locator(".token-form")).toBeVisible();
+    await expect(page.locator(".tokens-local .token-form")).toBeVisible();
     const row = page.locator(".token-row", { hasText: name });
-    await expect(row.locator(".token-row-kind")).toHaveText("Web connector");
+    await expect(row.locator(".token-row-kind")).toHaveText("Web app");
     await expect(row.locator(".token-row-rights")).toHaveText("Read and edit");
     await expect(row.locator(".token-row-used")).toHaveText("Last used: Never");
     const leftovers = async (): Promise<string> =>
@@ -128,7 +119,7 @@ test.describe("API tokens page (P3-02)", () => {
     await roomMenu(page, "tokens");
     await page.locator(".token-row", { hasText: name }).locator(".token-revoke").click();
     const confirm = page.locator(".dialog", { hasText: `Revoke the token “${name}”?` });
-    await expect(confirm.locator(".dialog-body")).toContainText("AI apps that use it stop working at once.");
+    await expect(confirm.locator(".dialog-body")).toContainText("The AI app can't open this board any more.");
     const [revokeMs] = await deliveryMs(
       page,
       { method: "DELETE", path: /^\/api\/v1\/rooms\/[^/]+\/tokens\/[^/]+$/ },
@@ -166,10 +157,10 @@ test.describe("API tokens page (P3-02)", () => {
     await memberPage.goto(edit);
     await joinRoom(memberPage, `Mem ${mark()}`);
 
-    // The join link may not create a web connector token; a local one works.
+    // The join link may not open the board to an AI app; a local token works.
     await roomMenu(memberPage, "tokens");
-    await expect(memberPage.locator('.token-option-box input[value="web"]')).toBeDisabled();
-    await expect(memberPage.locator(".token-owner-only")).toHaveText("Only the owner can create a web connector token.");
+    await expect(memberPage.locator(".ai-connect")).toBeDisabled();
+    await expect(memberPage.locator(".ai-start-note")).toHaveText("Only the owner can allow this");
     const name = `Local ${mark()}`;
     const token = await createToken(memberPage, name, { read: true });
     expect(token).toMatch(/^kan_local_[A-Za-z0-9_-]+$/);

@@ -19,9 +19,9 @@ import { validRoomId, validShortId } from "./secrets";
 
 const MAX_BOARDS = 200;
 const MAX_GONE = 200;
-const MAX_AI = 20;
+export const MAX_AI = 20; // connected AI apps
 const MAX_AI_NAME = 100;
-const MAX_ADDRESS = 2000;
+export const MAX_ADDRESS = 2000; // code points of an AI app's return address
 
 // A value with the time it was set (integer milliseconds). A tuple holds nothing else.
 export type StampedSecret = [at: number, secret: string]; // b64u of 32 bytes, "" for a refused link

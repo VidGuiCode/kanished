@@ -10,7 +10,8 @@ export function renderLoading(text = "Loading…"): HTMLElement {
 // renderError uses plain text, including the server's wait for a rate limit.
 // When onRetry is given, a focused "Try again" button calls it. It is
 // a secondary button, like every retry (P2-FIX-28): the filled style is for a form's submit.
-export function renderError(err: unknown, onRetry?: () => void): HTMLElement {
+// takeFocus false is for a refresh that the person did not ask for: the focus stays where they are.
+export function renderError(err: unknown, onRetry?: () => void, takeFocus = true): HTMLElement {
   const box = h("div", { class: "state-error", role: "alert" }, rateLimitText(err) ?? messageFor(errorCode(err)));
   if (onRetry !== undefined) {
     const button = h(
@@ -26,7 +27,7 @@ export function renderError(err: unknown, onRetry?: () => void): HTMLElement {
     );
     box.append(button);
     // Focus on render so keyboard users land on the retry path.
-    queueMicrotask(() => button.focus());
+    if (takeFocus) queueMicrotask(() => button.focus());
   }
   return box;
 }

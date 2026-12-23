@@ -1,15 +1,16 @@
 import { describe, expect, it } from "vitest";
+import { formatAiToken } from "../crypto/ai";
 import { formatToken } from "../crypto/token";
 import { TEST_ROOM } from "../testutil/fakes";
-import { PROGRAM_NOTE, snippetsFor } from "./snippets";
+import { aiAddress, aiSnippets, CLAUDE_AI_LATER, localSnippets, PROGRAM_NOTE } from "./snippets";
 
 const ORIGIN = "https://board.example.com";
 const LOCAL = "kan_local_abc-DEF_123";
-const WEB = "kan_web_abc-DEF_123";
+const AI = "kan_ai_abc-DEF_123";
 
-describe("snippetsFor", () => {
+describe("setup blocks", () => {
   it("local: the bridge line first, then a JSON config", () => {
-    const s = snippetsFor("local", LOCAL, ORIGIN);
+    const s = localSnippets(LOCAL);
     expect(s.map((x) => x.title)).toEqual(["Claude Code (bridge)", "Other MCP clients (JSON config)"]);
     expect(s[0]?.text).toBe(`claude mcp add kanished -e KANISHED_TOKEN="kan_local_abc-DEF_123" -- kanished mcp`);
     expect(JSON.parse(s[1]?.text ?? "")).toEqual({
@@ -18,14 +19,14 @@ describe("snippetsFor", () => {
   });
 
   it("local: the token is never an argument of the bridge, which every account on the computer can read", () => {
-    const s = snippetsFor("local", LOCAL, ORIGIN);
+    const s = localSnippets(LOCAL);
     expect(s[0]?.text.split(" -- ")[1]).toBe("kanished mcp");
     const config = JSON.parse(s[1]?.text ?? "") as { mcpServers: { kanished: { command: string; args: string[] } } };
     expect([config.mcpServers.kanished.command, ...config.mcpServers.kanished.args].join(" ")).not.toContain("kan_local_");
   });
 
   it("local: no Docker line while the image does not exist, and the bridge line says where the program comes from (P3-FIX-03)", () => {
-    const s = snippetsFor("local", LOCAL, ORIGIN);
+    const s = localSnippets(LOCAL);
     for (const x of s) {
       expect(x.title).not.toMatch(/docker/i);
       expect(x.text).not.toMatch(/docker/i);
@@ -38,51 +39,52 @@ describe("snippetsFor", () => {
     for (const x of s) expect(x.text).not.toContain(ORIGIN);
   });
 
-  it("web: the Claude Code HTTP line, the claude.ai steps and a JSON config with the header", () => {
-    const s = snippetsFor("web", WEB, ORIGIN);
-    expect(s.map((x) => x.title)).toEqual(["Claude Code (HTTP)", "claude.ai (custom connector)", "Other MCP clients (JSON config)"]);
+  it("AI app: the line for Claude Code and the settings for other apps, both with the one address", () => {
+    expect(aiAddress(ORIGIN)).toBe("https://board.example.com/mcp");
+    const s = aiSnippets(AI, ORIGIN);
+    expect(s.map((x) => x.title)).toEqual(["Claude Code", "Other apps"]);
+    // Its name differs from the bridge's "kanished", so both entries can exist.
     expect(s[0]?.text).toBe(
-      `claude mcp add --transport http kanished https://board.example.com/mcp --header "Authorization: Bearer kan_web_abc-DEF_123"`,
+      `claude mcp add --scope user --transport http kanished-web https://board.example.com/mcp --header "Authorization: Bearer kan_ai_abc-DEF_123"`,
     );
-    // The claude.ai block: three steps to read, and the address alone to copy (P3-FIX-03).
-    expect(s[1]?.text).toBe("https://board.example.com/mcp");
-    expect(s[1]?.steps).toEqual([
-      "In claude.ai, open Settings → Connectors → Add custom connector.",
-      "Name: Kanished. URL: the address below.",
-      "Click Connect. If the Kanished page that opens asks for a token, paste the token from above.",
-    ]);
-    expect(s[1]?.copyLabel).toBe("Copy the connector address");
-    expect((s[1]?.steps ?? []).join(" ")).not.toContain(WEB);
-    // The other blocks are one text to copy: no steps, the usual label.
-    for (const i of [0, 2]) {
-      expect(s[i]?.steps).toBeUndefined();
-      expect(s[i]?.copyLabel).toBeUndefined();
-    }
-    expect(JSON.parse(s[2]?.text ?? "")).toEqual({
+    // Claude Code refuses a second entry with the same name, for example after Disconnect.
+    expect(s[0]?.steps).toEqual(["Connected before? First run: `claude mcp remove kanished-web`", "Run the line below in a terminal."]);
+    expect(JSON.parse(s[1]?.text ?? "")).toEqual({
       mcpServers: {
-        kanished: { type: "http", url: "https://board.example.com/mcp", headers: { Authorization: "Bearer kan_web_abc-DEF_123" } },
+        "kanished-web": { type: "http", url: "https://board.example.com/mcp", headers: { Authorization: "Bearer kan_ai_abc-DEF_123" } },
       },
     });
+    // The steps are read, never copied: no token in them, and none in the address.
+    for (const x of s) expect((x.steps ?? []).join(" ")).not.toContain(AI);
+    for (const x of s) expect(x.text).not.toContain(`${ORIGIN}/mcp/`);
   });
 
-  it("web: the claude.ai steps never put the token into the URL", () => {
-    const steps = snippetsFor("web", WEB, ORIGIN)[1]?.text ?? "";
-    expect(steps).not.toContain(WEB);
+  it("AI app with a new token: the old entry goes first", () => {
+    const [first] = aiSnippets(AI, ORIGIN, true);
+    expect(first?.steps).toEqual(["Remove the old entry: `claude mcp remove kanished-web`", "Run the line below in a terminal."]);
+    expect(first?.text).toBe(aiSnippets(AI, ORIGIN)[0]?.text);
+  });
+
+  it("claude.ai is said not to work yet, and nothing offers a retired token", () => {
+    expect(CLAUDE_AI_LATER).toBe("claude.ai cannot connect yet.");
+    const all = JSON.stringify([localSnippets(LOCAL), aiSnippets(AI, ORIGIN), aiSnippets(AI, ORIGIN, true)]);
+    expect(all).not.toContain("kan_web_");
+    expect(all).not.toContain("claude.ai");
   });
 
   it("a real token string has only characters that are safe inside the quoted shell lines", () => {
-    for (const kind of ["local", "web"] as const) {
-      const token = formatToken({
-        kind,
-        url: ORIGIN,
-        roomId: TEST_ROOM,
-        tokenId: "tokenid0001",
-        secret: new Uint8Array(32).fill(7),
-        key: new Uint8Array(32).fill(9),
-      });
-      expect(token).toMatch(/^kan_(local|web)_[A-Za-z0-9_-]+$/);
-      const first = snippetsFor(kind, token, ORIGIN)[0]?.text ?? "";
-      expect(first).toContain(kind === "local" ? ` -e KANISHED_TOKEN="${token}" -- ` : `Bearer ${token}"`);
-    }
+    const local = formatToken({
+      kind: "local",
+      url: ORIGIN,
+      roomId: TEST_ROOM,
+      tokenId: "tokenid0001",
+      secret: new Uint8Array(32).fill(7),
+      key: new Uint8Array(32).fill(9),
+    });
+    expect(local).toMatch(/^kan_local_[A-Za-z0-9_-]+$/);
+    expect(localSnippets(local)[0]?.text).toContain(` -e KANISHED_TOKEN="${local}" -- `);
+    const ai = formatAiToken(new Uint8Array(32).fill(255));
+    expect(ai).toMatch(/^kan_ai_[A-Za-z0-9_-]{43}$/);
+    expect(aiSnippets(ai, ORIGIN)[0]?.text).toContain(`Bearer ${ai}"`);
   });
 });

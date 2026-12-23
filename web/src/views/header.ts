@@ -39,9 +39,9 @@ const MAX_ROOM_NAME = 100; // code points (PROTOCOL.md §4.3)
 
 // What the two AI connector states mean (FR-TOKEN-05, OQ-09): the badge's tooltip and the words a
 // screen reader gets after the badge text.
-export const CONNECTOR_ACTIVE_HELP = "The server can read this room while an AI app uses a web connector token.";
+export const CONNECTOR_ACTIVE_HELP = "The server can read this room while an AI app works on it.";
 export const CONNECTOR_USED_HELP =
-  "An AI app used a web connector token in this room. A changed server could have kept the room key.";
+  "An AI app was connected to this room. A changed server could have kept a way to read it.";
 
 // The sentence of the owner-key reminder (FR-ROOM-03): the chip's tooltip and what a screen
 // reader hears after "Key not saved".
@@ -160,9 +160,8 @@ export function renderBoardHeader(
   const right = h("div", { class: "board-header-right" });
   const saveSlot = h("span", { class: "header-save" });
   const status = h("span", { class: "header-status" });
-  // The AI connector state (P3-02, FR-TOKEN-05, OQ-09): nothing while the room never had a web
-  // connector token, a badge while one is active, and a lasting note after the last one was
-  // revoked. The element stays in the page and is written only when the state changes, so a screen
+  // The AI connector state (P3-02, FR-TOKEN-05, OQ-09): nothing while the room was never open to
+  // a web AI app, a badge while it is, and a lasting note after the last one lost access. The element stays in the page and is written only when the state changes, so a screen
   // reader hears a change once and a redraw says nothing.
   const connector = h("span", { class: "connector-status", role: "status" });
   status.append(connector);

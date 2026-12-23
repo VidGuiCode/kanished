@@ -3,7 +3,9 @@
 // only, and the secret goes into the Authorization header, which browsers never log or send to
 // another origin (credentials: "omit").
 import { b64u } from "../crypto/b64u";
+import { validConnectionId } from "../crypto/ai";
 import { validRoomId, validShortId } from "../crypto/secrets";
+import { isCalendarDate } from "../model/dates";
 import type { Envelope } from "../model/types";
 
 // Both JSON requests and the stream use whole seconds on 429 only.
@@ -103,6 +105,17 @@ export interface TokenInfo {
   createdBy?: { role: "edit" | "owner"; linkVersion: number };
 }
 
+// AiConnectionInfo is the body of GET /api/v1/ai-connection (PROTOCOL.md §6.4): the sealed list of one
+// AI connection and the owner's sealed copy of its key. lastUsedDay is "YYYY-MM-DD", or null when no
+// AI app used the connection yet.
+export type AiConnectionInfo = {
+  connectionId: string;
+  version: number;
+  mine: string;
+  list: string;
+  lastUsedDay: string | null;
+};
+
 // PostEventResult is the answer of POST /api/v1/rooms/{id}/events; existed is true for the 200
 // idempotent retry of the same event id.
 export type PostEventResult = { seq: number; ts: number; existed: boolean };
@@ -175,6 +188,38 @@ function isTokenInfo(x: unknown): x is TokenInfo {
         (x.createdBy.role === "edit" || x.createdBy.role === "owner") &&
         isNum(x.createdBy.linkVersion)))
   );
+}
+
+function isAiConnectionInfo(x: unknown): x is AiConnectionInfo {
+  return (
+    isRecord(x) &&
+    isStr(x.connectionId) &&
+    validConnectionId(x.connectionId) &&
+    isVersion(x.version) &&
+    isBlob(x.mine) &&
+    isBlob(x.list) &&
+    (x.lastUsedDay === null || (isStr(x.lastUsedDay) && isCalendarDate(x.lastUsedDay)))
+  );
+}
+
+// isVersion reports whether x is the version of a sealed record: a whole number from 1.
+function isVersion(x: unknown): x is number {
+  return Number.isSafeInteger(x) && (x as number) >= 1;
+}
+
+// isBlob checks the outer form of an encrypted blob only: base64url text.
+function isBlob(x: unknown): x is string {
+  return isStr(x) && /^[A-Za-z0-9_-]+$/.test(x);
+}
+
+function isHash(x: unknown): x is string {
+  return isStr(x) && /^[0-9a-f]{64}$/.test(x);
+}
+
+// readVersion reads the answer to every write of a sealed record.
+function readVersion(raw: unknown): { version: number } {
+  if (!isRecord(raw) || !isVersion(raw.version)) throw new Error("bad version");
+  return { version: raw.version };
 }
 
 // readText reads the whole body as text and calls onPiece whenever a piece of it arrived.
@@ -355,6 +400,90 @@ export class ApiClient {
     await this.request("DELETE", `/rooms/${roomId}/tokens/${tokenId}`, undefined, (s) => s === 204, () => undefined);
   }
 
+  // setTokenRights changes what a token of an AI connection may do on its board. It counts from the
+  // token's next call. Only the owner link may do it. Answers 204.
+  async setTokenRights(roomId: string, tokenId: string, rights: "read" | "edit"): Promise<void> {
+    this.checkRoomId(roomId);
+    if (!isStr(tokenId) || !validShortId(tokenId)) throw new ApiError(0, "bad_request", "invalid token id");
+    if (rights !== "read" && rights !== "edit") throw new ApiError(0, "bad_request", "rights must be read or edit");
+    await this.request("PATCH", `/rooms/${roomId}/tokens/${tokenId}`, { rights }, (s) => s === 204, () => undefined);
+  }
+
+  // The calls below are for one AI connection (PROTOCOL.md §6.4). The secret of the client is the
+  // connection's own (crypto/ai.ts aiAuth); no path names the connection. Each body is built field by
+  // field, so nothing else a caller passes can reach the server.
+
+  // createAiConnection stores a new connection. room and roomSecret are the owner link of a board on
+  // this server; the server only checks them.
+  async createAiConnection(body: {
+    room: string;
+    roomSecret: Uint8Array;
+    connectionId: string;
+    tokenHash: string;
+    wrapped: string;
+    mine: string;
+    list: string;
+  }): Promise<{ version: number }> {
+    this.checkRoomId(body.room);
+    if (body.roomSecret.length !== 32) throw new ApiError(0, "bad_request", "roomSecret must be 32 bytes");
+    if (!validConnectionId(body.connectionId)) throw new ApiError(0, "bad_request", "invalid connection id");
+    this.checkSealed(body, "wrapped", "mine", "list");
+    this.checkHash(body.tokenHash);
+    const { room, connectionId, tokenHash, wrapped, mine, list } = body;
+    const payload = { room, roomSecret: b64u(body.roomSecret), connectionId, tokenHash, wrapped, mine, list };
+    return this.request("POST", "/ai-connection", payload, (s) => s === 201, readVersion);
+  }
+
+  // getAiConnection reads the connection. It does not count as a use of it.
+  async getAiConnection(): Promise<AiConnectionInfo> {
+    return this.request("GET", "/ai-connection", undefined, (s) => s === 200, (raw) => {
+      if (!isAiConnectionInfo(raw)) throw new Error("bad connection");
+      return raw;
+    });
+  }
+
+  // replaceAiList stores a new list; ifVersion is the version it was made from (409 conflict when the
+  // stored one is another).
+  async replaceAiList(body: { ifVersion: number; list: string }): Promise<{ version: number }> {
+    this.checkVersion(body.ifVersion);
+    this.checkSealed(body, "list");
+    const { ifVersion, list } = body;
+    return this.request("PUT", "/ai-connection", { ifVersion, list }, (s) => s === 200, readVersion);
+  }
+
+  // replaceAiToken gives the connection a new token: the old one stops at once.
+  async replaceAiToken(body: {
+    ifVersion: number;
+    tokenHash: string;
+    wrapped: string;
+    mine: string;
+    list: string;
+  }): Promise<{ version: number }> {
+    this.checkVersion(body.ifVersion);
+    this.checkHash(body.tokenHash);
+    this.checkSealed(body, "wrapped", "mine", "list");
+    const { ifVersion, tokenHash, wrapped, mine, list } = body;
+    const payload = { ifVersion, tokenHash, wrapped, mine, list };
+    return this.request("POST", "/ai-connection/token", payload, (s) => s === 200, readVersion);
+  }
+
+  // replaceAiSecret gives the connection a new secret for these calls; its token stays. The secret of
+  // this client stops at once.
+  async replaceAiSecret(body: { ifVersion: number; newAuthHash: string; mine: string }): Promise<{ version: number }> {
+    this.checkVersion(body.ifVersion);
+    this.checkHash(body.newAuthHash);
+    this.checkSealed(body, "mine");
+    const { ifVersion, newAuthHash, mine } = body;
+    return this.request("POST", "/ai-connection/secret", { ifVersion, newAuthHash, mine }, (s) => s === 200, readVersion);
+  }
+
+  // deleteAiConnection deletes the connection: its token stops at once. With ifVersion only when that
+  // is the stored version (else 409 conflict). Answers 204.
+  async deleteAiConnection(ifVersion?: number): Promise<void> {
+    if (ifVersion !== undefined) this.checkVersion(ifVersion);
+    await this.request("DELETE", `/ai-connection${ifVersion === undefined ? "" : `?ifVersion=${ifVersion}`}`, undefined, (s) => s === 204, () => undefined);
+  }
+
   // openStream opens the Server-Sent Events stream of roomId (PROTOCOL.md §7) and resolves with
   // the raw 200 Response so the caller can read response.body as a stream. It has no timeout: the
   // stream lives until the server or the caller ends it. Any other status throws an ApiError with
@@ -418,6 +547,20 @@ export class ApiClient {
 
   private checkRoomId(roomId: string): void {
     if (!validRoomId(roomId)) throw new ApiError(0, "bad_request", "invalid room id");
+  }
+
+  private checkVersion(ifVersion: number): void {
+    if (!isVersion(ifVersion)) throw new ApiError(0, "bad_request", "ifVersion must be a whole number from 1");
+  }
+
+  private checkHash(hash: string): void {
+    if (!isHash(hash)) throw new ApiError(0, "bad_request", "the hash must be 64 lowercase hex characters");
+  }
+
+  private checkSealed<K extends string>(body: Record<K, string>, ...names: K[]): void {
+    for (const name of names) {
+      if (!isBlob(body[name])) throw new ApiError(0, "bad_request", `${name} must be an encrypted blob`);
+    }
   }
 
   // request performs one HTTP request and decodes the answer. validate turns the parsed JSON

@@ -221,10 +221,10 @@ A failing item becomes a fix line in PROGRESS.md above the OWNER box
 
 - [ ] 1. Board header (owner link) → "Room" → "API tokens" ("For AI agents") → the page "API tokens" with a create
       form and "No API tokens yet." The view link's Room menu has no "API tokens".
-- [ ] 2. The part "Claude and other web apps" says, **before** you connect anything, that the server
-      decrypts a board in memory while it answers the AI app. No board is ticked in advance.
-- [ ] 3. Create "Claude local", Read and edit, Local → the token is shown once with three setup
-      blocks (Claude Code, Claude Code in Docker, JSON). Each "Copy" button copies exactly the
+- [ ] 2. The part "Claude and other web apps" says, **before** you connect anything, that the server can
+      read a board while an AI app works on it. "Connect an AI app" → every board says "No access".
+- [ ] 3. Under "New local token" create "Claude local", Read and edit → the token is shown once with two
+      setup blocks (Claude Code, JSON). Each "Copy" button copies exactly the
       text shown. After "Done — I copied it" the token is gone from the page; the list shows
       "Claude local · Local · Read and edit · Never".
 - [ ] 4. Open the members list on the board → "Claude local" is there as an agent and can be
@@ -248,19 +248,19 @@ A failing item becomes a fix line in PROGRESS.md above the OWNER box
 
 #### An AI connection with its token (Claude Code over HTTP)
 
-Items 2, 10 to 14 and 16 to 17 need the page part "Claude and other web apps" (P3-19), items 13 to 15
-also the sign-in for AI apps (P3-08). The words on those pages can still change. `/mcp` itself is
-there.
+Items 13 to 15 and the claude.ai part of item 16 need the sign-in for AI apps (P3-08). The words on its
+page can still change.
 
-- [ ] 10. Create a second room "Milestone 3b" in the same browser and add a card "Only here". Connect a
-      web app "Claude HTTP" to both boards, Read and edit → the token (`kan_ai_…`) is shown once; the
+- [ ] 10. Create a second room "Milestone 3b" in the same browser and add a card "Only here". On the API
+      tokens page: "Connect an AI app", name "Claude HTTP", "This board" and "Milestone 3" (under "Other
+      boards") both Read and edit → a warning about text on one board shows; after "Connect" the token (`kan_ai_…`) is shown once; the
       header of both boards shows "AI connector active" on the desktop and on the phone.
-- [ ] 11. Run the copied line `claude mcp add --transport http kanished-web https://<host>/mcp --header "Authorization: Bearer kan_ai_…"`
-      (rename to `kanished-web` so both servers can coexist), restart `claude`, `/mcp` →
+- [ ] 11. Run the copied line `claude mcp add --scope user --transport http kanished-web https://<host>/mcp --header "Authorization: Bearer kan_ai_…"`
+      (its name lets it stand beside the `kanished` of the bridge), restart `claude`, `/mcp` →
       "kanished-web" connected; "Which Kanished boards can you see?" names both boards; "Archive the
       card 'Agent test' on Milestone 3" → the card disappears from that board and is in its Archived
       list; "Milestone 3b" is unchanged.
-- [ ] 12. Change "Milestone 3b" to **Read** in Kanished. Without any change in Claude Code, ask it to
+- [ ] 12. Change "Milestone 3b" to **Read** on the API tokens page → "Saved". Without any change in Claude Code, ask it to
       create a card there → Claude reports "This token is read-only." and no card appears. Set it to
       **No access** and ask for the board → "The board "Milestone 3b" is not open to this AI app any
       more."; "Milestone 3" still works.
@@ -283,8 +283,8 @@ there.
       token is not valid any more."; claude.ai still works. Disconnect claude.ai too → its next request
       fails; the header shows `AI connector was used since <today's date>` on desktop and phone, and it
       stays.
-- [ ] 17. Open the tokens page with the **join** link. The board cannot be opened to a web app there
-      ("Only the owner can allow this"); a local token works. In Share (owner), reset the join link. The
+- [ ] 17. Open the tokens page with the **join** link in a browser that owns no board. "Connect an AI app"
+      is off there ("Only the owner can allow this"); a local token works. In Share (owner), reset the join link. The
       dialog lists the local token created with the old join link and names the AI connections that stay
       open. Choose `Reset and revoke these`. That token stops working at once.
 - [ ] 18. On the VPS: `docker compose logs kanished | grep -c -e kan_local_ -e kan_ai_ -e "Agent test" -e "Hello from claude.ai"`

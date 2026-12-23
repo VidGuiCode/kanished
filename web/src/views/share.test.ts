@@ -11,7 +11,7 @@ import { ApiClient, ApiError } from "../api/client";
 import { messageFor } from "../api/messages";
 import { hashSecret } from "../crypto/secrets";
 import { importKey, seal } from "../crypto/aead";
-import { LINKS_CHECKING, LINKS_NOT_CHECKED, oldTokensLine, openShareDialog, shareLinks, TOKENS_NOT_CHECKED } from "./share";
+import { aiAppsLine, LINKS_CHECKING, LINKS_NOT_CHECKED, oldTokensLine, openShareDialog, shareLinks, TOKENS_NOT_CHECKED } from "./share";
 
 const HOST = "http://localhost:8080";
 const KEY = new Uint8Array(32).fill(1);
@@ -600,6 +600,27 @@ describe("openShareDialog reset link (P2-18)", () => {
     expect(resetDialog().querySelector(".share-reset-only")?.classList.contains("secondary-button")).toBe(true);
     expect(resetDialog().querySelector(".dialog-confirm")?.textContent).toBe("Reset and revoke these");
     for (const other of ["Owner made", "Older link", "Newer link", "No creator"]) expect(text).not.toContain(other);
+  });
+
+  it("names the AI apps that stay connected, whoever's link is reset, and never revokes them (P3-19)", async () => {
+    expect(aiAppsLine(["Claude"])).toBe("The AI app Claude stays connected. You can disconnect it on the API tokens page.");
+    const web = async (id: string, name: string) => ({ ...(await tokenRow(id, name, { role: "owner", linkVersion: 1 })), kind: "web" as const });
+    const { calls, api } = tokenApi([
+      await tokenRow("tokenid0001", "Agent A", { role: "edit", linkVersion: 1 }),
+      await tokenRow("tokenid0002", "Owner made", { role: "owner", linkVersion: 1 }),
+      await web("tokenid0003", "Claude"),
+      await web("tokenid0004", "Cursor"),
+    ]);
+    const row = await openOwnerShare(api, { view: 1, edit: 1 });
+    const text = await confirmOpen(row);
+    expect(resetDialog().querySelector(".share-reset-apps")?.textContent).toBe(
+      "These AI apps stay connected: Claude, Cursor. You can disconnect them on the API tokens page.",
+    );
+    expect(resetDialog().querySelector(".share-reset-tokens")?.textContent).toBe("1 API token was created with the old link: Agent A.");
+    expect(text).not.toContain("Owner made");
+    (resetDialog().querySelector(".dialog-confirm") as HTMLElement).click();
+    await waitUntil(() => revokeStatus().textContent !== "", "the revoke status");
+    expect(revoked(calls)).toEqual(["tokenid0001"]);
   });
 
   it("a name that cannot be read is listed with the fallback text", async () => {

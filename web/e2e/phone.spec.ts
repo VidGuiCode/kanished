@@ -7,6 +7,7 @@ import {
   addCard,
   baseUrl,
   boxOf,
+  connectAiApp,
   createRoom,
   expectOneSidePanelPerPair,
   expectOnTop,
@@ -1083,13 +1084,11 @@ test.describe("API tokens page on a phone (P3-02)", () => {
     await fits();
     expect(await small()).toEqual([]);
 
-    // A web connector token: the long token and its setup lines wrap inside the screen.
+    // The token of an AI app: the long token and its setup lines wrap inside the screen.
     const name = `Phone web ${mark()}`;
-    await page.fill(".token-name-input", name);
-    await page.locator('.token-option-box input[value="web"]').check();
-    await page.click(".token-create");
-    await expect(page.locator(".token-once-title")).toHaveText("Copy your token now");
-    await expect(page.locator(".token-snippet")).toHaveCount(3);
+    await connectAiApp(page, name, { "This board": "edit" });
+    await expect(page.locator(".token-snippet")).toHaveCount(2);
+    await page.locator(".token-snippet > summary").nth(1).click();
     await fits();
     expect(await small()).toEqual([]);
     for (const box of await page.locator(".token-snippet-text").all()) {

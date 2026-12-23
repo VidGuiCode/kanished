@@ -542,7 +542,7 @@ hold for every request.
 | `PUT /ai-connection` | `{ifVersion, list}` → `200 {version}` |
 | `POST /ai-connection/token` | `{ifVersion, tokenHash, wrapped, mine, list}` → `200 {version}`; the old token stops at once |
 | `POST /ai-connection/secret` | `{ifVersion, newAuthHash, mine}` → `200 {version}`; the old `auth` stops at once |
-| `DELETE /ai-connection` | → `204` |
+| `DELETE /ai-connection`, optional `?ifVersion=<version>` | → `204`; with `ifVersion` only that version (§6.6) |
 
 ### 6.5 A person's list — `/api/v1/my-boards`
 
@@ -554,7 +554,7 @@ The sealed record behind a personal code (§9.3). The rules of §6.6 hold for ev
 | `GET /my-boards` | → `{version, list}` |
 | `PUT /my-boards` | `{ifVersion, list}` → `200 {version}` |
 | `POST /my-boards/code` | `{ifVersion, newAuthHash, list}` → `200 {version}`: replaces the hash of `auth` and the list in one transaction; no creation or storage limit applies, only the one for new codes (§6.6) |
-| `DELETE /my-boards` | → `204` |
+| `DELETE /my-boards`, optional `?ifVersion=<version>` | → `204`; with `ifVersion` only that version (§6.6) |
 
 **Retired codes.** `DELETE` and `POST …/code` keep the old hash and the day for 365 days (at most
 10 000, the oldest leave first). Every request with a retired `auth`, `POST` included, →
@@ -572,8 +572,8 @@ meantime, the answer ends before that length; the client then reads it again.
   record; an AI connection keeps its budget when `auth` is replaced) and the address budget.
   Every response has `Cache-Control: no-store`.
 - **Versions:** a record starts at version 1 and every write raises it by one. `ifVersion` that is not
-  the stored version → `409 conflict`, and nothing changes. A hash or a connection id that is in use
-  already → `409 conflict` too, with a message that says so.
+  the stored version → `409 conflict`, and nothing changes. Only a `DELETE` may leave it out. A hash or a
+  connection id that is in use already → `409 conflict` too, with a message that says so.
 - **Proof for a new record:** `room` and `roomSecret` name a link of a room that exists on this server:
   the owner link for an AI connection, any link for a person's list, never an API token. The `POST` is
   charged to the strict address budget before its body is read. A proof that fails →
@@ -733,7 +733,7 @@ An API token is a credential of **one** room for one AI agent. There are two kin
   route refuses it (§6.1).
 
 The older string `kan_web_<b64u(JSON)>` with the same JSON is **retired**: no server accepts it. Parsers
-still know it, only to say what to do instead. The tokens page stops offering `web` tokens with P3-19.
+still know it, only to say what to do instead. Nothing makes one any more.
 
 - The token's member id is `tok_<tokenId>`; creating a token also posts `member.joined`
   `{memberId:"tok_<tokenId>", name:<token name>, kind:"agent"}`.
@@ -754,8 +754,8 @@ still know it, only to say what to do instead. The tokens page stops offering `w
 ### 9.2 AI connections
 
 One AI connection lets one web AI app (claude.ai, for example) work on the boards a person chose. The
-person gives the app one token; boards are added and removed later without touching the app. The formats
-and the routes (§6.4) and `/mcp` (§11.2) are in the code; the page comes with P3-19.
+person gives the app one token; boards are added and removed later without touching the app. The formats,
+the routes (§6.4), `/mcp` (§11.2) and the page (§9.6) are in the code; OAuth (§12) is not yet.
 
 | Value | Made from | Held by |
 |---|---|---|
@@ -898,11 +898,42 @@ idempotent: browsers that merge the same lists in any order end with the same on
 - **Change the list:** one operation at a time (set or remove the entry of one room) on a fresh `GET`, then
   `PUT`; on `409` again, at most 5 times. *Add:* the room token first; when the list cannot be written,
   revoke it again. *Remove:* revoke the room token first, then remove the entry; when only the list fails,
-  say that access has ended and try again at the next visit. *Change rights:* only
-  `PATCH …/tokens/{tokenId}`.
+  say that access has ended and try again at the next visit. When the list has the board with another token
+  by then, another browser opened it again: say so, not that access has ended. When the list does not have
+  the board, it is written once more as it is: an addition that is still on its way, from any browser, then
+  gets a `409` and cannot open the board later. *Change rights:* only
+  `PATCH …/tokens/{tokenId}`. When the token is not there any more, the board stays closed until the person
+  opens it again. Entries of other boards whose token or room is surely gone leave the list with the same
+  `PUT` and never count against the 20.
 - **New token:** `POST /ai-connection/token`.
-- **Disconnect:** revoke every room token, `DELETE /ai-connection`, set `off` in the person's list. A token
-  that could not be revoked is named.
+- **Disconnect:** revoke every room token, `DELETE /ai-connection` with the version that was read, set `off`
+  in the person's list. On `409` read again, at most 5 times, and revoke what is new. A token that could not
+  be revoked is named.
+- **`404` for the browser's own secret** says only that this browser cannot manage the connection: it was
+  deleted, or another browser replaced `X` and the app works on. The page says both, nothing is revoked
+  without a click, and a token that the list may have is named. A disconnect that meets this `404`, also as
+  the answer to its `DELETE`, is no success: the app stays on the page. When the person removes it there, the
+  tokens in `known` are revoked and the browser forgets the connection; it does not set `off`.
+- **What the browser keeps:** `kanished.ai.v1` in localStorage holds `ai`, the connections in the form of
+  the `ai` entries of §9.3, so that the person's list takes them over as they are; `known`, the rooms and
+  token ids each list had when it was last read, used only when the server does not have the list any more;
+  and `steps`, what is not finished. `T` is never stored. One operation runs at a time in a browser, across
+  its tabs (Web Locks, `kanished.ai`).
+- **A closed tab or a lost answer:** a step is stored before its request. A room token whose id the answer
+  did not bring is found by its `nameBlob` in the token list. The next visit finishes a removal and a
+  disconnect; it takes back a connection whose creation was not finished and a room token that no list
+  has. A token that the list has after all stays, unless it was to be closed. Something counts as never made
+  only when a look that worked did not find it 2 minutes or more after the request; the time alone never ends
+  a step. A write to the list or the token without an answer is handled like a `409`: read again, and write
+  only when the change is missing.
+  Opening a board again ends the steps that would close its token. A step for a token `T` stays until the
+  page has shown it, so the next visit can say that nobody saw it.
+- **Ending access never waits for a note:** when the browser cannot store a step, a removal and a disconnect
+  go on without it. Everything that opens a board needs its step first.
+- **What the page says:** a board counts as closed only when its token is not in the room's token list. When
+  the answer to a change got lost, the page says that it does not know what the app may do, and it reads the
+  rights again after 2 minutes, because the lost request can arrive after a newer one. After a failure the
+  person's newest choice counts.
 
 **Personal code (P3-20, P3-21)**
 

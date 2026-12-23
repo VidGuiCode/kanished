@@ -392,6 +392,80 @@ describe("ApiClient API tokens (P3-02)", () => {
   });
 });
 
+describe("ApiClient AI connection", () => {
+  const HASH = "a".repeat(64);
+  const sealed = { wrapped: "AQw", mine: "AQm", list: "AQl" };
+  const create = { room: ROOM, roomSecret: SECRET, connectionId: ROOM, tokenHash: HASH, ...sealed };
+  const info = { connectionId: ROOM, version: 3, mine: "AQm", list: "AQl", lastUsedDay: "2026-12-23" };
+  const TOKEN = "AAAAAAAAAAA";
+  type Run = (api: ApiClient) => Promise<unknown>;
+
+  // Every call, with what goes to the server. extra stands for what a caller must never send.
+  const extra = { key: "no" };
+  const calls: [string, Run, number, unknown, string, string, unknown][] = [
+    ["createAiConnection", (a) => a.createAiConnection({ ...create, ...extra }), 201, { version: 1 }, "POST", "/ai-connection", { ...create, roomSecret: b64u(SECRET) }],
+    ["getAiConnection", (a) => a.getAiConnection(), 200, info, "GET", "/ai-connection", undefined],
+    ["replaceAiList", (a) => a.replaceAiList({ ifVersion: 1, list: "AQl", ...extra }), 200, { version: 2 }, "PUT", "/ai-connection", { ifVersion: 1, list: "AQl" }],
+    ["replaceAiToken", (a) => a.replaceAiToken({ ifVersion: 1, tokenHash: HASH, ...sealed, ...extra }), 200, { version: 2 }, "POST", "/ai-connection/token", { ifVersion: 1, tokenHash: HASH, ...sealed }],
+    ["replaceAiSecret", (a) => a.replaceAiSecret({ ifVersion: 1, newAuthHash: HASH, mine: "AQm", ...extra }), 200, { version: 2 }, "POST", "/ai-connection/secret", { ifVersion: 1, newAuthHash: HASH, mine: "AQm" }],
+    ["deleteAiConnection", (a) => a.deleteAiConnection(), 204, undefined, "DELETE", "/ai-connection", undefined],
+    ["deleteAiConnection of one version", (a) => a.deleteAiConnection(3), 204, undefined, "DELETE", "/ai-connection?ifVersion=3", undefined],
+    ["setTokenRights", (a) => a.setTokenRights(ROOM, TOKEN, "read"), 204, undefined, "PATCH", `/rooms/${ROOM}/tokens/${TOKEN}`, { rights: "read" }],
+  ];
+
+  it.each(calls)("%s sends only its fields, with the secret in the header", async (_, run, status, answer, method, path, body) => {
+    const { calls, fetchFn } = fakeFetch(() => (status === 204 ? new Response(null, { status }) : jsonResponse(status, answer)));
+    await expect(run(new ApiClient({ secret: SECRET, fetchFn }))).resolves.toEqual(answer);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe(`/api/v1${path}`);
+    expect(calls[0]?.init.method).toBe(method);
+    expect((calls[0]?.init.headers as Record<string, string>).Authorization).toBe(`Bearer ${b64u(SECRET)}`);
+    expect(calls[0]?.init.body === undefined ? undefined : JSON.parse(String(calls[0].init.body))).toEqual(body);
+  });
+
+  it.each(calls)("%s refuses an answer in another form, and passes on the server's code", async (_, run, status) => {
+    const wrong = fakeFetch(() => jsonResponse(status === 201 ? 201 : 200, { version: 0 }));
+    await expect(run(new ApiClient({ secret: SECRET, fetchFn: wrong.fetchFn }))).rejects.toMatchObject({ code: "bad_response" });
+    const conflict = fakeFetch(() => errorResponse(409, "conflict"));
+    await expect(run(new ApiClient({ secret: SECRET, fetchFn: conflict.fetchFn }))).rejects.toMatchObject({ status: 409, code: "conflict" });
+  });
+
+  it("checks every field of a connection", async () => {
+    const never = { ...info, lastUsedDay: null };
+    const read = (answer: unknown): Promise<unknown> =>
+      new ApiClient({ secret: SECRET, fetchFn: fakeFetch(() => jsonResponse(200, answer)).fetchFn }).getAiConnection();
+    await expect(read(never)).resolves.toEqual(never);
+    for (const bad of [
+      { connectionId: "x" }, { version: 1.5 }, { version: "3" }, { mine: "" }, { mine: "a b" }, { list: null },
+      { lastUsedDay: "2026-02-30" }, { lastUsedDay: undefined }, { lastUsedDay: 5 },
+    ]) {
+      await expect(read({ ...info, ...bad })).rejects.toMatchObject({ code: "bad_response" });
+    }
+  });
+
+  it("refuses a bad value before any request", async () => {
+    const { calls, fetchFn } = fakeFetch(() => jsonResponse(200, info));
+    const api = new ApiClient({ secret: SECRET, fetchFn });
+    const token = { ifVersion: 1, tokenHash: HASH, ...sealed };
+    const bad: Promise<unknown>[] = [
+      api.createAiConnection({ ...create, room: "x" }),
+      api.createAiConnection({ ...create, roomSecret: new Uint8Array(16) }),
+      api.createAiConnection({ ...create, connectionId: "x" }),
+      api.createAiConnection({ ...create, tokenHash: "A".repeat(64) }),
+      api.createAiConnection({ ...create, wrapped: "" }),
+      api.replaceAiList({ ifVersion: 0, list: "AQl" }),
+      api.replaceAiList({ ifVersion: 1, list: "" }),
+      api.replaceAiToken({ ...token, mine: "=" }),
+      api.replaceAiSecret({ ifVersion: 1, newAuthHash: "x", mine: "AQm" }),
+      api.deleteAiConnection(0),
+      api.setTokenRights(ROOM, "../x", "read"),
+      api.setTokenRights(ROOM, TOKEN, "burn" as "read"),
+    ];
+    for (const b of bad) await expect(b).rejects.toMatchObject({ status: 0, code: "bad_request" });
+    expect(calls).toEqual([]);
+  });
+});
+
 describe("ApiClient errors", () => {
   it.each([
     [429, "12", 12], [429, "0", 0], [429, null, undefined], [429, "2.5", undefined],

@@ -7,8 +7,10 @@
 // record keeps only the link this device opened with), never in a URL query.
 // A reset also names the API tokens that were created with the old link and offers to revoke them
 // with it (P3-02, OQ-19). What was answered there outlives the dialog (LinkResets): a reset whose
-// answer got lost may be stored, and then its tokens are still to be revoked.
+// answer got lost may be stored, and then its tokens are still to be revoked. The question also names
+// the web AI apps, which a reset does not disconnect (P3-19).
 import { ApiClient, ApiError } from "../api/client";
+import type { TokenInfo } from "../api/client";
 import { errorCode, messageFor, rateLimitText } from "../api/messages";
 import { importKey } from "../crypto/aead";
 import { formatLink } from "../crypto/link";
@@ -94,11 +96,18 @@ export function oldTokensLine(names: string[]): string {
   return `${count} created with the old link: ${names.join(", ")}.`;
 }
 
+// aiAppsLine names the AI apps that a reset does not disconnect (P3-19).
+export function aiAppsLine(names: string[]): string {
+  return names.length === 1
+    ? `The AI app ${names[0]} stays connected. You can disconnect it on the API tokens page.`
+    : `These AI apps stay connected: ${names.join(", ")}. You can disconnect them on the API tokens page.`;
+}
+
 // askReset opens the reset dialog. Without tokens of the old link it is the plain question (Reset /
-// Cancel). With tokens it names them and offers "Reset and revoke these" next to "Reset only". The
-// TOKENS_NOT_CHECKED line stands there when the list could not be read. Escape and Cancel answer
-// "cancel".
-function askReset(role: "edit" | "view", old: OldToken[], checkFailed: boolean): Promise<ResetChoice> {
+// Cancel). With tokens it names them and offers "Reset and revoke these" next to "Reset only". apps
+// are the AI apps that stay connected; they are named. The TOKENS_NOT_CHECKED line stands there when
+// the list could not be read. Escape and Cancel answer "cancel".
+function askReset(role: "edit" | "view", old: OldToken[], apps: string[], checkFailed: boolean): Promise<ResetChoice> {
   return new Promise((resolve, reject) => {
     const cancel = h("button", { type: "button", class: "dialog-cancel" }, "Cancel");
     const confirm = h(
@@ -114,6 +123,7 @@ function askReset(role: "edit" | "view", old: OldToken[], checkFailed: boolean):
       only = h("button", { type: "button", class: "share-reset-only secondary-button" }, "Reset only");
       actions.append(only);
     }
+    if (apps.length > 0) body.append(h("p", { class: "share-reset-apps" }, aiAppsLine(apps)));
     if (checkFailed) {
       body.append(h("p", { class: "share-reset-unchecked" }, TOKENS_NOT_CHECKED));
     }
@@ -256,12 +266,24 @@ class LinkResets {
   // tokens whose createdBy names that role and version (OQ-19). A token the owner made and
   // a token of an older or newer version are never listed. It throws when the list cannot be read.
   async tokensOfLink(role: LinkRole, version: number): Promise<OldToken[]> {
+    return (await this.tokensFor(role, version)).old;
+  }
+
+  // tokensFor gives the tokens of tokensOfLink and the names of the AI apps that stay connected: every
+  // other token of a web AI app.
+  async tokensFor(role: LinkRole, version: number): Promise<{ old: OldToken[]; apps: string[] }> {
     const { roomId, link } = this.session;
     const tokens = await this.api.listTokens(roomId);
-    const mine = tokens.filter((t) => t.createdBy?.role === role && t.createdBy.linkVersion === version);
-    if (mine.length === 0) return [];
+    const isOld = (t: TokenInfo): boolean => t.createdBy?.role === role && t.createdBy.linkVersion === version;
+    const named = tokens.filter((t) => isOld(t) || t.kind === "web");
+    if (named.length === 0) return { old: [], apps: [] };
     const key = await importKey(link.key);
-    return Promise.all(mine.map(async (t) => ({ tokenId: t.tokenId, name: await tokenName(key, roomId, t.nameBlob) })));
+    const names = await Promise.all(named.map((t) => tokenName(key, roomId, t.nameBlob)));
+    const all = named.map((t, i) => ({ old: isOld(t), tokenId: t.tokenId, name: names[i] ?? "" }));
+    return {
+      old: all.filter((t) => t.old).map(({ tokenId, name }) => ({ tokenId, name })),
+      apps: all.filter((t) => !t.old).map((t) => t.name),
+    };
   }
 
   // send resets one link: derive the next secret, send only its hash, then show the new link and deal
@@ -569,9 +591,10 @@ export async function openShareDialog(
     // An earlier answer about the same link, whose reset is not stored so far.
     const before = resets.runs[role]?.linkVersion === linkVersion ? resets.runs[role] : undefined;
     let tokens: OldToken[];
+    let apps: string[] = [];
     let tokensRead = true;
     try {
-      tokens = await resets.tokensOfLink(role, linkVersion);
+      ({ old: tokens, apps } = await resets.tokensFor(role, linkVersion));
     } catch {
       tokensRead = false;
       tokens = before?.tokens ?? [];
@@ -579,7 +602,7 @@ export async function openShareDialog(
     if (!body.isConnected) return null; // the dialog was closed meanwhile
     let choice: ResetChoice;
     try {
-      choice = await askReset(role, tokens, !tokensRead);
+      choice = await askReset(role, tokens, apps, !tokensRead);
     } catch {
       choice = "cancel";
     }

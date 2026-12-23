@@ -134,7 +134,7 @@ func TestRecordLife(t *testing.T) {
 			if _, err := in.ReplaceList(ctx, kind, randomHash(t), 1, "x", day0); !errors.Is(err, ErrRecordNotFound) {
 				t.Errorf("ReplaceList of an unknown record: %v, want ErrRecordNotFound", err)
 			}
-			if err := in.DeleteRecord(ctx, kind, randomHash(t), day0); !errors.Is(err, ErrRecordNotFound) {
+			if err := in.DeleteRecord(ctx, kind, randomHash(t), 0, day0); !errors.Is(err, ErrRecordNotFound) {
 				t.Errorf("DeleteRecord of an unknown record: %v, want ErrRecordNotFound", err)
 			}
 
@@ -144,7 +144,13 @@ func TestRecordLife(t *testing.T) {
 			in = openTestInstance(t, dir)
 			wantRecord(t, in, kind, hash, day0, want)
 
-			if err := in.DeleteRecord(ctx, kind, hash, day0); err != nil {
+			for _, wrong := range []int64{1, 3, 5, -1} { // it has version 4
+				if err := in.DeleteRecord(ctx, kind, hash, wrong, day0); !errors.Is(err, ErrConflict) {
+					t.Errorf("DeleteRecord with version %d: %v, want ErrConflict", wrong, err)
+				}
+			}
+			wantRecord(t, in, kind, hash, day0, want)
+			if err := in.DeleteRecord(ctx, kind, hash, 4, day0); err != nil {
 				t.Fatal(err)
 			}
 			gone := ErrRecordNotFound
@@ -152,7 +158,7 @@ func TestRecordLife(t *testing.T) {
 				gone = ErrRecordRetired
 			}
 			wantRecordErr(t, in, kind, hash, day0, gone)
-			if err := in.DeleteRecord(ctx, kind, hash, day0); !errors.Is(err, gone) {
+			if err := in.DeleteRecord(ctx, kind, hash, 0, day0); !errors.Is(err, gone) {
 				t.Errorf("DeleteRecord twice: %v, want %v", err, gone)
 			}
 			if _, err := in.ReplaceList(ctx, kind, hash, 4, "x", day0); !errors.Is(err, gone) {
@@ -194,7 +200,7 @@ func TestRecordBadInput(t *testing.T) {
 		"secret mine":       func() error { _, err := in.ReplaceSecret(ctx, hash, 1, other, "", day0); return err },
 		"code":              func() error { _, err := in.ReplaceCode(ctx, hash, 1, "x", "l", day0); return err },
 		"code list":         func() error { _, err := in.ReplaceCode(ctx, hash, 1, other, "", day0); return err },
-		"delete kind":       func() error { return in.DeleteRecord(ctx, "retired_codes", hash, day0) },
+		"delete kind":       func() error { return in.DeleteRecord(ctx, "retired_codes", hash, 0, day0) },
 	} {
 		if err := call(); !errors.Is(err, ErrBadInput) {
 			t.Errorf("%s: %v, want ErrBadInput", name, err)
@@ -302,7 +308,7 @@ func TestReplaceCode(t *testing.T) {
 	hash, _ := addRecord(t, in, MyBoards, day0)
 	other, _ := addRecord(t, in, MyBoards, day0)
 	deleted, _ := addRecord(t, in, MyBoards, day0)
-	if err := in.DeleteRecord(ctx, MyBoards, deleted, day0); err != nil {
+	if err := in.DeleteRecord(ctx, MyBoards, deleted, 0, day0); err != nil {
 		t.Fatal(err)
 	}
 	for name, used := range map[string]string{"its own": hash, "another": other, "a retired": deleted} {
@@ -343,7 +349,7 @@ func TestRetiredCodesLimit(t *testing.T) {
 	ctx := t.Context()
 	in := openTestInstance(t, t.TempDir())
 	first, _ := addRecord(t, in, MyBoards, day0)
-	if err := in.DeleteRecord(ctx, MyBoards, first, day0); err != nil {
+	if err := in.DeleteRecord(ctx, MyBoards, first, 0, day0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := in.db.ExecContext(ctx, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < ?)
@@ -352,7 +358,7 @@ func TestRetiredCodesLimit(t *testing.T) {
 	}
 	wantRecordErr(t, in, MyBoards, first, days(1), ErrRecordRetired)
 	second, _ := addRecord(t, in, MyBoards, days(1))
-	if err := in.DeleteRecord(ctx, MyBoards, second, days(1)); err != nil {
+	if err := in.DeleteRecord(ctx, MyBoards, second, 0, days(1)); err != nil {
 		t.Fatal(err)
 	}
 	wantRecordErr(t, in, MyBoards, second, days(1), ErrRecordRetired)
@@ -451,7 +457,7 @@ func TestWrongClockAtStart(t *testing.T) {
 		hashes[kind], recs[kind] = addRecord(t, in, kind, day0)
 	}
 	code, _ := addRecord(t, in, MyBoards, day0)
-	if err := in.DeleteRecord(ctx, MyBoards, code, day0); err != nil {
+	if err := in.DeleteRecord(ctx, MyBoards, code, 0, day0); err != nil {
 		t.Fatal(err)
 	}
 	if err := in.Close(); err != nil {
@@ -568,7 +574,7 @@ func TestWALEmptiedWhenShrinkingIsSlow(t *testing.T) {
 		return info.Size()
 	}
 	in.shrinkTime = 0
-	if err := in.DeleteRecord(ctx, MyBoards, hash, day0); err != nil {
+	if err := in.DeleteRecord(ctx, MyBoards, hash, 0, day0); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(logged.String(), "shrink instance.db") {
@@ -585,7 +591,7 @@ func TestWALEmptiedWhenShrinkingIsSlow(t *testing.T) {
 	}
 	in.shrinkTime = shrinkTime
 	other, _ := addRecord(t, in, MyBoards, day0)
-	if err := in.DeleteRecord(ctx, MyBoards, other, day0); err != nil {
+	if err := in.DeleteRecord(ctx, MyBoards, other, 0, day0); err != nil {
 		t.Fatal(err)
 	}
 	if n := size("instance.db"); n > 100_000 {
@@ -624,7 +630,7 @@ func TestListPieces(t *testing.T) {
 	if _, _, _, err := in.OpenList(ctx, hash, 4096, days(365)); !errors.Is(err, ErrRecordNotFound) {
 		t.Errorf("expired list: %v, want ErrRecordNotFound", err)
 	}
-	if err := in.DeleteRecord(ctx, MyBoards, hash, day0); err != nil {
+	if err := in.DeleteRecord(ctx, MyBoards, hash, 0, day0); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, _, err := in.OpenList(ctx, hash, 4096, day0); !errors.Is(err, ErrRecordRetired) {
@@ -875,7 +881,7 @@ func TestReplacedContentIsGone(t *testing.T) {
 			e.rec.List = next.List
 		default:
 			old.add(e.rec.Wrapped, e.rec.Mine, e.rec.List)
-			err = in.DeleteRecord(ctx, e.kind, e.hash, day0)
+			err = in.DeleteRecord(ctx, e.kind, e.hash, 0, day0)
 			live = slices.Delete(live, i, i+1)
 		}
 		if err != nil {
@@ -967,7 +973,7 @@ func TestInstanceGivesSpaceBack(t *testing.T) {
 		t.Errorf("20 lists of 100 KB took %d bytes of the total", n)
 	}
 	for _, hash := range hashes {
-		if err := in.DeleteRecord(ctx, MyBoards, hash, day0); err != nil {
+		if err := in.DeleteRecord(ctx, MyBoards, hash, 0, day0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -983,7 +989,7 @@ func TestInstanceHoldsNoDetails(t *testing.T) {
 	in := openTestInstance(t, dir)
 	addRecord(t, in, AIConnections, day0)
 	hash, _ := addRecord(t, in, MyBoards, day0)
-	if err := in.DeleteRecord(ctx, MyBoards, hash, day0); err != nil {
+	if err := in.DeleteRecord(ctx, MyBoards, hash, 0, day0); err != nil {
 		t.Fatal(err)
 	}
 	addRecord(t, in, MyBoards, day0)
@@ -1144,7 +1150,7 @@ func TestClosedInstance(t *testing.T) {
 		"ListPiece":       func() error { _, err := in.ListPiece(ctx, hash, 1, 0, 10); return err },
 		"UseAIConnection": func() error { _, err := in.UseAIConnection(ctx, rec.TokenHash, day0); return err },
 		"ReplaceList":     func() error { _, err := in.ReplaceList(ctx, AIConnections, hash, 1, "l", day0); return err },
-		"DeleteRecord":    func() error { return in.DeleteRecord(ctx, AIConnections, hash, day0) },
+		"DeleteRecord":    func() error { return in.DeleteRecord(ctx, AIConnections, hash, 0, day0) },
 		"DeleteExpired":   func() error { _, err := in.DeleteExpired(ctx, day0); return err },
 	} {
 		if err := call(); !errors.Is(err, ErrClosed) {
