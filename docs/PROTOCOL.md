@@ -990,7 +990,7 @@ length limits count that text.
 
 - `board` is the id or the name of a board. An exact id is tried first, then the names of the
   connection's list, ignoring case and spaces at the ends. A name is also taken as the tools show it, with
-  its escapes; a text that is the name of one board and the shown name of another fits both. A text in the
+  its escapes, or `(no name)` for an empty one; a text that is the name of one board and the shown name of another fits both. A text in the
   form of a room id (§1) that is not in the list is unknown and never a name: its board may have left the
   list. An empty `board` and `null` count as missing.
 
@@ -1060,8 +1060,9 @@ length limits count that text.
    answer over 64 KiB takes its memory from a share for answers; without any → `429 rate_limited` "The
    server is busy. …". An answer that is sent too slowly can end when others need its memory.
    A snapshot that is due after a change (§6.3) is made only while the share for snapshot uploads has memory
-   for it, else after 50 more events. A board over the limit of §6.3 is not turned into text to find that
-   out.
+   for it; without any, the change is saved and a later change makes the snapshot. A board over the limit of
+   §6.3 is not turned into text to find that out. As nothing stays in memory between two calls (rule 7),
+   its size is counted again after every change, not only after 500 more events.
 7. Nothing stays in memory between two calls: no key, token, list or content. The tool schemas, which hold
    nothing of a room, are built once per process. Every answer to a request with an `Authorization` header
    has `Connection: close`: the buffers of a connection that is kept would still hold the token and the

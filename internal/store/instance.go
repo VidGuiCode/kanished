@@ -503,12 +503,20 @@ func (in *Instance) UseAIConnection(ctx context.Context, tokenHash string, now i
 	}
 	rec.LastUsedDay = dayText(lastUsed)
 	if !lastUsed.Valid || lastUsed.Int64 < today {
-		if _, err := in.db.ExecContext(ctx,
-			`UPDATE ai_connections SET last_used_day = ? WHERE token_hash = ?`, today, tokenHash); err != nil {
+		if err := in.noteUse(ctx, tokenHash, today); err != nil {
 			in.log.Warn("note the use of an AI connection", "err", err)
 		}
 	}
 	return rec, nil
+}
+
+// noteUse stores the day an AI connection was used. A call from before midnight can come here after one
+// from the next day, so a day never replaces a later one.
+func (in *Instance) noteUse(ctx context.Context, tokenHash string, day int64) error {
+	_, err := in.db.ExecContext(ctx,
+		`UPDATE ai_connections SET last_used_day = ? WHERE token_hash = ? AND (last_used_day IS NULL OR last_used_day < ?)`,
+		day, tokenHash, day)
+	return err
 }
 
 // ReplaceList stores a new list and returns the new version. ifVersion must be the stored version,

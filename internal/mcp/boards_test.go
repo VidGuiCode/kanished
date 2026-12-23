@@ -383,6 +383,46 @@ func TestNameLikeAShownName(t *testing.T) {
 	}
 }
 
+// TestEntryWithoutAName: "(no name)" means the entry without a name, and a board with exactly that name.
+// Every created board has a name, so such an entry leads to the id.
+func TestEntryWithoutAName(t *testing.T) {
+	args := map[string]any{"title": "x", "column": "To do"}
+	c := newConnection(mcp.BoardEntry{ID: roomTwin1}, mcp.BoardEntry{ID: roomNotes, Name: "Notes"})
+	c.add(board(t, "Plan"), roomTwin1, "tw1nTok0001", "edit")
+	want := "Board: **Plan** (`" + roomTwin1 + "`)\n\nThe board (no name) is now called Plan. Use its id: `" + roomTwin1 + "`."
+	if text, isErr := callOn(t, connectBoards(t, c.list, nil), "create_card", "(No name)", args); !isErr || text != want || c.posted() != 0 {
+		t.Errorf("isError %v, %d changes\n got %s\nwant %s", isErr, c.posted(), text, want)
+	}
+
+	c = newConnection(mcp.BoardEntry{ID: roomTwin1}, mcp.BoardEntry{ID: roomTwin2, Name: "(no name)"})
+	c.add(board(t, "Plan"), roomTwin1, "tw1nTok0001", "edit")
+	c.add(board(t, "(no name)"), roomTwin2, "tw1nTok0002", "edit")
+	want = "More than one board is named \"(no name)\". Set board to the id of one of these. " + ask +
+		"\n\n- **(no name)** (`" + roomTwin1 + "`)\n- **(no name)** (`" + roomTwin2 + "`)"
+	if text, isErr := callOn(t, connectBoards(t, c.list, nil), "create_card", "(no name)", args); !isErr || text != want {
+		t.Errorf("isError %v\n got %s\nwant %s", isErr, text, want)
+	}
+	if c.opened.Load() != 0 || c.posted() != 0 {
+		t.Errorf("opened %d boards, %d changes", c.opened.Load(), c.posted())
+	}
+}
+
+// TestRenamedToAShownName: a board that is now named like the tools showed its old name was renamed, too.
+func TestRenamedToAShownName(t *testing.T) {
+	for _, n := range []struct{ listed, now, ref string }{
+		{"Plan · 2026", `Plan \· 2026`, `Plan \· 2026`},
+		{`Plan \· 2026`, "Plan · 2026", `Plan \· 2026`},
+		{"", "(no name)", "(no name)"},
+	} {
+		c := newConnection(mcp.BoardEntry{ID: roomMoved, Name: n.listed}, mcp.BoardEntry{ID: roomNotes, Name: "Notes"})
+		c.add(board(t, n.now), roomMoved, "m0vedTok001", "edit")
+		text, isErr := callOn(t, connectBoards(t, c.list, nil), "create_card", n.ref, map[string]any{"title": "x", "column": "To do"})
+		if !isErr || !strings.Contains(text, " is now called ") || !strings.Contains(text, "Use its id: `"+roomMoved+"`.") || c.posted() != 0 {
+			t.Errorf("%q is now %q: isError %v, %d changes, %q", n.listed, n.now, isErr, c.posted(), text)
+		}
+	}
+}
+
 // TestBoardNameWithAnID: the first line keeps its form when the name holds the id of another board.
 func TestBoardNameWithAnID(t *testing.T) {
 	name := "x (`" + roomA + "`)"

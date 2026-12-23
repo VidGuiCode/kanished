@@ -148,9 +148,10 @@ func (l *BoardList) named(ref string) []BoardEntry {
 // sameBoardName compares two names, ignoring case and spaces at the ends.
 func sameBoardName(a, b string) bool { return strings.EqualFold(plainBoardName(a), plainBoardName(b)) }
 
-// fitsBoardName reports whether a text an agent sent means the name, also as the tools show it.
+// fitsBoardName reports whether a text an agent sent means the name, also as the tools show it: with
+// escapes, or as "(no name)" when it is empty.
 func fitsBoardName(ref, name string) bool {
-	return sameBoardName(ref, name) || sameBoardName(unescapeInline(ref), name)
+	return sameBoardName(ref, name) || sameBoardName(unescapeInline(ref), name) || sameBoardName(ref, boardName(name))
 }
 
 // plainBoardName is a board name on one line. Every character that some program shows as the end of a
@@ -368,7 +369,8 @@ func (c *boardCalls) run(ctx context.Context, tool, board string, call toolCall)
 			return "", clientError(err, c.log)
 		}
 		room.first, room.name = st, st.Name
-		if b.Asked != "" && !fitsBoardName(b.Asked, st.Name) {
+		// The name of the list counts, not the text that found it: that text can fit two different names.
+		if b.Asked != "" && !sameBoardName(b.Listed, st.Name) {
 			return "", errBoardRenamed(b.Listed, st.Name, b.Identity.RoomID)
 		}
 		tools := NewTools(room, b.Identity, c.now, c.log)

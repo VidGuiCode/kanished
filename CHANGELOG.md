@@ -215,6 +215,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The card drawer: a checklist item is its tick box, its text and one `⋯` button; Edit, Move up, Move down and Delete are in that button's menu (Move up is off on the first item, Move down on the last), by mouse, touch and keyboard, and the focus is back on the button when the menu closes. A done item is struck through, and "Checklist" has its count and its bar on its own line. Priority, Start date and Due date share one row with the label above each field (two fields a row on a phone). Move to…, Archive and Delete card stay at the lower edge of the drawer while the card scrolls. A menu that has no room under its button opens above it (P2-FIX-40).
 
 ### Fixed
+- An AI app that works on several boards asks for the id when the name of a board was changed to something that looks alike, or when a board is called "(no name)". An AI connection used around midnight could end one day early (P3-FIX-05)
 - A long card title covered half of the screen on a phone while the card scrolled (P2-FIX-50)
 - A phone that was turned with a card open kept the wrong layout and could leave the page without scrolling
   (P2-FIX-50)

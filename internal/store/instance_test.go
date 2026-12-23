@@ -251,6 +251,24 @@ func TestReplaceToken(t *testing.T) {
 	}
 }
 
+// TestUseOfAnEarlierDay: two calls around midnight can note their days in the wrong order. The later day
+// stays, because the 90 days without use count from it.
+func TestUseOfAnEarlierDay(t *testing.T) {
+	ctx := t.Context()
+	in := openTestInstance(t, t.TempDir())
+	_, rec := addRecord(t, in, AIConnections, day0)
+	today := int64(day0) / dayMillis
+	for _, day := range []int64{today + 1, today} {
+		if err := in.noteUse(ctx, rec.TokenHash, day); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := in.UseAIConnection(ctx, rec.TokenHash, day0)
+	if want := dayText(sql.NullInt64{Int64: today + 1, Valid: true}); err != nil || got.LastUsedDay != want {
+		t.Errorf("last used %v, %v; want %v", got.LastUsedDay, err, want)
+	}
+}
+
 func TestReplaceSecret(t *testing.T) {
 	ctx := t.Context()
 	in := openTestInstance(t, t.TempDir())
