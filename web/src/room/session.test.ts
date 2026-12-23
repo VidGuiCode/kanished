@@ -1147,6 +1147,84 @@ describe("RoomSession live updates (P2-02)", () => {
     s.stop();
   });
 
+  // The reload reads the events after the snapshot only, so it does not see that the newer change is in
+  // the log already: just the answer to sending it again says so, when the older one is stored.
+  it.each(["once", "twice", "twice, then from a snapshot that covers both"] as const)("restored backup: a missing change does not undo a newer one that the snapshot covers (loaded %s)", async (times) => {
+    const { s, fake, streams, rejected, names, settled } = await answeredThenWaiting(OLDER, [NEWER]);
+    s.retryPending();
+    await waitUntil(() => fake.events.length === 3, "the newer change to be stored");
+    const snapshot = async (upToSeq: number): Promise<void> =>
+      fake.setSnapshot(await sealSnapshot(s.link.key, upToSeq, { raw: serializeState((await openWith(s.link.key, fake)).confirmedState) }));
+    await snapshot(3);
+    const store = fake.mocks.postEvent.getMockImplementation()!;
+    let answer: () => void = () => {};
+    fake.mocks.postEvent.mockImplementationOnce(store).mockImplementationOnce(async (roomId, body) => {
+      await new Promise<void>((resolve) => (answer = resolve));
+      return store(roomId, body);
+    });
+    const before = fake.mocks.postEvent.mock.calls.length;
+    streams[0]!.onReset?.(2);
+    await waitUntil(() => fake.mocks.postEvent.mock.calls.length === before + 2, "both changes to be sent again");
+    await s.receive(fake.events[3]!); // the older one, which leaves the queue
+    expect([s.lastSeq, s.pendingCount]).toEqual([4, 1]);
+    if (times !== "once") {
+      if (times !== "twice") await snapshot(4);
+      const loads = fake.mocks.getSnapshot.mock.calls.length;
+      streams[0]!.onReset?.(3);
+      await waitUntil(() => fake.mocks.getSnapshot.mock.calls.length === loads + 1, "the second reload");
+      await (s as unknown as { applyChain: Promise<void> }).applyChain;
+    }
+    answer();
+    await waitUntil(() => s.unsentCount === 0, "the answer to the newer one");
+    await s.retrySync();
+    await settled();
+    expect(names()).toEqual(["2", "1", "2"]);
+    expect([s.confirmedState.cards[CARD]?.title, rejected]).toEqual(["Newer", []]);
+    s.stop();
+  });
+
+  it("restored backup: an older change that went with the lost log does not make a stored newer one count as overtaken", async () => {
+    const { s, fake, streams, ids, rename, settled } = await answeredThenWaiting(OLDER, [NEWER], 6);
+    await s.receive(fake.events[5]!); // the older one is confirmed at seq 6
+    expect([s.lastSeq, s.pendingCount]).toEqual([6, 1]);
+    fake.events.length = 2;
+    s.retryPending();
+    await waitUntil(() => fake.events.length === 3, "the newer change to be stored");
+    for (let i = 4; i <= 8; i++) await rename(`n${i}`);
+    streams[0]!.onReset?.(2);
+    await settled();
+    expect(fake.events.filter((e) => e.actor === "link:edit").slice(2).map((e) => e.id)).toEqual([ids[1]]);
+    s.stop();
+  });
+
+  // The older change was confirmed at seq 6 of the lost log. The snapshot reaches past seq 6, but in the
+  // new log somebody else's change stands there. Sent again, the newer one would undo "Theirs".
+  it.each([
+    ["the event the page has last is another one", 0],
+    ["the event the page has last was deleted", 6],
+  ])("restored backup: a snapshot past the old place of a lost older change does not make a stored newer one count as overtaken (%s)", async (_name, deleted) => {
+    const { s, fake, streams, ids } = await answeredThenWaiting(OLDER, [NEWER], 6);
+    await s.receive(fake.events[5]!);
+    expect([s.lastSeq, s.pendingCount]).toEqual([6, 1]);
+    fake.events.length = 2;
+    s.retryPending();
+    await waitUntil(() => fake.events.length === 3, "the newer change to be stored");
+    const key = await importKey(s.link.key);
+    for (const title of ["n4", "n5", "n6", "n7", "Theirs"]) await pushEvent(key, fake.events, payload("card.updated", MEMBER, { cardId: CARD, title }), { actor: "link:owner" });
+    fake.setSnapshot(await sealSnapshot(s.link.key, 8, { raw: serializeState((await openWith(s.link.key, fake)).confirmedState) }));
+    const load = fake.mocks.getEvents.getMockImplementation()!;
+    fake.mocks.getEvents.mockImplementation(async (roomId, after, limit) => load(roomId, Math.max(after, deleted), limit));
+    if (deleted > 0) await s.retrySync();
+    else streams[0]!.onReset?.(2);
+    await waitUntil(() => s.lastSeq === 8 && s.unsentCount === 0, "the reload and the answer to the newer one");
+    await s.retrySync();
+    await waitUntil(() => s.unsentCount === 0, "every answer");
+    await s.retrySync();
+    expect(fake.events.filter((e) => e.actor === "link:edit").slice(2).map((e) => e.id)).toEqual([ids[1]]);
+    expect([s.pendingCount, s.confirmedState.cards[CARD]?.title]).toEqual([0, "Theirs"]);
+    s.stop();
+  });
+
   const CARD_2 = "DDDDDDDDDDD";
   const COL_2 = "EEEEEEEEEEE";
   it.each<[string, OwnChange, OwnChange, number]>([
@@ -1267,6 +1345,79 @@ describe("RoomSession live updates (P2-02)", () => {
       expect([s.lastSeq, s.state.name]).toEqual([9, "r9"]);
       expect(requests(fake)).toEqual([[3, 1]]);
       expect(fake.mocks.getSnapshot).not.toHaveBeenCalled();
+      s.stop();
+    });
+
+    // The page asks for a stream after seq 4 while a reload is under way that ends at seq 2. The server
+    // sends nothing up to 4, and a reset message that names a seq above 2 changes nothing.
+    it.each([
+      ["ends before the position of the stream", ["new 3"], 3],
+      ["has reached the position of the stream", ["new 3", "new 4"], null],
+      ["has grown past the position of the stream", ["new 3", "new 4", "new 5"], null],
+    ])("a stream that was asked for before the reload leaves no hole (the log %s)", async (_name, titles, reset) => {
+      const { s, o, key, fake } = await connected();
+      fake.events.length = 2;
+      expect(o.after()).toBe(4);
+      await s.retrySync();
+      expect(s.lastSeq).toBe(2);
+      fake.mocks.getEvents.mockClear();
+      await restore(key, fake, titles);
+      o.onOpen!();
+      if (reset !== null) o.onReset!(reset);
+      else for (const env of fake.events.slice(4)) o.onEvent(env);
+      await idle(s);
+      expect([s.lastSeq, s.state.cards[CARD]?.title]).toEqual([2 + titles.length, titles.at(-1)]);
+      // It takes the place of the check for one event, which is back with the next connect.
+      expect(requests(fake)).toEqual([[1, 500]]);
+      expect(o.after()).toBe(s.lastSeq);
+      o.onOpen!();
+      await idle(s);
+      expect(requests(fake).slice(1)).toEqual([[s.lastSeq - 1, 1]]);
+      s.stop();
+    });
+
+    it.each(["a reload", "a catch-up"] as const)("an answer of the old server that comes after %s does not make a missing change count as stored", async (how) => {
+      const { s, key, fake, open } = await connected();
+      const store = fake.mocks.postEvent.getMockImplementation()!;
+      let answer: () => void = () => {};
+      fake.mocks.postEvent.mockImplementationOnce(async (roomId, body) => {
+        const res = await store(roomId, body);
+        await new Promise<void>((resolve) => (answer = resolve));
+        return res;
+      });
+      const sent = await s.send("card.updated", { cardId: CARD, title: "Mine" });
+      await waitUntil(() => fake.events.length === 5, "the old server to store the change");
+      if (how === "a reload") await restore(key, fake, ["new 3", "new 4"]);
+      else fake.events.length = 4; // the backup lacks nothing but the change
+      for (const title of ["new 5", "new 6"]) await pushEvent(key, fake.events, payload("card.updated", MEMBER, { cardId: CARD, title }));
+      await open();
+      await s.retrySync();
+      expect([s.lastSeq, s.unsentCount]).toEqual([6, 1]);
+      answer(); // "stored at seq 5", where the new log holds somebody else's event
+      await waitUntil(() => s.unsentCount === 0, "the answer");
+      await s.retrySync();
+      expect([s.pendingCount, s.confirmedState.cards[CARD]?.title]).toEqual([0, "Mine"]);
+      expect(fake.events.slice(6).map((e) => e.id)).toEqual([(sent as { id: string }).id]);
+      s.stop();
+    });
+
+    it("a reconnect settles an answered change that only a snapshot covers", async () => {
+      const { s, key, keyBytes, fake, open } = await connected();
+      await s.send("card.updated", { cardId: CARD, title: "Mine" });
+      await s.flush();
+      const mine = fake.events.at(-1)!;
+      await restore(key, fake, ["new 3"]);
+      fake.events.push({ ...mine, seq: 4, ts: mine.ts + 1 });
+      await rename(key, fake, "new 5");
+      fake.setSnapshot(await sealSnapshot(keyBytes, 5, { raw: serializeState((await openWith(keyBytes, fake)).confirmedState) }));
+      await s.retrySync(); // the board comes from the snapshot, and the change is sent again
+      await waitUntil(() => s.unsentCount === 0, "the answer");
+      expect([s.lastSeq, s.pendingCount, s.state.cards[CARD]?.title]).toEqual([5, 1, "Mine"]);
+      fake.mocks.getEvents.mockClear();
+      await open();
+      expect([s.pendingCount, requests(fake)]).toEqual([0, [[4, 500]]]);
+      await open();
+      expect(requests(fake)).toEqual([[4, 500], [4, 1]]);
       s.stop();
     });
 

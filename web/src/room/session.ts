@@ -177,6 +177,10 @@ export class RoomSession {
   private checkedOpen = 0;
   // restores counts how often the page loaded a restored backup.
   private restores = 0;
+  // askedAfter is the position from which the newest stream request asked for events.
+  private askedAfter = 0;
+  // passed are the own changes that came to the log while others still waited (renewOvertaken).
+  private passed: { id: string; payload: Payload; seq: number }[] = [];
   private fetchedTotal = 0;
   private decryptFailsTotal = 0;
   private snapshotSeq = 0;
@@ -232,8 +236,13 @@ export class RoomSession {
     this._displayed = this._confirmed;
     this.queue = new PendingQueue({
       post: async (id, blob) => {
+        const from = this.lastSeq;
         const res = await this.api.postEvent(this.roomId, { id, blob });
-        return { seq: res.seq };
+        // The page read the log past this seq in the meantime and did not see the change. Either a
+        // snapshot covers it, or the answer is from before a restored backup and the log holds another
+        // event there. Asked again, the server says where the change is now, or stores it.
+        const missed = res.seq > from && res.seq <= this.lastSeq && this.queue.items().some((x) => x.id === id);
+        return missed ? this.api.postEvent(this.roomId, { id, blob }) : res;
       },
       onOutcome: (o, rejected) => this.onQueueOutcome(o, rejected),
       onRateLimit: (message) => {
@@ -415,7 +424,7 @@ export class RoomSession {
     this.stream = makeStream({
       api: this.api,
       roomId: this.roomId,
-      after: () => this.lastSeq,
+      after: () => (this.askedAfter = this.lastSeq),
       onEvent: (env) => {
         this.receive(env).catch((err: unknown) => this.onSyncFailure(err));
       },
@@ -433,7 +442,12 @@ export class RoomSession {
       onOpen: () => {
         this.opens += 1;
         void this.sync(async () => {
-          if (!this.checked) await this.catchUpNow(true); // sendWaiting can have done it
+          if (this.checked) return; // sendWaiting can have done it
+          // The board can have been loaded again since the request, to a lower lastSeq. The stream then
+          // leaves out the events up to askedAfter. And it brings nothing for an answered change that a
+          // snapshot covers. A whole catch-up settles both.
+          const wholeStream = this.askedAfter <= this.lastSeq && this.unsentCount === this.pendingCount;
+          await this.catchUpNow(wholeStream);
         });
       },
       onFatal: (code) => this.fatal(code),
@@ -803,6 +817,7 @@ export class RoomSession {
     const cursor = restored?.upToSeq ?? 0;
     const r = await this.fetchEvents(base, cursor, null, null);
     if (r === null) throw new Error("the log was replaced while it was read");
+    const passed = await this.stillStored(r.seen, cursor);
     // After a restored backup neither the old snapshot position nor the old details hold.
     const wentBack = restoredLog || r.state.lastSeq < this.lastSeq;
     const snapSeq = restored?.upToSeq ?? (wentBack ? 0 : this.snapshotSeq);
@@ -816,10 +831,28 @@ export class RoomSession {
     this.snapshotSeq = snapSeq;
     this._historyGapFrom = r.gapFrom;
     this._unreadable = r.unreadable; // the count of the reloaded range
+    this.passed = passed;
     this.fetchedTotal += r.fetched;
     this.decryptFailsTotal += r.decryptFails;
     this.settle(r.ignored, r.seen, wentBack);
     this.maybeWriteSnapshot();
+  }
+
+  // stillStored gives the passed changes that the loaded log holds. The seq of one can belong to a log
+  // that is gone, also when the snapshot reaches past it. So those the snapshot can cover are looked up,
+  // with one request; one that is not found no longer counts. seen are the loaded events after upToSeq.
+  private async stillStored(seen: ReadonlyMap<string, number>, upToSeq: number): Promise<typeof this.passed> {
+    const places = new Map(seen);
+    const covered = this.passed.filter((p) => p.seq <= upToSeq).map((p) => p.seq);
+    if (covered.length > 0) {
+      const after = Math.min(...covered) - 1;
+      const page = await this.api.getEvents(this.roomId, after, Math.min(500, Math.max(...covered) - after));
+      for (const env of page.events) places.set(env.id, env.seq);
+    }
+    return this.passed.flatMap((p) => {
+      const seq = places.get(p.id);
+      return seq === undefined ? [] : [{ ...p, seq }];
+    });
   }
 
   // settle ends the apply of confirmed events: the own events among them leave the queue, the
@@ -852,9 +885,11 @@ export class RoomSession {
   // it. The earlier one would undo it (an older title over the newer one), or was needed by it (a new
   // card and its description). Such a change is sent once more, as a new event after the earlier one.
   // A change that has nothing to do with the earlier one, or that would change nothing any more,
-  // stays as it is.
+  // stays as it is. A reload does not see the changes its snapshot covers: only the answer to sending
+  // such a change again says where it stands. The earlier one can have left the queue by then, so
+  // passed remembers it for as long as others wait.
   private renewOvertaken(ignored: string[], seen: ReadonlyMap<string, number>, restoredLog: boolean): void {
-    const earlier: { payload: Payload; seq: number | null }[] = []; // seq null: not in the log
+    const earlier: { id: string; payload: Payload; seq: number | null }[] = [...this.passed]; // seq null: not in the log
     for (const { id, payload, sentSeq } of [...this.queue.items()]) {
       const answered = restoredLog || sentSeq === null || sentSeq > this.lastSeq ? null : sentSeq;
       let seq = seen.get(id) ?? answered;
@@ -868,8 +903,10 @@ export class RoomSession {
           seq = null;
         }
       }
-      earlier.push({ payload, seq });
+      earlier.push({ id, payload, seq });
     }
+    const stored = earlier.flatMap((e) => (e.seq === null ? [] : [{ ...e, seq: e.seq }]));
+    this.passed = stored.length < earlier.length ? stored : [];
   }
 
   // appliesAfter says whether the reducer would apply a change once the waiting ones are stored.

@@ -534,6 +534,12 @@ data: {}
   - A later own change can still be in the log before a missing earlier one. When both name the same
     thing (card, column, label or member), or when the later one was ignored, it is sent once more
     after the earlier one, with the same blob and a **new** `id`, unless it would change nothing then.
+    A snapshot can cover the later one, so that the loaded events do not show it. Then the `seq` in the
+    answer to sending it again tells, compared with where the earlier one was stored. That place counts
+    only when the loaded log still holds the earlier one: when the snapshot covers it, the web app reads
+    the log there once.
+  - An answer can come late, from the time before the backup. When the client has read the log past its
+    `seq` since it sent the change, and did not see the change, it sends the change once more.
 - **Restored backup, and the log has grown since.** When others stored as many events as were lost,
   or more, before a client is back, its `after` is not above `lastSeq` and no `reset` comes. So a
   client remembers the event at its `lastSeq`:
@@ -541,6 +547,9 @@ data: {}
     and applies no event of the stream before the answer. A request that fails is repeated with
     backoff. Live events cost no request. `lastSeq` 0 has no event to compare. When this check has
     loaded the restored backup, the `reset` of the same stream does not load it a second time.
+    When the board was loaded again after the stream was asked for, `lastSeq` can be below that
+    `after`, and the stream leaves out the events between. The check then reads all events after
+    `lastSeq` instead of the one. So it does while an answered change was not seen in the log.
   - Every page of a load or a catch-up of the web app also starts with the event it has last.
   - When another event stands there, the client loads the room again as after a `reset`, own changes
     included. The web app and the bridge (§6.3) compare `id` and `ts`: a change that its sender sent
