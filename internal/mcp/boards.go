@@ -21,6 +21,7 @@ type BoardEntry struct {
 	Name   string // the name in the list: the one the board had when the entry was written; can be empty
 	Rights string // "read" | "edit"; only list_boards shows it
 	Closed bool   // the board is not open to this AI app any more
+	Failed bool   // the server could not find out Rights and Closed; only list_boards shows it
 }
 
 // LogValue keeps the value out of every log line: the name of a board is content.
@@ -301,6 +302,8 @@ func boardListText(entries []BoardEntry) string {
 		switch {
 		case e.Closed:
 			return ": closed, not open to this AI app any more"
+		case e.Failed:
+			return ": could not be checked, try again in a moment"
 		case e.Rights == "edit":
 			return ": read and edit"
 		default:
@@ -368,13 +371,15 @@ func (c *boardCalls) run(ctx context.Context, tool, board string, call toolCall)
 		if b.Asked != "" && !fitsBoardName(b.Asked, st.Name) {
 			return "", errBoardRenamed(b.Listed, st.Name, b.Identity.RoomID)
 		}
-		return call(ctx, NewTools(room, b.Identity, c.now, c.log))
+		tools := NewTools(room, b.Identity, c.now, c.log)
+		tools.web = true
+		return call(ctx, tools)
 	})
 	line := boardLine(room.name, b.Identity.RoomID) + "\n\n"
 	if err != nil {
-		return "", &ToolError{Msg: line + withoutBoardLines(err.Error())}
+		return "", &ToolError{Msg: line + cutText(withoutBoardLines(cutText(err.Error(), webText)), webText)}
 	}
-	return line + withoutBoardLines(text), nil
+	return line + cutText(withoutBoardLines(cutText(text, webText)), webText), nil // escapes make it longer
 }
 
 // openedRoom is the room of one call. It hands the state that was loaded for the board line to the

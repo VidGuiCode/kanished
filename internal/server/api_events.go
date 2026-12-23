@@ -194,9 +194,8 @@ type putSnapshotRequest struct {
 }
 
 // handlePostEvent answers POST /api/v1/rooms/{id}/events (edit role). New event → 201, same id
-// again → 200 with the existing seq (PROTOCOL.md §4.1). It records room activity. Each newly
-// stored event is published to the room's open streams (P2-01); the append and the publish happen
-// under the room lock so concurrent posts reach the streams in seq order.
+// again → 200 with the existing seq (PROTOCOL.md §4.1). It records room activity, and each newly
+// stored event goes to the room's open streams (P2-01).
 func (s *Server) handlePostEvent(w http.ResponseWriter, r *http.Request) {
 	roomID, cred, ok := s.authenticate(w, r, store.RoleEdit)
 	if !ok {
@@ -218,21 +217,55 @@ func (s *Server) handlePostEvent(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "blob is not a valid encrypted blob")
 		return
 	}
-	if done := s.refuseEventWhenFull(w, r, roomID, cred, req.ID); done {
+	seq, ts, existed, err := s.appendEvent(r.Context(), roomID, cred, req.ID, req.Blob)
+	if errors.Is(err, store.ErrStorageFull) {
+		httpx.WriteError(w, http.StatusInsufficientStorage, "storage_full", storageFullEventMessage)
 		return
 	}
-	var seq, ts int64
-	var existed bool
-	err := s.hub.WithRoomLock(roomID, func() error {
+	if err != nil {
+		s.writeStoreError(w, err)
+		return
+	}
+	status := http.StatusCreated
+	if existed {
+		status = http.StatusOK
+	}
+	httpx.WriteJSON(w, status, postEventResponse{Seq: seq, TS: ts})
+}
+
+// appendEvent stores one checked event of cred, publishes it to the room's open streams and records
+// room activity: the steps POST …/events and /mcp share. An event id that is stored already is an
+// idempotent retry: existed is true and nothing is published again. The append and the publish happen
+// under the room lock, so concurrent events reach the streams in seq order. The caller checks the event
+// and maps the errors (store.ErrStorageFull: the total storage limit is reached or the disk is full;
+// store.ErrRoomFull: the room is at its own limit).
+func (s *Server) appendEvent(ctx context.Context, roomID string, cred store.Credential, eventID, blob string) (seq, ts int64, existed bool, err error) {
+	used, err := s.storage.Get(ctx)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	if used >= s.cfg.MaxTotalStorage {
+		// A retry has no new data, so it gets its answer all the same.
+		seq, ts, existed, err = s.st.EventByID(ctx, roomID, cred, eventID)
+		if err != nil {
+			return 0, 0, false, err
+		}
+		if !existed {
+			return 0, 0, false, store.ErrStorageFull
+		}
+		s.touch(ctx, roomID)
+		return seq, ts, true, nil
+	}
+	err = s.hub.WithRoomLock(roomID, func() error {
 		var err error
-		seq, ts, existed, err = s.writer.AppendEvent(r.Context(), roomID, req.ID, cred, req.Blob, s.nowMillis())
+		seq, ts, existed, err = s.writer.AppendEvent(ctx, roomID, eventID, cred, blob, s.nowMillis())
 		if err != nil {
 			return err
 		}
 		if !existed {
 			// Publish only a newly stored event, never a retried one. The envelope is the same
 			// struct and JSON the GET /events handler returns (PROTOCOL.md §4.1, §7).
-			b, merr := json.Marshal(events.Envelope{Seq: seq, ID: req.ID, Actor: cred.ID, TS: ts, Blob: req.Blob})
+			b, merr := json.Marshal(events.Envelope{Seq: seq, ID: eventID, Actor: cred.ID, TS: ts, Blob: blob})
 			if merr != nil {
 				// The event is stored; clients catch up on reconnect. No content in the log.
 				s.log.Error("publish event: marshal envelope", "room", roomID, "error", merr)
@@ -242,22 +275,14 @@ func (s *Server) handlePostEvent(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	})
-	if errors.Is(err, store.ErrStorageFull) {
-		httpx.WriteError(w, http.StatusInsufficientStorage, "storage_full", storageFullEventMessage)
-		return
-	}
 	if err != nil {
-		s.writeStoreError(w, err)
-		return
+		return 0, 0, false, err
 	}
-	s.touch(r.Context(), roomID)
-	status := http.StatusCreated
-	if existed {
-		status = http.StatusOK
-	} else {
-		s.storage.Add(int64(len(req.Blob)))
+	s.touch(ctx, roomID)
+	if !existed {
+		s.storage.Add(int64(len(blob)))
 	}
-	httpx.WriteJSON(w, status, postEventResponse{Seq: seq, TS: ts})
+	return seq, ts, existed, nil
 }
 
 // handleListEvents answers GET /api/v1/rooms/{id}/events?after=&limit= (view role). A page ends at
@@ -373,7 +398,7 @@ func (s *Server) handlePutSnapshot(w http.ResponseWriter, r *http.Request) {
 }
 
 // storeSnapshot stores a checked snapshot of the server's format version and records room
-// activity: the steps PUT …/snapshot and the /mcp snapshot sink (P3-07) share (P3-11). The caller
+// activity: the steps PUT …/snapshot and the snapshot sink of /mcp share (P3-11). The caller
 // checks the request and maps the errors (store.ErrConflict: a newer snapshot exists or upToSeq is
 // ahead of the log). Never refused for the total size: a snapshot lets the server drop old events
 // (P3-15); a full disk is still an error.

@@ -55,6 +55,7 @@ type Loader struct {
 	snapUpTo  int64 // upToSeq of the snapshot the state started from (0: none), then of the last one written or refused as too large
 	decrypted int   // snapshot or events that opened with the key, over the Loader's life
 	failed    int   // snapshot or events that did not open (authentication failed)
+	wiped     bool  // Wipe was called: the Loader reads nothing any more
 	putAfter  int64 // no snapshot is written before this seq: the last upload did not finish in time
 }
 
@@ -79,6 +80,19 @@ func NewLoader(src EventSource, key crypto.Key, roomID string, l events.Limits, 
 // room was restored from a backup, so the state holds events that no longer exist.
 var errReplaced = errors.New("the log does not hold the last applied event")
 
+// errWiped is returned by a Loader after Wipe.
+var errWiped = errors.New("the board of this call is closed")
+
+// Wipe drops the key and the board. /mcp calls it at the end of every call, because nothing of a room
+// may stay in memory there. Refresh and SnapshotIfDue then return an error. Best effort: Go may have
+// made copies of the key, on the stack for example, that are only overwritten when the memory is used
+// again.
+func (l *Loader) Wipe() {
+	l.key = crypto.Key{}
+	l.state, l.started, l.wiped = nil, false, true
+	l.cursor, l.last = 0, mark{}
+}
+
 // historyGap reports that the events between the cursor and from are not stored any more.
 type historyGap struct{ from int64 }
 
@@ -98,6 +112,9 @@ func (g *historyGap) Error() string { return fmt.Sprintf("events before %d are m
 // which event on the history exists; when the log was replaced once more, the error asks to try
 // again. The next call then starts over.
 func (l *Loader) Refresh(ctx context.Context) (*events.State, error) {
+	if l.wiped {
+		return nil, errWiped
+	}
 	fresh := !l.started
 	if fresh {
 		if err := l.start(ctx); err != nil {

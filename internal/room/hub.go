@@ -260,7 +260,8 @@ func (h *Hub) PublishRoom(roomID string, info RoomEvent) {
 // WithRoomLock runs fn while holding the room's mutex, so concurrent callers for the same room
 // are serialised (events are appended and published in seq order). Different rooms do not block
 // each other. Publish only takes h.mu, never the room mutex, so it is safe to call from inside fn.
-// fn's error is returned unchanged.
+// fn's error is returned unchanged. The room is free again when fn panics, too: the panic ends one
+// request, and the next one for this room must not wait for ever.
 func (h *Hub) WithRoomLock(roomID string, fn func() error) error {
 	h.mu.Lock()
 	l, ok := h.locks[roomID]
@@ -271,17 +272,16 @@ func (h *Hub) WithRoomLock(roomID string, fn func() error) error {
 	l.refs++
 	h.mu.Unlock()
 
+	defer func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if l.refs--; l.refs == 0 {
+			delete(h.locks, roomID)
+		}
+	}()
 	l.mu.Lock()
-	err := fn()
-	l.mu.Unlock()
-
-	h.mu.Lock()
-	l.refs--
-	if l.refs == 0 {
-		delete(h.locks, roomID)
-	}
-	h.mu.Unlock()
-	return err
+	defer l.mu.Unlock()
+	return fn()
 }
 
 // DisconnectActor removes and closes every subscription of roomID whose actor is actor ("link:view",

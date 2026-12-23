@@ -45,8 +45,8 @@ stable (add, do not renumber).
 ## 3. Layer rules
 
 - `internal/store` never sees plaintext or room keys; it stores bytes it cannot read.
-- Only `internal/mcp` on the `/mcp` path (with `internal/ailist` for the list of boards) and
-  `internal/bridge` decrypt in Go. The HTTP API handlers never decrypt.
+- Only `internal/mcp` on the `/mcp` path (with `internal/ailist` for the list of boards, driven by
+  `internal/server/mcp.go` and `mcp_room.go`) and `internal/bridge` decrypt in Go. The HTTP API handlers never decrypt.
 - `web/` TypeScript and `internal/crypto` + `internal/events` implement the same format; shared
   test vectors keep them equal.
 - No package imports `cmd/`. No cyclic imports. No global mutable state except the logger.
@@ -107,7 +107,8 @@ type Limits struct{ MaxCardsPerRoom, MaxColumnsPerBoard int }
 type State struct{ … }                     // exactly PROTOCOL.md §5
 func NewState(l Limits) *State
 func (s *State) Apply(env Envelope, p Payload) bool   // false = ignored (s.Ignored++)
-func (s *State) CanonicalJSON() ([]byte, error)       // sorted keys, for vectors
+func (s *State) CanonicalJSON() ([]byte, error)       // sorted keys, for vectors and snapshots
+func (s *State) JSONSize(limit int) (size int, fits bool, err error) // bytes CanonicalJSON would have, without making them; stops above limit (P3-07)
 func LoadState(b []byte, l Limits) (*State, error)    // a snapshot, checked like the browser's parseSnapshotState: JSON.parse rules, exact shape, §6.3 content (P3-11)
 func (s *State) Blocked(cardID string) bool
 func (s *State) Overdue(cardID, today string) bool
@@ -232,17 +233,19 @@ func (h *Hub) DisconnectActor(roomID, actor string) int       // closes every su
 func (h *Hub) Publish(roomID string, m Message)               // never blocks; a full buffer drops the subscriber
 type RoomEvent struct{ ExpiresAt int64; InactivityDays int; WebConnectorActive bool; WebConnectorSince int64 } // "room" message data (P3-01)
 func (h *Hub) PublishRoom(roomID string, info RoomEvent)      // event: room, after a web token is created or revoked
-func (h *Hub) WithRoomLock(roomID string, fn func() error) error // per-room lock: append + publish in seq order
+func (h *Hub) WithRoomLock(roomID string, fn func() error) error // per-room lock: append + publish in seq order; free again after a panic
 func (h *Hub) Subscribers(roomID string) int
 func (h *Hub) CloseAll()                                      // shutdown: closes every subscription
 //   Lifecycle (P3-01: NewLifecycle, Burn — the only delete path; P4-01: Touch, Meta, ExpiresAt), Toucher and Sweeper (P4-01)
-// internal/server — handlers in api_rooms.go, api_events.go, stream.go + presence.go (P2), api_links.go (P2-18), api_tokens.go (P3), api_records.go (P3-17), mcp.go (P3), oauth.go (P3)
+// internal/server — handlers in api_rooms.go, api_events.go, stream.go + presence.go (P2), api_links.go (P2-18), api_tokens.go (P3), api_records.go (P3-17), mcp.go + mcp_room.go (P3-07), oauth.go (P3)
 // Server.SetInstance(in *store.Instance) (P3-17): cmd/kanished opens instance.db and hands it over; without one the routes
 // of the sealed records answer 503. Run deletes expired records one hour after the start and then once a day, and ends that before it returns.
 // api_records.go: recordRoute holds what differs between the two kinds; authenticateRecord checks the bearer before the
 // body, createRecord checks proof, daily limits and storage, sendList sends a person's list in pieces. authenticate (api.go) refuses tokens of kind web.
 // Server.storeSnapshot(ctx, roomID, cred, upToSeq, blob) (api_events.go, P3-11): stores a checked snapshot and records
 // activity; PUT …/snapshot and the /mcp snapshot sink share it, store.ErrConflict = newer snapshot or ahead of the log.
+// Server.appendEvent(ctx, roomID, cred, eventID, blob) (api_events.go, P3-07): storage limit, append, publish, activity; shared by
+// POST …/events and /mcp. Server.publicOrigin(r) (origin.go, P3-07): the server's own address, D-016; config.PublicURL is the setting.
 // internal/mcp — the MCP tools once for both transports (P3-04). SDK imported as mcpsdk (D-015).
 type Identity struct{ RoomID, TokenID, Rights string }      // the calling API token; Rights "read" | "edit"; no burn flag (OQ-10)
 func (id Identity) MemberID() string                        // "tok_<tokenId>"
@@ -267,18 +270,20 @@ type Loader struct{ … }                                     // snapshot + even
                                                             // loads again when the log does not continue its state, error when history is missing
 func NewLoader(src EventSource, key crypto.Key, roomID string, l events.Limits, log *slog.Logger) *Loader
 func (l *Loader) Refresh(ctx context.Context) (*events.State, error)
+func (l *Loader) Wipe()                                     // end of a /mcp call: drops the key and the board; every later Refresh fails
 const SnapshotEvery = 500                                   // PROTOCOL.md §6.3 threshold (P3-11)
 type SnapshotSink interface{ PutSnapshot(ctx context.Context, upToSeq int64, blob string) error } // bridge: HTTP PUT; /mcp: Server.storeSnapshot
 var ErrSnapshotConflict error                               // a sink's 409: a newer snapshot exists
 var ErrSnapshotLate error                                   // a sink's upload took too long: the Loader waits some events before the next try
 var ErrSnapshotTooLarge error                               // a sink's 413: the body is over the server's or a proxy's limit
+type SnapshotMemory interface{ ReserveSnapshot(size int) (release func(), ok bool) } // optional for a sink: asked before a snapshot is made (/mcp, P3-07)
 func (l *Loader) SnapshotIfDue(ctx context.Context, sink SnapshotSink) (bool, error) // edit tokens, after Append; never over missing history (PROTOCOL.md §4.6, §6.3)
 type Tools struct{ … }                                      // tool methods on one board; one call at a time per server
 func NewTools(rc RoomClient, id Identity, now func() time.Time, log *slog.Logger) *Tools
 type Options struct{ Version string; Now func() time.Time; Logger *slog.Logger }
 func NewServer(rc RoomClient, id Identity, opts Options) *mcpsdk.Server // one board: the bridge
 func NewBoardsServer(src BoardSource, opts Options) *mcpsdk.Server      // several boards (P3-18): list_boards lists them, every other tool takes `board`
-type BoardEntry struct{ ID, Name, Rights string; Closed bool }          // one board of a connection's list, without secret and key
+type BoardEntry struct{ ID, Name, Rights string; Closed, Failed bool }  // one board of a connection's list, without secret and key; Failed: could not be checked
 type Board struct{ Room RoomClient; Identity Identity; Listed, Asked string; Close func() } // opened for one call, closed after it (also after a panic)
 type BoardSource interface {                                // PROTOCOL.md §11.1
     Boards(ctx context.Context) ([]BoardEntry, error)      // for list_boards, opens none
@@ -291,8 +296,22 @@ var ErrBoardClosed error                                    // BoardList.Open: r
 // Tools and schemas are built once per process (toolDefs in server.go) and shared by all servers, so /mcp can make one server per
 // request without keeping memory. They hold nothing of a room.
 func ListBoardsText(st *events.State, roomID string) string; func BoardMarkdown(…) string; func CardMarkdown(…) string
+// internal/mcp/page.go (P3-07) — page: a text that ends at a limit and says what is missing; answers of a server for several boards
+// have at most 256 KiB, those of the bridge have no limit. checkCount (tools.go) limits what one call for a web AI app names.
 // internal/mcp/mcptest — FakeRoom (in-memory RoomClient over the real reducer) and BoardFixture, for P3-04 … P3-07 tests
-// internal/server/mcp.go — RoomClient over the Store in memory (P3-07)
+// internal/server/mcp_room.go (P3-07) — webRoom: RoomClient and EventSource over the Store for one call. Key and content live only
+// for that call; the rule stands at the type. openBoard waits for a place (Server.boards: 2 per server, 1 per connection id, for
+// memoryWait; Server.turns lets one call of a connection at a time ask for one), runs the check of the board's token, notes activity
+// and use, and returns the room and done, which wipes the key and gives the place back. A room ends after Server.callTime. stopCalls ends
+// the calls when the server stops (Server.stopping: those that wait, Server.stopped: the rest). toolError turns store errors into
+// sentences for a web AI app.
+// internal/server/mcp.go (P3-07) — /mcp: authenticateMCP finds the connection of the token and charges the budgets, readMessage takes
+// the body from the memory for uploads and refuses a batch, openCall opens the list. mcpCall is one request: check asks the room
+// about a token (every call), status answers list_boards, open opens a board. runMCP makes one mcp.NewBoardsServer per
+// request and hands it to the SDK's stateless handler through the request context; the SDK writes into an answer (answers.go). close
+// wipes the list and gives the place back when the answer has its memory (Server.answers); then handleMCP sends it. Budgets: rateLimits.mcp
+// (failures), .token ("ai:<connection id>" per request, "tok:<token id>" per opened board), .lists (list_boards).
+// Server.SetVersion(version) — what /mcp tells AI apps; cmd/kanished sets it.
 // internal/bridge — the local bridge (P3-06): one room over the HTTP API, decrypted on this machine
 type Options struct{ HTTPClient *http.Client; Log *slog.Logger; MaxRetries int; BaseDelay time.Duration; Sleep func(ctx context.Context, d time.Duration) error; Version string }
 func New(tok crypto.Token, opts Options) (*Room, error)        // local token, https (http only for localhost); no network call

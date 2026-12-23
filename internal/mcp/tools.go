@@ -15,6 +15,7 @@ type Tools struct {
 	id  Identity
 	now func() time.Time
 	log *slog.Logger
+	web bool // for a web AI app: the limits of page.go hold
 	mu  sync.Mutex
 }
 
@@ -28,6 +29,22 @@ func NewTools(rc RoomClient, id Identity, now func() time.Time, log *slog.Logger
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	return &Tools{rc: rc, id: id, now: now, log: log}
+}
+
+// maxText is the size of an answer in bytes; 0: no limit.
+func (t *Tools) maxText() int {
+	if t.web {
+		return webText
+	}
+	return 0
+}
+
+// checkCount refuses a call that names too many things, before anything is saved.
+func (t *Tools) checkCount(n int, what string) error {
+	if t.web && n > webChanges {
+		return toolErrorf("Send at most %d %s at once.", webChanges, what)
+	}
+	return nil
 }
 
 // ListBoardsInput is the input of list_boards (none).
@@ -65,7 +82,7 @@ func (t *Tools) GetBoard(ctx context.Context, in GetBoardInput) (string, error) 
 	if err != nil {
 		return "", clientError(err, t.log)
 	}
-	return BoardMarkdown(st, t.id, t.today(), in.IncludeArchived), nil
+	return boardMarkdown(st, t.id, t.today(), in.IncludeArchived, t.maxText()), nil
 }
 
 // GetCard answers get_card.
@@ -83,5 +100,5 @@ func (t *Tools) GetCard(ctx context.Context, in GetCardInput) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return CardMarkdown(st, cid, t.today()), nil
+	return cardMarkdown(st, cid, t.today(), t.maxText()), nil
 }

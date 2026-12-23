@@ -58,6 +58,43 @@ func TestLoadMaxRecords(t *testing.T) {
 	}
 }
 
+func TestPublicURL(t *testing.T) {
+	valid := map[string]string{
+		"":                               "",
+		"https://h":                      "https://h",
+		"https://h/":                     "https://h",
+		"http://h:8080":                  "http://h:8080",
+		"HTTPS://Board.Example.com:443/": "https://board.example.com",
+		"http://localhost:80":            "http://localhost",
+		"https://h:80":                   "https://h:80",
+		"http://192.0.2.1:8080":          "http://192.0.2.1:8080",
+		"http://[2001:DB8::1]:8080":      "http://[2001:db8::1]:8080",
+	}
+	for in, want := range valid {
+		cfg, err := Load(envMap(map[string]string{"KANISHED_PUBLIC_URL": in}))
+		if err != nil || cfg.PublicURL != want {
+			t.Errorf("%q: PublicURL = %q, %v; want %q", in, cfg.PublicURL, err, want)
+		}
+		if got := cfg.LogValue().String(); !strings.Contains(got, "public_url="+want) {
+			t.Errorf("%q: LogValue = %q, want the address in it", in, got)
+		}
+	}
+	for _, in := range []string{
+		"h.example.com", "ftp://h", "https://h/x", "https://h//", "https://h?q", "https://h/?", "https://h#f", "https://h/#",
+		"https://", "https:///", "https://:443", "https://h:", "https://h:0", "https://h:65536", "https://h:x",
+		"https://[::1", "https://[1:2]", "https://::1", "https:h", " https://h", "https://h\n", `https://h"x`, "https://a b",
+	} {
+		_, err := Load(envMap(map[string]string{"KANISHED_PUBLIC_URL": in}))
+		if want := fmt.Sprintf("KANISHED_PUBLIC_URL: must be an origin like https://board.example.com, got %q", in); err == nil || err.Error() != want {
+			t.Errorf("%q: error = %v, want %s", in, err, want)
+		}
+	}
+	_, err := Load(envMap(map[string]string{"KANISHED_PUBLIC_URL": "https://ana:hunter2@h"}))
+	if err == nil || !strings.Contains(err.Error(), "KANISHED_PUBLIC_URL") || strings.Contains(err.Error(), "hunter2") {
+		t.Errorf("address with a password: error = %v, want one without the password", err)
+	}
+}
+
 func TestLoadSizes(t *testing.T) {
 	cases := []struct {
 		in   string

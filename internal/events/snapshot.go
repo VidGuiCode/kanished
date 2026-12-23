@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -37,13 +38,12 @@ func LoadState(b []byte, l Limits) (*State, error) {
 	if utf16Len(b) > maxSnapshotText {
 		return nil, errSnapshot("snapshot too large")
 	}
-	tree, err := decodeTree(b)
+	s, ok, err := readSnapshot(b)
 	if err != nil {
 		return nil, errSnapshot("not JSON")
 	}
-	s, err := parseSnapshot(tree)
-	if err != nil {
-		return nil, err
+	if !ok {
+		return nil, errSnapshot("not a board state")
 	}
 	if !snapshotCrossRefsOK(s) {
 		return nil, errSnapshot("broken card or column reference")
@@ -65,7 +65,9 @@ func LoadState(b []byte, l Limits) (*State, error) {
 // code point above U+FFFF. An invalid byte counts as one U+FFFD, as the browser's decodeUtf8 makes it.
 func utf16Len(b []byte) int {
 	n := 0
-	for _, r := range string(b) {
+	for len(b) > 0 {
+		r, size := utf8.DecodeRune(b)
+		b = b[size:]
 		n++
 		if r > 0xFFFF {
 			n++
@@ -74,124 +76,195 @@ func utf16Len(b []byte) int {
 	return n
 }
 
-// decodeTree parses JSON like JavaScript's JSON.parse into map[string]any, []any, string,
-// float64, bool and nil. Of a duplicate key the last value replaces the earlier one; encoding/json
-// v2 would merge two objects under the same key, so the tree is built here from the tokens.
-func decodeTree(b []byte) (any, error) {
-	dec := jsontext.NewDecoder(bytes.NewReader(b),
-		jsontext.AllowDuplicateNames(true),
-		jsontext.AllowInvalidUTF8(true),
-	)
-	v, err := readTree(dec)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := dec.ReadToken(); !errors.Is(err, io.EOF) {
-		return nil, errors.New("data after the JSON value")
-	}
-	return v, nil
+// snapshotReader reads the JSON of a snapshot like JavaScript's JSON.parse, but keeps only what has its
+// place in a board: a value of a wrong shape is read over at once. Any edit credential may store a
+// snapshot, and 8 MiB of small junk values would take several hundred MB as a tree.
+//
+// Every method reads exactly one value and reports whether that has the right shape. A wrong value
+// does not end the reading: a later one under the same key replaces it. err is the first error of the
+// JSON itself; after it every method reports false.
+type snapshotReader struct {
+	dec *jsontext.Decoder
+	err error
 }
 
-// readTree reads one JSON value from dec.
-func readTree(dec *jsontext.Decoder) (any, error) {
-	tok, err := dec.ReadToken()
-	if err != nil {
-		return nil, err
+// readSnapshot reads the whole plaintext. Its error says only that the text is not JSON.
+func readSnapshot(b []byte) (s *State, ok bool, err error) {
+	// The Decoder reads from a bytes.Buffer without a copy of the text.
+	r := &snapshotReader{dec: jsontext.NewDecoder(bytes.NewBuffer(b),
+		jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))}
+	s, ok = r.state()
+	if r.err != nil {
+		return nil, false, r.err
 	}
-	switch tok.Kind() {
-	case 'n':
-		return nil, nil
-	case 't', 'f':
-		return tok.Bool(), nil
-	case '"':
-		return tok.String(), nil
-	case '0':
-		// A number too large for float64 is ±Infinity in JavaScript; it is never an integer.
-		f, err := tok.Float()
-		if err != nil {
-			f = math.Inf(1)
-			if strings.HasPrefix(tok.String(), "-") {
-				f = math.Inf(-1)
-			}
-		}
-		return f, nil
-	case '{':
-		m := map[string]any{}
-		for {
-			if dec.PeekKind() == '}' {
-				if _, err := dec.ReadToken(); err != nil {
-					return nil, err
-				}
-				return m, nil
-			}
-			nameTok, err := dec.ReadToken()
-			if err != nil {
-				return nil, err
-			}
-			name := nameTok.String() // read before the next call voids the token
-			v, err := readTree(dec)
-			if err != nil {
-				return nil, err
-			}
-			m[name] = v
-		}
-	case '[':
-		list := []any{}
-		for {
-			if dec.PeekKind() == ']' {
-				if _, err := dec.ReadToken(); err != nil {
-					return nil, err
-				}
-				return list, nil
-			}
-			v, err := readTree(dec)
-			if err != nil {
-				return nil, err
-			}
-			list = append(list, v)
-		}
+	if _, err := r.dec.ReadToken(); !errors.Is(err, io.EOF) {
+		return nil, false, errors.New("data after the JSON value")
 	}
-	return nil, errors.New("unexpected JSON token")
+	return s, ok, nil
 }
 
-// object is a decoded JSON object.
-type object = map[string]any
+// token reads the next token. It is void after the next call of the Decoder.
+func (r *snapshotReader) token() jsontext.Token {
+	tok, err := r.dec.ReadToken()
+	if err != nil && r.err == nil {
+		r.err = err
+	}
+	return tok
+}
 
-// exactKeys reports whether m has exactly the given keys.
-func exactKeys(m object, keys ...string) bool {
-	if len(m) != len(keys) {
+// starts reports whether the next value is of one of the kinds, and reads over any other one.
+func (r *snapshotReader) starts(kinds ...jsontext.Kind) bool {
+	if r.err != nil {
 		return false
 	}
-	for _, k := range keys {
-		if _, ok := m[k]; !ok {
-			return false
-		}
+	if slices.Contains(kinds, r.dec.PeekKind()) {
+		return true
 	}
-	return true
+	r.skip()
+	return false
 }
 
-// onlyKeys reports whether every key of m is one of keys.
-func onlyKeys(m object, keys ...string) bool {
-	for k := range m {
-		found := false
-		for _, want := range keys {
-			if k == want {
-				found = true
-				break
-			}
+// skip reads over one value.
+func (r *snapshotReader) skip() {
+	if err := r.dec.SkipValue(); err != nil && r.err == nil {
+		r.err = err
+	}
+}
+
+func (r *snapshotReader) text() (string, bool) {
+	if !r.starts('"') {
+		return "", false
+	}
+	return r.token().String(), r.err == nil
+}
+
+// textOf reads a text that valid accepts.
+func (r *snapshotReader) textOf(valid func(string) bool) (string, bool) {
+	s, ok := r.text()
+	return s, ok && valid(s)
+}
+
+func (r *snapshotReader) boolean() (bool, bool) {
+	if !r.starts('t', 'f') {
+		return false, false
+	}
+	return r.token().Kind() == 't', r.err == nil
+}
+
+// integer reads a number that asInt accepts.
+func (r *snapshotReader) integer() (int64, bool) {
+	if !r.starts('0') {
+		return 0, false
+	}
+	// A number too large for float64 is infinite in JavaScript, so it is no integer.
+	f, err := r.token().Float()
+	if err != nil {
+		return 0, false
+	}
+	return asInt(f)
+}
+
+// time reads a time of the state (§6.3): an integer from 0 to maxTime.
+func (r *snapshotReader) time() (int64, bool) {
+	n, ok := r.integer()
+	return n, ok && n >= 0 && n <= maxTime
+}
+
+// date reads a §5 date: null (nil) or a calendar date.
+func (r *snapshotReader) date() (*string, bool) {
+	if !r.starts('n', '"') {
+		return nil, false
+	}
+	if r.dec.PeekKind() == 'n' {
+		r.token()
+		return nil, r.err == nil
+	}
+	s, ok := r.textOf(IsCalendarDate)
+	return &s, ok
+}
+
+// object reads an object with exactly these keys, of which the last optional ones may be missing. read
+// reads the value of the key with that index; of a key that comes twice the last value counts.
+func (r *snapshotReader) object(keys []string, optional int, read func(key int) bool) bool {
+	if !r.starts('{') {
+		return false
+	}
+	r.token()
+	good := true
+	var seen, bad uint32 // one bit for each key
+	for r.err == nil && r.dec.PeekKind() != '}' {
+		key := slices.Index(keys, r.token().String())
+		if good = good && key >= 0; !good {
+			r.skip()
+			continue
 		}
-		if !found {
-			return false
+		seen |= 1 << key
+		if read(key) {
+			bad &^= 1 << key
+		} else {
+			bad |= 1 << key
 		}
 	}
-	return true
+	r.token()
+	required := uint32(1)<<(len(keys)-optional) - 1
+	return r.err == nil && good && bad == 0 && seen&required == required
+}
+
+// readRecords reads an object whose keys are ids. Of a key that comes twice the last value counts.
+func readRecords[T any](r *snapshotReader, validID func(string) bool, read func() (T, bool)) (map[string]T, bool) {
+	if !r.starts('{') {
+		return nil, false
+	}
+	r.token()
+	out, bad, good := map[string]T{}, map[string]bool{}, true
+	for r.err == nil && r.dec.PeekKind() != '}' {
+		id := r.token().String()
+		if good = good && validID(id); !good {
+			r.skip()
+			continue
+		}
+		if v, ok := read(); ok {
+			out[id] = v
+			delete(bad, id)
+		} else {
+			delete(out, id)
+			bad[id] = true
+		}
+	}
+	r.token()
+	return out, r.err == nil && good && len(bad) == 0
+}
+
+// readList reads an array of at most limit values.
+func readList[T any](r *snapshotReader, limit int, read func() (T, bool)) ([]T, bool) {
+	if !r.starts('[') {
+		return nil, false
+	}
+	r.token()
+	out, good := []T{}, true
+	for r.err == nil && r.dec.PeekKind() != ']' {
+		if good = good && len(out) < limit; !good {
+			r.skip()
+			continue
+		}
+		var v T
+		if v, good = read(); good {
+			out = append(out, v)
+		}
+	}
+	r.token()
+	return out, r.err == nil && good
+}
+
+// ids reads a list of ids that valid accepts.
+func (r *snapshotReader) ids(valid func(string) bool) ([]string, bool) {
+	return readList(r, math.MaxInt, func() (string, bool) { return r.textOf(valid) })
 }
 
 // asInt is JavaScript's Number.isInteger limited to the integers a float64 holds exactly
 // (|v| <= 2^53 - 1), so the value fits int64 without loss.
-func asInt(v any) (int64, bool) {
-	f, ok := v.(float64)
-	if !ok || f != math.Trunc(f) || math.Abs(f) > float64(maxAT) {
+func asInt(f float64) (int64, bool) {
+	if f != math.Trunc(f) || math.Abs(f) > float64(maxAT) {
 		return 0, false
 	}
 	return int64(f), true
@@ -200,172 +273,94 @@ func asInt(v any) (int64, bool) {
 // maxTime is the last millisecond a JavaScript Date can hold: the browser cannot show a later time.
 const maxTime = 8_640_000_000_000_000
 
-// asTime returns a time of the state (§6.3): an integer from 0 to maxTime.
-func asTime(v any) (int64, bool) {
-	n, ok := asInt(v)
-	return n, ok && n >= 0 && n <= maxTime
-}
+// validActorID follows §6.3 for history and audit `by`: a member id of §1 or "ai".
+func validActorID(s string) bool { return validMemberID(s) || s == "ai" }
 
-// asStrings returns a list of strings; anything else fails.
-func asStrings(v any) ([]string, bool) {
-	list, ok := v.([]any)
-	if !ok {
-		return nil, false
-	}
-	out := make([]string, 0, len(list))
-	for _, x := range list {
-		s, ok := x.(string)
-		if !ok {
-			return nil, false
-		}
-		out = append(out, s)
-	}
-	return out, true
-}
-
-// asDate returns a §5 date: null (nil) or a calendar date.
-func asDate(v any) (*string, bool) {
-	if v == nil {
-		return nil, true
-	}
-	s, ok := v.(string)
-	if !ok || !IsCalendarDate(s) {
-		return nil, false
-	}
-	return &s, true
-}
-
-// actorIDOK follows §6.3 for history and audit `by`: a member id of §1 or "ai".
-func actorIDOK(v any) bool {
-	s, ok := v.(string)
-	return ok && (validMemberID(s) || s == "ai")
-}
-
-// optionalRecordID reads an optional cardId or columnId context field: absent → "", present → a
-// record id of §1.
-func optionalRecordID(m object, key string) (string, bool) {
-	v, present := m[key]
-	if !present {
-		return "", true
-	}
-	s, ok := v.(string)
-	if !ok || !validShortID(s) {
-		return "", false
-	}
-	return s, true
-}
-
-// parseSnapshot checks the shape of §5 and builds the state.
-func parseSnapshot(tree any) (*State, error) {
-	top, ok := tree.(object)
-	if !ok || !exactKeys(top, "name", "members", "columns", "cards", "labels", "audit", "lastSeq", "ignored") {
-		return nil, errSnapshot("not a board state")
-	}
+// state reads the board state of §5.
+func (r *snapshotReader) state() (*State, bool) {
 	s := &State{}
-	var okName, okSeq, okIgnored bool
-	s.Name, okName = top["name"].(string)
-	s.LastSeq, okSeq = asInt(top["lastSeq"])
-	ignored, okIgnored := asInt(top["ignored"])
-	if !okName || !okSeq || s.LastSeq < 1 || !okIgnored || ignored < 0 {
-		return nil, errSnapshot("bad name, lastSeq or ignored")
-	}
-	s.Ignored = int(ignored)
-	if s.Members, ok = parseMembers(top["members"]); !ok {
-		return nil, errSnapshot("bad member")
-	}
-	if s.Labels, ok = parseLabels(top["labels"]); !ok {
-		return nil, errSnapshot("bad label")
-	}
-	if s.Columns, ok = parseColumns(top["columns"]); !ok {
-		return nil, errSnapshot("bad column")
-	}
-	if s.Cards, ok = parseCards(top["cards"]); !ok {
-		return nil, errSnapshot("bad card")
-	}
-	if s.Audit, ok = parseAudit(top["audit"]); !ok {
-		return nil, errSnapshot("bad audit entry")
-	}
-	return s, nil
+	ok := r.object([]string{"name", "members", "columns", "cards", "labels", "audit", "lastSeq", "ignored"}, 0, func(key int) (ok bool) {
+		switch key {
+		case 0:
+			s.Name, ok = r.text()
+		case 1:
+			s.Members, ok = readRecords(r, validMemberID, r.member)
+		case 2:
+			s.Columns, ok = readList(r, math.MaxInt, r.column)
+		case 3:
+			s.Cards, ok = readRecords(r, validShortID, r.card)
+		case 4:
+			s.Labels, ok = readRecords(r, validShortID, r.label)
+		case 5:
+			s.Audit, ok = readList(r, MaxAudit, r.auditEntry)
+		case 6:
+			s.LastSeq, ok = r.integer()
+			ok = ok && s.LastSeq >= 1
+		case 7:
+			var n int64
+			n, ok = r.integer()
+			s.Ignored, ok = int(n), ok && n >= 0
+		}
+		return ok
+	})
+	return s, ok
 }
 
-// parseMembers reads the members map: {name, kind} with a known kind.
-func parseMembers(v any) (map[string]Member, bool) {
-	m, ok := v.(object)
-	if !ok {
-		return nil, false
-	}
-	out := make(map[string]Member, len(m))
-	for id, raw := range m {
-		o, ok := raw.(object)
-		if !ok || !exactKeys(o, "name", "kind") {
-			return nil, false
+func (r *snapshotReader) member() (m Member, ok bool) {
+	ok = r.object([]string{"name", "kind"}, 0, func(key int) (ok bool) {
+		if key == 0 {
+			m.Name, ok = r.text()
+		} else {
+			m.Kind, ok = r.textOf(func(s string) bool { return memberKinds[s] })
 		}
-		name, ok1 := o["name"].(string)
-		kind, ok2 := o["kind"].(string)
-		if !ok1 || !ok2 || !memberKinds[kind] {
-			return nil, false
-		}
-		out[id] = Member{Name: name, Kind: kind}
-	}
-	return out, true
+		return ok
+	})
+	return m, ok
 }
 
-// parseLabels reads the labels map: {name, color}.
-func parseLabels(v any) (map[string]Label, bool) {
-	m, ok := v.(object)
-	if !ok {
-		return nil, false
-	}
-	out := make(map[string]Label, len(m))
-	for id, raw := range m {
-		o, ok := raw.(object)
-		if !ok || !exactKeys(o, "name", "color") {
-			return nil, false
+func (r *snapshotReader) label() (l Label, ok bool) {
+	ok = r.object([]string{"name", "color"}, 0, func(key int) (ok bool) {
+		if key == 0 {
+			l.Name, ok = r.text()
+		} else {
+			l.Color, ok = r.text()
 		}
-		name, ok1 := o["name"].(string)
-		color, ok2 := o["color"].(string)
-		if !ok1 || !ok2 {
-			return nil, false
-		}
-		out[id] = Label{Name: name, Color: color}
-	}
-	return out, true
+		return ok
+	})
+	return l, ok
 }
 
-// parseColumns reads the column list; column ids are unique.
-func parseColumns(v any) ([]Column, bool) {
-	list, ok := v.([]any)
-	if !ok {
+func (r *snapshotReader) column() (c Column, ok bool) {
+	ok = r.object([]string{"columnId", "title", "done", "limit", "cards"}, 0, func(key int) (ok bool) {
+		switch key {
+		case 0:
+			c.ColumnID, ok = r.text()
+		case 1:
+			c.Title, ok = r.text()
+		case 2:
+			c.Done, ok = r.boolean()
+		case 3:
+			c.Limit, ok = r.columnLimit()
+		case 4:
+			c.Cards, ok = r.ids(validShortID)
+		}
+		return ok
+	})
+	return c, ok
+}
+
+// columnLimit reads null (nil) or a number from 1 to MaxColumnLimit.
+func (r *snapshotReader) columnLimit() (*int, bool) {
+	if !r.starts('n', '0') {
 		return nil, false
 	}
-	out := make([]Column, 0, len(list))
-	seen := map[string]bool{}
-	for _, raw := range list {
-		o, ok := raw.(object)
-		if !ok || !exactKeys(o, "columnId", "title", "done", "limit", "cards") {
-			return nil, false
-		}
-		var c Column
-		var ok1, ok2, ok3, ok4 bool
-		c.ColumnID, ok1 = o["columnId"].(string)
-		c.Title, ok2 = o["title"].(string)
-		c.Done, ok3 = o["done"].(bool)
-		c.Cards, ok4 = asStrings(o["cards"])
-		if !ok1 || !ok2 || !ok3 || !ok4 || seen[c.ColumnID] {
-			return nil, false
-		}
-		if o["limit"] != nil {
-			n, ok := asInt(o["limit"])
-			if !ok || n < 1 || n > MaxColumnLimit {
-				return nil, false
-			}
-			limit := int(n)
-			c.Limit = &limit
-		}
-		seen[c.ColumnID] = true
-		out = append(out, c)
+	if r.dec.PeekKind() == 'n' {
+		r.token()
+		return nil, r.err == nil
 	}
-	return out, true
+	n, ok := r.integer()
+	limit := int(n)
+	return &limit, ok && n >= 1 && n <= MaxColumnLimit
 }
 
 // cardKeys are the keys of a card (§5).
@@ -375,206 +370,150 @@ var cardKeys = []string{
 	"createdAt", "history",
 }
 
-// parseCards reads the cards map.
-func parseCards(v any) (map[string]*Card, bool) {
-	m, ok := v.(object)
-	if !ok {
-		return nil, false
-	}
-	out := make(map[string]*Card, len(m))
-	for id, raw := range m {
-		c, ok := parseCard(raw)
-		if !ok {
-			return nil, false
-		}
-		out[id] = c
-	}
-	return out, true
-}
-
-// parseCard reads one card.
-func parseCard(v any) (*Card, bool) {
-	o, ok := v.(object)
-	if !ok || !exactKeys(o, cardKeys...) {
-		return nil, false
-	}
+func (r *snapshotReader) card() (*Card, bool) {
 	c := &Card{}
-	var oks [10]bool
-	c.Title, oks[0] = o["title"].(string)
-	c.Description, oks[1] = o["description"].(string)
-	c.ColumnID, oks[2] = o["columnId"].(string)
-	c.Archived, oks[3] = o["archived"].(bool)
-	c.Priority, oks[4] = o["priority"].(string)
-	c.StartDate, oks[5] = asDate(o["startDate"])
-	c.DueDate, oks[6] = asDate(o["dueDate"])
-	c.Assignees, oks[7] = asStrings(o["assignees"])
-	c.Labels, oks[8] = asStrings(o["labels"])
-	c.BlockedBy, oks[9] = asStrings(o["blockedBy"])
-	for _, ok := range oks {
-		if !ok {
-			return nil, false
+	ok := r.object(cardKeys, 0, func(key int) (ok bool) {
+		switch cardKeys[key] {
+		case "title":
+			c.Title, ok = r.text()
+		case "description":
+			c.Description, ok = r.text()
+		case "columnId":
+			c.ColumnID, ok = r.text()
+		case "archived":
+			c.Archived, ok = r.boolean()
+		case "priority":
+			c.Priority, ok = r.textOf(func(s string) bool { return priorities[s] })
+		case "startDate":
+			c.StartDate, ok = r.date()
+		case "dueDate":
+			c.DueDate, ok = r.date()
+		case "assignees":
+			ai := 0 // it is short, and may be there once
+			c.Assignees, ok = r.ids(func(id string) bool {
+				if id == "ai" {
+					ai++
+				}
+				return validActorID(id) && ai <= 1
+			})
+		case "labels":
+			c.Labels, ok = r.ids(validShortID)
+		case "checklist":
+			c.Checklist, ok = readList(r, math.MaxInt, r.checklistItem)
+		case "comments":
+			c.Comments, ok = readList(r, math.MaxInt, r.comment)
+		case "links":
+			c.Links, ok = readList(r, math.MaxInt, r.cardLink)
+		case "blockedBy":
+			c.BlockedBy, ok = r.ids(validShortID)
+		case "createdBy":
+			c.CreatedBy, ok = r.text()
+		case "createdAt":
+			c.CreatedAt, ok = r.time()
+		case "history":
+			c.History, ok = readList(r, MaxHistoryPerCard, r.historyEntry)
 		}
-	}
-	if !priorities[c.Priority] {
-		return nil, false
-	}
-	if c.Checklist, ok = parseChecklist(o["checklist"]); !ok {
-		return nil, false
-	}
-	if c.Comments, ok = parseComments(o["comments"]); !ok {
-		return nil, false
-	}
-	if c.Links, ok = parseLinks(o["links"]); !ok {
-		return nil, false
-	}
-	var okBy, okAt bool
-	c.CreatedBy, okBy = o["createdBy"].(string)
-	c.CreatedAt, okAt = asTime(o["createdAt"])
-	if !okBy || !okAt {
-		return nil, false
-	}
-	if c.History, ok = parseHistory(o["history"]); !ok {
-		return nil, false
-	}
-	return c, true
+		return ok
+	})
+	return c, ok
 }
 
-// parseChecklist reads a card's checklist: {itemId, text, done}.
-func parseChecklist(v any) ([]ChecklistItem, bool) {
-	list, ok := v.([]any)
-	if !ok {
-		return nil, false
-	}
-	out := make([]ChecklistItem, 0, len(list))
-	for _, raw := range list {
-		o, ok := raw.(object)
-		if !ok || !exactKeys(o, "itemId", "text", "done") {
-			return nil, false
+func (r *snapshotReader) checklistItem() (it ChecklistItem, ok bool) {
+	ok = r.object([]string{"itemId", "text", "done"}, 0, func(key int) (ok bool) {
+		switch key {
+		case 0:
+			it.ItemID, ok = r.text()
+		case 1:
+			it.Text, ok = r.text()
+		case 2:
+			it.Done, ok = r.boolean()
 		}
-		var it ChecklistItem
-		var ok1, ok2, ok3 bool
-		it.ItemID, ok1 = o["itemId"].(string)
-		it.Text, ok2 = o["text"].(string)
-		it.Done, ok3 = o["done"].(bool)
-		if !ok1 || !ok2 || !ok3 {
-			return nil, false
-		}
-		out = append(out, it)
-	}
-	return out, true
+		return ok
+	})
+	return it, ok
 }
 
-// parseComments reads a card's comments: {commentId, by, at, text, edited}.
-func parseComments(v any) ([]Comment, bool) {
-	list, ok := v.([]any)
-	if !ok {
-		return nil, false
-	}
-	out := make([]Comment, 0, len(list))
-	for _, raw := range list {
-		o, ok := raw.(object)
-		if !ok || !exactKeys(o, "commentId", "by", "at", "text", "edited") {
-			return nil, false
+func (r *snapshotReader) comment() (c Comment, ok bool) {
+	ok = r.object([]string{"commentId", "by", "at", "text", "edited"}, 0, func(key int) (ok bool) {
+		switch key {
+		case 0:
+			c.CommentID, ok = r.text()
+		case 1:
+			c.By, ok = r.text()
+		case 2:
+			c.At, ok = r.time()
+		case 3:
+			c.Text, ok = r.text()
+		case 4:
+			c.Edited, ok = r.boolean()
 		}
-		var c Comment
-		var oks [5]bool
-		c.CommentID, oks[0] = o["commentId"].(string)
-		c.By, oks[1] = o["by"].(string)
-		c.At, oks[2] = asTime(o["at"])
-		c.Text, oks[3] = o["text"].(string)
-		c.Edited, oks[4] = o["edited"].(bool)
-		for _, ok := range oks {
-			if !ok {
-				return nil, false
-			}
-		}
-		out = append(out, c)
-	}
-	return out, true
+		return ok
+	})
+	return c, ok
 }
 
-// parseLinks reads a card's links: {linkId, url, title}.
-func parseLinks(v any) ([]CardLink, bool) {
-	list, ok := v.([]any)
-	if !ok {
-		return nil, false
-	}
-	out := make([]CardLink, 0, len(list))
-	for _, raw := range list {
-		o, ok := raw.(object)
-		if !ok || !exactKeys(o, "linkId", "url", "title") {
-			return nil, false
+func (r *snapshotReader) cardLink() (l CardLink, ok bool) {
+	ok = r.object([]string{"linkId", "url", "title"}, 0, func(key int) (ok bool) {
+		switch key {
+		case 0:
+			l.LinkID, ok = r.text()
+		case 1:
+			l.URL, ok = r.text()
+		case 2:
+			l.Title, ok = r.text()
 		}
-		var l CardLink
-		var ok1, ok2, ok3 bool
-		l.LinkID, ok1 = o["linkId"].(string)
-		l.URL, ok2 = o["url"].(string)
-		l.Title, ok3 = o["title"].(string)
-		if !ok1 || !ok2 || !ok3 {
-			return nil, false
-		}
-		out = append(out, l)
-	}
-	return out, true
+		return ok
+	})
+	return l, ok
 }
 
-// parseEntry reads the fields history and audit entries share: seq >= 1, type, by (a member id
-// or "ai"), at (a time of the state), and the optional cardId and columnId.
-func parseEntry(o object) (seq int64, typ, by string, at int64, cardID, columnID string, ok bool) {
-	var okSeq, okType, okAt, okCard, okCol bool
-	seq, okSeq = asInt(o["seq"])
-	typ, okType = o["type"].(string)
-	at, okAt = asTime(o["at"])
-	cardID, okCard = optionalRecordID(o, "cardId")
-	columnID, okCol = optionalRecordID(o, "columnId")
-	if !okSeq || seq < 1 || !okType || !actorIDOK(o["by"]) || !okAt || !okCard || !okCol {
-		return 0, "", "", 0, "", "", false
-	}
-	by, _ = o["by"].(string)
-	return seq, typ, by, at, cardID, columnID, true
+// historyEntry reads seq >= 1, type, by (a member id or "ai"), at (a time of the state), and the
+// optional cardId and columnId.
+func (r *snapshotReader) historyEntry() (e HistoryEntry, ok bool) {
+	ok = r.object([]string{"seq", "type", "by", "at", "cardId", "columnId"}, 2, func(key int) (ok bool) {
+		switch key {
+		case 0:
+			e.Seq, ok = r.integer()
+			ok = ok && e.Seq >= 1
+		case 1:
+			e.Type, ok = r.text()
+		case 2:
+			e.By, ok = r.textOf(validActorID)
+		case 3:
+			e.At, ok = r.time()
+		case 4:
+			e.CardID, ok = r.textOf(validShortID)
+		case 5:
+			e.ColumnID, ok = r.textOf(validShortID)
+		}
+		return ok
+	})
+	return e, ok
 }
 
-// parseHistory reads a card's history entries.
-func parseHistory(v any) ([]HistoryEntry, bool) {
-	list, ok := v.([]any)
-	if !ok {
-		return nil, false
-	}
-	out := make([]HistoryEntry, 0, len(list))
-	for _, raw := range list {
-		o, ok := raw.(object)
-		if !ok || !onlyKeys(o, "seq", "type", "by", "at", "cardId", "columnId") {
-			return nil, false
+// auditEntry reads a historyEntry with an actor.
+func (r *snapshotReader) auditEntry() (e AuditEntry, ok bool) {
+	ok = r.object([]string{"seq", "type", "by", "at", "actor", "cardId", "columnId"}, 2, func(key int) (ok bool) {
+		switch key {
+		case 0:
+			e.Seq, ok = r.integer()
+			ok = ok && e.Seq >= 1
+		case 1:
+			e.Type, ok = r.text()
+		case 2:
+			e.By, ok = r.textOf(validActorID)
+		case 3:
+			e.At, ok = r.time()
+		case 4:
+			e.Actor, ok = r.text()
+		case 5:
+			e.CardID, ok = r.textOf(validShortID)
+		case 6:
+			e.ColumnID, ok = r.textOf(validShortID)
 		}
-		seq, typ, by, at, cardID, columnID, ok := parseEntry(o)
-		if !ok {
-			return nil, false
-		}
-		out = append(out, HistoryEntry{Seq: seq, Type: typ, By: by, At: at, CardID: cardID, ColumnID: columnID})
-	}
-	return out, true
-}
-
-// parseAudit reads the room audit entries (history fields plus actor).
-func parseAudit(v any) ([]AuditEntry, bool) {
-	list, ok := v.([]any)
-	if !ok {
-		return nil, false
-	}
-	out := make([]AuditEntry, 0, len(list))
-	for _, raw := range list {
-		o, ok := raw.(object)
-		if !ok || !onlyKeys(o, "seq", "type", "by", "at", "actor", "cardId", "columnId") {
-			return nil, false
-		}
-		seq, typ, by, at, cardID, columnID, ok := parseEntry(o)
-		actor, okActor := o["actor"].(string)
-		if !ok || !okActor {
-			return nil, false
-		}
-		out = append(out, AuditEntry{Seq: seq, Type: typ, By: by, Actor: actor, At: at, CardID: cardID, ColumnID: columnID})
-	}
-	return out, true
+		return ok
+	})
+	return e, ok
 }
 
 // snapshotCrossRefsOK checks the column lists: a listed card exists, is not archived, is listed
@@ -635,10 +574,12 @@ func snapshotRulesOK(s *State) bool {
 		}
 		keys[k] = true
 	}
+	columns := map[string]bool{}
 	for _, col := range s.Columns {
-		if !validShortID(col.ColumnID) || !trimmedText(col.Title, MaxColumnTitle) {
+		if !validShortID(col.ColumnID) || columns[col.ColumnID] || !trimmedText(col.Title, MaxColumnTitle) {
 			return false
 		}
+		columns[col.ColumnID] = true
 	}
 	for id, c := range s.Cards {
 		if !snapshotCardOK(s, id, c) {

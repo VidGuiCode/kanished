@@ -23,6 +23,9 @@ services:
       # address the proxy's requests come from: for a proxy on this host the gateway of the
       # network below, for a proxy in Docker its container network. See README.md "Quickstart".
       # KANISHED_TRUSTED_PROXIES: 172.30.80.1     # comma-separated CIDRs/IPs allowed to send X-Forwarded-For
+      # The address people open in the browser. Set it behind a reverse proxy: web AI apps are told to
+      # sign in at this address, and without it the server has to guess it from each request.
+      # KANISHED_PUBLIC_URL: https://board.example.com
       # Every setting with its default — see docs/DESIGN.md "Limits & anti-spam".
       # KANISHED_ADDR: ":8080"
       # KANISHED_DATA_DIR: /data

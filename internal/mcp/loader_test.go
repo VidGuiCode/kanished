@@ -472,3 +472,39 @@ func TestLoaderConcurrentAppend(t *testing.T) {
 		t.Fatalf("the board was loaded again: %d snapshot requests", len(src.befores))
 	}
 }
+
+func TestLoaderWipe(t *testing.T) {
+	k := testKey(t)
+	src := &fakeSource{envs: seal(t, k, 1, payloads(3))}
+	l := newTestLoader(src, k, &bytes.Buffer{})
+	if _, err := l.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if applied, known := l.Applied(3); !applied || !known {
+		t.Fatal("the loaded board does not know its last event")
+	}
+	calls := len(src.calls)
+	for range 2 { // a second Wipe changes nothing
+		l.Wipe()
+		if l.key != (crypto.Key{}) || l.state != nil {
+			t.Fatal("the key or the board is still there")
+		}
+		if st, err := l.Refresh(t.Context()); err == nil || st != nil {
+			t.Fatalf("Refresh = %v, %v; want an error", st, err)
+		}
+		if ok, err := l.SnapshotIfDue(t.Context(), &fakeSink{}); err == nil || ok {
+			t.Fatalf("SnapshotIfDue = %v, %v; want an error", ok, err)
+		}
+		if _, known := l.Applied(3); known {
+			t.Fatal("Applied still knows an event")
+		}
+	}
+	if len(src.calls) != calls {
+		t.Error("a wiped Loader still reads the room")
+	}
+	fresh := newTestLoader(src, k, &bytes.Buffer{})
+	fresh.Wipe() // before the first load
+	if _, err := fresh.Refresh(t.Context()); err == nil {
+		t.Error("Refresh works after a Wipe before the first load")
+	}
+}

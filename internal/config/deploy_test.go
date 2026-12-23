@@ -22,7 +22,7 @@ func TestDeploymentFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"KANISHED_TRUSTED_PROXIES", "\n      GOMEMLIMIT: ", "\n          memory: ", "max-size: ", "max-file: "} {
+	for _, want := range []string{"KANISHED_TRUSTED_PROXIES", "KANISHED_PUBLIC_URL", "\n      GOMEMLIMIT: ", "\n          memory: ", "max-size: ", "max-file: "} {
 		if !strings.Contains(string(compose), want) {
 			t.Errorf("docker-compose.yml: %q is missing", strings.TrimSpace(want))
 		}

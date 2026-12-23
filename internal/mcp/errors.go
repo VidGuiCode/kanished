@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strings"
 
 	"github.com/VidGuiCode/kanished/internal/events"
 )
@@ -33,16 +32,19 @@ func errCardNotFound(id string) error {
 
 // errColumnNotFound lists every column with its id, so the agent can retry with a right one.
 func errColumnNotFound(ref string, st *events.State) error {
-	parts := make([]string, 0, len(st.Columns))
-	for _, c := range st.Columns {
-		parts = append(parts, fmt.Sprintf("%s (%s)", oneLine(c.Title), c.ColumnID))
-	}
-	return toolErrorf("Column %q not found. Columns: %s.", ref, strings.Join(parts, ", "))
+	return toolErrorf("Column %q not found. Columns: %s.", ref, joinItems(errorItems, ", ", len(st.Columns), func(i int) string {
+		return fmt.Sprintf("%s (%s)", oneLine(st.Columns[i].Title), st.Columns[i].ColumnID)
+	}))
 }
 
 // errColumnAmbiguous asks for a column id when several columns share the title.
 func errColumnAmbiguous(ref string, ids []string) error {
-	return toolErrorf("More than one column is named %q; use a column id: %s.", ref, strings.Join(ids, ", "))
+	return toolErrorf("More than one column is named %q; use a column id: %s.", ref, someIDs(ids))
+}
+
+// someIDs lists ids in an error.
+func someIDs(ids []string) string {
+	return joinItems(errorItems, ", ", len(ids), func(i int) string { return ids[i] })
 }
 
 // errHistoryMissing says that the board cannot be shown: the events before seq are gone and no

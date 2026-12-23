@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -54,11 +55,22 @@ func archivedCount(st *events.State) int {
 // BoardMarkdown is the get_board answer: every column with its cards in board order, then the
 // members and the labels. today is YYYY-MM-DD (for "overdue").
 func BoardMarkdown(st *events.State, id Identity, today string, includeArchived bool) string {
-	var b strings.Builder
+	return boardMarkdown(st, id, today, includeArchived, 0)
+}
+
+// boardMarkdown is BoardMarkdown with a limit in bytes (0: none). The cards get three quarters of it.
+func boardMarkdown(st *events.State, id Identity, today string, includeArchived bool, limit int) string {
+	b := page{max: limit}
+	const cardsEnd, membersEnd = pageParts * 3 / 4, pageParts - 1
 	fmt.Fprintf(&b, "# %s\n\n", inline(st.Name))
 	fmt.Fprintf(&b, "Last change: #%d · Today: %s · You are: %s (`%s`)\n",
 		st.LastSeq, today, inlineMember(st, id.MemberID()), id.MemberID())
-	for _, col := range st.Columns {
+	for i, col := range st.Columns {
+		if b.left(cardsEnd) == 0 {
+			b.WriteString("\n")
+			b.notShown(plural(len(st.Columns)-i, "more column"))
+			break
+		}
 		head := fmt.Sprintf("## %s — %s", inline(col.Title), plural(len(col.Cards), "card"))
 		if col.Limit != nil {
 			head += fmt.Sprintf(" · limit %d", *col.Limit)
@@ -71,35 +83,36 @@ func BoardMarkdown(st *events.State, id Identity, today string, includeArchived 
 		if len(col.Cards) == 0 {
 			b.WriteString("_No cards._\n")
 		}
-		for _, cid := range col.Cards {
-			if card, ok := st.Cards[cid]; ok {
-				fmt.Fprintf(&b, "%s\n", cardLine(st, cid, card, today))
+		b.rows(len(col.Cards), cardsEnd, "card", func(i int) string {
+			card, ok := st.Cards[col.Cards[i]]
+			if !ok {
+				return ""
 			}
-		}
+			return b.cardLine(st, col.Cards[i], card, today) + "\n"
+		})
 	}
 	if includeArchived {
-		writeArchived(&b, st, today)
+		b.writeArchived(st, today, cardsEnd)
 	}
 	b.WriteString("\n## Members\n")
-	for _, mid := range sortedMembers(st) {
-		m := st.Members[mid]
-		fmt.Fprintf(&b, "- %s (`%s`, %s)\n", inline(m.Name), mid, m.Kind)
-	}
+	members := sortedMembers(st)
+	b.rows(len(members), membersEnd, "member", func(i int) string {
+		m := st.Members[members[i]]
+		return fmt.Sprintf("- %s (`%s`, %s)\n", inline(m.Name), members[i], m.Kind)
+	})
 	b.WriteString("- any agent (`ai`)\n")
 	if len(st.Labels) > 0 {
 		ids := sortedKeys(st.Labels)
-		parts := make([]string, 0, len(ids))
-		for _, lid := range ids {
-			l := st.Labels[lid]
-			parts = append(parts, fmt.Sprintf("%s (%s)", inline(l.Name), l.Color))
-		}
-		fmt.Fprintf(&b, "\n## Labels\n- %s\n", strings.Join(parts, " · "))
+		fmt.Fprintf(&b, "\n## Labels\n- %s\n", b.items(" · ", len(ids), func(i int) string {
+			l := st.Labels[ids[i]]
+			return fmt.Sprintf("%s (%s)", inline(l.Name), l.Color)
+		}))
 	}
 	return strings.TrimSuffix(b.String(), "\n")
 }
 
 // writeArchived adds the "## Archived" section: archived cards by id, each with its old column.
-func writeArchived(b *strings.Builder, st *events.State, today string) {
+func (p *page) writeArchived(st *events.State, today string, end int) {
 	var ids []string
 	for cid, c := range st.Cards {
 		if c.Archived {
@@ -107,18 +120,18 @@ func writeArchived(b *strings.Builder, st *events.State, today string) {
 		}
 	}
 	sort.Strings(ids)
-	fmt.Fprintf(b, "\n## Archived — %s\n", plural(len(ids), "card"))
+	fmt.Fprintf(p, "\n## Archived — %s\n", plural(len(ids), "card"))
 	if len(ids) == 0 {
-		b.WriteString("_No cards._\n")
+		p.WriteString("_No cards._\n")
 	}
-	for _, cid := range ids {
-		c := st.Cards[cid]
-		fmt.Fprintf(b, "%s · was in %s\n", cardLine(st, cid, c, today), inline(columnTitle(st, c.ColumnID)))
-	}
+	p.rows(len(ids), end, "card", func(i int) string {
+		c := st.Cards[ids[i]]
+		return fmt.Sprintf("%s · was in %s\n", p.cardLine(st, ids[i], c, today), inline(columnTitle(st, c.ColumnID)))
+	})
 }
 
 // cardLine is one card of get_board: id, title and the facts that are present, in a fixed order.
-func cardLine(st *events.State, cid string, c *events.Card, today string) string {
+func (p *page) cardLine(st *events.State, cid string, c *events.Card, today string) string {
 	parts := []string{fmt.Sprintf("- `%s` **%s**", cid, inline(c.Title))}
 	if c.Priority != "" && c.Priority != "none" {
 		parts = append(parts, "priority "+c.Priority)
@@ -134,24 +147,16 @@ func cardLine(st *events.State, cid string, c *events.Card, today string) string
 		parts = append(parts, due)
 	}
 	if len(c.Assignees) > 0 {
-		names := make([]string, 0, len(c.Assignees))
-		for _, a := range c.Assignees {
-			names = append(names, listed(memberName(st, a)))
-		}
-		parts = append(parts, "assigned: "+strings.Join(names, ", "))
+		parts = append(parts, "assigned: "+p.items(", ", len(c.Assignees), func(i int) string { return listed(memberName(st, c.Assignees[i])) }))
 	}
 	if len(c.Labels) > 0 {
-		names := make([]string, 0, len(c.Labels))
-		for _, lid := range c.Labels {
-			names = append(names, labelName(st, lid))
-		}
-		parts = append(parts, "labels: "+strings.Join(names, ", "))
+		parts = append(parts, "labels: "+p.items(", ", len(c.Labels), func(i int) string { return labelName(st, c.Labels[i]) }))
 	}
 	if len(c.Checklist) > 0 {
 		parts = append(parts, fmt.Sprintf("checklist %d/%d", checklistDone(c), len(c.Checklist)))
 	}
 	if active := activeBlockers(st, c); len(active) > 0 {
-		parts = append(parts, "blocked by "+backticked(active))
+		parts = append(parts, "blocked by "+p.items(", ", len(active), func(i int) string { return "`" + active[i] + "`" }))
 	}
 	return strings.Join(parts, " · ")
 }
@@ -172,15 +177,6 @@ func activeBlockers(st *events.State, c *events.Card) []string {
 func blocksNow(st *events.State, bid string) bool {
 	b, ok := st.Cards[bid]
 	return ok && !b.Archived && !st.IsDoneColumn(b.ColumnID)
-}
-
-// backticked joins ids as "`a`, `b`".
-func backticked(ids []string) string {
-	out := make([]string, len(ids))
-	for i, id := range ids {
-		out[i] = "`" + id + "`"
-	}
-	return strings.Join(out, ", ")
 }
 
 // checklistDone counts the ticked checklist items.
@@ -236,104 +232,132 @@ func sortedKeys[V any](m map[string]V) []string {
 // and a comment are put verbatim under their own heading, never into the fact lines. Titles, names
 // and checklist items stay on their one line (inline). An unknown card gives "".
 func CardMarkdown(st *events.State, cardID, today string) string {
+	return cardMarkdown(st, cardID, today, 0)
+}
+
+// cardMarkdown is CardMarkdown with a limit in bytes (0: none).
+func cardMarkdown(st *events.State, cardID, today string, limit int) string {
 	c, ok := st.Cards[cardID]
 	if !ok || c == nil {
 		return ""
 	}
-	var b strings.Builder
+	b := page{max: limit}
 	fmt.Fprintf(&b, "# %s\n\n", inline(c.Title))
 	fmt.Fprintf(&b, "- **Card:** `%s`\n", cardID)
 	fmt.Fprintf(&b, "- **Column:** %s (`%s`)\n", inline(columnTitle(st, c.ColumnID)), c.ColumnID)
 	fmt.Fprintf(&b, "- **Status:** %s\n", cardStatus(st, cardID, c))
 	fmt.Fprintf(&b, "- **Priority:** %s\n", orNone(c.Priority, "none"))
 	fmt.Fprintf(&b, "- **Dates:** %s\n", cardDates(st, cardID, c, today))
-	fmt.Fprintf(&b, "- **Assigned:** %s\n", cardAssigned(st, c))
-	fmt.Fprintf(&b, "- **Labels:** %s\n", cardLabels(st, c))
+	fmt.Fprintf(&b, "- **Assigned:** %s\n", b.cardAssigned(st, c))
+	fmt.Fprintf(&b, "- **Labels:** %s\n", b.cardLabels(st, c))
 	if len(c.BlockedBy) > 0 {
-		parts := make([]string, 0, len(c.BlockedBy))
-		for _, bid := range c.BlockedBy {
-			s := cardRef(st, bid)
-			if !blocksNow(st, bid) {
+		fmt.Fprintf(&b, "- **Blocked by:** %s\n", b.items(", ", len(c.BlockedBy), func(i int) string {
+			s := cardRef(st, c.BlockedBy[i])
+			if !blocksNow(st, c.BlockedBy[i]) {
 				s += " — no longer blocks"
 			}
-			parts = append(parts, s)
-		}
-		fmt.Fprintf(&b, "- **Blocked by:** %s\n", strings.Join(parts, ", "))
+			return s
+		}))
 	}
 	if blocks := blockedCards(st, cardID); len(blocks) > 0 {
-		parts := make([]string, 0, len(blocks))
-		for _, id := range blocks {
-			parts = append(parts, cardRef(st, id))
-		}
-		fmt.Fprintf(&b, "- **Blocks:** %s\n", strings.Join(parts, ", "))
+		fmt.Fprintf(&b, "- **Blocks:** %s\n", b.items(", ", len(blocks), func(i int) string { return cardRef(st, blocks[i]) }))
 	}
 	fmt.Fprintf(&b, "- **Created:** by %s, %s\n", inlineMember(st, c.CreatedBy), fmtTime(c.CreatedAt))
-	writeCardSections(&b, st, c)
+	b.writeCardSections(st, c)
 	return strings.TrimSuffix(b.String(), "\n")
 }
 
-// writeCardSections adds Description, Checklist, Links, Comments and History.
-func writeCardSections(b *strings.Builder, st *events.State, c *events.Card) {
-	b.WriteString("\n## Description\n\n")
+// writeCardSections adds Description, Checklist, Links, Comments and History. On a page with a limit
+// there is room for a description and a comment of full length, whatever stands before them.
+func (p *page) writeCardSections(st *events.State, c *events.Card) {
+	const descriptionEnd, checklistEnd, linksEnd = 10, 12, 13
+	p.WriteString("\n## Description\n\n")
 	if c.Description == "" {
-		b.WriteString("_No description._\n")
+		p.WriteString("_No description._\n")
 	} else {
-		b.WriteString(c.Description + "\n")
+		p.text(c.Description, p.left(descriptionEnd))
 	}
 	if len(c.Checklist) == 0 {
-		b.WriteString("\n## Checklist\n\n_None._\n")
+		p.WriteString("\n## Checklist\n\n_None._\n")
 	} else {
-		fmt.Fprintf(b, "\n## Checklist — %d/%d done\n\n", checklistDone(c), len(c.Checklist))
-		for _, it := range c.Checklist {
-			box := " "
+		fmt.Fprintf(p, "\n## Checklist — %d/%d done\n\n", checklistDone(c), len(c.Checklist))
+		p.rows(len(c.Checklist), checklistEnd, "item", func(i int) string {
+			it, box := c.Checklist[i], " "
 			if it.Done {
 				box = "x"
 			}
-			fmt.Fprintf(b, "- [%s] %s (`%s`)\n", box, inline(it.Text), it.ItemID)
-		}
+			return fmt.Sprintf("- [%s] %s (`%s`)\n", box, inline(it.Text), it.ItemID)
+		})
 	}
 	if len(c.Links) == 0 {
-		b.WriteString("\n## Links\n\n_None._\n")
+		p.WriteString("\n## Links\n\n_None._\n")
 	} else {
-		b.WriteString("\n## Links\n\n")
-		for _, l := range c.Links {
+		p.WriteString("\n## Links\n\n")
+		p.rows(len(c.Links), linksEnd, "link", func(i int) string {
+			l := c.Links[i]
 			if l.Title == "" {
-				fmt.Fprintf(b, "- %s\n", l.URL)
-			} else {
-				fmt.Fprintf(b, "- [%s](%s)\n", linkText(l.Title), l.URL)
+				return fmt.Sprintf("- %s\n", l.URL)
 			}
-		}
+			return fmt.Sprintf("- [%s](%s)\n", linkText(l.Title), l.URL)
+		})
 	}
 	if len(c.Comments) == 0 {
-		b.WriteString("\n## Comments\n\n_None._\n")
+		p.WriteString("\n## Comments\n\n_None._\n")
 	} else {
-		fmt.Fprintf(b, "\n## Comments — %d\n", len(c.Comments))
-		for _, cm := range c.Comments {
-			edited := ""
-			if cm.Edited {
-				edited = " · edited"
-			}
-			fmt.Fprintf(b, "\n**%s** · %s%s · `%s`\n\n%s\n", inlineMember(st, cm.By), fmtTime(cm.At), edited, cm.CommentID, cm.Text)
-		}
+		fmt.Fprintf(p, "\n## Comments — %d\n", len(c.Comments))
+		p.writeComments(st, c)
 	}
-	writeHistory(b, st, c)
+	p.writeHistory(st, c)
+}
+
+// writeComments adds the comments, oldest first. When not all fit, the newest ones are shown.
+func (p *page) writeComments(st *events.State, c *events.Card) {
+	free := p.left(pageParts - 1)
+	var shown []string // newest first
+	for i := len(c.Comments) - 1; i >= 0; i-- {
+		cm := c.Comments[i]
+		edited := ""
+		if cm.Edited {
+			edited = " · edited"
+		}
+		one := page{max: p.max}
+		fmt.Fprintf(&one, "\n**%s** · %s%s · `%s`\n\n", inlineMember(st, cm.By), fmtTime(cm.At), edited, cm.CommentID)
+		one.text(cm.Text, one.left(pageParts/8)-200) // 200: for the words that it was cut
+		if free -= one.Len(); free < 0 {
+			p.WriteString("\n")
+			p.notShown(plural(i+1, "older comment"))
+			break
+		}
+		shown = append(shown, one.String())
+	}
+	for _, text := range slices.Backward(shown) {
+		p.WriteString(text)
+	}
 }
 
 // writeHistory adds the last historyShown entries, oldest first.
-func writeHistory(b *strings.Builder, st *events.State, c *events.Card) {
+func (p *page) writeHistory(st *events.State, c *events.Card) {
 	h := c.History
 	if len(h) > historyShown {
-		fmt.Fprintf(b, "\n## History — last %d of %d\n\n", historyShown, len(h))
+		fmt.Fprintf(p, "\n## History — last %d of %d\n\n", historyShown, len(h))
 		h = h[len(h)-historyShown:]
 	} else {
-		b.WriteString("\n## History\n\n")
+		p.WriteString("\n## History\n\n")
 	}
 	if len(h) == 0 {
-		b.WriteString("_None._\n")
+		p.WriteString("_None._\n")
 	}
 	for _, e := range h {
-		fmt.Fprintf(b, "- #%d · %s · %s · %s\n", e.Seq, fmtTime(e.At), inlineMember(st, e.By), e.Type)
+		fmt.Fprintf(p, "- #%d · %s · %s · %s\n", e.Seq, fmtTime(e.At), inlineMember(st, e.By), p.eventType(e.Type))
 	}
+}
+
+// eventType is the type of an event as the page shows it. A snapshot can hold any text there.
+func (p *page) eventType(typ string) string {
+	if p.max == 0 {
+		return typ
+	}
+	return cutText(typ, 100)
 }
 
 // cardStatus is the first that applies: archived, done, blocked, open.
@@ -367,25 +391,20 @@ func cardDates(st *events.State, cid string, c *events.Card, today string) strin
 }
 
 // cardAssigned is "Ana (`id`), any agent (`ai`)" or "nobody".
-func cardAssigned(st *events.State, c *events.Card) string {
-	parts := make([]string, 0, len(c.Assignees))
-	for _, a := range c.Assignees {
-		parts = append(parts, fmt.Sprintf("%s (`%s`)", listed(memberName(st, a)), a))
-	}
-	return orNone(strings.Join(parts, ", "), "nobody")
+func (p *page) cardAssigned(st *events.State, c *events.Card) string {
+	return orNone(p.items(", ", len(c.Assignees), func(i int) string {
+		return fmt.Sprintf("%s (`%s`)", listed(memberName(st, c.Assignees[i])), c.Assignees[i])
+	}), "nobody")
 }
 
 // cardLabels is "copy (blue), bug (red)" or "none".
-func cardLabels(st *events.State, c *events.Card) string {
-	parts := make([]string, 0, len(c.Labels))
-	for _, lid := range c.Labels {
-		if l, ok := st.Labels[lid]; ok {
-			parts = append(parts, fmt.Sprintf("%s (%s)", listed(l.Name), l.Color))
-		} else {
-			parts = append(parts, lid)
+func (p *page) cardLabels(st *events.State, c *events.Card) string {
+	return orNone(p.items(", ", len(c.Labels), func(i int) string {
+		if l, ok := st.Labels[c.Labels[i]]; ok {
+			return fmt.Sprintf("%s (%s)", listed(l.Name), l.Color)
 		}
-	}
-	return orNone(strings.Join(parts, ", "), "none")
+		return c.Labels[i]
+	}), "none")
 }
 
 // cardRef is "`id` Title (Column)" for a card a dependency line names.

@@ -40,7 +40,7 @@ func newRecordServer(t *testing.T, w io.Writer, change func(*config.Config)) (*S
 	if change != nil {
 		change(&cfg)
 	}
-	log := slog.New(slog.NewJSONHandler(w, nil))
+	log := slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	st, err := store.Open(cfg.DataDir, log)
 	if err != nil {
 		t.Fatal(err)

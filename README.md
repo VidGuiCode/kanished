@@ -5,7 +5,7 @@
 Kanished is an ephemeral, end-to-end encrypted, AI-native kanban. Create a room in one click,
 share a link, work together — with any AI agent able to drive the board over MCP — and when the
 project ends, the room burns itself. The server stores only encrypted data. Whoever runs it
-cannot read your boards — unless a room uses a web connector token, and then the room shows it.
+cannot read your boards — unless the owner opens a room to a web AI app, and then the room shows it.
 
 ## Why
 
@@ -21,11 +21,11 @@ cannot read your boards — unless a room uses a web connector token, and then t
   owner key.
 - **End-to-end encrypted, always.** The room key lives only in the link (after the `#`), so it
   never reaches the server. The server stores and relays only encrypted data. Whoever runs it
-  cannot read your boards — unless a room uses a web connector token, and then the room shows it.
-- **AI-native via MCP.** In any room, open **API tokens** and create one for your agent. Two kinds:
-  a **local token** for the small bridge that runs next to your agent (stays fully encrypted), or
-  a **web connector token** you paste into claude.ai, Cursor or any MCP connector (the server
-  decrypts in memory while it answers; the room shows "AI connector active"). Agents can list
+  cannot read your boards — unless the owner opens a room to a web AI app, and then the room shows it.
+- **AI-native via MCP.** Two ways: a **local token** (in any room under **API tokens**) for the small
+  bridge that runs next to your agent (stays fully encrypted), or an **AI connection** for claude.ai and
+  other web AI apps: one address and one token for the boards you choose (the server decrypts in memory
+  while it answers; the room shows "AI connector active"). Agents can list
   boards, create/move/update cards, comment, and read a full card as one Markdown document.
 - **Burns when done.** The owner exports (Markdown + JSON, decrypted in the browser) and burns the
   room. Or it deletes itself after 30 days without activity — every visit or edit resets the
@@ -69,16 +69,13 @@ Then open your domain, create a room, share the join link.
 
 To run without Docker: `KANISHED_DATA_DIR=./data go run ./cmd/kanished serve`.
 
-Connect your AI agent to a room — in the room, open **Room → API tokens**, create a token, then:
+Behind a reverse proxy also set `KANISHED_PUBLIC_URL` to your address, for example
+`https://board.example.com`. Web AI apps are told to sign in there.
 
-Web connector token (claude.ai Connectors, Cursor, ...):
+### Connect an AI agent
 
-```
-URL:    https://board.example.com/mcp
-Header: Authorization: Bearer kan_web_...
-```
-
-Local token (fully encrypted, via the bridge):
+**Local token** (fully encrypted, via the bridge) — in the room, open **Room → API tokens** and create
+one:
 
 ```bash
 claude mcp add kanished -e KANISHED_TOKEN="kan_local_..." -- kanished mcp
@@ -86,6 +83,16 @@ claude mcp add kanished -e KANISHED_TOKEN="kan_local_..." -- kanished mcp
 
 (Use the equivalent `mcp add` command for your client.) `kanished mcp --token "kan_local_..."` works
 too, but other accounts on the same computer can read the arguments of a running program.
+
+**AI connection** (claude.ai and other web AI apps, several boards with one token):
+
+```
+URL:    https://board.example.com/mcp
+Header: Authorization: Bearer kan_ai_...
+```
+
+The server answers at this address, but the page that makes the connection and shows its token is not
+there yet. Older tokens that begin with `kan_web_` do not work any more.
 
 ### The kanished program
 
@@ -109,7 +116,7 @@ The exact list is [PROTOCOL.md §11](docs/PROTOCOL.md#11-mcp-tools).
 ## Roadmap
 
 - [ ] v0.2 — Together: create and go, Share and owner key, several people live on one board
-- [ ] v0.3 — AI agents: API tokens, the local bridge and the web connector drive the board
+- [ ] v0.3 — AI agents: API tokens, the local bridge and web AI apps drive the board
 - [ ] v0.4 — Ephemeral and safe: inactivity timer, export, burn, limits
 - [ ] v1.0 — Release: hardened, documented, multi-arch image
 

@@ -720,6 +720,12 @@ func TestListSeveralBoards(t *testing.T) {
 	if text, isErr := callOn(t, cs, "list_boards", "", nil); isErr || !strings.HasPrefix(text, "1 board in this connection:\n\n- **Website relaunch** (`"+roomA+"`): read only\n") {
 		t.Errorf("isError %v %q", isErr, text)
 	}
+	c.list.Status = func(_ context.Context, entries []mcp.BoardEntry) ([]mcp.BoardEntry, error) {
+		return []mcp.BoardEntry{{ID: entries[0].ID, Name: entries[0].Name, Failed: true}}, nil
+	}
+	if text, isErr := callOn(t, cs, "list_boards", "", nil); isErr || !strings.Contains(text, "(`"+roomA+"`): could not be checked, try again in a moment\n") {
+		t.Errorf("isError %v %q", isErr, text)
+	}
 	c.list.Status = func(context.Context, []mcp.BoardEntry) ([]mcp.BoardEntry, error) {
 		return nil, &mcp.ToolError{Msg: mcp.RateLimitMessage(9)}
 	}

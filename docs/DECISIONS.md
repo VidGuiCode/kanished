@@ -128,6 +128,21 @@ a dependency or changing an approach described here. Never delete an entry; mark
   Since P3-18 `internal/mcp` has the one `SchemaCache` of the process itself and builds every schema
   once; `mcp.Options` has no `SchemaCache` any more.
 
+### D-016 The server's own address: a setting first, then the request
+- **Date:** 2026-12-23 · **Task:** P3-07 · **Status:** accepted
+- **Decision:** `publicOrigin` gives the address that goes into the `WWW-Authenticate` header of `/mcp`
+  and into the OAuth metadata. It is `KANISHED_PUBLIC_URL` when that is set. Else it is the request's
+  `Host` with `https` when the connection has TLS, or when the peer is in `KANISHED_TRUSTED_PROXIES` and
+  sends exactly one `X-Forwarded-Proto` header with the value `https`; in every other case `http`.
+  `X-Forwarded-Host` and `Forwarded` are ignored. The setting takes only an origin and is stored as
+  browsers write one: lower case, no default port, no slash at the end.
+- **Reason:** a first test on `localhost` must work without a setting, but an AI app follows this address
+  to sign in, so a header that any client can send must not choose the scheme. Clients compare the
+  address as text, so `https://Board.example.com:443/` in the setting would fail for no visible reason.
+- **Consequences:** `KANISHED_PUBLIC_URL` is recommended behind every reverse proxy, and needed when the
+  proxy changes `Host` or does not send `X-Forwarded-Proto`. Without it the address depends on the
+  request, so it goes only into the answer to that request and is never stored.
+
 ### D-018 Rooms-per-IP counters in memory
 
 Accepted 2026-12-11 for P4-05. Each successful room creation uses one slot in a sliding
@@ -218,6 +233,18 @@ compaction to delete old events and reclaim space. New events must fit the room 
   - at most 50 room files open at once, each with a page cache of 128 KiB; the least recently used
     idle one is closed. Opening a room again takes about half a millisecond, and waits until the
     old connection is closed;
+  - at most 2 boards decrypted at once for web AI apps, 1 per AI connection (P3-07). A tool call holds
+    its place until the board is dropped and its answer has memory, at most about 20 s; one that finds
+    none waits up to 5 s. Stored events are read in pages of 1 MiB, and a snapshot is read within the
+    8 MiB that all readers of snapshots share. Of one connection only one call at a time asks for a
+    place. Two AI connections with a call after another can still occupy `/mcp` for the others; there is
+    no order among connections, and the rest of the server is not touched by it;
+  - the text of a tool on `/mcp` has at most 256 KiB. The answer is complete before its first byte is
+    sent, and it holds nothing but its text while the client reads. Answers over 64 KiB share 4 MiB, 2 MiB
+    of it per AI connection. When that is used up, the answer that has been sent for longest, and for over a
+    second, ends; without any the request gets `429`;
+  - a snapshot that a tool call makes takes its memory from the 24 MiB for snapshot uploads, three times
+    its size, and waits for none. The size of a board is counted before its text is made;
   - `GOMEMLIMIT` in the compose file makes Go collect garbage before the container limit is near.
 - **Reason:** rate limits count requests, not what a request holds, or for how long. Any holder of
   a room link could keep enough data in memory to have the container killed, for every room.
@@ -227,7 +254,7 @@ compaction to delete old events and reclaim space. New events must fit the room 
   arrived, so without an order among them they would wait for each other until all are refused.
 - **Consequences:** the bounds are constants, not settings. A client must follow `lastSeq` and never
   take a short page for the end of the log (all clients so far do). A new handler reads its body
-  with `decodeJSON` and does not hold more than about 64 KiB while it writes. A flood that is fast
+  with `decodeJSON` and does not hold more than about 64 KiB while it writes, or takes a share. A flood that is fast
   enough can still take the server's time; that is left to the reverse proxy.
 
 ### D-031 Motion plays after the state change, never before it
@@ -265,8 +292,8 @@ compaction to delete old events and reclaim space. New events must fit the room 
 - **Rejected:** new room tokens with every new AI token (helps only against a thief who has the token
   **and** an old copy of the database); turns between waiting connections (one place per connection is
   enough); deleting unused connections after 7 days (surprises people who connect later).
-- **Consequences:** the format is fixed by `testdata/vectors/ai.json`. The routes, `/mcp` and the pages
-  follow in P3-17 to P3-21, P3-07 and P3-08. A new secret type implements `LogValue`.
+- **Consequences:** the format is fixed by `testdata/vectors/ai.json`. The routes came
+  with P3-17 and `/mcp` with P3-07; the pages follow in P3-19 to P3-21 and P3-08. A new secret type implements `LogValue`.
 
 ### D-033 `instance.db`: one file beside the rooms, and boards do not depend on it
 - **Date:** 2026-12-23 · **Task:** P3-17 · **Status:** accepted
@@ -283,6 +310,26 @@ compaction to delete old events and reclaim space. New events must fit the room 
 - **Consequences:** the operator learns of a broken file from the log and from the `503`; `/healthz` stays
   `200`. A new column with sealed content goes after `pad`. A server that never runs for an hour keeps
   expired records in the file, but opens none of them.
+
+### D-034 `/mcp` keeps nothing, and only the token counts
+- **Date:** 2026-12-23 · **Task:** P3-07 · **Status:** accepted
+- **Decision:** every request to `/mcp` stands alone: the SDK's handler runs stateless with JSON answers, and
+  each request gets its own MCP server (the tool schemas are built once). The SDK gets no logger. Its
+  check of the `Host` header for local addresses is off, and `Origin` is not checked. A call that waits for
+  a board ends when its client is gone; a call that has opened one runs to its end, for at most 20 s, and for
+  5 s when the server stops. A connection that carried a token is closed after its answer.
+- **Reason:** a session would hold the list key between calls. The lines of the SDK can repeat what a client
+  sent (the id of a message, the reason of a cancelled call) and, after a mistake in the SDK, a whole
+  result. The two header checks protect servers that trust everyone who reaches them, or a cookie; here
+  a request without the token gets nothing, a browser adds the token by itself for no page, and no answer
+  has a CORS header. A refused `Host` would break every reverse proxy on the same machine, a refused
+  `Origin` AI apps that send one. A tool that is cut off between two events would leave a card without its
+  labels; the time limit is there because others wait for the place, and a call changes at most 50 things, so
+  it is met only when something is wrong. `net/http` keeps the buffers of an open connection as they are, with
+  the token in them. The reverse proxy keeps the connections of the AI apps, so they lose nothing.
+- **Consequences:** the request log is the only trace of a message that the SDK refuses. The MCP
+  specification asks servers to check `Origin`; whoever adds a credential that a browser sends by itself has
+  to add that check first.
 
 ## Workflow
 

@@ -755,7 +755,7 @@ still know it, only to say what to do instead. The tokens page stops offering `w
 
 One AI connection lets one web AI app (claude.ai, for example) work on the boards a person chose. The
 person gives the app one token; boards are added and removed later without touching the app. The formats
-and the routes (§6.4) are in the code; `/mcp` comes with P3-07 (§11.2), the page with P3-19.
+and the routes (§6.4) and `/mcp` (§11.2) are in the code; the page comes with P3-19.
 
 | Value | Made from | Held by |
 |---|---|---|
@@ -935,7 +935,7 @@ idempotent: browsers that merge the same lists in any order end with the same on
 | 403 | `record_limit_reached` | `KANISHED_MAX_RECORDS` sealed records of this kind exist (§6.6) |
 | 404 | `room_not_found` | unknown, burned or expired room |
 | 404 | `not_found` | other resources, also a sealed record that is unknown, deleted or expired (§6.6) (`no_snapshot` is not used: a missing snapshot is `200` with `blob: null`, §6.1) |
-| 405 | `method_not_allowed` | `HEAD` on the stream (§7) |
+| 405 | `method_not_allowed` | `HEAD` on the stream (§7); any method but `POST` on `/mcp`, with a valid token (§11.2) |
 | 409 | `conflict` | e.g. snapshot `upToSeq` greater than `lastSeq` or below the newest stored snapshot, or a link reset whose `version` is not the stored one + 1; a sealed record whose `ifVersion` is not the stored version, or a hash or connection id in use (§6.6; the message tells the two apart) |
 | 409 | `outdated_client` | a snapshot from an older format version (§4.6); message "This page is out of date. Reload to continue." |
 | 410 | `gone` | a personal code that was replaced or deleted (§6.5) |
@@ -949,7 +949,7 @@ idempotent: browsers that merge the same lists in any order end with the same on
 ## 11. MCP tools
 
 Same tools on both transports: the bridge (stdio) serves the one board of its token, `/mcp`
-(streamable HTTP, added by P3-07) the boards of an AI connection. Inputs use ids or exact
+(streamable HTTP) the boards of an AI connection. Inputs use ids or exact
 titles where stated; outputs are short text or Markdown. Every tool that changes something posts
 events with `by = tok_<tokenId>`. Other `by` values from a token are ignored (§4.5 rule 18).
 
@@ -1018,7 +1018,8 @@ length limits count that text.
   as in §11. The name in the board line is escaped like a title (§11) and also
   when it holds any backtick; every kind of line break in it becomes a space.
 - `list_boards` on `/mcp` shows name (as in the list), id and rights of every board without decrypting
-  one, and marks the boards that are closed for this AI app. An empty list is an answer, not an error.
+  one, and marks the boards that are closed for this AI app. A board that the server could not check stays
+  in the answer and is marked as such. An empty list is an answer, not an error.
 - **Bridge:** `board` is not in its tool list. When an agent sends it all the same, it is accepted when it
   is the id or the name of its one board, else "This token opens only the board X." Its results stay as they
   are, without the board line.
@@ -1027,29 +1028,60 @@ length limits count that text.
   after the call, also after an error. The calls of one server run one after another; one that was cancelled
   while it waited opens no board.
 
-### 11.2 `/mcp` (added by P3-07)
+### 11.2 `/mcp`
 
 1. Only `Authorization: Bearer kan_ai_…` (§9.2). No header → `401` with `WWW-Authenticate` (§12), not
-   charged. Anything else → charged to a strict budget of its own for `/mcp`, then `401`. `kan_web_…` and
-   `kan_local_…` get a sentence that says what to do.
+   charged. Anything else → charged to a strict budget of its own for `/mcp` (the size of the strict
+   address budget), then `401`. `kan_web_…` and `kan_local_…` get a sentence that says what to do.
 2. `hash(T)` finds the connection, `T` gives `W`, `W` opens `L`, `L` opens the list. A list that does not
-   open → `500 internal`, logged without content.
+   open → `500 internal`, logged without content. The connection is read twice: before the body, and again
+   when the whole body has arrived. The second one counts, so a request that holds back its body cannot use
+   a token or a list that was replaced meanwhile. The second read is not charged.
 3. The room is checked on **every** call: `hash(s)` of the entry must be a token of the room with the same
    token id, of kind `web` and not revoked. The rights come from the room file, never from the list or the
    connection. Else the tool says "The board X is not open to this AI app any more."
 4. **Budgets:** one per connection, charged once per HTTP request (`429` with `Retry-After`), and the
    token budget of the room, charged once per tool call that opens a board (tool error "Rate limit
-   reached. Try again in N seconds."). `list_boards` has its own: 10 calls a minute per connection.
+   reached. Try again in N seconds."). Both have the size of the budget of an API token. `list_boards` has
+   its own: 10 calls a minute per connection. A tool call is charged once, whatever it changes, so one
+   call changes at most 50 things: "Send at most 50 labels at once.", the same for the members of
+   `assign_card`, the `assignees` of `create_card` and all inputs of `update_checklist` together.
+   `set_labels` takes at most 200 labels off a card. A call with more saves nothing.
 5. **Bodies:** at most 256 KiB. A JSON array (a batch) is refused with `400 bad_request` before a tool
    sees it.
 6. **Memory:** at most 2 boards are decrypted at once on a server, 1 per connection. Events are read in
-   pages of at most 1 MiB, a snapshot within the server's memory share for snapshots. A call holds its
-   place until the board is dropped. After 5 s of waiting: tool error "The server is busy. Try again in a
-   moment."
+   pages of at most 1 MiB, a snapshot within the server's memory share for snapshots. After 5 s of
+   waiting: tool error "The server is busy. Try again in a moment." Only one call of a connection at a time
+   waits for a place of the server; its other calls wait behind it. A call that has its board may work for
+   20 s; then it ends with "The call took too long and was stopped." and says what it saved.
+   **Answers:** the text of a tool has at most 256 KiB, cut at the end of a line where that is possible, with
+   a sentence that says how many cards, comments or items are missing. `get_card` keeps the newest
+   comments. The answer is sent when the call is over: by then the board, the list and the token are gone. An
+   answer over 64 KiB takes its memory from a share for answers; without any → `429 rate_limited` "The
+   server is busy. …". An answer that is sent too slowly can end when others need its memory.
+   A snapshot that is due after a change (§6.3) is made only while the share for snapshot uploads has memory
+   for it, else after 50 more events. A board over the limit of §6.3 is not turned into text to find that
+   out.
 7. Nothing stays in memory between two calls: no key, token, list or content. The tool schemas, which hold
-   nothing of a room, are built once per process.
+   nothing of a room, are built once per process. Every answer to a request with an `Authorization` header
+   has `Connection: close`: the buffers of a connection that is kept would still hold the token and the
+   content of its last request.
 8. A tool call that opens a board is activity (§6) and use of that board only. `initialize`, `tools/list`
    and `list_boards` are neither.
+9. **Transport:** only `POST`, one message per request, no sessions (`Mcp-Session-Id` is ignored). Any
+   other method → `405 method_not_allowed`. The answer is `application/json`; a notification gets `202`
+   without a body. The tools never change, so `subscriptions/listen` is answered and ended at once; only that
+   answer is `text/event-stream`. Errors
+   of rules 1 to 5 have the form of §10; what the MCP library refuses before a tool runs (wrong `Accept` or
+   `Content-Type`, an unknown protocol version, malformed JSON-RPC) has its own text or a JSON-RPC error.
+10. **Other websites:** only the token counts, and no browser sends it by itself. There are no cookies, and
+    no answer has a CORS header, so a page on another site can neither send a token nor read an answer.
+    `Origin`, `Sec-Fetch-Site` and `Host` are not checked: programs send them too, and a reverse proxy on the
+    same machine connects to `127.0.0.1` with the public host.
+11. While `instance.db` cannot be used, a well-formed token gets `503 storage_unavailable`, not charged.
+    A call that waits for a place ends when the AI app hangs up or the server stops. One that has opened its
+    board runs to its end within its 20 s, so that a change is not left half done; when the server stops, it
+    has 5 s more. The tool then says "The Kanished server is being restarted. Try again in a moment."
 
 ## 12. OAuth for `/mcp` (FR-MCP-10)
 

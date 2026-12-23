@@ -104,6 +104,7 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) int {
 	}()
 
 	srv := server.New(cfg, log, web.Dist, st)
+	srv.SetVersion(version)
 	if in := openInstance(ctx, cfg, log); in != nil {
 		srv.SetInstance(in)
 		defer func() {

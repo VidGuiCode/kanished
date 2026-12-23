@@ -58,6 +58,9 @@ func (t *Tools) AssignCard(ctx context.Context, in AssignCardInput) (string, err
 	if len(in.Add) == 0 && len(in.Remove) == 0 {
 		return "", &ToolError{Msg: "Give members to add or remove."}
 	}
+	if err := t.checkCount(len(in.Add)+len(in.Remove), "members"); err != nil {
+		return "", err
+	}
 	final := append([]string(nil), card.Assignees...)
 	var adds, removes []string
 	self := false
@@ -103,15 +106,14 @@ func (t *Tools) AssignCard(ctx context.Context, in AssignCardInput) (string, err
 		}
 		s.done = fmt.Sprintf("Made %d of %d assignment changes to card %s", len(adds)+i+1, total, cid)
 	}
-	names := make([]string, 0, len(final))
-	for _, id := range final {
-		if joined && id == t.id.MemberID() {
-			names = append(names, "Agent")
-		} else {
-			names = append(names, memberName(st, id))
+	answer := page{max: t.maxText()}
+	names := answer.items(", ", len(final), func(i int) string {
+		if joined && final[i] == t.id.MemberID() {
+			return "Agent"
 		}
-	}
-	text := fmt.Sprintf("Card %s is now assigned to: %s.", cid, orNone(strings.Join(names, ", "), "nobody"))
+		return memberName(st, final[i])
+	})
+	text := fmt.Sprintf("Card %s is now assigned to: %s.", cid, orNone(names, "nobody"))
 	if joined {
 		text += selfJoinNote
 	}
@@ -281,6 +283,9 @@ func (t *Tools) SetLabels(ctx context.Context, in SetLabelsInput) (string, error
 	if err != nil {
 		return "", err
 	}
+	if err := t.checkCount(len(in.Labels), "labels"); err != nil {
+		return "", err
+	}
 	picks, err := pickLabels(st, in.Labels)
 	if err != nil {
 		return "", err
@@ -293,6 +298,9 @@ func (t *Tools) SetLabels(ctx context.Context, in SetLabelsInput) (string, error
 				names = append(names, oneLine(p.name))
 			}
 		}
+	}
+	if n := len(current) - len(names); t.web && n > webRemovals {
+		return "", toolErrorf("Card %s would lose %d labels, and at most %d can be removed at once. A person can do it in Kanished.", cid, n, webRemovals)
 	}
 	for _, p := range picks {
 		if !containsID(current, p.id) {
@@ -322,6 +330,9 @@ func (t *Tools) UpdateChecklist(ctx context.Context, in UpdateChecklistInput) (s
 	}
 	if len(in.Add)+len(in.Check)+len(in.Uncheck)+len(in.Remove) == 0 {
 		return "", &ToolError{Msg: "Give items to add, check, uncheck or remove."}
+	}
+	if err := t.checkCount(len(in.Add)+len(in.Check)+len(in.Uncheck)+len(in.Remove), "checklist changes"); err != nil {
+		return "", err
 	}
 	plan, err := planChecklist(card, cid, in)
 	if err != nil {

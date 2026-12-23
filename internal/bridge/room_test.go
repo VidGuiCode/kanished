@@ -172,7 +172,7 @@ func TestNewRefuses(t *testing.T) {
 		kind, url string
 		want      string // "" = accepted
 	}{
-		"web token":      {"web", "https://h.example", "this is a web connector token; use it at https://h.example/mcp, not with the bridge"},
+		"web token":      {"web", "https://h.example", "tokens that begin with kan_web_ are not used any more; create a local token on the API tokens page"},
 		"http remote":    {"local", "http://example.com", "the token's server address must use https"},
 		"other scheme":   {"local", "ftp://example.com", "the token's server address must use https"},
 		"path":           {"local", "https://h/x", "the token's server address is not valid"},

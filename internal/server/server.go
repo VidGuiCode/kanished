@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -68,7 +69,15 @@ type Server struct {
 	snapshotBodies *uploads                                         // memory of snapshot uploads
 	loads          *limits.Budget                                   // memory of snapshots while they are read (api_events.go)
 	pieces         *limits.Budget                                   // memory of large pieces of snapshots while they are sent
-	memoryWait     time.Duration                                    // how long a request waits for memory; tests set a shorter value
+	boards         *limits.Budget                                   // boards that /mcp has decrypted at the moment (mcp_room.go)
+	turns          *limits.Budget                                   // calls of /mcp that have a place in boards or are the next of their connection
+	answers        *answers                                         // memory of large answers of /mcp while they are sent (answers.go)
+	callTime       time.Duration                                    // how long a call of /mcp may work on its board; tests set a shorter value
+	stopGrace      time.Duration                                    // how long it may go on when the server stops; tests set a shorter value
+	stopping       context.Context                                  // ends when the server begins to stop (stopCalls)
+	stopped        context.Context                                  // ends stopGrace later
+	stop, end      context.CancelCauseFunc                          // of stopping and stopped
+	memoryWait     time.Duration                                    // how long a request waits for memory or for a place in boards; tests set a shorter value
 	streamLimits   *streamLimits                                    // open streams
 	maxConns       int                                              // open connections of Run; tests set a smaller value
 	maxStalled     int64                                            // connections of Run that stall in a request; tests set a smaller value
@@ -76,6 +85,8 @@ type Server struct {
 	streams        atomic.Int64                                     // open SSE handlers (tests read it)
 	runListener    func(network, addr string) (net.Listener, error) // nil → net.Listen; tests inject a known listener
 	rl             *rateLimits                                      // request budgets
+	version        string                                           // what /mcp tells AI apps (SetVersion)
+	mcpDone        func(*mcpCall)                                   // nil; tests look at a /mcp call that is over
 	handler        http.Handler
 
 	// When Run deletes expired records for the first time, and how often then; tests set shorter values.
@@ -100,12 +111,19 @@ func New(cfg config.Config, log *slog.Logger, webFS fs.FS, st *store.Store) *Ser
 		snapshotBodies: newUploads(snapshotBodyMemory, snapshotBodyMemory),
 		loads:          limits.NewBudget(loadMemory, loadMemory),
 		pieces:         limits.NewBudget(pieceMemory, pieceMemoryPerClient),
+		boards:         limits.NewBudget(maxOpenBoards, maxOpenBoardsPerConnection),
+		turns:          limits.NewBudget(math.MaxInt64, 1),
+		answers:        newAnswers(answerMemory, answerMemoryPerConnection),
+		callTime:       maxCallTime,
+		stopGrace:      stopGrace,
 		memoryWait:     memoryWait,
 		streamLimits:   newStreamLimits(maxStreams, maxStreamsPerAddress, maxStreamsPerCredential),
 		maxConns:       maxConnections,
 		maxStalled:     maxStalled,
 		formatVersion:  events.FormatVersion,
 	}
+	s.stopping, s.stop = context.WithCancelCause(context.Background())
+	s.stopped, s.end = context.WithCancelCause(context.Background())
 	s.writer = st
 	if st != nil {
 		st.SetLimits(cfg.MaxRoomSize)
@@ -119,6 +137,8 @@ func New(cfg config.Config, log *slog.Logger, webFS fs.FS, st *store.Store) *Ser
 		address:  limits.NewLimiter(cfg.RateLimitAddress, limits.DefaultMaxKeys, func() time.Time { return s.now() }),
 		presence: limits.NewLimiter(cfg.RateLimitPresence, limits.DefaultMaxKeys, func() time.Time { return s.now() }),
 		token:    limits.NewLimiter(cfg.RateLimitToken, limits.DefaultMaxKeys, func() time.Time { return s.now() }),
+		mcp:      limits.NewLimiter(cfg.RateLimit, limits.DefaultMaxKeys, func() time.Time { return s.now() }),
+		lists:    limits.NewLimiter(listBoardsRate, limits.DefaultMaxKeys, func() time.Time { return s.now() }),
 		trusted:  cfg.TrustedProxies,
 	}
 	s.storage = newStorageCache(storageCacheTTL, func() time.Time { return s.now() }, st.TotalSize)
@@ -140,11 +160,16 @@ func New(cfg config.Config, log *slog.Logger, webFS fs.FS, st *store.Store) *Ser
 	mux.HandleFunc("PATCH /api/v1/rooms/{id}/tokens/{tokenId}", s.handleTokenRights)
 	mux.HandleFunc("DELETE /api/v1/rooms/{id}/tokens/{tokenId}", s.handleRevokeToken)
 	s.registerRecords(mux)
+	mcp := s.registerMCP(mux)
 	mux.HandleFunc("GET /api/", s.apiNotFound)
-	s.registerStatic(mux)
+	s.registerStatic(mux, mcp)
 	s.handler = securityHeaders(s.requestLog(s.recover(s.rateLimitIP(s.shareMemory(noStoreAPI(mux))))))
 	return s
 }
+
+// SetVersion sets the version of the program that /mcp tells AI apps. Call it before Handler or Run is
+// used.
+func (s *Server) SetVersion(version string) { s.version = version }
 
 // Handler returns the root handler with all middleware applied.
 func (s *Server) Handler() http.Handler {
@@ -332,6 +357,7 @@ func (s *Server) Run(ctx context.Context) error {
 		// sets a deadline for every write instead.
 	}
 	srv.RegisterOnShutdown(s.hub.CloseAll)
+	srv.RegisterOnShutdown(s.stopCalls)
 	listen := s.runListener
 	if listen == nil {
 		listen = net.Listen

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -266,6 +267,64 @@ func TestSnapshotTooLarge(t *testing.T) {
 	grow(t, k, src, 499)
 	if snapshotDue(t, l, sink) || !strings.Contains(buf.String(), "snapshot too large") {
 		t.Fatalf("no new attempt after 500 more events: %s", buf.String())
+	}
+}
+
+// TestSnapshotTooLargeIsNotEncoded: a board over the limit is not turned into text to find that out.
+func TestSnapshotTooLargeIsNotEncoded(t *testing.T) {
+	k := testKey(t)
+	src := &fakeSource{}
+	grow(t, k, src, 500)
+	l := newTestLoader(src, k, &bytes.Buffer{})
+	st, err := l.Refresh(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id := range st.Cards {
+		st.Cards[id].Description = strings.Repeat("x", 80_000) // 40 MB together
+	}
+	sink := &fakeSink{}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	written := snapshotDue(t, l, sink)
+	runtime.ReadMemStats(&after)
+	if n := after.TotalAlloc - before.TotalAlloc; written || len(sink.puts) != 0 || n > 4<<20 {
+		t.Errorf("written %v, %d KB allocated", written, n>>10)
+	}
+}
+
+// memorySink is a sink that has memory for a snapshot or not.
+type memorySink struct {
+	fakeSink
+	full           bool
+	size, released int
+}
+
+func (m *memorySink) ReserveSnapshot(size int) (func(), bool) {
+	m.size = size
+	return func() { m.released++ }, !m.full
+}
+
+func TestSnapshotMemory(t *testing.T) {
+	k := testKey(t)
+	src := &fakeSource{}
+	grow(t, k, src, 500)
+	l := newTestLoader(src, k, &bytes.Buffer{})
+	sink := &memorySink{full: true}
+	if snapshotDue(t, l, sink) || len(sink.puts) != 0 || sink.released != 0 {
+		t.Fatalf("without memory: puts %v, released %d", sink.puts, sink.released)
+	}
+	sink.full = false
+	grow(t, k, src, 49)
+	if snapshotDue(t, l, sink) {
+		t.Fatal("tried again at once")
+	}
+	grow(t, k, src, 1)
+	if !snapshotDue(t, l, sink) || len(sink.puts) != 1 || sink.released != 1 {
+		t.Fatalf("with memory: puts %v, released %d", sink.puts, sink.released)
+	}
+	if sink.size != len(sink.blobs[0]) {
+		t.Errorf("asked for %d bytes, the snapshot has %d", sink.size, len(sink.blobs[0]))
 	}
 }
 

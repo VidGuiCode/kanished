@@ -228,14 +228,16 @@ func (t *Tools) resolveMember(st *events.State, ref string) (id string, self boo
 	case 1:
 		return ids[0], false, nil
 	case 0:
-		parts := make([]string, 0, len(st.Members)+1)
-		for _, mid := range sortedMembers(st) {
-			parts = append(parts, fmt.Sprintf("%s (%s)", oneLine(st.Members[mid].Name), mid))
+		members := sortedMembers(st)
+		list := joinItems(errorItems, ", ", len(members), func(i int) string {
+			return fmt.Sprintf("%s (%s)", oneLine(st.Members[members[i]].Name), members[i])
+		})
+		if list != "" {
+			list += ", "
 		}
-		parts = append(parts, "any agent (ai)")
-		return "", false, toolErrorf("Member %q not found. Members: %s.", name, strings.Join(parts, ", "))
+		return "", false, toolErrorf("Member %q not found. Members: %sany agent (ai).", name, list)
 	default:
-		return "", false, toolErrorf("More than one member is named %q; use a member id: %s.", name, strings.Join(ids, ", "))
+		return "", false, toolErrorf("More than one member is named %q; use a member id: %s.", name, someIDs(ids))
 	}
 }
 

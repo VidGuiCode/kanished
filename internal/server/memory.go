@@ -305,6 +305,15 @@ func (s *Server) shareMemory(next http.Handler) http.Handler {
 func (m *requestMemory) release() {
 	if m.upload != nil {
 		m.upload.from.release(m.upload)
+		m.upload = nil
+	}
+}
+
+// giveBackBody gives back the memory of the request's body before the end of the request, when nothing
+// uses the body any more.
+func giveBackBody(r *http.Request) {
+	if m, _ := r.Context().Value(memoryKey{}).(*requestMemory); m != nil {
+		m.release()
 	}
 }
 

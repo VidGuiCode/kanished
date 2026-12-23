@@ -40,6 +40,7 @@ type Config struct {
 	Addr               string
 	DataDir            string
 	LogLevel           string
+	PublicURL          string // origin people open, without a trailing slash; empty: from the request
 	TrustedProxies     []netip.Prefix
 	MaxRooms           int
 	RoomsPerIPPerDay   int
@@ -111,6 +112,13 @@ func Load(getenv func(string) string) (Config, error) {
 		default:
 			return Config{}, fmt.Errorf("KANISHED_LOG_LEVEL: must be one of debug, info, warn, error, got %q", v)
 		}
+	}
+	if v, ok := get("KANISHED_PUBLIC_URL"); ok {
+		origin, err := parseOrigin("KANISHED_PUBLIC_URL", v)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.PublicURL = origin
 	}
 	if v, ok := get("KANISHED_TRUSTED_PROXIES"); ok {
 		prefixes, err := parsePrefixes("KANISHED_TRUSTED_PROXIES", v)
@@ -242,6 +250,7 @@ func (c Config) LogValue() slog.Value {
 		slog.String("addr", c.Addr),
 		slog.String("data_dir", c.DataDir),
 		slog.String("log_level", c.LogLevel),
+		slog.String("public_url", c.PublicURL),
 		slog.Any("trusted_proxies", proxies),
 		slog.Int("max_rooms", c.MaxRooms),
 		slog.Int("rooms_per_ip_per_day", c.RoomsPerIPPerDay),
@@ -332,6 +341,37 @@ func parseDuration(name, v string) (time.Duration, error) {
 		return 0, fmt.Errorf("%s: must be a positive duration like \"24h\", got %q", name, v)
 	}
 	return d, nil
+}
+
+// originRe matches an http or https address with a host name, an IPv4 address or an IPv6 address in
+// brackets, an optional port and nothing behind it but one slash.
+var originRe = regexp.MustCompile(`(?i)^(https?)://([a-z0-9](?:[a-z0-9_.-]*[a-z0-9])?|\[[0-9a-f:.]+\])(?::([0-9]{1,5}))?/?$`)
+
+// parseOrigin parses the public address of the server. The result is written as browsers write an
+// origin, because clients compare it as text: lower case, without the default port and without a slash
+// at the end.
+func parseOrigin(name, v string) (string, error) {
+	m := originRe.FindStringSubmatch(v)
+	ok := m != nil
+	if ok && m[3] != "" {
+		n, err := strconv.Atoi(m[3])
+		ok = err == nil && n >= 1 && n <= 65535
+	}
+	if ok && m[2][0] == '[' {
+		_, err := netip.ParseAddr(strings.Trim(m[2], "[]"))
+		ok = err == nil
+	}
+	if !ok {
+		if strings.Contains(v, "@") { // it can hold a password
+			return "", fmt.Errorf("%s: must be an origin like https://board.example.com, without a user name", name)
+		}
+		return "", fmt.Errorf("%s: must be an origin like https://board.example.com, got %q", name, v)
+	}
+	scheme, host, port := strings.ToLower(m[1]), strings.ToLower(m[2]), m[3]
+	if port == "" || scheme == "https" && port == "443" || scheme == "http" && port == "80" {
+		return scheme + "://" + host, nil
+	}
+	return scheme + "://" + host + ":" + port, nil
 }
 
 // parsePrefixes parses a comma-separated list of CIDRs or plain IPs into netip prefixes. An

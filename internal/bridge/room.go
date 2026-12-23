@@ -55,7 +55,7 @@ type Room struct {
 // that never contain the token.
 func New(tok crypto.Token, opts Options) (*Room, error) {
 	if tok.Kind != "local" {
-		return nil, fmt.Errorf("this is a web connector token; use it at %s/mcp, not with the bridge", tok.URL)
+		return nil, errors.New("tokens that begin with kan_web_ are not used any more; create a local token on the API tokens page")
 	}
 	base, err := checkURL(tok.URL)
 	if err != nil {

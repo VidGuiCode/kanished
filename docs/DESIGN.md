@@ -110,7 +110,7 @@ visible badge **"AI connector active"**, and the page states this in one line. A
 lost access, the room keeps the note `AI connector was used since <date>`: a changed server could have
 kept the room key. A connection that is not used for 90 days deletes itself.
 
-Built by P3-17 (storage), P3-18 and P3-07 (tools and `/mcp`) and P3-19 (page). It replaces the web
+The storage, the tools and `/mcp` are built; the page comes with P3-19. It replaces the web
 connector token of one room (`kan_web_...`), which no server accepts.
 
 **Tools (both ways):** PROTOCOL.md §11 is the list. P3-05 narrows it to OQ-10: an agent's
@@ -163,14 +163,17 @@ server. All are environment variables in `docker-compose.yml`.
 | `KANISHED_RATE_LIMIT_LINK` | 600/min per link and room | Edits from people sharing a link |
 | `KANISHED_RATE_LIMIT_ADDRESS` | 600/min per address | Floods from one network |
 | `KANISHED_RATE_LIMIT_PRESENCE` | 120/min per link and room | Presence floods |
-| `KANISHED_RATE_LIMIT_TOKEN` | 300/min per API token | AI agent floods |
+| `KANISHED_RATE_LIMIT_TOKEN` | 300/min per API token, and the same per AI connection | AI agent floods |
 | `KANISHED_CREATE_PASSWORD` | empty (off) | Optional lock if the server is ever spammed |
 
 Creating a room, an AI connection or a personal list, OAuth and metadata requests and failed
 authentications count against `KANISHED_RATE_LIMIT` per client address (IPv6 by /64). An AI connection or
 a personal list that is opened has the budget of a link. People sharing a link count together in each room,
 with a separate, loose limit per address. Page files are free. Presence posts have their own
-budget for links. All token requests use only the token budget. The route determines which
+budget for links. All token requests use only the token budget. Wrong tokens at `/mcp` count against a
+budget of their own with the size of `KANISHED_RATE_LIMIT`: the web AI apps of one provider share its
+addresses, and one person's wrong token must not lock the others out of anything else. A request to `/mcp`
+counts for its AI connection, and a call that opens a board also for the token of that board. The route determines which
 limits apply, regardless of request headers. These counters reset on restart.
 
 **Behind a reverse proxy** set `KANISHED_TRUSTED_PROXIES` (comma-separated IPs or CIDRs) to the
@@ -179,14 +182,15 @@ person's 10 new rooms or failed logins lock out everybody.
 
 **Fixed limits** (not settings) keep the server inside its 128 MB: the size of a page of events,
 the memory uploads hold together, the number of open streams (150 per address, 350 in all)
-and connections, and the number of room files open at once (DECISIONS.md D-030).
+and connections, the number of room files open at once, and the boards that are decrypted for web AI
+apps at the same time (2 on a server, 1 per AI connection) and the size of their answers (DECISIONS.md D-030).
 
 **Other settings**
 
-| Variable | Default | What it does | Added to `internal/config` by |
-|---|---|---|---|
-| `KANISHED_PUBLIC_URL` | empty (derived from the request: scheme and host) | Public origin, e.g. `https://board.example.com`; needed for the OAuth issuer and `/mcp` metadata behind a reverse proxy | P3-07 |
-| `KANISHED_METRICS_ADDR` | empty (off) | Prometheus metrics on a separate address (e.g. `127.0.0.1:9090`); never expose it publicly | P5-03 |
+| Variable | Default | What it does |
+|---|---|---|
+| `KANISHED_PUBLIC_URL` | empty (derived from the request: scheme and host, DECISIONS.md D-016) | The address people open, e.g. `https://board.example.com`, without a path. Web AI apps are told to sign in there. Set it behind a reverse proxy |
+| `KANISHED_METRICS_ADDR` | empty (off) | Prometheus metrics on a separate address (e.g. `127.0.0.1:9090`); never expose it publicly. Not there yet: comes with P5-03 |
 
 - **Why some limits are "enforced by the app":** boards are encrypted, so the server cannot tell
   a card from a column. The app (browser and bridge) enforces card and column limits. The server

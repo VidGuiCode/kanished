@@ -28,10 +28,15 @@ var contentTypes = map[string]string{
 
 // registerStatic wires the embedded web app into the mux: GET / and asset paths serve files from
 // the web FS, extension-less paths serve index.html (client-side routing later), anything else is
-// the JSON 404. The web FS is injected (cmd passes web.Dist, tests pass an fstest.MapFS).
-func (s *Server) registerStatic(mux *http.ServeMux) {
+// the JSON 404. The web FS is injected (cmd passes web.Dist, tests pass an fstest.MapFS). mcp answers
+// /mcp for the methods that have no route of their own.
+func (s *Server) registerStatic(mux *http.ServeMux, mcp http.HandlerFunc) {
 	mux.HandleFunc("GET /", s.serveWeb)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == mcpPath {
+			mcp(w, r)
+			return
+		}
 		httpx.WriteError(w, http.StatusNotFound, "not_found", "not found")
 	})
 }

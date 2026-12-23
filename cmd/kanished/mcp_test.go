@@ -86,7 +86,7 @@ func TestRunMCPBadToken(t *testing.T) {
 	}
 }
 
-// webToken is a syntactically valid web connector token.
+// webToken is a valid token of the retired kind.
 func webToken(t *testing.T) string {
 	t.Helper()
 	secret, _ := crypto.NewSecret()
@@ -99,8 +99,23 @@ func TestRunMCPWebToken(t *testing.T) {
 	if code := runMCP([]string{"--token", webToken(t)}, strings.NewReader(""), io.Discard, &errOut, noEnv); code != 2 {
 		t.Fatalf("exit %d, want 2", code)
 	}
-	if errOut.String() != "kanished mcp: this is a web connector token; use it at https://kanished.example/mcp, not with the bridge\n" {
+	if errOut.String() != "kanished mcp: tokens that begin with kan_web_ are not used any more; create a local token on the API tokens page\n" {
 		t.Fatalf("stderr %q", errOut.String())
+	}
+}
+
+// TestRunMCPAIToken: the token of a web AI app does not work here, and what comes back says what does.
+func TestRunMCPAIToken(t *testing.T) {
+	token, err := crypto.NewAIToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{token.String(), " " + token.String()[:20]} {
+		var errOut bytes.Buffer
+		code := runMCP([]string{"--token", value}, strings.NewReader(""), io.Discard, &errOut, noEnv)
+		if code != 2 || errOut.String() != "kanished mcp: this token is for a web AI app; the bridge needs a local token (create one on the API tokens page)\n" {
+			t.Errorf("exit %d, stderr %q", code, errOut.String())
+		}
 	}
 }
 
@@ -114,7 +129,7 @@ func TestRunMCPEnvToken(t *testing.T) {
 		}
 		return ""
 	}
-	if code := runMCP(nil, strings.NewReader(""), io.Discard, &errOut, env); code != 2 || !strings.Contains(errOut.String(), "web connector token") {
+	if code := runMCP(nil, strings.NewReader(""), io.Discard, &errOut, env); code != 2 || !strings.Contains(errOut.String(), "kan_web_ are not used any more") {
 		t.Fatalf("exit %d, stderr %q", code, errOut.String())
 	}
 }

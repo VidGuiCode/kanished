@@ -19,14 +19,16 @@ import (
 const pruneInterval = time.Minute
 
 // Static files and health checks are free. Creation of rooms and sealed records, OAuth and metadata
-// use the strict address budget before dispatch. Room routes, the other routes of sealed records and
-// MCP require authentication: failures use the strict budget, accepted credentials have separate
-// budgets.
+// use the strict address budget before dispatch. Room routes and the other routes of sealed records
+// require authentication: failures use the strict budget, accepted credentials have separate budgets.
+// /mcp does the same with a strict budget of its own (mcp): web AI apps share the addresses of their
+// provider, and a wrong token there must not lock those addresses out of the rest. token has the API
+// tokens and the AI connections, lists the calls of list_boards of a connection.
 type rateLimits struct {
-	ip, link, address, presence, token *limits.Limiter
-	trusted                            []netip.Prefix
-	warnMu                             sync.Mutex
-	warnAt                             time.Time // when the next proxy warning is due
+	ip, link, address, presence, token, mcp, lists *limits.Limiter
+	trusted                                        []netip.Prefix
+	warnMu                                         sync.Mutex
+	warnAt                                         time.Time // when the next proxy warning is due
 }
 
 // proxyWarnEvery is how often the log repeats that X-Forwarded-For is ignored.
@@ -92,12 +94,14 @@ func (s *Server) chargeFailedAuth(w http.ResponseWriter, r *http.Request) bool {
 
 // writeRateLimited writes 429 rate_limited with Retry-After in whole seconds (PROTOCOL.md §10).
 func writeRateLimited(w http.ResponseWriter, retry time.Duration) {
-	secs := int(math.Ceil(retry.Seconds()))
-	if secs < 1 {
-		secs = 1
-	}
+	secs := waitSeconds(retry)
 	w.Header().Set("Retry-After", fmt.Sprint(secs))
 	httpx.WriteError(w, http.StatusTooManyRequests, "rate_limited", fmt.Sprintf("Too many requests. Try again in %d seconds.", secs))
+}
+
+// waitSeconds returns a wait in whole seconds, at least one.
+func waitSeconds(retry time.Duration) int {
+	return max(1, int(math.Ceil(retry.Seconds())))
 }
 
 // pruneLimits drops idle limiter keys every pruneInterval until ctx ends.
@@ -109,7 +113,7 @@ func (s *Server) pruneLimits(ctx context.Context, every time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			for _, budget := range []*limits.Limiter{s.rl.ip, s.rl.link, s.rl.address, s.rl.presence, s.rl.token} {
+			for _, budget := range []*limits.Limiter{s.rl.ip, s.rl.link, s.rl.address, s.rl.presence, s.rl.token, s.rl.mcp, s.rl.lists} {
 				budget.Prune()
 			}
 		}

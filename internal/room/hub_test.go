@@ -387,3 +387,29 @@ func TestHubQueuedBytes(t *testing.T) {
 		t.Errorf("queued = %d at the end, want 0", got)
 	}
 }
+
+// TestHubWithRoomLockPanic: a panic in fn reaches the caller, and the room can be locked again.
+func TestHubWithRoomLockPanic(t *testing.T) {
+	h := NewHub(4)
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("the panic did not reach the caller")
+			}
+		}()
+		_ = h.WithRoomLock("A", func() error { panic("boom") })
+	}()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = h.WithRoomLock("A", func() error { return nil })
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the room stays locked after a panic")
+	}
+	if len(h.locks) != 0 {
+		t.Errorf("%d room locks are left", len(h.locks))
+	}
+}

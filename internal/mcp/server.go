@@ -67,7 +67,8 @@ func ptr[T any](v T) *T { return &v }
 // NewServer returns an MCP server with all Kanished tools bound to one board: rc and id. The tools do
 // not list a board input, but an agent that sends one gets an answer (Tools.boardArgument).
 func NewServer(rc RoomClient, id Identity, opts Options) *mcpsdk.Server {
-	s, log := newSDKServer(serverInstructions, opts)
+	log := orDiscard(opts.Logger)
+	s := newSDKServer(opts.Version, &mcpsdk.ServerOptions{Instructions: serverInstructions, Logger: log})
 	t := NewTools(rc, id, opts.Now, log)
 	for _, d := range toolDefs() {
 		d.add(s, d.one, log, func(ctx context.Context, _, _ string, call toolCall) (string, error) { return call(ctx, t) })
@@ -79,8 +80,16 @@ func NewServer(rc RoomClient, id Identity, opts Options) *mcpsdk.Server {
 // NewBoardsServer returns an MCP server whose tools work on the boards of src: list_boards lists them,
 // every other tool takes a board (PROTOCOL.md §11.1). A server for one HTTP request leaves no memory
 // behind; making it takes the SDK one or two milliseconds, because it checks every tool again.
+//
+// opts.Logger is for the tools only. The SDK gets none: its lines can hold what a client sent and, after
+// a mistake in the SDK, a whole result. The server says that its tools never change, so no client can
+// keep a request open to wait for news of them (subscriptions/listen).
 func NewBoardsServer(src BoardSource, opts Options) *mcpsdk.Server {
-	s, log := newSDKServer(boardsInstructions, opts)
+	log := orDiscard(opts.Logger)
+	s := newSDKServer(opts.Version, &mcpsdk.ServerOptions{
+		Instructions: boardsInstructions,
+		Capabilities: &mcpsdk.ServerCapabilities{Tools: &mcpsdk.ToolCapabilities{}},
+	})
 	c := &boardCalls{src: src, now: opts.Now, log: log}
 	for _, d := range toolDefs() {
 		if d.many == nil {
@@ -94,17 +103,18 @@ func NewBoardsServer(src BoardSource, opts Options) *mcpsdk.Server {
 	return s
 }
 
-// newSDKServer returns a server without tools, and the logger for them.
-func newSDKServer(instructions string, opts Options) (*mcpsdk.Server, *slog.Logger) {
-	log := opts.Logger
+// orDiscard returns log, or a logger that writes nothing.
+func orDiscard(log *slog.Logger) *slog.Logger {
 	if log == nil {
-		log = slog.New(slog.NewTextHandler(io.Discard, nil))
+		return slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return mcpsdk.NewServer(&mcpsdk.Implementation{Name: "kanished", Version: opts.Version}, &mcpsdk.ServerOptions{
-		Instructions: instructions,
-		Logger:       log,
-		SchemaCache:  resolvedSchemas,
-	}), log
+	return log
+}
+
+// newSDKServer returns a server without tools.
+func newSDKServer(version string, opts *mcpsdk.ServerOptions) *mcpsdk.Server {
+	opts.SchemaCache = resolvedSchemas
+	return mcpsdk.NewServer(&mcpsdk.Implementation{Name: "kanished", Version: version}, opts)
 }
 
 // toolCall is one tool with its input, still without a board.

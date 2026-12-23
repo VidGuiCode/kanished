@@ -51,6 +51,10 @@ func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv fun
 		fmt.Fprintln(stderr, "kanished mcp: no token; pass --token or set KANISHED_TOKEN")
 		return 2
 	}
+	if strings.HasPrefix(raw, "kan_ai_") {
+		fmt.Fprintln(stderr, "kanished mcp: this token is for a web AI app; the bridge needs a local token (create one on the API tokens page)")
+		return 2
+	}
 	tok, err := crypto.ParseToken(raw)
 	if err != nil {
 		fmt.Fprintln(stderr, "kanished mcp: the token is not valid (copy it again from the API tokens page)")

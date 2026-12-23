@@ -221,8 +221,8 @@ A failing item becomes a fix line in PROGRESS.md above the OWNER box
 
 - [ ] 1. Board header (owner link) → "Room" → "API tokens" ("For AI agents") → the page "API tokens" with a create
       form and "No API tokens yet." The view link's Room menu has no "API tokens".
-- [ ] 2. Choose "Web connector" in the form → the line "The server decrypts this room in memory
-      while it answers this AI app." is visible **before** you create anything.
+- [ ] 2. The part "Claude and other web apps" says, **before** you connect anything, that the server
+      decrypts a board in memory while it answers the AI app. No board is ticked in advance.
 - [ ] 3. Create "Claude local", Read and edit, Local → the token is shown once with three setup
       blocks (Claude Code, Claude Code in Docker, JSON). Each "Copy" button copies exactly the
       text shown. After "Done — I copied it" the token is gone from the page; the list shows
@@ -233,7 +233,7 @@ A failing item becomes a fix line in PROGRESS.md above the OWNER box
 #### Claude Code with the bridge (local token)
 
 - [ ] 5. Paste the copied line `claude mcp add kanished -e KANISHED_TOKEN="kan_local_…" -- kanished mcp` in a
-      terminal, start `claude`, type `/mcp` → "kanished" is connected and lists 18 tools.
+      terminal, start `claude`, type `/mcp` → "kanished" is connected and lists 17 tools.
 - [ ] 6. Ask Claude: "Show me the Kanished board." → it lists the three columns and their cards
       exactly as the browser shows them.
 - [ ] 7. Ask: "Create a card 'Agent test' in To do with high priority, due next Friday, assigned to
@@ -246,44 +246,48 @@ A failing item becomes a fix line in PROGRESS.md above the OWNER box
 - [ ] 9. Ask Claude to move "Agent test" to Doing and comment "Started" → both show in the browser
       within a second; the comment's author is "Claude local".
 
-#### Web connector with a bearer header (Claude Code over HTTP)
+#### An AI connection with its token (Claude Code over HTTP)
 
-Items 11 to 16 describe the retired `kan_web_…` tokens. No server accepts them, and the room API refuses
-every token of kind `web` with `403`. The items are written anew with the page for AI connections and
-`/mcp`; until then they cannot be tested.
+Items 2, 10 to 14 and 16 to 17 need the page part "Claude and other web apps" (P3-19), items 13 to 15
+also the sign-in for AI apps (P3-08). The words on those pages can still change. `/mcp` itself is
+there.
 
-- [ ] 10. Create "Claude HTTP", Read and edit, Web connector → the board header shows
-      "AI connector active" on the desktop and on the phone.
-- [ ] 11. Run the copied line `claude mcp add --transport http kanished-web https://<host>/mcp --header "Authorization: Bearer kan_web_…"`
+- [ ] 10. Create a second room "Milestone 3b" in the same browser and add a card "Only here". Connect a
+      web app "Claude HTTP" to both boards, Read and edit → the token (`kan_ai_…`) is shown once; the
+      header of both boards shows "AI connector active" on the desktop and on the phone.
+- [ ] 11. Run the copied line `claude mcp add --transport http kanished-web https://<host>/mcp --header "Authorization: Bearer kan_ai_…"`
       (rename to `kanished-web` so both servers can coexist), restart `claude`, `/mcp` →
-      "kanished-web" connected; "Show me the board" works; "Archive the card 'Agent test'" → the
-      card disappears from the board and is in the Archived list.
-- [ ] 12. Create a **Read only** web token "Reader", add it the same way as `kanished-reader`, ask
-      it to create a card → Claude reports "This token is read-only." and no card appears.
+      "kanished-web" connected; "Which Kanished boards can you see?" names both boards; "Archive the
+      card 'Agent test' on Milestone 3" → the card disappears from that board and is in its Archived
+      list; "Milestone 3b" is unchanged.
+- [ ] 12. Change "Milestone 3b" to **Read** in Kanished. Without any change in Claude Code, ask it to
+      create a card there → Claude reports "This token is read-only." and no card appears. Set it to
+      **No access** and ask for the board → "The board "Milestone 3b" is not open to this AI app any
+      more."; "Milestone 3" still works.
 
-#### claude.ai with OAuth (web connector)
+#### claude.ai with OAuth
 
 - [ ] 13. In claude.ai: Settings → Connectors → Add custom connector → name "Kanished", URL
-      `https://<host>/mcp` → Connect → a Kanished page opens: "Connect an AI app to a Kanished
-      room". Paste a **local** token → a plain-words refusal. Paste the "Claude HTTP" web token →
-      you return to claude.ai and the connector is connected.
+      `https://<host>/mcp` → Connect → a Kanished page opens and shows the boards of this browser, none
+      of them ticked. Choose "Milestone 3", Read and edit → you return to claude.ai and the connector is
+      connected.
 - [ ] 14. In a claude.ai chat with the connector on: "Show my Kanished board, then add a comment
       'Hello from claude.ai' to any card in Doing." → the comment shows in the browser within a
       second.
 - [ ] 15. Click Connect again but press "Cancel" on the Kanished page → claude.ai shows that the
       connection was refused; nothing changes on the board.
 
-#### Revoke, burn, privacy
+#### Disconnect, burn, privacy
 
-- [ ] 16. Revoke "Claude HTTP" on the tokens page → it asks first; after yes, the next request from
-      claude.ai **and** from `kanished-web` fails with "not valid anymore"; when no web token is
-      left, the header shows `AI connector was used since <today's date>` on desktop and phone,
-      and it stays.
-- [ ] 17. Open the tokens page with the **join** link. The `Web connector` choice is greyed out
-      with `Only the owner can create a web connector token.`; a local token works. In Share
-      (owner), reset the join link. The dialog lists the local token created with the old join
-      link. Choose `Reset and revoke these`. That token stops working at once.
-- [ ] 18. On the VPS: `docker compose logs kanished | grep -c -e kan_local_ -e kan_web_ -e "Agent test" -e "Hello from claude.ai"`
+- [ ] 16. Disconnect "Claude HTTP" in Kanished → the next request from `kanished-web` fails with "This
+      token is not valid any more."; claude.ai still works. Disconnect claude.ai too → its next request
+      fails; the header shows `AI connector was used since <today's date>` on desktop and phone, and it
+      stays.
+- [ ] 17. Open the tokens page with the **join** link. The board cannot be opened to a web app there
+      ("Only the owner can allow this"); a local token works. In Share (owner), reset the join link. The
+      dialog lists the local token created with the old join link and names the AI connections that stay
+      open. Choose `Reset and revoke these`. That token stops working at once.
+- [ ] 18. On the VPS: `docker compose logs kanished | grep -c -e kan_local_ -e kan_ai_ -e "Agent test" -e "Hello from claude.ai"`
       → `0`.
 - [ ] 19. `docker image ls` on the VPS → the kanished image is under 20 MB; `docker run --rm -i <image> mcp`
       → exits with "no token; pass --token or set KANISHED_TOKEN".
@@ -365,12 +369,12 @@ OWNER box.
 - [ ] 8. Claude Code with a local token through the downloaded bridge binary for your OS (from the
       release page, not built yourself): ask it for the next task and to move a card. → It works;
       the board updates live.
-- [ ] 9. claude.ai Connectors with a web token (OAuth consent page): read the board and add a
+- [ ] 9. claude.ai Connectors (OAuth consent page): read the board and add a
       comment. → It works; the room shows "AI connector active".
 - [ ] 10. Burn a room with the owner link. → All its links and tokens say the room no longer
       exists; open tabs switch to that page.
-- [ ] 11. On the VPS, search the data volume for a card title you just typed in a room without a
-      web token: `docker run --rm -v kanished_kanished-data:/data busybox grep -r "<title>" /data`
+- [ ] 11. On the VPS, search the data volume for a card title you just typed in a room that is
+      not open to a web AI app: `docker run --rm -v kanished_kanished-data:/data busybox grep -r "<title>" /data`
       (volume name from `docker volume ls`). → No match.
 - [ ] 12. Open docs/TESTING.md §6 on GitHub. → Every PRD success criterion has a measured value
       and ✓; any ✗ has a reason you accept.

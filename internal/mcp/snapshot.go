@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 
@@ -23,6 +24,13 @@ var maxSnapshotBlob = 8<<20 - 1024
 // SnapshotSink stores an encrypted snapshot: HTTP PUT for the bridge, the store for /mcp.
 type SnapshotSink interface {
 	PutSnapshot(ctx context.Context, upToSeq int64, blob string) error
+}
+
+// SnapshotMemory is a SnapshotSink of a program that shares its memory with others. ReserveSnapshot is
+// asked before a snapshot is made whose blob has size bytes. When ok is false there is no memory now,
+// and a later change tries again. release gives the memory back.
+type SnapshotMemory interface {
+	ReserveSnapshot(size int) (release func(), ok bool)
 }
 
 // ErrSnapshotConflict is returned by a sink when the server answers 409 (a newer snapshot exists).
@@ -51,6 +59,25 @@ func (l *Loader) SnapshotIfDue(ctx context.Context, sink SnapshotSink) (bool, er
 	if ok, err := l.sameFormat(ctx); err != nil || !ok {
 		return false, err
 	}
+	// Most boards over the limit are far over it, and making their text takes several times its size.
+	size, fits, err := st.JSONSize(base64.RawURLEncoding.DecodedLen(maxSnapshotBlob) - blobOverhead)
+	if err != nil {
+		return false, fmt.Errorf("snapshot: %w", err)
+	}
+	if !fits {
+		// It is counted again after 500 more events.
+		l.log.Warn("snapshot too large")
+		l.snapUpTo = st.LastSeq
+		return false, nil
+	}
+	if m, ok := sink.(SnapshotMemory); ok {
+		release, ok := m.ReserveSnapshot(base64.RawURLEncoding.EncodedLen(size + blobOverhead))
+		if !ok {
+			l.putAfter = st.LastSeq + snapshotPause
+			return false, nil
+		}
+		defer release()
+	}
 	plain, err := st.CanonicalJSON()
 	if err != nil {
 		return false, fmt.Errorf("snapshot: %w", err)
@@ -59,12 +86,6 @@ func (l *Loader) SnapshotIfDue(ctx context.Context, sink SnapshotSink) (bool, er
 	clear(plain)
 	if err != nil {
 		return false, fmt.Errorf("snapshot: %w", err)
-	}
-	if len(blob) > maxSnapshotBlob {
-		// Each attempt encodes and encrypts the whole board: wait for 500 more events.
-		l.log.Warn("snapshot too large", "bytes", len(blob))
-		l.snapUpTo = st.LastSeq
-		return false, nil
 	}
 	switch err := sink.PutSnapshot(ctx, st.LastSeq, blob); {
 	case err == nil:
@@ -78,7 +99,7 @@ func (l *Loader) SnapshotIfDue(ctx context.Context, sink SnapshotSink) (bool, er
 		l.putAfter = st.LastSeq + snapshotPause
 		return false, err
 	case errors.Is(err, ErrSnapshotTooLarge):
-		// As above: a board of this size is refused again, so wait for 500 more events.
+		// A board of this size is refused again, so wait for 500 more events.
 		l.log.Warn("snapshot too large", "bytes", len(blob))
 		l.snapUpTo = st.LastSeq
 		return false, nil

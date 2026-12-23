@@ -140,6 +140,12 @@ func (t *Tools) planCreate(st *events.State, in CreateCardInput) (*createPlan, e
 	if err := columnFull(st, col); err != nil {
 		return nil, err
 	}
+	if err := t.checkCount(len(in.Assignees), "assignees"); err != nil {
+		return nil, err
+	}
+	if err := t.checkCount(len(in.Labels), "labels"); err != nil {
+		return nil, err
+	}
 	plan := &createPlan{title: title, colID: colID, colTitle: oneLine(col.Title), after: lastCardID(col, "")}
 	if plan.update, err = t.createUpdate(in); err != nil {
 		return nil, err

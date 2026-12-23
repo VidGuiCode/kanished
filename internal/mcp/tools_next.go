@@ -70,5 +70,5 @@ func (t *Tools) NextTask(ctx context.Context, _ NextTaskInput) (string, error) {
 	if !ok {
 		return noNextTask, nil
 	}
-	return "Next task for you:\n\n" + CardMarkdown(st, cid, t.today()), nil
+	return "Next task for you:\n\n" + cardMarkdown(st, cid, t.today(), t.maxText()), nil
 }
