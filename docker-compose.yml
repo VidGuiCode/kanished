@@ -34,6 +34,8 @@ services:
       # KANISHED_MAX_CARDS_PER_ROOM: "1000"
       # KANISHED_MAX_COLUMNS_PER_BOARD: "20"
       # KANISHED_MAX_TOKENS_PER_ROOM: "20"
+      # KANISHED_MAX_RECORDS: "1000"
+      # most AI connections, and most personal lists of boards, on this server
       # KANISHED_UNUSED_ROOM_TTL: 24h
       # KANISHED_RATE_LIMIT: 60/min
       # strict per-address budget: room creation, OAuth, failed logins

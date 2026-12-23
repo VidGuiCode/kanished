@@ -15,6 +15,7 @@ func TestRouteClass(t *testing.T) {
 	for path, strict := range map[string]bool{
 		"/healthz": false, "/": false, "/app.js": false, "/api/v1/rooms": true, "/oauth/token": true, "/.well-known/oauth-authorization-server": true,
 		"/api/v1/rooms/id/events": false, "/api/v1/rooms/id/presence": false, "/mcp": false,
+		"/api/v1/ai-connection": true, "/api/v1/my-boards": true, "/api/v1/ai-connection/token": false, "/api/v1/my-boards/code": false,
 	} {
 		method := "POST"
 		if path == "/healthz" || path == "/" || path == "/app.js" {

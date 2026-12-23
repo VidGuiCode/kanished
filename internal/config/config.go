@@ -48,6 +48,7 @@ type Config struct {
 	MaxCardsPerRoom    int
 	MaxColumnsPerBoard int
 	MaxTokensPerRoom   int
+	MaxRecords         int // sealed records of each kind
 	UnusedRoomTTL      time.Duration
 	RateLimit          RateLimit
 	RateLimitToken     RateLimit
@@ -76,6 +77,7 @@ func Default() Config {
 		MaxCardsPerRoom:    1000,
 		MaxColumnsPerBoard: 20,
 		MaxTokensPerRoom:   20,
+		MaxRecords:         1000,
 		UnusedRoomTTL:      24 * time.Hour,
 		RateLimit:          RateLimit{N: 60, Per: time.Minute},
 		RateLimitToken:     RateLimit{N: 300, Per: time.Minute},
@@ -166,6 +168,13 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 		cfg.MaxTokensPerRoom = n
 	}
+	if v, ok := get("KANISHED_MAX_RECORDS"); ok {
+		n, err := parseInt("KANISHED_MAX_RECORDS", v)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.MaxRecords = n
+	}
 	if v, ok := get("KANISHED_UNUSED_ROOM_TTL"); ok {
 		d, err := parseDuration("KANISHED_UNUSED_ROOM_TTL", v)
 		if err != nil {
@@ -241,6 +250,7 @@ func (c Config) LogValue() slog.Value {
 		slog.Int("max_cards_per_room", c.MaxCardsPerRoom),
 		slog.Int("max_columns_per_board", c.MaxColumnsPerBoard),
 		slog.Int("max_tokens_per_room", c.MaxTokensPerRoom),
+		slog.Int("max_records", c.MaxRecords),
 		slog.Duration("unused_room_ttl", c.UnusedRoomTTL),
 		slog.String("rate_limit", c.RateLimit.String()),
 		slog.String("rate_limit_token", c.RateLimitToken.String()),

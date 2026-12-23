@@ -23,7 +23,7 @@ func TestLoadDefaults(t *testing.T) {
 		cfg.MaxRooms != want.MaxRooms || cfg.RoomsPerIPPerDay != want.RoomsPerIPPerDay ||
 		cfg.MaxRoomSize != want.MaxRoomSize || cfg.MaxTotalStorage != want.MaxTotalStorage ||
 		cfg.MaxCardsPerRoom != want.MaxCardsPerRoom || cfg.MaxColumnsPerBoard != want.MaxColumnsPerBoard ||
-		cfg.MaxTokensPerRoom != want.MaxTokensPerRoom || cfg.UnusedRoomTTL != want.UnusedRoomTTL ||
+		cfg.MaxTokensPerRoom != want.MaxTokensPerRoom || cfg.MaxRecords != want.MaxRecords || cfg.UnusedRoomTTL != want.UnusedRoomTTL ||
 		cfg.RateLimit != want.RateLimit || cfg.RateLimitToken != want.RateLimitToken ||
 		cfg.CreatePassword != want.CreatePassword || len(cfg.TrustedProxies) != 0 {
 		t.Fatalf("defaults mismatch:\n got %+v\nwant %+v", cfg, want)
@@ -42,6 +42,19 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.RateLimitToken != (RateLimit{N: 300, Per: time.Minute}) {
 		t.Errorf("RateLimitToken = %+v, want 300/min", cfg.RateLimitToken)
+	}
+}
+
+func TestLoadMaxRecords(t *testing.T) {
+	if n := Default().MaxRecords; n != 1000 {
+		t.Errorf("default = %d, want 1000", n)
+	}
+	cfg, err := Load(envMap(map[string]string{"KANISHED_MAX_RECORDS": "25"}))
+	if err != nil || cfg.MaxRecords != 25 {
+		t.Fatalf("MaxRecords = %d, %v; want 25", cfg.MaxRecords, err)
+	}
+	if got := cfg.LogValue().String(); !strings.Contains(got, "max_records=25") {
+		t.Errorf("LogValue = %q, want max_records=25 in it", got)
 	}
 }
 
@@ -106,6 +119,7 @@ func TestLoadInvalid(t *testing.T) {
 		{"invalid int", map[string]string{"KANISHED_MAX_ROOMS": "abc"}},
 		{"zero int", map[string]string{"KANISHED_MAX_ROOMS": "0"}},
 		{"negative int", map[string]string{"KANISHED_MAX_CARDS_PER_ROOM": "-3"}},
+		{"zero records", map[string]string{"KANISHED_MAX_RECORDS": "0"}},
 		{"invalid size", map[string]string{"KANISHED_MAX_ROOM_SIZE": "lots"}},
 		{"zero size", map[string]string{"KANISHED_MAX_TOTAL_STORAGE": "0MB"}},
 		{"size overflows int64", map[string]string{"KANISHED_MAX_ROOM_SIZE": "21474836480GB"}},

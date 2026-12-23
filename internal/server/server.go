@@ -56,8 +56,10 @@ type Server struct {
 	assets         map[string]*asset // the web app's files
 	st             *store.Store
 	writer         roomWriter                                       // st, or a test wrapper
+	instance       *store.Instance                                  // instance.db; nil: it could not be opened (SetInstance)
 	storage        *storageCache                                    // cached total size of the data folder (P3-15)
-	createMu       sync.Mutex                                       // serialises the room count check and the creation (P3-15)
+	createMu       sync.Mutex                                       // serialises the limit checks and the creation of rooms and records (P3-15)
+	records        *recordLimits                                    // new sealed records and replaced codes per day
 	now            func() time.Time                                 // unit-testable clock
 	hub            *room.Hub                                        // live fan-out to the rooms' open SSE streams (P2-01)
 	keepAlive      time.Duration                                    // SSE keep-alive period; tests set a shorter value
@@ -75,6 +77,9 @@ type Server struct {
 	runListener    func(network, addr string) (net.Listener, error) // nil → net.Listen; tests inject a known listener
 	rl             *rateLimits                                      // request budgets
 	handler        http.Handler
+
+	// When Run deletes expired records for the first time, and how often then; tests set shorter values.
+	expireFirst, expireEvery time.Duration
 }
 
 // New builds the Server and its handler. webFS is the embedded web app (cmd passes web.Dist,
@@ -88,6 +93,8 @@ func New(cfg config.Config, log *slog.Logger, webFS fs.FS, st *store.Store) *Ser
 		now:            time.Now,
 		hub:            room.NewHub(room.DefaultBuffer),
 		keepAlive:      keepAliveInterval,
+		expireFirst:    expireFirst,
+		expireEvery:    expireInterval,
 		writeTimeout:   writeTimeout,
 		apiBodies:      newUploads(apiBodyMemory, apiBodyMemoryPerClient),
 		snapshotBodies: newUploads(snapshotBodyMemory, snapshotBodyMemory),
@@ -102,8 +109,10 @@ func New(cfg config.Config, log *slog.Logger, webFS fs.FS, st *store.Store) *Ser
 	s.writer = st
 	if st != nil {
 		st.SetLimits(cfg.MaxRoomSize)
+		st.SetClock(func() time.Time { return s.now() })
 	}
 	s.daily = limits.NewDailyCounter(cfg.RoomsPerIPPerDay, 24*time.Hour, func() time.Time { return s.now() })
+	s.records = newRecordLimits(func() time.Time { return s.now() })
 	s.rl = &rateLimits{
 		ip:       limits.NewLimiter(cfg.RateLimit, limits.DefaultMaxKeys, func() time.Time { return s.now() }),
 		link:     limits.NewLimiter(cfg.RateLimitLink, limits.DefaultMaxKeys, func() time.Time { return s.now() }),
@@ -128,7 +137,9 @@ func New(cfg config.Config, log *slog.Logger, webFS fs.FS, st *store.Store) *Ser
 	mux.HandleFunc("POST /api/v1/rooms/{id}/presence", s.handlePresence)
 	mux.HandleFunc("GET /api/v1/rooms/{id}/tokens", s.handleListTokens)
 	mux.HandleFunc("POST /api/v1/rooms/{id}/tokens", s.handleCreateToken)
+	mux.HandleFunc("PATCH /api/v1/rooms/{id}/tokens/{tokenId}", s.handleTokenRights)
 	mux.HandleFunc("DELETE /api/v1/rooms/{id}/tokens/{tokenId}", s.handleRevokeToken)
+	s.registerRecords(mux)
 	mux.HandleFunc("GET /api/", s.apiNotFound)
 	s.registerStatic(mux)
 	s.handler = securityHeaders(s.requestLog(s.recover(s.rateLimitIP(s.shareMemory(noStoreAPI(mux))))))
@@ -334,9 +345,15 @@ func (s *Server) Run(ctx context.Context) error {
 	go func() {
 		errCh <- srv.Serve(ln)
 	}()
-	pruneCtx, stopPrune := context.WithCancel(ctx)
-	defer stopPrune()
-	go s.pruneLimits(pruneCtx, pruneInterval)
+	backgroundCtx, stopBackground := context.WithCancel(ctx)
+	var background sync.WaitGroup
+	// The caller closes the databases when Run is over, so nothing may use them any more.
+	defer func() {
+		stopBackground()
+		background.Wait()
+	}()
+	background.Go(func() { s.pruneLimits(backgroundCtx, pruneInterval) })
+	background.Go(func() { s.expireRecords(backgroundCtx) })
 	select {
 	case err := <-errCh:
 		if errors.Is(err, http.ErrServerClosed) {

@@ -18,9 +18,10 @@ import (
 // pruneInterval is how often the per-address limiter drops idle keys.
 const pruneInterval = time.Minute
 
-// Static files and health checks are free. Creation, OAuth and metadata use the
-// strict address budget before dispatch. Room routes and MCP require authentication:
-// failures use the strict budget, accepted credentials have separate budgets.
+// Static files and health checks are free. Creation of rooms and sealed records, OAuth and metadata
+// use the strict address budget before dispatch. Room routes, the other routes of sealed records and
+// MCP require authentication: failures use the strict budget, accepted credentials have separate
+// budgets.
 type rateLimits struct {
 	ip, link, address, presence, token *limits.Limiter
 	trusted                            []netip.Prefix
@@ -46,7 +47,7 @@ func (l *rateLimits) warnDue(now time.Time) bool {
 // never by a header (a client could send any header to skip the limit).
 func chargedByRoute(r *http.Request) bool {
 	p := r.URL.Path
-	return (r.Method == http.MethodPost && p == "/api/v1/rooms") ||
+	return (r.Method == http.MethodPost && (p == "/api/v1/rooms" || p == "/api/v1/ai-connection" || p == "/api/v1/my-boards")) ||
 		strings.HasPrefix(p, "/oauth/") ||
 		strings.HasPrefix(p, "/.well-known/")
 }
@@ -86,11 +87,7 @@ func (s *Server) rateLimitIP(next http.Handler) http.Handler {
 // chargeFailedAuth charges the client IP for one failed authentication. When the IP is over
 // its budget it writes the 429 response and returns false; the caller then writes nothing.
 func (s *Server) chargeFailedAuth(w http.ResponseWriter, r *http.Request) bool {
-	ok, retry := s.rl.ip.Allow(s.clientKey(r))
-	if !ok {
-		writeRateLimited(w, retry)
-	}
-	return ok
+	return charge(w, s.rl.ip, s.clientKey(r))
 }
 
 // writeRateLimited writes 429 rate_limited with Retry-After in whole seconds (PROTOCOL.md §10).
@@ -122,20 +119,23 @@ func (s *Server) pruneLimits(ctx context.Context, every time.Duration) {
 // allowCredential charges authenticated requests, including those with insufficient rights.
 // A stream is charged once when opened. Only the matched presence handler gets its own budget.
 func (s *Server) allowCredential(w http.ResponseWriter, r *http.Request, roomID string, c store.Credential) bool {
-	charge := func(l *limits.Limiter, key string) bool {
-		ok, retry := l.Allow(key)
-		if !ok {
-			writeRateLimited(w, retry)
-		}
-		return ok
-	}
 	if c.TokenID != "" {
-		return charge(s.rl.token, "tok:"+c.TokenID)
+		return charge(w, s.rl.token, "tok:"+c.TokenID)
 	}
 	key := "cred:" + roomID + ":" + c.ID
 	if r.Pattern == "POST /api/v1/rooms/{id}/presence" {
-		return charge(s.rl.presence, key)
+		return charge(w, s.rl.presence, key)
 	}
 	// The link charge stands even when the address budget refuses.
-	return charge(s.rl.link, key) && charge(s.rl.address, s.clientKey(r))
+	return charge(w, s.rl.link, key) && charge(w, s.rl.address, s.clientKey(r))
+}
+
+// charge takes one request from a budget. When it is empty it writes the 429 response and returns
+// false.
+func charge(w http.ResponseWriter, l *limits.Limiter, key string) bool {
+	ok, retry := l.Allow(key)
+	if !ok {
+		writeRateLimited(w, retry)
+	}
+	return ok
 }

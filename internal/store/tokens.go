@@ -16,7 +16,8 @@ import (
 // burn always 0 (tokens have no burn right, OQ-10), name_blob, created_at, last_used_at, revoked,
 // and the creating link's role and link version (OQ-19). revoked is 0 for an active token; for a
 // revoked one it is its place in the order of revocations (1, 2, 3 …). Rows that an older
-// version revoked all have 1, the oldest place.
+// version revoked all have 1, the oldest place. A web token whose 90 days are over keeps 0 until the
+// next token is created; activeCredential treats it as revoked before that.
 
 // TokenMeta is one API token row as the API lists it. It never holds the secret hash.
 type TokenMeta struct {
@@ -38,8 +39,11 @@ type NewToken struct {
 }
 
 var (
-	// ErrTokenNotFound is returned by RevokeToken for an unknown or already revoked token.
+	// ErrTokenNotFound is returned by RevokeToken and SetTokenRights for an unknown, revoked or ended
+	// token.
 	ErrTokenNotFound = errors.New("token not found")
+	// ErrTokenKind is returned by SetTokenRights for a token that is no web token.
+	ErrTokenKind = errors.New("not a web token")
 	// ErrTokenLimit is returned by CreateToken when the room holds maxTokens active tokens.
 	ErrTokenLimit = errors.New("token limit reached")
 )
@@ -82,9 +86,11 @@ func newTokenID() (string, error) {
 }
 
 // CreateToken stores a new API token in one transaction and returns its id. by is the credential of
-// the link that creates it; no longer valid → ErrUnauthorized. It counts the active tokens first: maxTokens or more → ErrTokenLimit; a room at its size limit → ErrRoomFull. A web token also sets the room's
-// web_connector_since when it is not set yet (the first web token; never cleared, OQ-09). A hash
-// already used by any credential, also a revoked one the room still keeps → ErrConflict. A full disk → ErrStorageFull.
+// the link that creates it: the edit or the owner link, for a web token the owner link. It counts the
+// active tokens first: maxTokens or more → ErrTokenLimit; a room at its size limit → ErrRoomFull. A
+// web token also sets the room's web_connector_since when it is not set yet (the first web token;
+// never cleared, OQ-09). A hash already used by any credential, also a revoked one the room still
+// keeps → ErrConflict. A full disk → ErrStorageFull.
 func (st *Store) CreateToken(ctx context.Context, roomID string, by Credential, t NewToken, maxTokens int, now int64) (tokenID string, err error) {
 	defer func() { err = mapDiskFull(err) }()
 	if !validToken(t) {
@@ -125,7 +131,14 @@ func (st *Store) insertToken(ctx context.Context, r *roomDB, roomID string, by C
 		return "", fmt.Errorf("begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := checkCredential(ctx, tx, by); err != nil {
+	need := RoleEdit
+	if t.Kind == "web" {
+		need = RoleOwner
+	}
+	if err := st.checkCredential(ctx, tx, by, need); err != nil {
+		return "", err
+	}
+	if err := st.revokeEnded(ctx, tx); err != nil {
 		return "", err
 	}
 	var active int
@@ -167,7 +180,24 @@ func (st *Store) insertToken(ctx context.Context, r *roomDB, roomID string, by C
 	return id, nil
 }
 
-// Tokens lists the room's active (non-revoked) tokens ordered by created_at, then token id. No
+// revokeEnded marks the web tokens whose 90 days are over as revoked, so that their names go and
+// their rows do not add up.
+func (st *Store) revokeEnded(ctx context.Context, tx *sql.Tx) error {
+	res, err := tx.ExecContext(ctx,
+		`UPDATE credentials SET revoked = 1 + (SELECT MAX(revoked) FROM credentials) WHERE revoked = 0 AND NOT `+activeCredential,
+		st.webTokensEndedAt())
+	if err != nil {
+		return fmt.Errorf("revoke ended web tokens: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return fmt.Errorf("revoke ended web tokens: %w", err)
+	} else if n == 0 {
+		return nil
+	}
+	return trimRevoked(ctx, tx)
+}
+
+// Tokens lists the room's active tokens ordered by created_at, then token id. No
 // token → an empty, non-nil slice.
 func (st *Store) Tokens(ctx context.Context, roomID string) ([]TokenMeta, error) {
 	r, err := st.acquire(ctx, roomID)
@@ -177,7 +207,8 @@ func (st *Store) Tokens(ctx context.Context, roomID string) ([]TokenMeta, error)
 	defer st.release(r)
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT token_id, kind, rights, name_blob, created_at, last_used_at, created_by_role, created_by_link_version
-		 FROM credentials WHERE token_id IS NOT NULL AND revoked = 0 ORDER BY created_at, token_id`)
+		 FROM credentials WHERE token_id IS NOT NULL AND `+activeCredential+` ORDER BY created_at, token_id`,
+		st.webTokensEndedAt())
 	if err != nil {
 		return nil, fmt.Errorf("read tokens: %w", err)
 	}
@@ -203,8 +234,8 @@ func (st *Store) Tokens(ctx context.Context, roomID string) ([]TokenMeta, error)
 
 // RevokeToken marks the token revoked and clears its name. The row stays, so the hash is refused
 // for a new token, until revokedKept other tokens were revoked after it. web_connector_since is not changed
-// (OQ-09). by is the caller's credential; no longer valid →
-// ErrUnauthorized. An unknown or already revoked token → ErrTokenNotFound.
+// (OQ-09). by is the caller's credential, the edit or the owner link. An unknown, revoked or ended
+// token → ErrTokenNotFound.
 func (st *Store) RevokeToken(ctx context.Context, roomID string, by Credential, tokenID string, _ int64) (err error) {
 	defer func() { err = mapDiskFull(err) }()
 	r, err := st.acquire(ctx, roomID)
@@ -219,11 +250,12 @@ func (st *Store) RevokeToken(ctx context.Context, roomID string, by Credential, 
 		return fmt.Errorf("begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := checkCredential(ctx, tx, by); err != nil {
+	if err := st.checkCredential(ctx, tx, by, RoleEdit); err != nil {
 		return err
 	}
 	res, err := tx.ExecContext(ctx,
-		`UPDATE credentials SET revoked = 1 + (SELECT MAX(revoked) FROM credentials) WHERE token_id = ? AND revoked = 0`, tokenID)
+		`UPDATE credentials SET revoked = 1 + (SELECT MAX(revoked) FROM credentials) WHERE token_id = ? AND `+activeCredential,
+		tokenID, st.webTokensEndedAt())
 	if err != nil {
 		return fmt.Errorf("revoke token: %w", err)
 	}
@@ -236,6 +268,54 @@ func (st *Store) RevokeToken(ctx context.Context, roomID string, by Credential, 
 	}
 	if err := trimRevoked(ctx, tx); err != nil {
 		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit: %w", err)
+	}
+	st.refreshSize(ctx, r, roomID)
+	return nil
+}
+
+// SetTokenRights changes the rights of a web token, and with them its role, in one transaction; they
+// count from the token's next request, also for one that is already on its way. by is the caller's
+// credential, the owner link. Rights other than read and edit → ErrBadInput; an unknown, revoked or
+// ended token → ErrTokenNotFound; a local token → ErrTokenKind.
+func (st *Store) SetTokenRights(ctx context.Context, roomID string, by Credential, tokenID, rights string) (err error) {
+	defer func() { err = mapDiskFull(err) }()
+	role, ok := tokenRoles[rights]
+	if !ok {
+		return ErrBadInput
+	}
+	r, err := st.acquire(ctx, roomID)
+	if err != nil {
+		return err
+	}
+	defer st.release(r)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := st.checkCredential(ctx, tx, by, RoleOwner); err != nil {
+		return err
+	}
+	var kind string
+	err = tx.QueryRowContext(ctx, `SELECT kind FROM credentials WHERE token_id = ? AND `+activeCredential,
+		tokenID, st.webTokensEndedAt()).Scan(&kind)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrTokenNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("read token: %w", err)
+	}
+	if kind != "web" {
+		return ErrTokenKind
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE credentials SET rights = ?, role = ? WHERE token_id = ?`, rights, string(role), tokenID); err != nil {
+		return fmt.Errorf("set token rights: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit: %w", err)
@@ -261,8 +341,8 @@ func trimRevoked(ctx context.Context, tx *sql.Tx) error {
 }
 
 // TouchToken records that the token was used at now. It writes at most once per minute per token
-// (the row is changed only when last_used_at is NULL or at least 60 s older). A revoked token is
-// not touched.
+// (the row is changed only when last_used_at is NULL or at least 60 s older). A revoked or ended
+// token is not touched: nothing brings it back.
 func (st *Store) TouchToken(ctx context.Context, roomID, tokenID string, now int64) error {
 	r, err := st.acquire(ctx, roomID)
 	if err != nil {
@@ -272,8 +352,8 @@ func (st *Store) TouchToken(ctx context.Context, roomID, tokenID string, now int
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	res, err := r.db.ExecContext(ctx,
-		`UPDATE credentials SET last_used_at = ? WHERE token_id = ? AND revoked = 0 AND (last_used_at IS NULL OR last_used_at <= ?)`,
-		now, tokenID, now-touchTokenEvery)
+		`UPDATE credentials SET last_used_at = ? WHERE token_id = ? AND `+activeCredential+` AND (last_used_at IS NULL OR last_used_at <= ?)`,
+		now, tokenID, st.webTokensEndedAt(), now-touchTokenEvery)
 	if err != nil {
 		return fmt.Errorf("touch token: %w", err)
 	}

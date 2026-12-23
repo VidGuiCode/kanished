@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -65,8 +66,7 @@ commands:
 `)
 }
 
-// serve loads the config, prepares the data directory, logs the startup line and runs the server
-// until SIGINT or SIGTERM.
+// serve loads the config and runs the server until SIGINT or SIGTERM.
 func serve(args []string, stderr io.Writer) int {
 	if len(args) > 0 {
 		fmt.Fprintln(stderr, "kanished serve: unexpected arguments; it is configured with KANISHED_ variables only")
@@ -78,7 +78,14 @@ func serve(args []string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "kanished: %v\n", err)
 		return 2
 	}
-	log := logging.New(os.Stdout, cfg.LogLevel)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return runServer(ctx, cfg, logging.New(os.Stdout, cfg.LogLevel))
+}
+
+// runServer prepares the data directory, logs the startup line, opens the databases and runs the
+// server until ctx ends. It returns the exit code.
+func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) int {
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		log.Error("cannot create data directory", "error", err)
 		return 1
@@ -96,16 +103,32 @@ func serve(args []string, stderr io.Writer) int {
 		}
 	}()
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
 	srv := server.New(cfg, log, web.Dist, st)
+	if in := openInstance(ctx, cfg, log); in != nil {
+		srv.SetInstance(in)
+		defer func() {
+			if err := in.Close(); err != nil {
+				log.Error("cannot close instance.db", "error", err)
+			}
+		}()
+	}
 	if err := srv.Run(ctx); err != nil {
 		log.Error("server error", "error", err)
 		return 1
 	}
 	log.Info("stopped")
 	return 0
+}
+
+// openInstance opens instance.db. When that fails it logs why and returns nil: the boards do not need
+// the file, so they stay available, and only AI connections and lists of boards are not.
+func openInstance(ctx context.Context, cfg config.Config, log *slog.Logger) *store.Instance {
+	in, err := store.OpenInstance(ctx, cfg.DataDir, cfg.MaxRecords, time.Now().UnixMilli(), log)
+	if err != nil {
+		log.Error("cannot open instance.db; AI connections and lists of boards are not available until the server is started with a file it can use", "error", err)
+		return nil
+	}
+	return in
 }
 
 // healthURL is the /healthz address of the local server that listens on addr (KANISHED_ADDR). A

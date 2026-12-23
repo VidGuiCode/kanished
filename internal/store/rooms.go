@@ -195,7 +195,8 @@ func (st *Store) Room(ctx context.Context, roomID string) (RoomMeta, error) {
 	}
 	m.SizeBytes = r.sizeBytes
 	if err := r.db.QueryRowContext(ctx,
-		`SELECT EXISTS(SELECT 1 FROM credentials WHERE kind = 'web' AND token_id IS NOT NULL AND revoked = 0)`).
+		`SELECT EXISTS(SELECT 1 FROM credentials WHERE kind = 'web' AND token_id IS NOT NULL AND `+activeCredential+`)`,
+		st.webTokensEndedAt()).
 		Scan(&m.WebConnectorActive); err != nil {
 		return RoomMeta{}, fmt.Errorf("read web connector state: %w", err)
 	}

@@ -5,10 +5,10 @@ import (
 	"time"
 )
 
-// MaxCounterKeys bounds the number of networks kept in memory.
+// MaxCounterKeys bounds the number of keys kept in memory.
 const MaxCounterKeys = 100_000
 
-// DailyCounter reserves room creations in a rolling window. No address is persisted.
+// DailyCounter reserves creations (rooms, sealed records) in a rolling window. No address is persisted.
 type DailyCounter struct {
 	mu       sync.Mutex
 	max      int
@@ -60,7 +60,7 @@ func (c *DailyCounter) Take(key string) (bool, time.Duration) {
 	return true, 0
 }
 
-// Release cancels the newest reservation after a failed room creation.
+// Release cancels the newest reservation after a failed creation.
 func (c *DailyCounter) Release(key string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

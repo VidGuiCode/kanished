@@ -115,9 +115,7 @@ func (s *Server) createRoomCapped(w http.ResponseWriter, r *http.Request, hashes
 	// releases its own slot, even for simultaneous requests from one network.
 	key := s.clientKey(r)
 	if ok, retry := s.daily.Take(key); !ok {
-		w.Header().Set("Retry-After", fmt.Sprint(max(1, int(math.Ceil(retry.Seconds())))))
-		httpx.WriteError(w, http.StatusTooManyRequests, "rate_limited",
-			"Too many rooms were created from your network today. Try again in "+dailyWait(retry)+".")
+		writeDailyLimited(w, retry, "Too many rooms were created from your network today.")
 		return "", false
 	}
 	created := false

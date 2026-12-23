@@ -134,7 +134,8 @@ type Opt[T any] struct{ Set, Null bool; Value T }    // absent / null / value; I
 type Role string // "view" | "edit" | "owner"
 type Credential struct{ ID string; Role Role; TokenID string; Rights string; Burn bool; Kind string; LinkVersion int } // ID = actor; Kind "" = link, "local"/"web" = token; Burn always false (OQ-10)
 // by is the Credential that Authenticate returned: the methods that take one check its hash again inside their
-// own transaction (checkCredential) and return ErrUnauthorized when the link was reset or the token revoked since.
+// own transaction (checkCredential) and return ErrUnauthorized when the link was reset or the token revoked since,
+// ErrForbidden when the stored role no longer allows the write (SetTokenRights).
 type RoomMeta struct{ ID string; CreatedAt, LastActivityAt int64; InactivityDays int; LastSeq int64; SizeBytes int64; WebConnectorActive bool; WebConnectorSince int64; LinkVersions LinkVersions }
 // Schema v4 (P3-01) adds room.web_connector_since and credentials.created_by_role / created_by_link_version.
 // API tokens are rows of `credentials` (id "token:<tokenId>", role view or edit, token_id, kind, rights, name_blob,
@@ -145,6 +146,7 @@ type SnapshotRow struct{ UpToSeq int64; Blob string; FormatVersion int } // one 
 type Store struct{ … }
 func Open(dataDir string, log *slog.Logger) (*Store, error)
 func (st *Store) SetLimits(maxRoomSize int64)
+func (st *Store) SetClock(now func() time.Time) // decides when a web token ends, 90 days after its last use; server.New passes its clock
 func (st *Store) CreateRoom(ctx context.Context, roomID string, hashes map[Role]string, now int64) error
 func (st *Store) Room(ctx context.Context, roomID string) (RoomMeta, error)
 func (st *Store) Authenticate(ctx context.Context, roomID, secretHash string) (Credential, error)
@@ -160,19 +162,39 @@ func (st *Store) Touch(ctx context.Context, roomID string, now int64) error
 func (st *Store) CreateToken(ctx context.Context, roomID string, by Credential, t NewToken, maxTokens int, now int64) (tokenID string, err error) // ErrTokenLimit, ErrConflict (P3-01), ErrRoomFull
 func (st *Store) Tokens(ctx context.Context, roomID string) ([]TokenMeta, error)    // active tokens, never a hash
 func (st *Store) RevokeToken(ctx context.Context, roomID string, by Credential, tokenID string, now int64) error // ErrTokenNotFound; name_blob is cleared, the 200 last revoked rows stay
+func (st *Store) SetTokenRights(ctx context.Context, roomID string, by Credential, tokenID, rights string) error // web tokens only, else ErrTokenKind; owner link only
 func (st *Store) TouchToken(ctx context.Context, roomID, tokenID string, now int64) error  // last_used_at, at most once a minute
 func (st *Store) DeleteRoom(ctx context.Context, roomID string) error
 func (st *Store) EventByID(ctx context.Context, roomID string, by Credential, eventID string) (seq, ts int64, found bool, err error) // idempotent retry when storage is full (P3-15)
 func (st *Store) TotalSize(ctx context.Context) (int64, error) // bytes of rooms/*.db, *.db-wal, *.db-shm and instance.db*; opens no database (P3-15)
 func (st *Store) CountRooms(ctx context.Context) (int, error)  // number of rooms/<roomId>.db files (P3-15)
 func (st *Store) Close() error
-var ErrRoomNotFound, ErrUnauthorized, ErrConflict, ErrRoomFull, ErrStorageFull, ErrTokenNotFound, ErrTokenLimit error
+var ErrRoomNotFound, ErrUnauthorized, ErrForbidden, ErrConflict, ErrRoomFull, ErrStorageFull, ErrTokenNotFound, ErrTokenKind, ErrTokenLimit error
 // ErrStorageFull: CreateRoom, AppendEvent and PutSnapshot map SQLITE_FULL, "database or disk is full"
 // and ENOSPC to it (mapDiskFull); the transaction is rolled back and the room stays readable (P3-15). A room that
 // is not open is then opened with exclusive locking, which needs no -shm file (dsnFullDisk).
 // The server checks KANISHED_MAX_ROOMS and KANISHED_MAX_TOTAL_STORAGE before a creation (under one
 // mutex) and the total size before a new event or API token, through a 10 s cache of TotalSize (storagecache.go).
-// Phase 3 adds: Instance, OpenInstance (P3-17), OAuthClient (P3-08a).
+// instance.go — /data/instance.db, the sealed records of PROTOCOL.md §6.4–6.6 (P3-17). now is the server clock in ms.
+type RecordKind string // AIConnections, MyBoards
+type Record struct{ ConnectionID, TokenHash, Wrapped, Mine, List string; Version int64; LastUsedDay string } // MyBoards: List and Version only
+type Instance struct{ … }
+func OpenInstance(ctx context.Context, dataDir string, maxRecords int, now int64, log *slog.Logger) (*Instance, error) // deletes nothing; ErrInstanceDamaged, ErrInstanceNewer
+func (in *Instance) CreateRecord(ctx context.Context, kind RecordKind, authHash string, rec Record, now int64) error // version 1; ErrRecordRetired, ErrRecordExists, ErrRecordInUse, ErrRecordLimit
+func (in *Instance) CheckRecord(ctx context.Context, kind RecordKind, authHash string, now int64) (id string, err error) // authentication; id is the key of its budget; ErrRecordNotFound, ErrRecordRetired
+func (in *Instance) Record(ctx context.Context, kind RecordKind, authHash string, now int64) (Record, error)
+func (in *Instance) OpenList(ctx context.Context, authHash string, size, now int64) (version, length int64, first []byte, err error) // a person's list in pieces
+func (in *Instance) ListPiece(ctx context.Context, authHash string, version, off, size int64) ([]byte, error) // replaced since: ErrConflict
+func (in *Instance) ReplaceList(ctx context.Context, kind RecordKind, authHash string, ifVersion int64, list string, now int64) (version int64, err error) // another version: ErrConflict
+func (in *Instance) ReplaceToken(ctx context.Context, authHash string, ifVersion int64, tokenHash, wrapped, mine, list string, now int64) (version int64, err error)
+func (in *Instance) ReplaceSecret(ctx context.Context, authHash string, ifVersion int64, newAuthHash, mine string, now int64) (version int64, err error)
+func (in *Instance) ReplaceCode(ctx context.Context, authHash string, ifVersion int64, newAuthHash, list string, now int64) (version int64, err error) // retires the old code
+func (in *Instance) DeleteRecord(ctx context.Context, kind RecordKind, authHash string, now int64) error // a person's code is retired
+func (in *Instance) UseAIConnection(ctx context.Context, tokenHash string, now int64) (Record, error) // for /mcp: by call token, sets LastUsedDay
+func (in *Instance) DeleteExpired(ctx context.Context, now int64) (deleted int64, err error) // the server runs it one hour after the start, then once a day
+func (in *Instance) Close() error
+var ErrRecordNotFound, ErrRecordRetired, ErrRecordExists, ErrRecordInUse, ErrRecordLimit, ErrInstanceDamaged, ErrInstanceNewer error
+// Phase 3 adds: OAuthClient (P3-08a).
 // Phase 4 adds: AppendEvents (P4-09), ListRooms, SetInactivity (P4-01).
 
 // internal/limits — per-key token bucket and the client address rule (P3-12; P4-05/P4-06 add more)
@@ -185,7 +207,7 @@ func ClientIP(r *http.Request, trusted []netip.Prefix) netip.Addr // X-Forwarded
 func IsTrusted(a netip.Addr, trusted []netip.Prefix) bool
 func IPKey(a netip.Addr) string                           // IPv4 full address, IPv6 /64, zero address "invalid"
 // internal/server/ratelimit.go (P3-12): rateLimitIP middleware decided by route only (POST /api/v1/rooms,
-// /oauth/*, /.well-known/*), chargeFailedAuth (called by authenticate on every failure), writeRateLimited (429 + Retry-After)
+// /ai-connection and /my-boards, /oauth/*, /.well-known/*), chargeFailedAuth (called by authenticate on every failure), writeRateLimited (429 + Retry-After)
 // allowCredential charges authenticated callers by token, link and address, or presence before the role check.
 // internal/limits.Budget (D-030): a total and a share per key, with or without waiting; used for the memory of
 // uploads (server/memory.go), snapshots being sent (server/api_events.go) and open streams (server/stream.go).
@@ -214,7 +236,11 @@ func (h *Hub) WithRoomLock(roomID string, fn func() error) error // per-room loc
 func (h *Hub) Subscribers(roomID string) int
 func (h *Hub) CloseAll()                                      // shutdown: closes every subscription
 //   Lifecycle (P3-01: NewLifecycle, Burn — the only delete path; P4-01: Touch, Meta, ExpiresAt), Toucher and Sweeper (P4-01)
-// internal/server — handlers in api_rooms.go, api_events.go, stream.go + presence.go (P2), api_links.go (P2-18), api_tokens.go (P3), mcp.go (P3), oauth.go (P3)
+// internal/server — handlers in api_rooms.go, api_events.go, stream.go + presence.go (P2), api_links.go (P2-18), api_tokens.go (P3), api_records.go (P3-17), mcp.go (P3), oauth.go (P3)
+// Server.SetInstance(in *store.Instance) (P3-17): cmd/kanished opens instance.db and hands it over; without one the routes
+// of the sealed records answer 503. Run deletes expired records one hour after the start and then once a day, and ends that before it returns.
+// api_records.go: recordRoute holds what differs between the two kinds; authenticateRecord checks the bearer before the
+// body, createRecord checks proof, daily limits and storage, sendList sends a person's list in pieces. authenticate (api.go) refuses tokens of kind web.
 // Server.storeSnapshot(ctx, roomID, cred, upToSeq, blob) (api_events.go, P3-11): stores a checked snapshot and records
 // activity; PUT …/snapshot and the /mcp snapshot sink share it, store.ErrConflict = newer snapshot or ahead of the log.
 // internal/mcp — the MCP tools once for both transports (P3-04). SDK imported as mcpsdk (D-015).
@@ -355,11 +381,12 @@ func (r *Room) Identity(ctx context.Context) (mcp.Identity, error) // rights fro
 ## 6. Storage
 
 - `/data/rooms/<roomId>.db` — one SQLite file per room, WAL mode (Phase 1).
-- `/data/instance.db` — created in Phase 3 (P3-17): the sealed records of AI connections and personal
+- `/data/instance.db` — the sealed records of AI connections and personal
   lists and the hashes of retired codes (PROTOCOL.md §6.6). They hold no room id, name, address or exact
-  time, and the server has no key to them. P3-08a adds the OAuth client registrations (client id, name,
+  time, and the server has no key to them. A damaged file, or one of a newer version, is never changed or
+  replaced: the server logs it and serves the boards without it (D-033). P3-08a adds the OAuth client registrations (client id, name,
   redirect URIs, creation time).
-- Rooms-per-IP-per-day counters and rate-limit buckets (Phase 4) stay **in memory** and reset on
+- The daily counters of new rooms and new sealed records and the rate-limit buckets stay **in memory** and reset on
   restart; client IPs are never written to disk.
 - Never destructive migrations; each room file stores its schema version.
 

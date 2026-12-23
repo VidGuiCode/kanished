@@ -22,13 +22,15 @@ import (
 
 const testRoomID = "AAAAAAAAAAAAAAAAAAAAAA"
 
-// newTestStore opens a store in a temp dir.
+// newTestStore opens a store in a temp dir. Its clock stands in January 1970, because many tests use
+// small numbers as times and a web token from then would have ended by now.
 func newTestStore(t *testing.T) *Store {
 	t.Helper()
 	st, err := Open(t.TempDir(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
+	st.SetClock(func() time.Time { return time.UnixMilli(1_000_000) })
 	t.Cleanup(func() { _ = st.Close() })
 	return st
 }

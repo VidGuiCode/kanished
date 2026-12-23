@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
+- The server keeps the encrypted lists of AI connections and personal codes in `instance.db` (`/api/v1/ai-connection`, `/api/v1/my-boards`), at most `KANISHED_MAX_RECORDS` (1000) of each kind. A new one needs a link of a board on the server, and what is replaced or deleted is overwritten in the file. No page uses them yet (P3-17).
+- The owner link can change the rights of a token for a web AI app: `PATCH /api/v1/rooms/{id}/tokens/{tokenId}` (P3-17).
 - Formats for connecting a web AI app to several boards and for one personal code that opens all your boards: PROTOCOL.md §3.1, §6.4–6.6, §9 and §11, the Go and web code that reads and writes them, and shared test vectors in `testdata/vectors/ai.json`. No page or route uses them yet. The log hides the new tokens and codes (P3-16).
 - The app and AI agents refuse to create more cards or columns than the server allows, with a clear message (P4-07).
 - Rate limits per link and room, per address, for presence and per API token (P4-06).
@@ -140,6 +142,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MCP bridge: kanished mcp --token runs the board tools locally over stdio; the server never sees the room key (P3-06)
 
 ### Changed
+- A token for a web AI app no longer opens a room by itself: every room request with one is refused. It stops 90 days after its last use (P3-17).
 - The card: its column is a button at the top that moves the card, and that bar stays in view while the title
   scrolls away. Edit, Assign, Edit labels and Add blocker stand beside their headings, "Add link" opens the
   link fields, and the history opens with its heading (P2-FIX-50)

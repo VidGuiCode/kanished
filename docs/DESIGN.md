@@ -157,17 +157,18 @@ server. All are environment variables in `docker-compose.yml`.
 | `KANISHED_MAX_CARDS_PER_ROOM` | 1000 | Very large boards (enforced by the app) |
 | `KANISHED_MAX_COLUMNS_PER_BOARD` | 20 | Same (enforced by the app) |
 | `KANISHED_MAX_TOKENS_PER_ROOM` | 20 | API token spam |
-| `KANISHED_MAX_RECORDS` (added by P3-17) | 1000 of each kind | AI connections and personal lists filling the server. New ones are also limited to 10 a day per address and 5 a day per board |
+| `KANISHED_MAX_RECORDS` | 1000 of each kind | AI connections and personal lists filling the server. New ones are also limited to 10 a day per address and 5 a day per board, and new codes for a list to 20 a day per address |
 | `KANISHED_UNUSED_ROOM_TTL` | 24h | Rooms created and never opened again |
-| `KANISHED_RATE_LIMIT` | 60/min per address | Strict budget for room creation, OAuth and metadata requests and failed authentication (wrong links, wrong tokens) |
+| `KANISHED_RATE_LIMIT` | 60/min per address | Strict budget for creating rooms, AI connections and personal lists, OAuth and metadata requests and failed authentication (wrong links, wrong tokens) |
 | `KANISHED_RATE_LIMIT_LINK` | 600/min per link and room | Edits from people sharing a link |
 | `KANISHED_RATE_LIMIT_ADDRESS` | 600/min per address | Floods from one network |
 | `KANISHED_RATE_LIMIT_PRESENCE` | 120/min per link and room | Presence floods |
 | `KANISHED_RATE_LIMIT_TOKEN` | 300/min per API token | AI agent floods |
 | `KANISHED_CREATE_PASSWORD` | empty (off) | Optional lock if the server is ever spammed |
 
-Room creation, OAuth and metadata requests and failed authentications count against
-`KANISHED_RATE_LIMIT` per client address (IPv6 by /64). People sharing a link count together in each room,
+Creating a room, an AI connection or a personal list, OAuth and metadata requests and failed
+authentications count against `KANISHED_RATE_LIMIT` per client address (IPv6 by /64). An AI connection or
+a personal list that is opened has the budget of a link. People sharing a link count together in each room,
 with a separate, loose limit per address. Page files are free. Presence posts have their own
 budget for links. All token requests use only the token budget. The route determines which
 limits apply, regardless of request headers. These counters reset on restart.

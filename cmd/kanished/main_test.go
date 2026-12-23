@@ -2,11 +2,19 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/VidGuiCode/kanished/internal/config"
+	"github.com/VidGuiCode/kanished/internal/crypto"
+	"github.com/VidGuiCode/kanished/internal/logging"
 )
 
 // TestMisplacedTokenIsNotPrinted: a token in the wrong place never reaches stderr, which MCP clients
@@ -90,5 +98,88 @@ func TestHealthcheckOneAddress(t *testing.T) {
 	srv.Close()
 	if code := run([]string{"healthcheck"}, nil, nil, &errOut, env); code != 1 {
 		t.Fatalf("exit %d after the server stopped, want 1", code)
+	}
+}
+
+// TestOpenInstance: the server opens or makes instance.db. A file it cannot use is left as it is, the
+// log says so, and the server goes on without it.
+func TestOpenInstance(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	path := filepath.Join(cfg.DataDir, "instance.db")
+	var log bytes.Buffer
+	in := openInstance(t.Context(), cfg, logging.New(&log, "info"))
+	if in == nil || log.Len() != 0 {
+		t.Fatalf("new file: instance %v, log %s", in != nil, log.String())
+	}
+	if err := in.Close(); err != nil {
+		t.Fatal(err)
+	}
+	damaged := []byte(strings.Repeat("this is no database ", 300))
+	if err := os.WriteFile(path, damaged, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if in := openInstance(t.Context(), cfg, logging.New(&log, "info")); in != nil {
+		t.Error("a damaged file was opened")
+	}
+	if !strings.Contains(log.String(), "cannot open instance.db") || !strings.Contains(log.String(), `"level":"ERROR"`) {
+		t.Errorf("log: %s", log.String())
+	}
+	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(after, damaged) {
+		t.Errorf("the damaged file was changed (%v)", err)
+	}
+}
+
+// TestServerHasInstance: the server that runs has the instance.db it opened, so an unknown record is
+// 404 and not 503. It ends without an error when it is told to.
+func TestServerHasInstance(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Addr = ln.Addr().String()
+	cfg.DataDir = filepath.Join(t.TempDir(), "data")
+	if err := ln.Close(); err != nil { // the server takes the port that was free just now
+		t.Fatal(err)
+	}
+	log := &syncBuf{}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan int, 1)
+	go func() { done <- runServer(ctx, cfg, logging.New(log, "info")) }()
+
+	secret, err := crypto.NewSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/api/v1/my-boards", "/api/v1/ai-connection"} {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+cfg.Addr+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+crypto.B64U(secret))
+		var res *http.Response
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			if res, err = http.DefaultClient.Do(req); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the server does not answer: %v; log %s", err, log.String())
+			}
+		}
+		_ = res.Body.Close()
+		if res.StatusCode != http.StatusNotFound {
+			t.Errorf("GET %s: %d, want 404", path, res.StatusCode)
+		}
+	}
+	cancel()
+	select {
+	case code := <-done:
+		if code != 0 || strings.Contains(log.String(), `"level":"ERROR"`) {
+			t.Errorf("exit %d, log %s", code, log.String())
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("the server does not stop")
 	}
 }

@@ -248,6 +248,10 @@ A failing item becomes a fix line in PROGRESS.md above the OWNER box
 
 #### Web connector with a bearer header (Claude Code over HTTP)
 
+Items 11 to 16 describe the retired `kan_web_…` tokens. No server accepts them, and the room API refuses
+every token of kind `web` with `403`. The items are written anew with the page for AI connections and
+`/mcp`; until then they cannot be tested.
+
 - [ ] 10. Create "Claude HTTP", Read and edit, Web connector → the board header shows
       "AI connector active" on the desktop and on the phone.
 - [ ] 11. Run the copied line `claude mcp add --transport http kanished-web https://<host>/mcp --header "Authorization: Bearer kan_web_…"`

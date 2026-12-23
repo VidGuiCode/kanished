@@ -331,7 +331,8 @@ func limitBody(w http.ResponseWriter, r *http.Request, limit int64) *upload {
 		return u
 	}
 	u.from, u.key, u.wait = m.s.apiBodies, m.key, m.s.memoryWait
-	if limit > apiBodyLimit {
+	// A person's list is a change like any other: it does not wait behind a snapshot.
+	if limit > myBoardsBodyLimit {
 		u.from = m.s.snapshotBodies
 	}
 	m.upload = u

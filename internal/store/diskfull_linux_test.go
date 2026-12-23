@@ -13,39 +13,67 @@ import (
 	"time"
 )
 
-// fullDiskEnv marks the child process of TestClosedRoomOnFullDisk.
+// fullDiskEnv marks the child process of onFullDisk.
 const fullDiskEnv = "KANISHED_TEST_FULL_DISK"
 
 // TestClosedRoomOnFullDisk: a room that is not open can still be read when the disk is full, a
-// change answers ErrStorageFull, and the room takes changes again once there is space. It needs a
-// real full file system, so it runs itself again in a user namespace with a 1 MB tmpfs.
-func TestClosedRoomOnFullDisk(t *testing.T) {
+// change answers ErrStorageFull, and the room takes changes again once there is space.
+func TestClosedRoomOnFullDisk(t *testing.T) { onFullDisk(t, closedRoomOnFullDisk) }
+
+// TestInstanceOnFullDisk: the same for instance.db, so that a server with a full disk starts and
+// keeps the records it has.
+func TestInstanceOnFullDisk(t *testing.T) { onFullDisk(t, instanceOnFullDisk) }
+
+// onFullDisk runs test with a folder that has its own file system of 1 MB. It needs one that can be
+// really full, so it runs the calling test again in a user namespace with a tmpfs.
+func onFullDisk(t *testing.T, test func(t *testing.T, dir string)) {
+	t.Helper()
 	if os.Getenv(fullDiskEnv) != "" {
-		closedRoomOnFullDisk(t)
+		dir := t.TempDir()
+		if err := syscall.Mount("tmpfs", dir, "tmpfs", 0, "size=1m"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := syscall.Unmount(dir, 0); err != nil {
+				t.Error(err)
+			}
+		})
+		test(t, dir)
 		return
 	}
 	if err := exec.Command("unshare", "-Urm", "mount", "-t", "tmpfs", "tmpfs", t.TempDir()).Run(); err != nil {
 		t.Skipf("no user namespace with a mount here: %v", err)
 	}
-	cmd := exec.Command("unshare", "-Urm", os.Args[0], "-test.run=^TestClosedRoomOnFullDisk$", "-test.v")
+	cmd := exec.Command("unshare", "-Urm", os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v")
 	cmd.Env = append(os.Environ(), fullDiskEnv+"=1")
 	out, err := cmd.CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "--- PASS: TestClosedRoomOnFullDisk") {
+	if err != nil || !strings.Contains(string(out), "--- PASS: "+t.Name()) {
 		t.Fatalf("on the full disk: %v\n%s", err, out)
 	}
 }
 
-func closedRoomOnFullDisk(t *testing.T) {
-	ctx := t.Context()
-	dir := t.TempDir()
-	if err := syscall.Mount("tmpfs", dir, "tmpfs", 0, "size=1m"); err != nil {
+// fillDisk writes a file until the disk of dir is full, and returns its path.
+func fillDisk(t *testing.T, dir string) string {
+	t.Helper()
+	filler := filepath.Join(dir, "filler")
+	f, err := os.Create(filler)
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		if err := syscall.Unmount(dir, 0); err != nil {
-			t.Error(err)
-		}
-	})
+	for err == nil {
+		_, err = f.Write(make([]byte, 4096))
+	}
+	if !errors.Is(err, syscall.ENOSPC) {
+		t.Fatalf("filling the disk: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return filler
+}
+
+func closedRoomOnFullDisk(t *testing.T, dir string) {
+	ctx := t.Context()
 	st, err := Open(dir, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
@@ -69,20 +97,7 @@ func closedRoomOnFullDisk(t *testing.T) {
 	}
 	st.closeIdle(time.Now().Add(time.Hour), time.Minute)
 
-	filler := filepath.Join(dir, "filler")
-	f, err := os.Create(filler)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for err == nil {
-		_, err = f.Write(make([]byte, 4096))
-	}
-	if !errors.Is(err, syscall.ENOSPC) {
-		t.Fatalf("filling the disk: %v", err)
-	}
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
+	filler := fillDisk(t, dir)
 
 	cred, err := st.Authenticate(ctx, testRoomID, hashes[RoleEdit])
 	if err != nil {
@@ -115,4 +130,57 @@ func closedRoomOnFullDisk(t *testing.T) {
 	if evs, last, err := st.Events(ctx, testRoomID, 0, 100); err != nil || last != 6 || len(evs) != 6 {
 		t.Errorf("Events after reopening: %d of %d, %v", len(evs), last, err)
 	}
+}
+
+func instanceOnFullDisk(t *testing.T, dir string) {
+	ctx := t.Context()
+	in := openTestInstance(t, dir)
+	hash, rec := addRecord(t, in, MyBoards, day0)
+	if err := in.Close(); err != nil {
+		t.Fatal(err)
+	}
+	filler := fillDisk(t, dir)
+
+	in = openTestInstance(t, dir)
+	wantRecord(t, in, MyBoards, hash, day0, stored(rec))
+	wantRecord(t, in, MyBoards, hash, days(1), stored(rec)) // the day cannot be written
+	next := randomText(t, 20_000)
+	if _, err := in.ReplaceList(ctx, MyBoards, hash, 1, next, day0); !errors.Is(err, ErrStorageFull) {
+		t.Errorf("ReplaceList on a full disk: %v, want ErrStorageFull", err)
+	}
+	if err := in.CreateRecord(ctx, MyBoards, randomHash(t), Record{List: next}, day0); !errors.Is(err, ErrStorageFull) {
+		t.Errorf("CreateRecord on a full disk: %v, want ErrStorageFull", err)
+	}
+	wantRecord(t, in, MyBoards, hash, day0, stored(rec))
+
+	if err := os.Remove(filler); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := in.ReplaceList(ctx, MyBoards, hash, 1, next, day0); err != nil || v != 2 {
+		t.Errorf("ReplaceList with space again: %d, %v", v, err)
+	}
+	if err := in.Close(); err != nil {
+		t.Fatal(err)
+	}
+	in = openTestInstance(t, dir)
+	wantRecord(t, in, MyBoards, hash, day0, Record{List: next, Version: 2})
+	old := fragments{}
+	old.add(rec.List)
+	if n := old.in(instanceBytes(t, dir)); n != 0 {
+		t.Errorf("%d pieces of the old list are in the file", n)
+	}
+}
+
+// TestNewInstanceOnFullDisk: instance.db cannot be made on a full disk, and the next start makes it.
+func TestNewInstanceOnFullDisk(t *testing.T) {
+	onFullDisk(t, func(t *testing.T, dir string) {
+		filler := fillDisk(t, dir)
+		if _, err := OpenInstance(t.Context(), dir, 1, day0, slog.New(slog.DiscardHandler)); !errors.Is(err, ErrStorageFull) {
+			t.Errorf("on a full disk: %v, want ErrStorageFull", err)
+		}
+		if err := os.Remove(filler); err != nil {
+			t.Fatal(err)
+		}
+		addRecord(t, openTestInstance(t, dir), MyBoards, day0)
+	})
 }

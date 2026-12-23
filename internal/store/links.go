@@ -37,7 +37,7 @@ func (st *Store) ReplaceLink(ctx context.Context, roomID string, by Credential, 
 		return fmt.Errorf("begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := checkCredential(ctx, tx, by); err != nil {
+	if err := st.checkCredential(ctx, tx, by, RoleOwner); err != nil {
 		return err
 	}
 

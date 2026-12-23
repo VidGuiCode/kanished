@@ -30,6 +30,9 @@ var (
 	ErrRoomExists = errors.New("room already exists")
 	// ErrUnauthorized is returned when no credential matches the secret hash.
 	ErrUnauthorized = errors.New("unauthorized")
+	// ErrForbidden is returned when a credential is valid but its stored role no longer allows the
+	// write: the rights of a web token can change while a request is on its way.
+	ErrForbidden = errors.New("forbidden")
 	// ErrConflict is returned e.g. for a snapshot upToSeq beyond lastSeq or older than stored.
 	ErrConflict = errors.New("conflict")
 	// ErrNoSnapshot is returned by Snapshot when the room has none.
@@ -90,7 +93,7 @@ type RoomMeta struct {
 	InactivityDays     int
 	LastSeq            int64
 	SizeBytes          int64
-	WebConnectorActive bool         // the room has a non-revoked web connector token (P3-01)
+	WebConnectorActive bool         // the room has an active web connector token (P3-01)
 	WebConnectorSince  int64        // time of the room's first web connector token, 0 = never; never cleared (OQ-09)
 	LinkVersions       LinkVersions // link versions of the view/edit credentials (owner-only in the API)
 }
@@ -107,6 +110,7 @@ type LinkVersions struct {
 // has two of our connections (lockRoom), so there is no SQLITE_BUSY between them.
 type Store struct {
 	maxRoomSize atomic.Int64
+	clock       atomic.Pointer[func() time.Time] // when web tokens end (SetClock)
 	dataDir     string
 	log         *slog.Logger
 
@@ -150,9 +154,28 @@ func Open(dataDir string, log *slog.Logger) (*Store, error) {
 		maxOpen: defaultMaxOpenRooms,
 		stop:    make(chan struct{}),
 	}
+	st.SetClock(time.Now)
 	st.wg.Add(1)
 	go st.janitor()
 	return st, nil
+}
+
+// SetClock sets the clock that decides when a web token ends. The server passes its own, so that
+// both agree on the time.
+func (st *Store) SetClock(now func() time.Time) { st.clock.Store(&now) }
+
+// webTokenLife is how long a web token works after its last use, or after its creation when it was
+// never used (PROTOCOL.md §9.1).
+const webTokenLife = 90 * 24 * time.Hour
+
+// activeCredential is the SQL condition of a credential that works: not revoked, and no web token
+// whose time is over. Such a token counts as revoked everywhere, so every query that asks for
+// active credentials uses this condition with webTokensEndedAt as its argument.
+const activeCredential = `(revoked = 0 AND NOT (kind IS 'web' AND MAX(created_at, COALESCE(last_used_at, 0)) <= ?))`
+
+// webTokensEndedAt is the time in milliseconds: a web token last used then or before has ended.
+func (st *Store) webTokensEndedAt() int64 {
+	return (*st.clock.Load())().Add(-webTokenLife).UnixMilli()
 }
 
 // Close stops the janitor, closes every open room and marks the store closed. Later calls return

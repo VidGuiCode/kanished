@@ -430,15 +430,16 @@ kept in memory in between).
 | `GET /rooms/{id}/tokens` | edit link or owner link (never a token) | → `{tokens:[{tokenId, kind, rights, nameBlob, createdAt, lastUsedAt}]}`, active tokens only, ordered by `createdAt`; `lastUsedAt` ms or `null` (never used; written at most once a minute). **Only for the owner link** each item also has `createdBy:{role:"edit"\|"owner", linkVersion}`: the link that created the token (OQ-19) |
 | `POST /rooms/{id}/tokens` | edit link or owner link (never a token) | `{secretHash, kind, rights, nameBlob}` (body ≤ 8 KiB; `nameBlob` 1–1 024 base64url characters; any other field, `burn` included, → `400`) → `201 {tokenId}` (11 base64url characters). `kind: web` needs the owner link → else `403 forbidden` "Only the owner can create a web connector token."; `403 token_limit_reached` at `KANISHED_MAX_TOKENS_PER_ROOM` active tokens; a `secretHash` any credential already uses (also one of the 200 tokens revoked last, which the server keeps for this) → `409 conflict`; `507 room_full` or `storage_full` at the room size or total storage limit |
 | `DELETE /rooms/{id}/tokens/{tokenId}` | edit link or owner link (never a token) | → `204`; any kind. The token stops working at once (`401`), its open streams end and the server deletes its `nameBlob`; unknown → `404 not_found` |
-| `PATCH /rooms/{id}/tokens/{tokenId}` (added by P3-17) | owner link only | `{rights}` (`read` or `edit`) → `204`. `web` tokens only, else `400 bad_request`. Rights and role of the token change in one transaction and count from its next call; unknown or revoked → `404 not_found` |
+| `PATCH /rooms/{id}/tokens/{tokenId}` | owner link only | `{rights}` (`read` or `edit`) → `204`. `web` tokens only, else `400 bad_request`. Rights and role of the token change in one transaction and count from its next call; unknown or revoked → `404 not_found`. No `room` message is sent (§7): it says nothing about rights |
 | `GET /healthz` | none | → `{status:"ok"}` |
 
 `kind`: `local` or `web`. `rights`: `read` or `edit`. `nameBlob` is encrypted (purpose
 `token-name`); its plaintext is the UTF-8 JSON `{"name":"<1–40 code points, trimmed>"}` (§9.1).
 
-**`web` tokens stay out of this API** (added by P3-17): a token of kind `web` is refused on every
-`/api/v1/rooms/…` route with `403 forbidden` "This token works only through an AI connection." Its
-secret is stored only in the sealed list of an AI connection and used only behind `/mcp` (§11.2).
+**`web` tokens stay out of this API**: a token of kind `web` is refused on every
+`/api/v1/rooms/…` route with `403 forbidden` "This token works only through an AI connection." Such a
+request is charged to the token's budget and does not count as a use of the token. The secret of the
+token is stored only in the sealed list of an AI connection and used only behind `/mcp` (§11.2).
 
 **Batch events** (`POST /rooms/{id}/events/batch`, used by the import): the events are applied
 **atomically in order** (all stored or none), each one idempotent by its `id` exactly like the
@@ -463,9 +464,9 @@ an agent cannot create or revoke tokens.
 **A credential is checked twice.** Every request is authenticated when its headers arrive. A request
 that stores something (event, snapshot, token create or revoke, link reset) is checked again in the
 transaction that stores it: when the link was reset or the token was revoked in between, for example
-while the body was still on its way, the answer is `401 unauthorized` and nothing is stored. From
-P3-17 on the stored role must still allow the write as well (the rights of a `web` token can change in
-between), else `403 forbidden`.
+while the body was still on its way, the answer is `401 unauthorized` and nothing is stored. The
+stored role must still allow the write as well (the rights of a `web` token can change in between), else
+`403 forbidden`.
 
 ### 6.3 Snapshots
 
@@ -529,7 +530,7 @@ between), else `403 forbidden`.
   Card and column counts are **not** checked: the limits may be lowered later and existing cards
   always stay (OQ-21). Go `LoadState` must apply the same rules before it uses a snapshot (P3-11).
 
-### 6.4 AI connection — `/api/v1/ai-connection` (added by P3-17)
+### 6.4 AI connection — `/api/v1/ai-connection`
 
 The sealed record of one AI connection; the names of the values are those of §9.2. The rules of §6.6
 hold for every request.
@@ -543,7 +544,7 @@ hold for every request.
 | `POST /ai-connection/secret` | `{ifVersion, newAuthHash, mine}` → `200 {version}`; the old `auth` stops at once |
 | `DELETE /ai-connection` | → `204` |
 
-### 6.5 A person's list — `/api/v1/my-boards` (added by P3-17)
+### 6.5 A person's list — `/api/v1/my-boards`
 
 The sealed record behind a personal code (§9.3). The rules of §6.6 hold for every request.
 
@@ -552,44 +553,56 @@ The sealed record behind a personal code (§9.3). The rules of §6.6 hold for ev
 | `POST /my-boards` | `{room, roomSecret, list}` → `201 {"version":1}` |
 | `GET /my-boards` | → `{version, list}` |
 | `PUT /my-boards` | `{ifVersion, list}` → `200 {version}` |
-| `POST /my-boards/code` | `{ifVersion, newAuthHash, list}` → `200 {version}`: replaces the hash of `auth` and the list in one transaction; no creation or storage limit applies |
+| `POST /my-boards/code` | `{ifVersion, newAuthHash, list}` → `200 {version}`: replaces the hash of `auth` and the list in one transaction; no creation or storage limit applies, only the one for new codes (§6.6) |
 | `DELETE /my-boards` | → `204` |
 
 **Retired codes.** `DELETE` and `POST …/code` keep the old hash and the day for 365 days (at most
 10 000, the oldest leave first). Every request with a retired `auth`, `POST` included, →
 `410 gone` "This code was replaced or deleted."
 
-### 6.6 Rules of both sealed records (added by P3-17)
+**A long list is sent in pieces**, with `Content-Length`. When it is replaced or deleted in the
+meantime, the answer ends before that length; the client then reads it again.
+
+### 6.6 Rules of both sealed records
 
 - **Bearer:** `Authorization: Bearer <b64u(auth)>` on every request, and no id in a URL. The server
   stores `hash(auth)`. A missing or malformed bearer → `401 unauthorized`. An unknown `auth` →
-  `404 not_found`, charged to the strict address budget (not for the `POST` of a new record). A request
-  that succeeds is charged to the link budget (key: the record) and the address budget.
+  `404 not_found`, charged to the strict address budget (not for the `POST` of a new record), like a
+  missing bearer and a retired code. A request that succeeds is charged to the link budget (key: the
+  record; an AI connection keeps its budget when `auth` is replaced) and the address budget.
   Every response has `Cache-Control: no-store`.
 - **Versions:** a record starts at version 1 and every write raises it by one. `ifVersion` that is not
   the stored version → `409 conflict`, and nothing changes. A hash or a connection id that is in use
-  already → `409 conflict`.
+  already → `409 conflict` too, with a message that says so.
 - **Proof for a new record:** `room` and `roomSecret` name a link of a room that exists on this server:
   the owner link for an AI connection, any link for a person's list, never an API token. The `POST` is
   charged to the strict address budget before its body is read. A proof that fails →
   `403 forbidden` "This needs a board that exists on this server.", the same for an unknown room and a
   wrong secret. The proof is no room activity and is never stored or logged.
 - **Limits:** new records of a kind within 24 hours: 10 per address and 5 per proof room, counted in
-  memory → `429 rate_limited` with `Retry-After`. Records of a kind: `KANISHED_MAX_RECORDS`, default
-  1 000 → `403 record_limit_reached`; the log warns at 80 %. A new record at the total storage limit →
+  memory → `429 rate_limited` with `Retry-After`. New codes (`POST /my-boards/code`): 20 per address
+  within 24 hours, because the server remembers a limited number of old ones for everybody → the same
+  `429`. Records of a kind: `KANISHED_MAX_RECORDS`, default 1 000, expired ones not counted →
+  `403 record_limit_reached`; the log warns at 80 %. A new record at the total storage limit →
   `507 storage_full`.
 - **Bodies:** at most 256 KiB for `/my-boards` and 64 KiB for `/ai-connection`, within the server's
   memory share for uploads. A blob is base64url with the version byte 0x01 and at most as long as the
-  longest plaintext of its purpose (§3.1) gives; the server cannot check more.
+  longest plaintext of its purpose (§3.1) gives, else `413 payload_too_large`; the server cannot check
+  more.
 - **Storage:** tables `ai_connections` and `my_boards` in `/data/instance.db` (primary key
   `hash(auth)`, without a row id) and `retired_codes`. They hold no room id, name, address or exact
-  time. Deleted bytes are overwritten (`secure_delete`), and the WAL is emptied after a list was replaced
-  or deleted.
+  time. Sealed content that was replaced or deleted is overwritten, and the WAL is emptied after each
+  such change. At most an old hash or connection id can stay in an unused part of the file until
+  SQLite writes there again.
 - **Expiry:** an AI connection has the day of its last `/mcp` call (`lastUsedDay`) and of its creation
   or last write; it is deleted 90 days after the later one, and a `GET` changes neither. A person's list
   has the day of its last authenticated request and is deleted after 365 days without one. A day is
-  written at most once a day; a write that fails is logged and does not fail the request. Expiry runs at
-  start and once a day, and an expired record is refused before that too.
+  written at most once a day; a write that fails is logged and does not fail the request. Expiry runs one
+  hour after the start, so that a clock that is wrong at the start can be set right first, and then once
+  a day. An expired record is refused before that too.
+- When the server cannot use `instance.db` (damaged, or written by a newer version), it leaves the file as
+  it is and logs why. Every request of §6.4 and §6.5 with a well-formed
+  bearer is then `503 storage_unavailable`; rooms work as usual.
 - Restoring a backup of the server brings back tokens and codes that were replaced since; the guide for
   operators says so.
 
@@ -716,11 +729,11 @@ An API token is a credential of **one** room for one AI agent. There are two kin
   `--token kan_local_…` (which wins when both are set). The bridge calls the HTTP API with
   `Authorization: Bearer <b64u(S)>` and decrypts with `K` locally.
 - **`web`** → a board of an AI connection (§9.2). It has no string of its own: its id, its secret and the
-  room key are an entry of the connection's sealed list, and it works only behind `/mcp` (from P3-17 on
-  every room route refuses it, §6.1).
+  room key are an entry of the connection's sealed list, and it works only behind `/mcp`: every room
+  route refuses it (§6.1).
 
 The older string `kan_web_<b64u(JSON)>` with the same JSON is **retired**: no server accepts it. Parsers
-still know it, only to say what to do instead. The tokens page stops offering it with P3-17.
+still know it, only to say what to do instead. The tokens page stops offering `web` tokens with P3-19.
 
 - The token's member id is `tok_<tokenId>`; creating a token also posts `member.joined`
   `{memberId:"tok_<tokenId>", name:<token name>, kind:"agent"}`.
@@ -728,9 +741,9 @@ still know it, only to say what to do instead. The tokens page stops offering it
   `token:<tokenId>` (§4.5 rule 18), except the creator's `member.joined` for the token.
 - Only the owner link creates `web` tokens (OQ-08) and changes their rights (§6.1); every edit link can
   revoke them. Tokens have no burn right (OQ-10).
-- **A `web` token ends 90 days after its last use**, or after its creation when it was never used (added
-  by P3-17). From then on it counts as revoked everywhere: authentication, token list, token limit and
-  `webConnectorActive`.
+- **A `web` token ends 90 days after its last use**, or after its creation when it was never used.
+  From then on it counts as revoked everywhere: authentication, token list, token limit and
+  `webConnectorActive`. Nothing brings it back; its name is deleted when the next token is created.
 - `webConnectorActive` is `true` while the room has at least one active `web` token.
 - `webConnectorSince` stays set after the last `web` token ended (OQ-09). Creating or revoking a
   `web` token sends a `room` message (§7) to the room's open streams.
@@ -742,8 +755,7 @@ still know it, only to say what to do instead. The tokens page stops offering it
 
 One AI connection lets one web AI app (claude.ai, for example) work on the boards a person chose. The
 person gives the app one token; boards are added and removed later without touching the app. The formats
-are in the code since P3-16; the routes come with P3-17 (§6.4), `/mcp` with P3-07 (§11.2), the page with
-P3-19.
+and the routes (§6.4) are in the code; `/mcp` comes with P3-07 (§11.2), the page with P3-19.
 
 | Value | Made from | Held by |
 |---|---|---|
@@ -920,19 +932,19 @@ idempotent: browsers that merge the same lists in any order end with the same on
 | 403 | `create_password_required` | room creation needs the password |
 | 403 | `room_limit_reached` | `KANISHED_MAX_ROOMS` reached |
 | 403 | `token_limit_reached` | `KANISHED_MAX_TOKENS_PER_ROOM` reached |
-| 403 | `record_limit_reached` | `KANISHED_MAX_RECORDS` sealed records of this kind exist (§6.6, P3-17) |
+| 403 | `record_limit_reached` | `KANISHED_MAX_RECORDS` sealed records of this kind exist (§6.6) |
 | 404 | `room_not_found` | unknown, burned or expired room |
 | 404 | `not_found` | other resources, also a sealed record that is unknown, deleted or expired (§6.6) (`no_snapshot` is not used: a missing snapshot is `200` with `blob: null`, §6.1) |
 | 405 | `method_not_allowed` | `HEAD` on the stream (§7) |
-| 409 | `conflict` | e.g. snapshot `upToSeq` greater than `lastSeq` or below the newest stored snapshot, or a link reset whose `version` is not the stored one + 1; a sealed record whose `ifVersion` is not the stored version, or a hash or connection id in use (§6.6) |
+| 409 | `conflict` | e.g. snapshot `upToSeq` greater than `lastSeq` or below the newest stored snapshot, or a link reset whose `version` is not the stored one + 1; a sealed record whose `ifVersion` is not the stored version, or a hash or connection id in use (§6.6; the message tells the two apart) |
 | 409 | `outdated_client` | a snapshot from an older format version (§4.6); message "This page is out of date. Reload to continue." |
-| 410 | `gone` | a personal code that was replaced or deleted (§6.5, P3-17) |
+| 410 | `gone` | a personal code that was replaced or deleted (§6.5) |
 | 413 | `payload_too_large` | body or blob over its limit |
 | 415 | `unsupported_media_type` | `POST /oauth/consent` without `Content-Type: application/json` |
-| 429 | `rate_limited` | any rate or daily creation limit in DESIGN.md §Limits, new sealed records (§6.6), too many open streams (§7), or an upload over 8 KiB that finds no free memory, arrives too slowly while others need it, or gives way to an older one. `Retry-After` gives the seconds to wait |
+| 429 | `rate_limited` | any rate or daily creation limit in DESIGN.md §Limits, new sealed records and new codes (§6.6), too many open streams (§7), or an upload over 8 KiB that finds no free memory, arrives too slowly while others need it, or gives way to an older one. `Retry-After` gives the seconds to wait |
 | 507 | `room_full` / `storage_full` | room size or total storage limit |
 | 500 | `internal` | anything else (message never contains details) |
-| 503 | `storage_unavailable` / `web_not_built` | |
+| 503 | `storage_unavailable` / `web_not_built` | the data folder, or `instance.db` (§6.6), cannot be used / the web app is missing in this build |
 
 ## 11. MCP tools
 

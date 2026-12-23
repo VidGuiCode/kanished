@@ -215,6 +215,52 @@ func (s *Server) handleRevokeToken(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// tokenRightsRequest is the body of PATCH /rooms/{id}/tokens/{tokenId}.
+type tokenRightsRequest struct {
+	Rights string `json:"rights"`
+}
+
+// handleTokenRights answers PATCH /api/v1/rooms/{id}/tokens/{tokenId} → 204: the owner link changes
+// the rights of a web token, which count from its next call. It records room activity. The room
+// message says nothing about rights, so none is sent.
+func (s *Server) handleTokenRights(w http.ResponseWriter, r *http.Request) {
+	roomID, cred, ok := s.authenticateTokenManager(w, r)
+	if !ok {
+		return
+	}
+	if cred.Role != store.RoleOwner {
+		httpx.WriteError(w, http.StatusForbidden, "forbidden", "Only the owner can change what an AI app may do.")
+		return
+	}
+	tokenID := r.PathValue("tokenId")
+	if !validTokenID(tokenID) {
+		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "tokenId must be 11 base64url characters")
+		return
+	}
+	var req tokenRightsRequest
+	if !decodeJSON(w, r, tokenBodyLimit, &req) {
+		return
+	}
+	if req.Rights != "read" && req.Rights != "edit" {
+		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "rights must be read or edit")
+		return
+	}
+	err := s.st.SetTokenRights(r.Context(), roomID, cred, tokenID, req.Rights)
+	switch {
+	case errors.Is(err, store.ErrTokenNotFound):
+		httpx.WriteError(w, http.StatusNotFound, "not_found", "token not found")
+		return
+	case errors.Is(err, store.ErrTokenKind):
+		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "The rights of a local token cannot be changed. Create a new one.")
+		return
+	case err != nil:
+		s.writeStoreError(w, err)
+		return
+	}
+	s.touch(r.Context(), roomID)
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // publishRoomInfo sends the room's timer and web-connector state to its open streams as a "room"
 // message (PROTOCOL.md §7). expiresAt is lastActivityAt + inactivityDays, as in the room info. An
 // error is logged with the room id and sends nothing.

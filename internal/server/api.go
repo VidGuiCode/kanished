@@ -18,7 +18,8 @@ import (
 // hashRe matches a secret hash: 64 lowercase hex characters (PROTOCOL.md §2).
 var hashRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// apiBodyLimit is the request body limit of PROTOCOL.md §6 (128 KiB); the snapshot PUT uses 8 MiB.
+// apiBodyLimit is the request body limit of PROTOCOL.md §6 (128 KiB); the snapshot PUT
+// uses 8 MiB, the routes of the sealed records have their own (api_records.go).
 const apiBodyLimit = 128 * 1024
 
 // decodeJSON decodes one JSON request body into v with a size limit. Content-Type must be
@@ -80,8 +81,9 @@ func bearerHash(r *http.Request) (string, bool) {
 // authenticate checks the bearer access secret of a room request against the credential's role
 // (PROTOCOL.md §2, §6.2). It writes the error response itself and returns ok=false on failure.
 // It does not record room activity; for an API token it records the token's last use. A token's
-// role is its stored role (read → view, edit → edit), so every role check holds for tokens too. The secret, its hash and the header value never reach a log line
-// or an error message.
+// role is its stored role (read → view, edit → edit), so every role check holds for tokens too. A
+// token of kind web gets 403 on every room route. The secret, its hash and the header value never
+// reach a log line or an error message.
 func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, need store.Role) (roomID string, cred store.Credential, ok bool) {
 	roomID = r.PathValue("id")
 	if !crypto.ValidRoomID(roomID) {
@@ -113,6 +115,11 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, need store
 	if !s.allowCredential(w, r, roomID, cred) {
 		return "", store.Credential{}, false
 	}
+	if cred.Kind == "web" {
+		// Before TouchToken: a refused request is no use of the token and does not prolong its life.
+		httpx.WriteError(w, http.StatusForbidden, "forbidden", "This token works only through an AI connection.")
+		return "", store.Credential{}, false
+	}
 	if !cred.Role.Allows(need) {
 		httpx.WriteError(w, http.StatusForbidden, "forbidden", "this link does not allow this action")
 		return "", store.Credential{}, false
@@ -142,6 +149,8 @@ func (s *Server) writeStoreError(w http.ResponseWriter, err error) {
 		httpx.WriteError(w, http.StatusNotFound, "room_not_found", "room not found")
 	case errors.Is(err, store.ErrUnauthorized):
 		httpx.WriteError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid credential")
+	case errors.Is(err, store.ErrForbidden):
+		httpx.WriteError(w, http.StatusForbidden, "forbidden", "This access no longer allows changes.")
 	case errors.Is(err, store.ErrConflict):
 		httpx.WriteError(w, http.StatusConflict, "conflict", "conflicting state")
 	case errors.Is(err, store.ErrBadInput):

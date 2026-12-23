@@ -189,7 +189,8 @@ compaction to delete old events and reclaim space. New events must fit the room 
   128 MB of `docker-compose.yml`:
   - a page of events ends at 1 MiB of blobs, at least one event. Pages and the stream's catch-up
     are read and sent in chunks of 64 KiB (at least one event), snapshots in pieces of 512 KiB, or
-    64 KiB when 3 MiB of large pieces are being sent (1 MiB per client address);
+    64 KiB when 3 MiB of large pieces are being sent (1 MiB per client address), a person's list of
+    boards in pieces of 64 KiB (P3-17);
   - request bodies take memory as their bytes arrive, three times their size: 24 MiB for snapshots
     (one of full size) and 8 MiB for all other requests, 2 MiB of it per client address. The first
     8 KiB of a body are free. When the memory is used up, an upload that needs more waits for it
@@ -264,6 +265,22 @@ compaction to delete old events and reclaim space. New events must fit the room 
   enough); deleting unused connections after 7 days (surprises people who connect later).
 - **Consequences:** the format is fixed by `testdata/vectors/ai.json`. The routes, `/mcp` and the pages
   follow in P3-17 to P3-21, P3-07 and P3-08. A new secret type implements `LogValue`.
+
+### D-033 `instance.db`: one file beside the rooms, and boards do not depend on it
+- **Date:** 2026-12-23 · **Task:** P3-17 · **Status:** accepted
+- **Decision:** what belongs to the server and not to one room is in `/data/instance.db`. When the server
+  cannot open it (damaged, written by a newer version, or no space to make it), it leaves the file as it
+  is, logs an error and starts all the same: only the routes of the sealed records answer `503`. Every
+  sealed column stands after a column `pad` of 1 002 zero bytes, which costs about 1 KB per record.
+  Expired records are refused at once, but deleted only from one hour after the start on.
+- **Reason:** one broken file must not take every board offline, and a new empty file in its place would
+  tell people that their lists were deleted. `secure_delete` alone does not overwrite every copy that
+  SQLite leaves when it moves rows between pages; with `pad` sealed content lies only in pages that are
+  zeroed when they are free (CONVENTIONS.md §Gotchas). A machine can start with a wrong clock; a clock
+  that is ahead would delete every record for good before the time is set.
+- **Consequences:** the operator learns of a broken file from the log and from the `503`; `/healthz` stays
+  `200`. A new column with sealed content goes after `pad`. A server that never runs for an hour keeps
+  expired records in the file, but opens none of them.
 
 ## Workflow
 

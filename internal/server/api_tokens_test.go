@@ -518,3 +518,184 @@ func TestCreateTokenStorageFull(t *testing.T) {
 		t.Errorf("revoke on full storage: %d", rec.Code)
 	}
 }
+
+// TestWebTokenEndsByServerClock: the store and the server have one clock, so a web token leaves the
+// list 90 days after its creation on that clock.
+func TestWebTokenEndsByServerClock(t *testing.T) {
+	s := newTestServerWithLog(t, &bytes.Buffer{})
+	clock := time.UnixMilli(1_900_000_000_000)
+	s.now = func() time.Time { return clock }
+	roomID, secrets := newRoomWithLinkVersion(t, s, 1)
+	mustToken(t, s, roomID, secrets[store.RoleOwner], "web", "read")
+	for _, c := range []struct {
+		wait time.Duration
+		want int
+	}{{90*24*time.Hour - time.Second, 1}, {time.Second, 0}} {
+		clock = clock.Add(c.wait)
+		if got := len(listTokens(t, s, roomID, secrets[store.RoleOwner])); got != c.want {
+			t.Errorf("%v later: %d tokens, want %d", c.wait, got, c.want)
+		}
+	}
+}
+
+// TestForbiddenStoreError: a write that the stored role no longer allows is 403, not 500.
+func TestForbiddenStoreError(t *testing.T) {
+	s := newTestServerWithLog(t, &bytes.Buffer{})
+	rec := httptest.NewRecorder()
+	s.writeStoreError(rec, store.ErrForbidden)
+	if rec.Code != 403 || !strings.Contains(rec.Body.String(), `"code":"forbidden"`) {
+		t.Errorf("%d %s, want 403 forbidden", rec.Code, rec.Body)
+	}
+}
+
+// TestWebTokenStaysOut: a web token is refused on every room route, before anything else about the
+// request counts, and the refusal is no use of the token. A local token with the same rights works.
+func TestWebTokenStaysOut(t *testing.T) {
+	s := newTestServerWithLog(t, &bytes.Buffer{})
+	roomID, secrets := newTestRoom(t, s)
+	owner := secrets[store.RoleOwner]
+	webID, web := mustToken(t, s, roomID, owner, "web", "edit")
+	_, webRead := mustToken(t, s, roomID, owner, "web", "read")
+	_, local := mustToken(t, s, roomID, owner, "local", "edit")
+	event := string(eventBody(t, roomID, eventIDA))
+	snapshot := fmt.Sprintf(`{"upToSeq":1,"blob":%q}`, sealTestBlob(t, roomID))
+	for _, c := range []struct {
+		method, route, body string
+		local               int // status for the local token; 0: a stream
+	}{
+		{"GET", "", "", 200},
+		{"POST", "/events", event, 201},
+		{"GET", "/events", "", 200},
+		{"PUT", "/snapshot", snapshot, 204},
+		{"GET", "/snapshot", "", 200},
+		{"GET", "/stream", "", 0},
+		{"POST", "/presence", `{"blob":"` + presenceBlob(29) + `"}`, 204},
+		{"POST", "/links/view", "{}", 403},
+		{"GET", "/tokens", "", 403},
+		{"POST", "/tokens", "{}", 403},
+		{"PATCH", "/tokens/" + webID, `{"rights":"edit"}`, 403},
+		{"DELETE", "/tokens/" + webID, "", 403},
+	} {
+		var body []byte
+		if c.body != "" {
+			body = []byte(c.body)
+		}
+		for name, secret := range map[string][]byte{"edit": web, "read": webRead} {
+			rec := doReq(t, s, c.method, "/api/v1/rooms/"+roomID+c.route, body, bearer(secret))
+			if code, errCode, msg := errorBody(t, rec); code != 403 || errCode != "forbidden" || msg != "This token works only through an AI connection." {
+				t.Errorf("%s %s with a web token (%s): %d %s %q", c.method, c.route, name, code, errCode, msg)
+			}
+		}
+		if c.local == 0 {
+			continue // TestStreamAuth opens it with a local credential
+		}
+		if rec := doReq(t, s, c.method, "/api/v1/rooms/"+roomID+c.route, body, bearer(local)); rec.Code != c.local {
+			t.Errorf("%s %s with a local token: %d %s, want %d", c.method, c.route, rec.Code, rec.Body.String(), c.local)
+		}
+	}
+	for _, tok := range listTokens(t, s, roomID, owner) {
+		if tok["kind"] == "web" && tok["lastUsedAt"] != nil {
+			t.Errorf("a refused request counts as use of the token: %v", tok["lastUsedAt"])
+		}
+	}
+	if n := s.hub.Subscribers(roomID); n != 0 {
+		t.Errorf("%d open streams", n)
+	}
+	// An unknown secret still gets 401, and a revoked web token is unknown.
+	if rec := doReq(t, s, "DELETE", "/api/v1/rooms/"+roomID+"/tokens/"+webID, nil, bearer(owner)); rec.Code != 204 {
+		t.Fatalf("revoke: %d", rec.Code)
+	}
+	if rec := doReq(t, s, "GET", "/api/v1/rooms/"+roomID, nil, bearer(web)); rec.Code != 401 {
+		t.Errorf("revoked web token: %d, want 401", rec.Code)
+	}
+}
+
+// TestWebTokenBudget: a refused request with a web token uses the token's budget.
+func TestWebTokenBudget(t *testing.T) {
+	cfg := config.Default()
+	cfg.RateLimitToken.N = 3
+	s, _ := configuredServer(t, cfg)
+	roomID, secrets := newTestRoom(t, s)
+	_, web := mustToken(t, s, roomID, secrets[store.RoleOwner], "web", "edit")
+	for range 3 {
+		wantError(t, "web token", doReq(t, s, "GET", "/api/v1/rooms/"+roomID, nil, bearer(web)), 403, "forbidden")
+	}
+	want429(t, doReq(t, s, "GET", "/api/v1/rooms/"+roomID, nil, bearer(web)))
+}
+
+func TestTokenRights(t *testing.T) {
+	s := newTestServerWithLog(t, &bytes.Buffer{})
+	clock := &fakeClock{t: time.UnixMilli(1_900_000_000_000)}
+	s.now = clock.now
+	roomID, secrets := newTestRoom(t, s)
+	owner := secrets[store.RoleOwner]
+	webID, webSecret := mustToken(t, s, roomID, owner, "web", "read")
+	localID, _ := mustToken(t, s, roomID, owner, "local", "read")
+	path := "/api/v1/rooms/" + roomID + "/tokens/"
+	patch := func(id, body string, auth []byte) *httptest.ResponseRecorder {
+		t.Helper()
+		return doReq(t, s, "PATCH", path+id, []byte(body), bearer(auth))
+	}
+	const edit = `{"rights":"edit"}`
+	rights := func(id string) any {
+		t.Helper()
+		for _, tok := range listTokens(t, s, roomID, owner) {
+			if tok["tokenId"] == id {
+				return tok["rights"]
+			}
+		}
+		return nil
+	}
+
+	for _, c := range []struct {
+		name     string
+		id, body string
+		auth     []byte
+		status   int
+		code     string
+	}{
+		{"view link", webID, edit, secrets[store.RoleView], 403, "forbidden"},
+		{"join link", webID, edit, secrets[store.RoleEdit], 403, "forbidden"},
+		{"the token itself", webID, edit, webSecret, 403, "forbidden"},
+		{"wrong secret", webID, edit, make([]byte, 32), 401, "unauthorized"},
+		{"local token", localID, edit, owner, 400, "bad_request"},
+		{"unknown token", "AAAAAAAAAAA", edit, owner, 404, "not_found"},
+		{"malformed id", "x", edit, owner, 400, "bad_request"},
+		{"no rights", webID, `{}`, owner, 400, "bad_request"},
+		{"other rights", webID, `{"rights":"owner"}`, owner, 400, "bad_request"},
+		{"unknown field", webID, `{"rights":"edit","kind":"local"}`, owner, 400, "bad_request"},
+		{"no body", webID, ``, owner, 400, "bad_request"},
+	} {
+		wantError(t, c.name, patch(c.id, c.body, c.auth), c.status, c.code)
+	}
+	if rights(webID) != "read" || rights(localID) != "read" {
+		t.Error("a refused request changed rights")
+	}
+
+	clock.add(time.Hour)
+	sub := s.hub.Subscribe(roomID, "link:view")
+	defer s.hub.Unsubscribe(sub)
+	if rec := patch(webID, edit, owner); rec.Code != 204 || rec.Body.Len() != 0 {
+		t.Fatalf("change: %d %s", rec.Code, rec.Body.String())
+	}
+	select {
+	case m := <-sub.C():
+		t.Errorf("the change sent a %q message", m.Event)
+	default: // publishing is done when the answer is
+	}
+	if got := rights(webID); got != "edit" {
+		t.Errorf("rights = %v, want edit", got)
+	}
+	// /mcp takes rights and role from here.
+	cred, err := s.st.Authenticate(t.Context(), roomID, crypto.HashSecret(webSecret))
+	if err != nil || cred.Rights != "edit" || cred.Role != store.RoleEdit {
+		t.Errorf("credential after the change: rights %q, role %q (%v)", cred.Rights, cred.Role, err)
+	}
+	if m, err := s.st.Room(t.Context(), roomID); err != nil || m.LastActivityAt != clock.now().UnixMilli() {
+		t.Errorf("the change is no room activity (%v)", err)
+	}
+	if rec := doReq(t, s, "DELETE", path+webID, nil, bearer(owner)); rec.Code != 204 {
+		t.Fatal(rec.Code)
+	}
+	wantError(t, "revoked token", patch(webID, `{"rights":"read"}`, owner), 404, "not_found")
+}

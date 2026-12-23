@@ -12,7 +12,7 @@ import (
 
 // EventByID returns the seq and ts of the stored event with eventID, found=false when the room
 // has no such event. The server uses it to answer an idempotent retry before the storage check
-// (P3-15), so it checks by like AppendEvent does: no longer valid → ErrUnauthorized.
+// (P3-15), so it checks by like AppendEvent does.
 func (st *Store) EventByID(ctx context.Context, roomID string, by Credential, eventID string) (seq, ts int64, found bool, err error) {
 	if !crypto.ValidRoomID(eventID) {
 		return 0, 0, false, ErrBadInput
@@ -27,7 +27,7 @@ func (st *Store) EventByID(ctx context.Context, roomID string, by Credential, ev
 		return 0, 0, false, fmt.Errorf("begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }() // read only
-	if err := checkCredential(ctx, tx, by); err != nil {
+	if err := st.checkCredential(ctx, tx, by, RoleEdit); err != nil {
 		return 0, 0, false, err
 	}
 	err = tx.QueryRowContext(ctx, `SELECT seq, ts FROM events WHERE id = ?`, eventID).Scan(&seq, &ts)
@@ -41,7 +41,8 @@ func (st *Store) EventByID(ctx context.Context, roomID string, by Credential, ev
 }
 
 // AppendEvent stores one event of by under the room's writer lock in one transaction; by.ID is the
-// event's actor, and a credential that is no longer valid → ErrUnauthorized. Posting the same
+// event's actor. A credential that is no longer valid → ErrUnauthorized, one whose role does not
+// allow it (any more) → ErrForbidden, here and in every method that takes by. Posting the same
 // event id twice returns the existing seq and ts with existed = true (idempotent retry,
 // PROTOCOL.md §4.1). seq starts at 1 and is strictly increasing per room. A full disk →
 // ErrStorageFull; the transaction is rolled back and the room stays readable.
@@ -66,7 +67,7 @@ func (st *Store) AppendEvent(ctx context.Context, roomID, eventID string, by Cre
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if err := checkCredential(ctx, tx, by); err != nil {
+	if err := st.checkCredential(ctx, tx, by, RoleEdit); err != nil {
 		return 0, 0, false, err
 	}
 	var existingSeq, existingTS int64
@@ -161,7 +162,7 @@ const snapshotOverlap = 1000
 // for a day still finds the events it needs.
 const eventMinAgeMillis = 7 * 24 * 60 * 60 * 1000
 
-// PutSnapshot stores a snapshot of by (no longer valid → ErrUnauthorized) under the writer lock, then keeps the snapshotsKept newest
+// PutSnapshot stores a snapshot of by under the writer lock, then keeps the snapshotsKept newest
 // snapshots and compacts old events (PROTOCOL.md §6.3): an event is deleted only when its seq is
 // at or below the oldest kept snapshot minus snapshotOverlap and it is older than
 // eventMinAgeMillis at now. upToSeq < 1, an empty blob or formatVersion < 1 → ErrBadInput;
@@ -192,7 +193,7 @@ func (st *Store) PutSnapshot(ctx context.Context, roomID string, by Credential, 
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if err := checkCredential(ctx, tx, by); err != nil {
+	if err := st.checkCredential(ctx, tx, by, RoleEdit); err != nil {
 		return false, err
 	}
 	var lastSeq int64
