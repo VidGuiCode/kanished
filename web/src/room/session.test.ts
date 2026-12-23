@@ -89,7 +89,8 @@ function fakeApi(role: RoomInfo["role"]) {
     getRoom: vi.fn(async () => roomInfo(role, serverFormat)),
     getEvents: vi.fn(async (_roomId: string, after: number, limit: number) => {
       const slice = events.filter((e) => e.seq > after).slice(0, limit);
-      return { events: slice, lastSeq: events.length > 0 ? events[events.length - 1]?.seq ?? 0 : 0 };
+      // As on the server, compaction takes nothing from lastSeq: a snapshot never lies above it.
+      return { events: slice, lastSeq: Math.max(events[events.length - 1]?.seq ?? 0, snapshots[snapshots.length - 1]?.upToSeq ?? 0) };
     }),
     getSnapshot: vi.fn(async (_roomId: string, before?: number) => {
       const below = before === undefined ? snapshots : snapshots.filter((x) => x.upToSeq < before);
@@ -468,13 +469,13 @@ describe("RoomSession snapshots", () => {
     expect(s2.snapshotFailed).toBe(false);
     expect(s2.historyGapFrom).toBeNull();
     expect(fake.mocks.getEvents.mock.calls.length).toBe(1);
-    expect(fake.mocks.getEvents.mock.calls[0]?.[1]).toBe(3); // after = upToSeq
+    expect(fake.mocks.getEvents.mock.calls[0]?.[1]).toBe(2); // after = upToSeq - 1: the page learns which event is at 3
     expect(s2.state.lastSeq).toBe(4);
     expect(s2.state.name).toBe("after");
     expect(s2.state.columns.map((c) => c.title)).toEqual(["Todo"]);
   });
 
-  it("acceptance: 3000 events → one PUT snapshot with upToSeq 3000; second open = one GET snapshot + one GET events?after=3000, deep-equal state", async () => {
+  it("acceptance: 3000 events → one PUT snapshot with upToSeq 3000; second open = one GET snapshot + one GET events?after=2999, deep-equal state", async () => {
     const keyBytes = newKey();
     const key = await importKey(keyBytes);
     const fake = fakeApi("edit");
@@ -491,7 +492,7 @@ describe("RoomSession snapshots", () => {
     const s2 = await openWith(keyBytes, fake);
     expect(fake.mocks.getSnapshot.mock.calls.length).toBe(1);
     expect(fake.mocks.getEvents.mock.calls.length).toBe(1);
-    expect(fake.mocks.getEvents.mock.calls[0]?.[1]).toBe(3000);
+    expect(fake.mocks.getEvents.mock.calls[0]?.[1]).toBe(2999);
     expect(s2.state).toEqual(s1.state);
     expect(s2.pendingSnapshot).toBeNull(); // 3000 - 3000 < 500: no new write
     expect(fake.putSnapshotCalls.length).toBe(1);
@@ -785,11 +786,12 @@ describe("RoomSession snapshots", () => {
     const s = await openWith(keyBytes, fake);
     await s.pendingSnapshot;
     expect(fake.putSnapshotCalls.length).toBe(1);
-    await s.receive(await renamed(key, 601));
+    fake.events.push(await renamed(key, 601), await renamed(key, 602));
+    await s.receive(fake.events[600]!);
     expect(s.pendingSnapshot).toBeNull();
     const later = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 61_000);
     try {
-      await s.receive(await renamed(key, 602));
+      await s.receive(fake.events[601]!);
       await s.pendingSnapshot;
     } finally {
       later.mockRestore();
@@ -1182,6 +1184,379 @@ describe("RoomSession live updates (P2-02)", () => {
     s.stop();
   });
 
+  // After a restored backup the others can store as many events as were lost, or more, before this page
+  // is back. The server then sends no reset, and only the id of the event at lastSeq tells.
+  describe("restored backup whose log has grown past the page", () => {
+    const rename = (key: CryptoKey, fake: ReturnType<typeof fakeApi>, name: string): Promise<void> =>
+      pushEvent(key, fake.events, payload("room.renamed", MEMBER, { name }), { actor: "link:owner" });
+    const requests = (fake: ReturnType<typeof fakeApi>): unknown[] => fake.mocks.getEvents.mock.calls.map((c) => [c[1], c[2]]);
+    // idle waits until the session has worked off its apply chain.
+    const idle = (s: RoomSession): Promise<void> => (s as unknown as { applyChain: Promise<void> }).applyChain;
+
+    // connected opens a page with a live stream that has seen "lost 3" and "lost 4" at seqs 3 and 4.
+    async function connected() {
+      const keyBytes = newKey();
+      const fake = fakeApi("edit");
+      const { s, streams, key } = await openStreamWithCard(keyBytes, fake);
+      await s.start();
+      const o = streams[0]!;
+      const open = async (): Promise<void> => {
+        o.onOpen!();
+        await idle(s);
+      };
+      await open();
+      for (const name of ["lost 3", "lost 4"]) {
+        await rename(key, fake, name);
+        await s.receive(fake.events.at(-1)!);
+      }
+      expect([s.lastSeq, s.state.name]).toEqual([4, "lost 4"]);
+      fake.mocks.getEvents.mockClear();
+      fake.mocks.getSnapshot.mockClear();
+      return { s, o, key, keyBytes, fake, open };
+    }
+
+    // restore replaces the log by a backup that ends at seq 2 and grew by the given card titles since.
+    async function restore(key: CryptoKey, fake: ReturnType<typeof fakeApi>, titles: string[]): Promise<void> {
+      fake.events.length = 2;
+      for (const title of titles) await pushEvent(key, fake.events, payload("card.updated", MEMBER, { cardId: CARD, title }));
+    }
+
+    it.each([
+      ["to the page's lastSeq", ["new 3", "new 4"]],
+      ["past it", ["new 3", "new 4", "new 5", "new 6"]],
+    ])("a reconnect loads the board again (the log grew %s)", async (_name, titles) => {
+      const { s, key, fake, open } = await connected();
+      await restore(key, fake, titles);
+      await open();
+      expect([s.lastSeq, s.confirmedState.name, s.state.cards[CARD]?.title]).toEqual([2 + titles.length, "T", titles.at(-1)]);
+      expect(fake.mocks.getSnapshot).toHaveBeenCalledTimes(1);
+      // The next reconnect finds the same log.
+      await open();
+      expect(fake.mocks.getSnapshot).toHaveBeenCalledTimes(1);
+      s.stop();
+    });
+
+    it("an event that was sent again and got its old seq is not the old one: others stand before it", async () => {
+      const { s, key, fake, open } = await connected();
+      const last = fake.events[3]!;
+      await restore(key, fake, ["new 3"]);
+      fake.events.push({ ...last, ts: last.ts + 1 });
+      await open();
+      expect([s.lastSeq, s.state.name, s.state.cards[CARD]?.title]).toEqual([4, "lost 4", "new 3"]);
+      s.stop();
+    });
+
+    it.each(["a catch-up", "a load"] as const)("%s notices it too", async (how) => {
+      const { s, key, fake } = await connected();
+      await restore(key, fake, ["new 3", "new 4", "new 5"]);
+      await (how === "a load" ? s.load() : s.retrySync());
+      expect([s.lastSeq, s.confirmedState.name, s.state.cards[CARD]?.title]).toEqual([5, "T", "new 5"]);
+      s.stop();
+    });
+
+    it("a reconnect costs one request for one event, a live event none", async () => {
+      const { s, key, fake, open } = await connected();
+      const board = s.state;
+      await open();
+      expect(requests(fake)).toEqual([[3, 1]]);
+      expect(s.state).toBe(board); // nothing is built again
+      for (let i = 5; i <= 9; i++) {
+        await rename(key, fake, `r${i}`);
+        await s.receive(fake.events.at(-1)!);
+      }
+      expect([s.lastSeq, s.state.name]).toEqual([9, "r9"]);
+      expect(requests(fake)).toEqual([[3, 1]]);
+      expect(fake.mocks.getSnapshot).not.toHaveBeenCalled();
+      s.stop();
+    });
+
+    it("the catch-up before waiting changes are sent is the whole check", async () => {
+      const { s, o, fake } = await connected();
+      await s.send("card.updated", { cardId: CARD, title: "Mine" });
+      await s.flush();
+      fake.mocks.postEvent.mockRejectedValueOnce(new ApiError(0, "network", "network request failed"));
+      await s.send("card.updated", { cardId: CARD, title: "Mine 2" });
+      await waitUntil(() => fake.mocks.postEvent.mock.calls.length === 2, "the failed request");
+      o.onStatus("online");
+      o.onOpen!();
+      await idle(s);
+      expect(requests(fake)).toEqual([[3, 500]]);
+      s.stop();
+    });
+
+    it("a page that only read the snapshot knows its last event", async () => {
+      const first = await connected();
+      const { key, keyBytes, fake } = first;
+      first.s.stop();
+      fake.setSnapshot(await sealSnapshot(keyBytes, 4, { raw: serializeState(first.s.confirmedState) }));
+      fake.mocks.getEvents.mockClear();
+      const { s, streams } = await openWithStream(keyBytes, fake);
+      expect(requests(fake)).toEqual([[3, 500]]);
+      expect([s.lastSeq, s.state.name]).toEqual([4, "lost 4"]);
+      await s.start();
+      fake.setSnapshot(null); // the backup is older than the snapshot
+      await restore(key, fake, ["new 3", "new 4"]);
+      streams[0]!.onOpen!();
+      await idle(s);
+      expect([s.confirmedState.name, s.state.cards[CARD]?.title]).toEqual(["T", "new 4"]);
+      s.stop();
+    });
+
+    it.each([
+      ["the next one is still there", 5],
+      ["more are gone", 7],
+    ])("the last event was compacted away and %s: the board is loaded again once, not as a restored one", async (_name, from) => {
+      const { s, o, key, keyBytes, fake, open } = await connected();
+      await s.send("card.updated", { cardId: CARD, title: "Mine" }); // seq 5, answered but not seen
+      await s.flush();
+      for (const name of ["r6", "r7", "r8"]) await rename(key, fake, name);
+      const other = await openWith(keyBytes, fake);
+      fake.setSnapshot(await sealSnapshot(keyBytes, 8, { raw: serializeState(other.confirmedState) }));
+      fake.events.splice(0, from - 1);
+      fake.mocks.getSnapshot.mockClear();
+      await open();
+      expect([s.lastSeq, s.state.name, s.state.cards[CARD]?.title, s.pendingCount]).toEqual([8, "r8", "Mine", 0]);
+      await open();
+      await s.retrySync();
+      expect(fake.mocks.getSnapshot).toHaveBeenCalledTimes(1);
+      expect(fake.posted).toHaveLength(1);
+      await pushEvent(key, fake.events, payload("room.renamed", MEMBER, { name: "r9" }), { seq: 9, actor: "link:owner" });
+      o.onEvent(fake.events.at(-1)!);
+      await idle(s);
+      expect([s.lastSeq, s.state.name, s.syncError]).toEqual([9, "r9", null]);
+      s.stop();
+    });
+
+    it("an empty board (lastSeq 0) has nothing to compare", async () => {
+      const keyBytes = newKey();
+      const key = await importKey(keyBytes);
+      const fake = fakeApi("edit");
+      const { s, streams } = await openWithStream(keyBytes, fake);
+      await s.start();
+      streams[0]!.onOpen!();
+      await idle(s);
+      await pushN(key, fake.events, 2);
+      for (const env of fake.events) streams[0]!.onEvent(env);
+      await idle(s);
+      streams[0]!.onOpen!();
+      await idle(s);
+      expect([s.lastSeq, s.state.name, s.syncError]).toEqual([2, "r", null]);
+      expect(requests(fake)).toEqual([[0, 500], [0, 1], [1, 1]]);
+      expect(fake.mocks.getSnapshot).toHaveBeenCalledTimes(1); // the first load
+      s.stop();
+    });
+
+    it("a catch-up over several full pages applies every event once, the overlapping one included", async () => {
+      const { s, key, fake } = await connected();
+      const wrongKey = await importKey(newKey());
+      const unreadable = await remoteEnv(wrongKey, 5, payload("room.renamed", MEMBER, { name: "x" }));
+      fake.events.push(unreadable);
+      await s.receive(unreadable);
+      await pushN(key, fake.events, 1100, 6);
+      await s.retrySync();
+      expect([s.lastSeq, s.unreadable]).toEqual([1105, 1]);
+      expect(requests(fake)).toEqual([[4, 500], [503, 500], [1002, 500]]);
+      const audit = s.confirmedState.audit.map((a) => a.seq);
+      expect(new Set(audit).size).toBe(audit.length);
+      s.stop();
+    });
+
+    it("a page that holds only the overlapping event is followed by the next one", async () => {
+      const { s, key, fake } = await connected();
+      for (const name of ["r5", "r6"]) await rename(key, fake, name);
+      fake.mocks.getEvents.mockImplementation(async (_r: string, after: number) => ({ events: fake.events.filter((e) => e.seq > after).slice(0, 1), lastSeq: 6 }));
+      await s.retrySync();
+      expect([s.lastSeq, s.state.name]).toEqual([6, "r6"]);
+      s.stop();
+    });
+
+    it("events that arrive while the check runs are applied to the new board", async () => {
+      const { s, o, key, fake } = await connected();
+      await restore(key, fake, ["new 3", "new 4"]);
+      const load = fake.mocks.getEvents.getMockImplementation()!;
+      let answer: () => void = () => {};
+      fake.mocks.getEvents.mockImplementationOnce(async (r, after, limit) => {
+        const page = await load(r, after, limit);
+        await new Promise<void>((resolve) => (answer = resolve));
+        return page;
+      });
+      o.onOpen!();
+      await waitUntil(() => fake.mocks.getEvents.mock.calls.length === 1, "the check");
+      await pushEvent(key, fake.events, payload("card.updated", MEMBER, { cardId: CARD, title: "new 5" }));
+      o.onEvent(fake.events[4]!);
+      await pushEvent(key, fake.events, payload("card.updated", MEMBER, { cardId: CARD, title: "new 6" }));
+      o.onEvent(fake.events[5]!);
+      answer();
+      await idle(s);
+      expect([s.lastSeq, s.confirmedState.name, s.state.cards[CARD]?.title]).toEqual([6, "T", "new 6"]);
+      s.stop();
+    });
+
+    it("an event of the old connection is not applied to the new board", async () => {
+      const { s, o, key, fake } = await connected();
+      const old = await remoteEnv(key, 5, payload("room.renamed", MEMBER, { name: "lost 5" }));
+      let answer: () => void = () => {};
+      fake.mocks.getEvents.mockImplementationOnce(async () => {
+        const page = { events: fake.events.slice(3), lastSeq: 4 };
+        await new Promise<void>((resolve) => (answer = resolve));
+        return page;
+      });
+      void s.retrySync(); // the old server still answers this one
+      void s.retrySync(); // this one waits, and asks the new server
+      o.onEvent(old);
+      await waitUntil(() => fake.mocks.getEvents.mock.calls.length === 1, "the first request");
+      await restore(key, fake, ["new 3", "new 4"]);
+      o.onOpen!();
+      answer();
+      await idle(s);
+      expect([s.lastSeq, s.confirmedState.name, s.state.cards[CARD]?.title]).toEqual([4, "T", "new 4"]);
+      s.stop();
+    });
+
+    it("while the check fails no event is applied; its retry finds the other log", async () => {
+      vi.useFakeTimers();
+      try {
+        const { s, o, key, fake } = await connected();
+        await restore(key, fake, ["new 3", "new 4", "new 5"]);
+        fake.mocks.getEvents.mockRejectedValueOnce(new ApiError(0, "network", "network request failed"));
+        o.onOpen!();
+        o.onEvent(fake.events[4]!); // it would give the page an event of the new log
+        await waitUntil(() => s.syncError === "network", "the failed check");
+        await idle(s);
+        expect([s.lastSeq, s.state.name, fake.mocks.getEvents.mock.calls.length]).toEqual([4, "lost 4", 1]);
+        await vi.advanceTimersByTimeAsync(1250);
+        await waitUntil(() => s.syncError === null, "the retry");
+        expect([s.lastSeq, s.confirmedState.name, s.state.cards[CARD]?.title]).toEqual([5, "T", "new 5"]);
+        s.stop();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("own changes that wait are sent again exactly once", async () => {
+      const { s, o, key, fake, open } = await connected();
+      const ids: string[] = [];
+      const send = async (data: Record<string, unknown>): Promise<void> => {
+        ids.push(((await s.send("card.updated", { cardId: CARD, ...data })) as { id: string }).id);
+      };
+      await send({ description: "answered" }); // seq 5, not seen on the stream
+      await s.flush();
+      const store = fake.mocks.postEvent.getMockImplementation()!;
+      fake.mocks.postEvent.mockRejectedValue(new ApiError(0, "network", "network request failed"));
+      await send({ priority: "high" });
+      await waitUntil(() => fake.mocks.postEvent.mock.calls.length === 2, "the failed request");
+      await restore(key, fake, ["new 3", "new 4", "new 5", "new 6"]);
+      fake.mocks.postEvent.mockImplementation(store);
+      o.onStatus("offline");
+      o.onStatus("online");
+      await open();
+      await waitUntil(() => s.unsentCount === 0, "both changes to be stored");
+      await s.retrySync();
+      await open();
+      expect(fake.events.slice(6).map((e) => e.id)).toEqual(ids);
+      expect(fake.posted.map((p) => p.id)).toEqual([ids[0], ...ids]);
+      expect(s.pendingCount).toBe(0);
+      expect(s.confirmedState.cards[CARD]).toMatchObject({ title: "new 6", description: "answered", priority: "high" });
+      s.stop();
+    });
+
+    it("a log that ends before the page: the check loads the board again, the reset message after it does not", async () => {
+      const { s, o, key, fake } = await connected();
+      const store = fake.mocks.postEvent.getMockImplementation()!;
+      for (const title of ["Mine", "Mine 2"]) {
+        fake.mocks.postEvent.mockRejectedValue(new ApiError(0, "network", "network request failed"));
+        const failed = fake.mocks.postEvent.mock.calls.length + 1;
+        await s.send("card.updated", { cardId: CARD, title });
+        await waitUntil(() => fake.mocks.postEvent.mock.calls.length === failed, "the failed request");
+        await restore(key, fake, []);
+        fake.mocks.postEvent.mockImplementation(store);
+        fake.mocks.getEvents.mockClear();
+        fake.mocks.getSnapshot.mockClear();
+        o.onStatus("offline");
+        o.onStatus("online"); // sends the change that waits: it takes seq 3 before the board is loaded
+        o.onOpen!();
+        o.onReset!(2);
+        await idle(s);
+        expect([s.lastSeq, s.confirmedState.name, s.state.cards[CARD]?.title, s.pendingCount]).toEqual([3, "T", title, 0]);
+        expect(requests(fake).slice(1)).toEqual([[0, 500]]);
+        expect(fake.mocks.getSnapshot).toHaveBeenCalledTimes(1);
+        await rename(key, fake, "lost 4"); // the next round restores the backup once more
+        await s.receive(fake.events[3]!);
+      }
+      expect(fake.posted).toHaveLength(2);
+      s.stop();
+    });
+
+    it("a reset message still counts after a reload that read the old log and did not see its last event", async () => {
+      const { s, o, key, keyBytes, fake } = await connected();
+      await pushN(key, fake.events, 4, 5);
+      fake.setSnapshot(await sealSnapshot(keyBytes, 8, { raw: serializeState((await openWith(keyBytes, fake)).confirmedState) }));
+      const backup = fake.events.splice(0).slice(0, 2); // everything is compacted away
+      fake.mocks.getEvents.mockClear();
+      const load = fake.mocks.getEvents.getMockImplementation()!;
+      let answer: () => void = () => {};
+      fake.mocks.getEvents.mockImplementationOnce(load).mockImplementationOnce(async (r, after, limit) => {
+        const page = await load(r, after, limit);
+        await new Promise<void>((resolve) => (answer = resolve));
+        return page;
+      });
+      void s.retrySync();
+      await waitUntil(() => fake.mocks.getEvents.mock.calls.length === 2, "the events after the snapshot");
+      fake.setSnapshot(null);
+      fake.events.push(...backup);
+      o.onOpen!();
+      o.onReset!(2);
+      await restore(key, fake, ["new 3", "new 4", "new 5", "new 6", "new 7", "new 8"]);
+      answer();
+      await idle(s);
+      expect([s.lastSeq, s.confirmedState.name, s.state.cards[CARD]?.title]).toEqual([8, "T", "new 8"]);
+      s.stop();
+    });
+
+    it("a page that wakes up long after its last check writes no snapshot of its old board", async () => {
+      const { s, o, key, fake, open } = await connected();
+      await pushN(key, fake.events, 495, 5);
+      await s.retrySync();
+      expect(s.lastSeq).toBe(499);
+      const last = await remoteEnv(key, 500, payload("room.renamed", MEMBER, { name: "lost 500" }));
+      await restore(key, fake, []);
+      await pushN(key, fake.events, 600, 3);
+      o.onEvent(last); // received before the page went to sleep, handled after
+      await idle(s);
+      await s.pendingSnapshot;
+      expect(s.lastSeq).toBe(500);
+      expect(fake.putSnapshotCalls).toHaveLength(0);
+      const later = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 61_000);
+      try {
+        await open();
+        await s.pendingSnapshot;
+      } finally {
+        later.mockRestore();
+      }
+      expect(fake.putSnapshotCalls.map((c) => c.upToSeq)).toEqual([602]);
+      expect(s.state.cards).toEqual((await openWith(s.link.key, fake)).state.cards);
+      s.stop();
+    });
+
+    it("a log that is replaced between two requests of a load is read from the start again", async () => {
+      const keyBytes = newKey();
+      const key = await importKey(keyBytes);
+      const fake = fakeApi("view");
+      await pushN(key, fake.events, 600);
+      const load = fake.mocks.getEvents.getMockImplementation()!;
+      fake.mocks.getEvents.mockImplementationOnce(async (r, after, limit) => {
+        const page = await load(r, after, limit);
+        fake.events.length = 1;
+        for (let i = 0; i < 700; i++) fake.events.push({ ...page.events[1]!, seq: i + 2, id: newId(16) });
+        return page;
+      });
+      const s = await openWith(keyBytes, fake);
+      expect(s.lastSeq).toBe(701);
+      expect(requests(fake)).toEqual([[0, 500], [499, 500], [0, 500], [499, 500]]);
+      s.stop();
+    });
+  });
+
   it("a page the server cut short is followed until lastSeq", async () => {
     const keyBytes = newKey();
     const fake = fakeApi("edit");
@@ -1211,7 +1586,7 @@ describe("RoomSession live updates (P2-02)", () => {
     expect(s.state).toBe(before);
   });
 
-  it("gap (seq lastSeq+3) triggers catchUp with after=lastSeq and applies all in order", async () => {
+  it("gap (seq lastSeq+3) triggers catchUp with after=lastSeq-1 and applies all in order", async () => {
     const keyBytes = newKey();
     const fake = fakeApi("edit");
     const { s, key } = await openRoomWithCard(keyBytes, fake);
@@ -1221,7 +1596,7 @@ describe("RoomSession live updates (P2-02)", () => {
     expect(s.lastSeq).toBe(5);
     expect(s.state.name).toBe("r5");
     const afterArgs = fake.mocks.getEvents.mock.calls.map((c) => c[1]);
-    expect(afterArgs).toContain(2); // catch-up fetched with after = lastSeq before the gap
+    expect(afterArgs).toEqual([0, 1, 0]); // the load, the catch-up with after = lastSeq - 1, the reload (event 3 is missing)
   });
 
   it("compaction gap on receive reloads from the snapshot like the first load", async () => {
@@ -1305,8 +1680,20 @@ describe("RoomSession live updates (P2-02)", () => {
     await waitUntil(() => fake.mocks.postEvent.mock.calls.length === 2, "the second request");
     refuse();
     await waitUntil(() => changes.length === 2, "both refusals");
-    expect(changes).toEqual([{ title: [before] }, { title: ["Mine", "Mine", before] }]);
+    expect(changes).toEqual([{ title: [before] }, { title: ["Mine", before] }]);
     expect(s.state.cards[CARD]?.title).toBe("Hers");
+    s.stop();
+  });
+
+  it("30 saves of one field are all taken while the server answers none of them", async () => {
+    const fake = fakeApi("edit");
+    const { s } = await openRoomWithCard(newKey(), fake);
+    fake.mocks.postEvent.mockImplementation(() => new Promise(() => {}));
+    for (let i = 1; i <= 30; i++) {
+      expect((await s.send("card.updated", { cardId: CARD, title: `Title ${i}` })).ok).toBe(true);
+    }
+    expect(s.pendingCount).toBe(30);
+    expect(s.state.cards[CARD]?.title).toBe("Title 30");
     s.stop();
   });
 
@@ -2119,7 +2506,7 @@ describe("RoomSession format version (P2-FIX-09b)", () => {
     expect(fake.mocks.getSnapshot.mock.calls[1]).toEqual([ROOM, 4]); // the one behind it
     expect(s.lastSeq).toBe(4);
     expect(s.historyGapFrom).toBeNull();
-    expect(fake.mocks.getEvents.mock.calls[0]?.[1]).toBe(2); // events after the usable snapshot
+    expect(fake.mocks.getEvents.mock.calls[0]?.[1]).toBe(1); // from the last event of the usable snapshot on
   });
 
   it("with both snapshots unreadable the board loads from the events", async () => {

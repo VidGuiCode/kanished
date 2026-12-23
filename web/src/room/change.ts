@@ -9,7 +9,7 @@ export type Change = { type: string; data: Record<string, unknown>; seen?: SeenT
 
 // SeenTexts are, by the key of the new text in a change's data, the texts of that field its author
 // knew: first the one on the board when the change was made, then what their own waiting changes of
-// the same field held and replaced. A stored text that is not among them is someone else's, and the
+// the same field held and replaced, each text once. A stored text that is not among them is someone else's, and the
 // author has not seen it: their own waiting change covered it.
 export type SeenTexts = Record<string, string[]>;
 
@@ -39,11 +39,14 @@ export function seenTexts(replaced: Record<string, string>, change: Change, earl
   );
   const out: SeenTexts = {};
   for (const [key, text] of Object.entries(replaced)) {
-    out[key] = [text];
+    const texts = new Set([text]); // a list with repeats would double with every waiting change
     for (const e of same) {
       const own = e.data[key];
-      if (typeof own === "string") out[key].push(own, ...(e.seen?.[key] ?? []));
+      if (typeof own !== "string") continue;
+      texts.add(own);
+      for (const t of e.seen?.[key] ?? []) texts.add(t);
     }
+    out[key] = [...texts];
   }
   return out;
 }

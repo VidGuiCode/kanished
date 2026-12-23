@@ -96,6 +96,7 @@ function makeStream(o: {
   after?: () => number;
   onEvent?: (env: Envelope) => void;
   onStatus?: (s: StreamStatus) => void;
+  onOpen?: () => void;
   onFatal?: (code: string) => void;
   watchdogMs?: number;
   offlineAfterMs?: number;
@@ -116,6 +117,7 @@ function makeStream(o: {
       statuses.push(s);
       o.onStatus?.(s);
     },
+    onOpen: o.onOpen,
     onFatal: (code) => {
       fatals.push(code);
       o.onFatal?.(code);
@@ -456,6 +458,36 @@ describe("EventStream", () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(api.openStream.mock.calls.length).toBe(2);
     expect(statuses[statuses.length - 1]).toBe("online");
+    stream.stop();
+  });
+
+  it("onOpen tells every connect before its first event, a failed one not", async () => {
+    const told: string[] = [];
+    const api = fakeApiWith(async () => {
+      if (api.openStream.mock.calls.length === 2) throw new ApiError(0, "network", "x");
+      return res200(sseBody([`event: event\ndata: ${ENV1}\n\n`]));
+    });
+    const { stream } = makeStream({ api, onOpen: () => told.push("open"), onEvent: () => told.push("event") });
+    stream.start();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(told).toEqual(["open", "event"]); // then the body ends
+    await vi.advanceTimersByTimeAsync(1300);
+    expect([api.openStream.mock.calls.length, told.length]).toEqual([2, 2]);
+    await vi.advanceTimersByTimeAsync(2600);
+    expect(told.slice(0, 4)).toEqual(["open", "event", "open", "event"]);
+    stream.stop();
+  });
+
+  it("a wake from sleep reconnects without a change of the status, and onOpen tells it", async () => {
+    let opens = 0;
+    const api = fakeApiWith(async () => res200(hangingBody()));
+    const { stream, statuses } = makeStream({ api, onOpen: () => (opens += 1) });
+    stream.start();
+    await vi.advanceTimersByTimeAsync(10);
+    expect([opens, statuses.length]).toEqual([1, 2]);
+    window.dispatchEvent(new Event("online"));
+    await vi.advanceTimersByTimeAsync(10);
+    expect([opens, statuses.length]).toEqual([2, 2]);
     stream.stop();
   });
 
