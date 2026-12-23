@@ -66,12 +66,12 @@ describe("sealed list key", () => {
     expect(await openListKey(w, c, "ai-key", wrapped)).toEqual(listKey);
     expect(await openListKey(m, c, "ai-owner-key", mine)).toEqual(listKey);
     for (const wrong of [
-      openListKey(m, c, "ai-key", wrapped),
-      openListKey(w, c, "ai-owner-key", wrapped),
-      openListKey(w, newId(16), "ai-key", wrapped),
-      openListKey(m, c, "ai-key", mine),
+      () => openListKey(m, c, "ai-key", wrapped),
+      () => openListKey(w, c, "ai-owner-key", wrapped),
+      () => openListKey(w, newId(16), "ai-key", wrapped),
+      () => openListKey(m, c, "ai-key", mine),
     ]) {
-      await expect(wrong).rejects.toMatchObject({ code: "decrypt" });
+      await expect(wrong()).rejects.toMatchObject({ code: "decrypt" });
     }
   });
 
