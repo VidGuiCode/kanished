@@ -1197,6 +1197,34 @@ describe("RoomSession live updates (P2-02)", () => {
     s.stop();
   });
 
+  // The older change was confirmed at seq 6 of the lost log. The snapshot reaches past seq 6, but in the
+  // new log somebody else's change stands there. Sent again, the newer one would undo "Theirs".
+  it.each([
+    ["the event the page has last is another one", 0],
+    ["the event the page has last was deleted", 6],
+  ])("restored backup: a snapshot past the old place of a lost older change does not make a stored newer one count as overtaken (%s)", async (_name, deleted) => {
+    const { s, fake, streams, ids } = await answeredThenWaiting(OLDER, [NEWER], 6);
+    await s.receive(fake.events[5]!);
+    expect([s.lastSeq, s.pendingCount]).toEqual([6, 1]);
+    fake.events.length = 2;
+    s.retryPending();
+    await waitUntil(() => fake.events.length === 3, "the newer change to be stored");
+    const key = await importKey(s.link.key);
+    for (const title of ["n4", "n5", "n6", "n7", "Theirs"]) await pushEvent(key, fake.events, payload("card.updated", MEMBER, { cardId: CARD, title }), { actor: "link:owner" });
+    fake.setSnapshot(await sealSnapshot(s.link.key, 8, { raw: serializeState((await openWith(s.link.key, fake)).confirmedState) }));
+    const load = fake.mocks.getEvents.getMockImplementation()!;
+    fake.mocks.getEvents.mockImplementation(async (roomId, after, limit) => load(roomId, Math.max(after, deleted), limit));
+    if (deleted > 0) await s.retrySync();
+    else streams[0]!.onReset?.(2);
+    await waitUntil(() => s.lastSeq === 8 && s.unsentCount === 0, "the reload and the answer to the newer one");
+    await s.retrySync();
+    await waitUntil(() => s.unsentCount === 0, "every answer");
+    await s.retrySync();
+    expect(fake.events.filter((e) => e.actor === "link:edit").slice(2).map((e) => e.id)).toEqual([ids[1]]);
+    expect([s.pendingCount, s.confirmedState.cards[CARD]?.title]).toEqual([0, "Theirs"]);
+    s.stop();
+  });
+
   const CARD_2 = "DDDDDDDDDDD";
   const COL_2 = "EEEEEEEEEEE";
   it.each<[string, OwnChange, OwnChange, number]>([

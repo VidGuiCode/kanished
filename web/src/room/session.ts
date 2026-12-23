@@ -817,6 +817,7 @@ export class RoomSession {
     const cursor = restored?.upToSeq ?? 0;
     const r = await this.fetchEvents(base, cursor, null, null);
     if (r === null) throw new Error("the log was replaced while it was read");
+    const passed = await this.stillStored(r.seen, cursor);
     // After a restored backup neither the old snapshot position nor the old details hold.
     const wentBack = restoredLog || r.state.lastSeq < this.lastSeq;
     const snapSeq = restored?.upToSeq ?? (wentBack ? 0 : this.snapshotSeq);
@@ -830,10 +831,28 @@ export class RoomSession {
     this.snapshotSeq = snapSeq;
     this._historyGapFrom = r.gapFrom;
     this._unreadable = r.unreadable; // the count of the reloaded range
+    this.passed = passed;
     this.fetchedTotal += r.fetched;
     this.decryptFailsTotal += r.decryptFails;
     this.settle(r.ignored, r.seen, wentBack);
     this.maybeWriteSnapshot();
+  }
+
+  // stillStored gives the passed changes that the loaded log holds. The seq of one can belong to a log
+  // that is gone, also when the snapshot reaches past it. So those the snapshot can cover are looked up,
+  // with one request; one that is not found no longer counts. seen are the loaded events after upToSeq.
+  private async stillStored(seen: ReadonlyMap<string, number>, upToSeq: number): Promise<typeof this.passed> {
+    const places = new Map(seen);
+    const covered = this.passed.filter((p) => p.seq <= upToSeq).map((p) => p.seq);
+    if (covered.length > 0) {
+      const after = Math.min(...covered) - 1;
+      const page = await this.api.getEvents(this.roomId, after, Math.min(500, Math.max(...covered) - after));
+      for (const env of page.events) places.set(env.id, env.seq);
+    }
+    return this.passed.flatMap((p) => {
+      const seq = places.get(p.id);
+      return seq === undefined ? [] : [{ ...p, seq }];
+    });
   }
 
   // settle ends the apply of confirmed events: the own events among them leave the queue, the
@@ -870,9 +889,7 @@ export class RoomSession {
   // such a change again says where it stands. The earlier one can have left the queue by then, so
   // passed remembers it for as long as others wait.
   private renewOvertaken(ignored: string[], seen: ReadonlyMap<string, number>, restoredLog: boolean): void {
-    // After a restored backup only those count that the new log can hold.
-    const passed = this.passed.filter((p) => !restoredLog || seen.has(p.id) || p.seq <= this.snapshotSeq);
-    const earlier: { id: string; payload: Payload; seq: number | null }[] = passed.map((p) => ({ ...p, seq: seen.get(p.id) ?? p.seq })); // seq null: not in the log
+    const earlier: { id: string; payload: Payload; seq: number | null }[] = [...this.passed]; // seq null: not in the log
     for (const { id, payload, sentSeq } of [...this.queue.items()]) {
       const answered = restoredLog || sentSeq === null || sentSeq > this.lastSeq ? null : sentSeq;
       let seq = seen.get(id) ?? answered;
