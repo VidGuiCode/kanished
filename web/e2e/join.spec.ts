@@ -54,7 +54,7 @@ test.describe("join flow (P2-05)", () => {
     for (const sel of [".add-column-button", ".column-menu", ".add-card"]) {
       await expect(page2.locator(sel)).toHaveCount(0);
     }
-    // No Rename room, no AI agents and no Activity in a view link's Room menu.
+    // No Rename room, no API tokens and no Activity in a view link's Room menu.
     expect(await roomMenuLabels(page2)).toEqual(["People", "Labels", "Archived"]);
     // The owner's card is visible; opening it shows text only, no input, no delete.
     await addCard(page, "To do", `Owner card ${mark()}`);

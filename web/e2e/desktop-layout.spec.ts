@@ -214,7 +214,7 @@ test.describe("desktop board layout", () => {
     await expect(editPage.locator("main.board")).toBeVisible();
     await expect(editPage.locator(".role-badge")).toHaveText("Can edit");
     // No Rename room, no Activity and no owner key for an edit link.
-    expect(await roomMenuLabels(editPage)).toEqual(["People", "Labels", "Archived", "AI agents"]);
+    expect(await roomMenuLabels(editPage)).toEqual(["People", "Labels", "Archived", "API tokens"]);
     await expect(editPage.locator(".key-chip")).toHaveCount(0);
     await editCtx.close();
 

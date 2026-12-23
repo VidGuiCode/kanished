@@ -182,7 +182,7 @@ describe("router", () => {
     for (let i = 0; i < 30; i++) await Promise.resolve();
     expect(root.querySelector(".board")).not.toBeNull();
 
-    // "AI agents" in the Room menu (P2-FIX-39).
+    // "API tokens" in the Room menu (P2-FIX-39).
     (root.querySelector(".room-menu-button") as HTMLElement).click();
     (document.querySelector(".menu .menu-tokens") as HTMLElement).click();
     expect(location.pathname).toBe(`/r/${ROOM}/tokens`);

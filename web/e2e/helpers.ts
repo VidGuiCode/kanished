@@ -153,7 +153,7 @@ export async function expectOnTop(loc: Locator, timeout = 5000): Promise<void> {
   await expect.poll(() => isOnTop(loc), { timeout }).toBe(true);
 }
 
-// The Room menu of the board header (P2-FIX-39): People, Labels, Archived, Activity, AI agents,
+// The Room menu of the board header (P2-FIX-39): People, Labels, Archived, Activity, API tokens,
 // Rename room and Save owner key are its items; on a phone also Filters and Sort. The button that
 // opens it is "Room" on the desktop layout and the three-line button on a phone.
 export type RoomMenuItem = "people" | "labels" | "archived" | "activity" | "tokens" | "filters" | "sort" | "rename" | "owner-key";
@@ -272,10 +272,10 @@ async function closeSidePanel(page: Page, panel: string, n: number, phone: boole
 // take turns. Every check is an expect that waits for the final state; nothing sleeps.
 export async function expectOneSidePanelPerPair(page: Page, phone: boolean): Promise<void> {
   expect(isPhone(page)).toBe(phone);
-  // No side panel is missing from the list: the owner's menu has these four, then "AI agents",
+  // No side panel is missing from the list: the owner's menu has these four, then "API tokens",
   // which is a page, and what follows opens no panel.
   const labels = await roomMenuLabels(page);
-  expect(labels.slice(0, SIDE_PANELS.length + 1)).toEqual([...SIDE_PANELS.map((p) => p.name), "AI agents"]);
+  expect(labels.slice(0, SIDE_PANELS.length + 1)).toEqual([...SIDE_PANELS.map((p) => p.name), "API tokens"]);
   const opener = page.locator(roomMenuButton(page));
   let n = 0;
   // No panel opens the keyboard of a phone (P2-FIX-54).

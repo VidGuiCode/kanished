@@ -325,7 +325,7 @@ describe("the Room menu (P2-FIX-39)", () => {
     expect(menu.classList.contains("room-menu")).toBe(true);
     expect(menu.classList.contains("menu-sheet")).toBe(false);
     // Filters and Sort are in the filter row on the desktop layout, not here.
-    expect(menuLabels()).toEqual(["People", "Labels", "Archived", "Activity", "AI agents", "Rename room", "Save owner key"]);
+    expect(menuLabels()).toEqual(["People", "Labels", "Archived", "Activity", "API tokens", "Rename room", "Save owner key"]);
     // One line, before the owner's own items.
     const lines = Array.from(menu.querySelectorAll(".menu-separator"));
     expect(lines.map((el) => el.nextElementSibling?.classList.contains("menu-rename"))).toEqual([true]);
@@ -339,7 +339,7 @@ describe("the Room menu (P2-FIX-39)", () => {
 
     const edit = mount("edit");
     q(edit.root, ".room-menu-button").click();
-    expect(menuLabels()).toEqual(["People", "Labels", "Archived", "AI agents"]);
+    expect(menuLabels()).toEqual(["People", "Labels", "Archived", "API tokens"]);
     expect(document.querySelector(".menu .menu-separator")).toBeNull();
     cleanup();
 
@@ -410,18 +410,18 @@ describe("the Room menu (P2-FIX-39)", () => {
     expect(meta("menu-archived")).toBe("1");
     expect(meta("menu-activity")).toBeNull();
     // An agent whose token was revoked is not connected.
-    expect(meta("menu-tokens")).toBe("1 connected");
+    expect(meta("menu-tokens")).toBe("1 agent connected");
     expect(document.querySelector(".menu .menu-tokens .dot-live")?.getAttribute("aria-hidden")).toBe("true");
     cleanup();
 
-    // No agent: the item says nothing after its name.
+    // No agent: the item says what the page is for.
     const none = mount("edit");
     q(none.root, ".room-menu-button").click();
-    expect(meta("menu-tokens")).toBeNull();
+    expect(meta("menu-tokens")).toBe("For AI agents");
     expect(document.querySelector(".menu .menu-tokens .dot-live")).toBeNull();
   });
 
-  it("“AI agents” is marked as the open page while the API tokens page is on screen", () => {
+  it("“API tokens” is marked as the open page while the API tokens page is on screen", () => {
     const m = mount("edit");
     const button = q<HTMLButtonElement>(m.root, ".room-menu-button");
     button.click();
@@ -528,7 +528,7 @@ describe("the owner-key chip (FR-ROOM-03, OQ-34)", () => {
     const m = mount("owner", device(), { actions: (a) => ({ ...a, ownerKey: undefined }) });
     expect(m.root.querySelector(".key-chip")).toBeNull();
     q(m.root, ".room-menu-button").click();
-    expect(menuLabels()).toEqual(["People", "Labels", "Archived", "Activity", "AI agents", "Rename room"]);
+    expect(menuLabels()).toEqual(["People", "Labels", "Archived", "Activity", "API tokens", "Rename room"]);
   });
 });
 
@@ -551,7 +551,7 @@ describe("the phone's menu sheet (P2-19b, P2-FIX-39)", () => {
       "Labels",
       "Archived",
       "Activity",
-      "AI agents",
+      "API tokens",
       "Filters",
       "Sort",
       "Rename room",

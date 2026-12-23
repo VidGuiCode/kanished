@@ -7,7 +7,7 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
 import { addCard, boxOf, createRoom, mark, waitForStoredChanges } from "./helpers";
 
-const OWNER_ITEMS = ["People", "Labels", "Archived", "Activity", "AI agents", "Rename room", "Save owner key"];
+const OWNER_ITEMS = ["People", "Labels", "Archived", "Activity", "API tokens", "Rename room", "Save owner key"];
 
 // openWithKeyboard puts the focus on the Room button and opens its menu with Enter.
 async function openWithKeyboard(page: Page): Promise<void> {
@@ -159,7 +159,7 @@ test.describe("the top bar and the Room menu (P2-FIX-39)", () => {
     await page.keyboard.press("Escape");
     await expect(page.locator(".dialog")).toHaveCount(0);
 
-    // AI agents: the API tokens page at its own address; the item is marked as the page you are on.
+    // API tokens: the API tokens page at its own address; the item is marked as the page you are on.
     await pick(4);
     await expect(page).toHaveURL(/\/r\/[A-Za-z0-9_-]{22}\/tokens$/);
     await expect(page.locator(".tokens-title")).toHaveText("API tokens");

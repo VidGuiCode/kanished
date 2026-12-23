@@ -73,21 +73,22 @@ test.describe("connecting an AI agent (P3-FIX-03)", () => {
     await page.setViewportSize({ width: 1280, height: 720 });
   });
 
-  test("a new room has “AI agents” in its Room menu; the tokens page has its own address and the browser's Back returns", async ({ page }) => {
+  test("a new room has “API tokens” in its Room menu; the tokens page has its own address and the browser's Back returns", async ({ page }) => {
     const requests = collectRequests(page);
     const { owner } = await createRoom(page, { roomName: `Connect ${mark()}` });
     await waitForStoredChanges(page);
     const key = new URLSearchParams(new URL(owner).hash.replace(/^#/, "")).get("k") ?? "";
     expect(key.length).toBeGreaterThan(20);
 
-    // The board has no card yet, and the way to the page is there: "AI agents" in the Room menu
+    // The board has no card yet, and the way to the page is there: "API tokens" in the Room menu
     // (P2-FIX-39). The filter row has no button of its own for it any more.
     await expect(page.locator(".card")).toHaveCount(0);
     await expect(page.locator(".connect-agent")).toHaveCount(0);
     const room = page.locator(".room-menu-button");
     await expect(room).toHaveText("Room");
     const menu = await openRoomMenu(page);
-    await expect(menu.locator(".menu-tokens .menu-label")).toHaveText("AI agents");
+    await expect(menu.locator(".menu-tokens .menu-label")).toHaveText("API tokens");
+    await expect(menu.locator(".menu-tokens .menu-meta")).toHaveText("For AI agents");
     // The menu hangs under its button and stays inside the window.
     const item = await boxOf(menu.locator(".menu-tokens"));
     const opener = await boxOf(room);
@@ -155,7 +156,7 @@ test.describe("connecting an AI agent (P3-FIX-03)", () => {
     for (const r of pageLoads) expect(new URL(r.url).search).toBe("");
   });
 
-  test("a member has “AI agents” in the Room menu, a viewer has neither the item nor the page", async ({ page, browser }) => {
+  test("a member has “API tokens” in the Room menu, a viewer has neither the item nor the page", async ({ page, browser }) => {
     const { edit, view } = await createRoom(page, { roomName: `Roles ${mark()}` });
     await waitForStoredChanges(page);
 
@@ -163,7 +164,7 @@ test.describe("connecting an AI agent (P3-FIX-03)", () => {
     const member = await memberCtx.newPage();
     await member.setViewportSize({ width: 1280, height: 720 });
     await openAndJoin(member, edit, `Mem ${mark()}`);
-    expect(await roomMenuLabels(member)).toEqual(["People", "Labels", "Archived", "AI agents"]);
+    expect(await roomMenuLabels(member)).toEqual(["People", "Labels", "Archived", "API tokens"]);
     await roomMenu(member, "tokens");
     await expect(member).toHaveURL(tokensUrl);
     await expect(member.locator(".tokens-title")).toBeFocused();

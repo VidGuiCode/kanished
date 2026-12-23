@@ -69,7 +69,7 @@ Then open your domain, create a room, share the join link.
 
 To run without Docker: `KANISHED_DATA_DIR=./data go run ./cmd/kanished serve`.
 
-Connect your AI agent to a room — in the room, press **Connect an AI agent**, create a token, then:
+Connect your AI agent to a room — in the room, open **Room → API tokens**, create a token, then:
 
 Web connector token (claude.ai Connectors, Cursor, ...):
 

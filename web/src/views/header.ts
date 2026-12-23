@@ -4,7 +4,7 @@
 // avatars (who is in the room and who is online), Share and the Room menu.
 //
 // The Room menu holds what the old header showed as a row of buttons: a line that says who you
-// are, People, Labels, Archived, Activity (owner), AI agents (the API tokens page, edit and owner
+// are, People, Labels, Archived, Activity (owner), API tokens (the page for AI agents, edit and owner
 // links), and for the owner Rename room and Save owner key.
 //
 // On a phone the bar is one row — back, the name with the save status under it, Share and the menu
@@ -273,16 +273,17 @@ export function renderBoardHeader(
     }
     const tokens = o.actions.tokens;
     if (tokens !== undefined) {
-      // An agent is connected when it joined the room with an API token that still works.
+      // The item has the name of the page it opens (FR-TOKEN-01); the text at its end says what the
+      // page is for. An agent is connected when it joined with an API token that still works.
       let agents = 0;
       for (const [id, m] of Object.entries(state.members)) {
         if (m.kind === "agent" && !session.isRevoked(id)) agents++;
       }
       items.push({
-        label: "AI agents",
+        label: "API tokens",
         icon: "agent",
         className: "menu-tokens",
-        meta: agents > 0 ? `${String(agents)} connected` : undefined,
+        meta: agents === 0 ? "For AI agents" : `${String(agents)} ${agents === 1 ? "agent" : "agents"} connected`,
         dot: agents > 0 ? "live" : undefined,
         current: o.actions.tokensOpen?.() === true,
         onSelect: () => tokens(),

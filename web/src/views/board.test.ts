@@ -66,7 +66,7 @@ function roomMenuLabels(root: HTMLElement): string[] {
   return labels;
 }
 
-// tokensItemCurrent says how the Room menu marks "AI agents": "page" while the API tokens page is
+// tokensItemCurrent says how the Room menu marks "API tokens": "page" while the API tokens page is
 // on screen, else null.
 function tokensItemCurrent(root: HTMLElement): string | null {
   (root.querySelector(".room-menu-button") as HTMLButtonElement).click();
@@ -627,7 +627,7 @@ describe("renderBoard header + device record (P2-04)", () => {
     renderBoard(root, makeFakeSession(makeState(), "edit"));
     expect(root.querySelector(".key-chip")).toBeNull();
     // Rename room and Save owner key are the owner's: an edit link's menu has neither.
-    expect(roomMenuLabels(root)).toEqual(["People", "Labels", "Archived", "AI agents"]);
+    expect(roomMenuLabels(root)).toEqual(["People", "Labels", "Archived", "API tokens"]);
   });
 });
 
@@ -2450,24 +2450,24 @@ describe("renderBoard: the API tokens page (P3-02)", () => {
     };
     const api = fakeTokensApi();
     const cleanup = renderBoard(root, session, { tokensApi: api as unknown as ApiClient });
-    // "AI agents" in the Room menu opens the page (P2-FIX-39).
+    // "API tokens" in the Room menu opens the page (P2-FIX-39).
     const openTokens = (): void => roomMenu(root, "menu-tokens");
     return { root, session, api, cleanup, openTokens };
   }
 
-  it("the Room menu has “AI agents” after the board's own panels; Share stays in the bar (P2-FIX-39)", () => {
+  it("the Room menu has “API tokens” after the board's own panels; Share stays in the bar (P2-FIX-39)", () => {
     const { root } = mountBoard("edit");
-    expect(roomMenuLabels(root)).toEqual(["People", "Labels", "Archived", "AI agents"]);
+    expect(roomMenuLabels(root)).toEqual(["People", "Labels", "Archived", "API tokens"]);
     expect(root.querySelector(".board-header-right .share-button")?.textContent).toBe("Share");
   });
 
-  it("a view link has no “AI agents” item", () => {
+  it("a view link has no “API tokens” item", () => {
     const { root } = mountBoard("view");
     expect(roomMenuLabels(root)).toEqual(["People", "Labels", "Archived"]);
     expect(root.querySelector(".tokens-page")).toBeNull();
   });
 
-  it("“AI agents” shows the page in place of the board; the header stays", () => {
+  it("“API tokens” shows the page in place of the board; the header stays", () => {
     const { root, openTokens, api } = mountBoard("owner");
     const slot = root.querySelector(".tokens-slot") as HTMLElement;
     expect(slot.hidden).toBe(true);
@@ -2577,7 +2577,7 @@ describe("renderBoard: connecting an agent (P3-FIX-03)", () => {
       revokeToken: vi.fn(async () => {}),
     };
     const cleanup = renderBoard(root, session, { tokensApi: api as unknown as ApiClient, address });
-    // The way to the page is "AI agents" in the Room menu; the board had a button of its own
+    // The way to the page is "API tokens" in the Room menu; the board had a button of its own
     // for it in the filter row before the menu (P2-FIX-39).
     const connect = (): void => roomMenu(root, "menu-tokens");
     return { root, session, api, cleanup, connect, address };
@@ -2594,10 +2594,10 @@ describe("renderBoard: connecting an agent (P3-FIX-03)", () => {
   const pageOpen = (root: HTMLElement): boolean => root.querySelector(".tokens-page") !== null;
   const dialogTitle = (): string | undefined => document.querySelector(".dialog h2")?.textContent ?? undefined;
 
-  it("an owner and a member reach the page through “AI agents” in the Room menu; the filter row has no button of its own (P2-FIX-39)", () => {
+  it("an owner and a member reach the page through “API tokens” in the Room menu; the filter row has no button of its own (P2-FIX-39)", () => {
     for (const role of ["owner", "edit"] as const) {
       const { root, connect, address } = mountBoard(role);
-      expect(roomMenuLabels(root)).toContain("AI agents");
+      expect(roomMenuLabels(root)).toContain("API tokens");
       // The filter row holds the filter bar alone.
       const slot = root.querySelector(".filter-slot") as HTMLElement;
       expect(Array.from(slot.children).map((c) => c.className.split(" ")[0])).toEqual(["filter-bar"]);
@@ -2612,7 +2612,7 @@ describe("renderBoard: connecting an agent (P3-FIX-03)", () => {
 
   it("a view link has no such item", () => {
     const { root } = mountBoard("view");
-    expect(roomMenuLabels(root)).not.toContain("AI agents");
+    expect(roomMenuLabels(root)).not.toContain("API tokens");
     expect(root.querySelector(".connect-agent")).toBeNull();
   });
 
@@ -2622,12 +2622,12 @@ describe("renderBoard: connecting an agent (P3-FIX-03)", () => {
     state.cards = {};
     const { root, connect } = mountBoard("owner", memoryAddress(), state);
     expect(root.querySelectorAll(".column").length).toBe(0);
-    expect(roomMenuLabels(root)).toContain("AI agents");
+    expect(roomMenuLabels(root)).toContain("API tokens");
     connect();
     expect(pageOpen(root)).toBe(true);
   });
 
-  it("“AI agents” opens the API tokens page through the address, and Back to board returns the focus to the Room button", () => {
+  it("“API tokens” opens the API tokens page through the address, and Back to board returns the focus to the Room button", () => {
     const { root, connect, address, api } = mountBoard("owner");
     const room = root.querySelector(".room-menu-button") as HTMLButtonElement;
     // jsdom has no layout: say that the button is on screen, as it is in a browser.

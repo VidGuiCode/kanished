@@ -258,7 +258,7 @@ export function renderBoard(
     }
     closeTokensPage();
     // The focus goes back to the control that opened the page, or else to the Room menu, where
-    // "AI agents" is. A page that was opened by its address had no opener: the board takes it.
+    // "API tokens" is. A page that was opened by its address had no opener: the board takes it.
     const opener = tokensOpener;
     tokensOpener = null;
     if (opener !== null && opener.isConnected && opener.getClientRects().length > 0) opener.focus();

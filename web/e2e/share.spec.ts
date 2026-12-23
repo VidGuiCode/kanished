@@ -120,7 +120,7 @@ test.describe("header, share and owner key (P2-04)", () => {
     await page2.goto(edit);
     await joinRoom(page2, `Mem ${mark()}`); // P2-05: the join prompt comes first
     await expect(page2.locator(".role-badge")).toHaveText("Can edit");
-    expect(await roomMenuLabels(page2)).toEqual(["People", "Labels", "Archived", "AI agents"]); // no Rename room
+    expect(await roomMenuLabels(page2)).toEqual(["People", "Labels", "Archived", "API tokens"]); // no Rename room
     await expect(page2.locator(".key-chip")).toHaveCount(0);
     await page2.click(".share-button");
     await expect(page2.locator(".share-row")).toHaveCount(1);

@@ -161,6 +161,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   apart (P2-FIX-54)
 - People shows the name over "Online · Person", with a pencil on your own row to rename yourself (P2-FIX-54)
 - Archived cards are separate rows of paper, and on a desktop the panel opens ready to search (P2-FIX-54)
+- The Room menu calls the API tokens page by its name, "API tokens", and says next to it that it is for AI agents
+  or how many are connected (P2-FIX-56)
 - A calmer board: cards are flat notes with one folded corner, without tape, pins or tilt; headings use the
   system's sans-serif font; the filter buttons, column titles and the top bar are quieter (P2-FIX-48)
 - On a phone the Filters sheet has a title, "Clear all" and a close button; every choice is a chip to tap instead

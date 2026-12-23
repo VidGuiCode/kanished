@@ -219,8 +219,8 @@ A failing item becomes a fix line in PROGRESS.md above the OWNER box
 
 #### Tokens page
 
-- [ ] 1. Board header (owner link) → "Room" → "AI agents" → the page "API tokens" with a create
-      form and "No API tokens yet." The view link's Room menu has no "AI agents".
+- [ ] 1. Board header (owner link) → "Room" → "API tokens" ("For AI agents") → the page "API tokens" with a create
+      form and "No API tokens yet." The view link's Room menu has no "API tokens".
 - [ ] 2. Choose "Web connector" in the form → the line "The server decrypts this room in memory
       while it answers this AI app." is visible **before** you create anything.
 - [ ] 3. Create "Claude local", Read and edit, Local → the token is shown once with three setup

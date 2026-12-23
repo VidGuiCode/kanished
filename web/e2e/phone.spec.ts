@@ -270,7 +270,7 @@ test.describe("phone touch layout (P2-19b)", () => {
       "Labels",
       "Archived",
       "Activity",
-      "AI agents",
+      "API tokens",
       "Filters",
       "Sort",
       "Rename room",
@@ -848,7 +848,7 @@ test.describe("the same rules everywhere (P2-FIX-28)", () => {
       await page.click(p.close);
       await expect(page.locator(p.panel)).toHaveCount(0);
     }
-    // No panel was left out of the loop: the menu has these four, AI agents, which is a page
+    // No panel was left out of the loop: the menu has these four, API tokens, which is a page
     // (P3-02), Filters and Sort, which are sheets, and Rename room and Save owner key, which are
     // dialogs.
     expect(await roomMenuLabels(page)).toEqual([
@@ -856,7 +856,7 @@ test.describe("the same rules everywhere (P2-FIX-28)", () => {
       "Labels",
       "Archived",
       "Activity",
-      "AI agents",
+      "API tokens",
       "Filters",
       "Sort",
       "Rename room",
@@ -1090,7 +1090,7 @@ test.describe("API tokens page on a phone (P3-02)", () => {
     // new token is a member), and one agent is connected.
     const sheet = await openRoomMenu(page);
     await expect(sheet.locator(".menu-people .menu-meta")).toHaveText("1 online of 2");
-    await expect(sheet.locator(".menu-tokens .menu-meta")).toHaveText("1 connected");
+    await expect(sheet.locator(".menu-tokens .menu-meta")).toHaveText("1 agent connected");
     await page.keyboard.press("Escape");
     await expect(sheet).toHaveCount(0);
 
@@ -1905,7 +1905,7 @@ test.describe("the start page, Share and the error pages on a phone (P2-FIX-37)"
     await waitForStoredChanges(page);
   });
 
-  test("People has one row per person: avatar, name over state and kind, Rename (P2-FIX-54)", async ({ page }) => {
+  test("People has one row per person: avatar, name over state and kind, a pencil (P2-FIX-54)", async ({ page }) => {
     const { displayName } = await createRoom(page);
     await roomMenu(page, "people");
     const row = page.locator(".member-row").first();
@@ -1988,7 +1988,7 @@ test.describe("the start page, Share and the error pages on a phone (P2-FIX-37)"
 });
 
 test.describe("connecting an AI agent on a phone (P3-FIX-03)", () => {
-  test("“AI agents” is in the menu, and the tokens page, its question and a wrapped JSON line fit at 360 px", async ({ page }) => {
+  test("“API tokens” is in the menu, and the tokens page, its question and a wrapped JSON line fit at 360 px", async ({ page }) => {
     await createRoom(page, { roomName: `Phone agent ${mark()}` });
     const fits = async (): Promise<void> => {
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
@@ -2000,13 +2000,13 @@ test.describe("connecting an AI agent on a phone (P3-FIX-03)", () => {
       return b;
     };
 
-    // The way to the page is "AI agents" in the menu (P2-FIX-39): the board has no row of its
+    // The way to the page is "API tokens" in the menu (P2-FIX-39): the board has no row of its
     // own for it any more, so the cards start higher. The item is as wide as the sheet and a
     // touch target.
     await expect(page.locator(".connect-agent")).toHaveCount(0);
     const sheet = await openRoomMenu(page);
     const connect = sheet.locator(".menu-tokens");
-    await expect(connect.locator(".menu-label")).toHaveText("AI agents");
+    await expect(connect.locator(".menu-label")).toHaveText("API tokens");
     const button = await inside(connect);
     expect(button.height).toBeGreaterThanOrEqual(44);
     expect(button.width).toBeGreaterThanOrEqual(300);
@@ -2317,7 +2317,7 @@ test.describe("filters, sort and the way back (P2-FIX-53)", () => {
     await expect(page.locator(".header-menu-button")).toBeFocused();
   });
 
-  test("the arrow leads from AI agents to the board; Back and Forward close the filter sheet", async ({ page }) => {
+  test("the arrow leads from API tokens to the board; Back and Forward close the filter sheet", async ({ page }) => {
     await createRoom(page);
     await addCard(page, "To do", `Under ${mark()}`);
     await waitForStoredChanges(page);
