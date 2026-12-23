@@ -195,10 +195,11 @@ compaction to delete old events and reclaim space. New events must fit the room 
     8 KiB of a body are free. When the memory is used up, an upload that needs more waits for it
     up to 5 s, then it gets `429`. Meanwhile uploads end with `429`, only as many as the missing
     bytes ask for: first those that are behind 256 KiB/s after their first second, which can be
-    the one that asks. Of these the one goes that would still need the longest, by the length it
-    announced and its speed in the last seconds, so new slow uploads do not end one that is almost
-    done. The rest counts as at least an eighth of the body, so one that sent all but a few bytes
-    and then stalls or drips them goes soon. When all are in time, a newer upload that waits too
+    the one that asks. Of these the one goes that would still need the longest: as long as the last
+    part of the same length took, plus the silence since then. So new slow uploads do not end one
+    that is almost done, also not when it pauses for a moment. The rest counts as at least an eighth
+    of the body, so one that sent all but a few bytes and then stalls or drips them goes once that
+    takes longer than another upload still needs. When all are in time, a newer upload that waits too
     gives way to the older one: at once when nobody else is still arriving, otherwise after 2.5 s.
     So of uploads that arrive together at least one is always stored. When only the share of one
     address is used up, only uploads of that address end;

@@ -28,6 +28,7 @@ type slowSource struct {
 	left, rate int
 	stalls     int           // this many bytes before the end nothing more comes
 	drip       time.Duration // or, when set, one byte each time
+	pause      time.Duration // or, when set, the rest comes after this time
 	stop       chan struct{}
 }
 
@@ -38,11 +39,15 @@ func (r *slowSource) Read(p []byte) (int, error) {
 	n := min(len(p), r.left-r.stalls)
 	wait := time.Duration(n) * time.Second / time.Duration(r.rate)
 	if r.left <= r.stalls {
-		if r.drip == 0 {
+		switch {
+		case r.pause > 0:
+			n, wait, r.stalls = 1, r.pause, 0
+		case r.drip > 0:
+			n, wait = 1, r.drip
+		default:
 			<-r.stop
 			return 0, os.ErrDeadlineExceeded
 		}
-		n, wait = 1, r.drip
 	}
 	select {
 	case <-time.After(wait):
@@ -60,6 +65,7 @@ type client struct {
 	after      time.Duration // when it starts
 	stalls     int           // the last bytes, which never come
 	drip       time.Duration // or one by one, with this time between them
+	pause      time.Duration // or after this time
 }
 
 // uploadAll runs the uploads against us with the server's times and returns how many were stored
@@ -71,7 +77,7 @@ func uploadAll(us *uploads, clients []client) (stored int, took time.Duration) {
 	for _, c := range clients {
 		wg.Go(func() {
 			time.Sleep(c.after)
-			src := &slowSource{left: c.size, rate: c.rate, stalls: c.stalls, drip: c.drip, stop: make(chan struct{})}
+			src := &slowSource{left: c.size, rate: c.rate, stalls: c.stalls, drip: c.drip, pause: c.pause, stop: make(chan struct{})}
 			end := sync.OnceFunc(func() { close(src.stop) })
 			timeout := time.AfterFunc(30*time.Second, end) // the server's ReadTimeout
 			defer timeout.Stop()
@@ -79,7 +85,7 @@ func uploadAll(us *uploads, clients []client) (stored int, took time.Duration) {
 			us.start(u)
 			defer us.release(u)
 			var err error
-			for buf := make([]byte, 64<<10); err == nil; {
+			for buf := make([]byte, 4<<10); err == nil; {
 				_, err = u.Read(buf)
 			}
 			if u.arrived() || err != io.EOF {
@@ -250,6 +256,21 @@ func TestStalledUploadsGiveWay(t *testing.T) {
 	}
 }
 
+// TestPausedUploads sends more changes over slow lines than there is memory for, and each pauses once
+// on its way: those that pause are not ended for the ones that have just begun. About 410 are
+// stored, and 70 when a pause counts for much more than its length.
+func TestPausedUploads(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		clients := make([]client, 1000)
+		for i := range clients {
+			clients[i] = client{key: fmt.Sprint(i), size: 64_000, rate: 12_000, after: time.Duration(i) * 40 * time.Millisecond, stalls: 19_000, pause: 2500 * time.Millisecond}
+		}
+		if stored, _ := uploadAll(newUploads(apiBodyMemory, apiBodyMemoryPerClient), clients); stored < 350 {
+			t.Errorf("%d of %d stored, want at least 350", stored, len(clients))
+		}
+	})
+}
+
 // TestWhichLateUploadGivesWay checks the choice between uploads that are all late.
 func TestWhichLateUploadGivesWay(t *testing.T) {
 	type up struct {
@@ -269,7 +290,8 @@ func TestWhichLateUploadGivesWay(t *testing.T) {
 		{"same size and part: the slower one", []up{{5000 * kb, 2000 * kb, 10 * s, 0, 0}, {5000 * kb, 2000 * kb, 15 * s, 0, 0}}, 1},
 		{"same part and speed: the larger one", []up{{3000 * kb, 2000 * kb, 10 * s, 0, 0}, {5000 * kb, 2000 * kb, 10 * s, 0, 0}}, 1},
 		{"one that stalls", []up{{5000 * kb, 2000 * kb, 10 * s, 0, 0}, {5000 * kb, 3000 * kb, 29 * s, 0, 0}}, 1},
-		{"one that is silent before its last bytes", []up{{5000 * kb, 1000 * kb, 5 * s, 0, 0}, {5000 * kb, 4999 * kb, 20 * s, 9 * s, 0}}, 1},
+		{"one that is silent before its last bytes", []up{{5000 * kb, 1000 * kb, 5 * s, 0, 0}, {5000 * kb, 4999 * kb, 20 * s, 18 * s, 0}}, 1},
+		{"not one that pauses before its last bytes", []up{{64 * kb, 16 * kb, 1333 * time.Millisecond, 0, 0}, {64 * kb, 57 * kb, 4750 * time.Millisecond, 3 * s, 0}}, 0},
 		{"not one that waits for memory", []up{{5000 * kb, 4000 * kb, 20 * s, 0, 4 * s}, {5000 * kb, 1000 * kb, 5 * s, 0, 0}}, 1},
 		{"never one in time", []up{{5000 * kb, 4000 * kb, 20 * s, 0, 0}, {5000 * kb, 100 * kb, s, 0, 0}}, 0},
 	}
@@ -299,6 +321,21 @@ func TestWhichLateUploadGivesWay(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestDripGetsSlower lets half of the last bytes arrive every 3 s, so they never take long at the speed
+// just before: the upload does not seem almost done.
+func TestDripGetsSlower(t *testing.T) {
+	now := time.Now()
+	u := &upload{from: newUploads(1, 1), size: apiBodyLimit, began: now}
+	u.arrive(apiBodyLimit-1024, now)
+	for n := int64(512); n > 0; n /= 2 {
+		now = now.Add(3 * time.Second)
+		u.arrive(n, now)
+	}
+	if left := u.left(now); left < 20 {
+		t.Errorf("%.1f s left after 30 s of dripping, want at least 20", left)
 	}
 }
 

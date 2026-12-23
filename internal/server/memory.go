@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"math"
 	"net/http"
 	"sync"
 	"time"
@@ -73,8 +72,8 @@ type upload struct {
 	busy  bool      // refused for lack of memory
 	done  bool      // the body is not read any more
 
-	speed float64       // bytes per second lately, when the last ones arrived
-	last  time.Duration // when they arrived, as sending returns it
+	pace float64       // seconds per byte lately: over about as many bytes as are still to come
+	last time.Duration // when the last ones arrived, as sending returns it
 }
 
 // errBusy ends an upload for which there is no memory.
@@ -178,12 +177,12 @@ func (us *uploads) makeRoom(u *upload, n int64, now time.Time) {
 // own u's client has used up its own share, and only its own uploads count: ending one of
 // another client would not help u.
 //
-// Late uploads go first, which can be u itself: of these the one that would still need the longest at
-// its speed lately, so one that sent almost all and stalls goes soon. Not the one that is furthest
-// behind: of equally slow uploads that is the oldest, so each new one would end the one that is almost
-// done. When all are in time, they may only wait for each other: then the newest that waits goes, if
-// it is newer than u. While another one still arrives and may be done soon, that happens after half of
-// u's wait only.
+// Late uploads go first, which can be u itself: of these the one that would still need the longest
+// (left), so one that sent almost all and stalls goes too. Not the one that is furthest behind: of
+// equally slow uploads that is the oldest, so each new one would end the one that is almost done. When
+// all are in time, they may only wait for each other: then the newest that waits goes, if it is newer
+// than u. While another one still arrives and may be done soon, that happens after half of u's wait
+// only.
 func (us *uploads) giveWay(u *upload, own bool, now time.Time) *upload {
 	var slowest, newest *upload
 	var longest float64
@@ -228,23 +227,28 @@ func (u *upload) late(now time.Time) bool {
 
 // arrive counts n more bytes of the body. The caller holds from.mu.
 func (u *upload) arrive(n int64, now time.Time) {
-	sending := u.sending(now)
-	u.speed = u.speed*fade(sending-u.last) + float64(n)
-	u.last = sending
+	if n == 0 {
+		return
+	}
 	u.got += n
+	sending := u.sending(now)
+	part := min(1, float64(n)/float64(min(u.got, u.rest()))) // of the bytes that pace is about
+	u.pace += part * ((sending-u.last).Seconds()/float64(n) - u.pace)
+	u.last = sending
 }
 
-// fade returns how much bytes that arrived d ago still count for the speed: about a third after each
-// second. So the sum of what they count is a speed in bytes per second.
-func fade(d time.Duration) float64 {
-	return math.Exp(-d.Seconds())
+// rest returns the bytes that are still to come, but at least an eighth of the body: otherwise a client
+// that sends all but a few bytes at once and then drips those ever more slowly would always seem almost
+// done. The caller holds from.mu.
+func (u *upload) rest() int64 {
+	return max(u.size-u.got, u.size/8)
 }
 
-// left returns the seconds until the rest of the body is here at the speed lately. The rest counts as
-// an eighth of the body at least: otherwise a client that sends all but a few bytes at once and then
-// drips those would always seem almost done. The caller holds from.mu.
+// left returns the seconds the rest of the body will take: as long as the last part of that length
+// took, plus the silence since then. So a pause counts for its length and not for many times that. The
+// caller holds from.mu.
 func (u *upload) left(now time.Time) float64 {
-	return float64(max(u.size-u.got, u.size/8)) / (u.speed * fade(u.sending(now)-u.last))
+	return float64(u.rest())*u.pace + (u.sending(now) - u.last).Seconds()
 }
 
 // refuse marks an upload as ended for lack of memory. The caller holds us.mu.
