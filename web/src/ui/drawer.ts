@@ -15,6 +15,8 @@
 import { closeDialogsOf } from "./dialog";
 import { h } from "./dom";
 import { focusKeySelector } from "./focus-keep";
+import { isPhoneLayout } from "./media";
+import { leave } from "./motion";
 import { registerPanel } from "./panels";
 
 type Drawer = { panel: HTMLElement; backdrop: HTMLElement };
@@ -197,8 +199,11 @@ export function openDrawer(panel: HTMLElement, close: () => void): () => void {
     closeDialogsOf(panel);
     const at = stack.indexOf(drawer);
     if (at >= 0) stack.splice(at, 1);
-    backdrop.remove();
-    panel.remove();
+    // The dim of a drawer that lies on another one was the only dim: it goes at once, because the
+    // drawer below dims the page again in the same frame.
+    if (topDrawer() === undefined) leave(backdrop, "fade");
+    else backdrop.remove();
+    leave(panel, isPhoneLayout() ? "down" : "right");
     sync();
     // One microtask later, when the drawer's close has given the focus to its opener.
     queueMicrotask(() => keepFocusInTop(opener, openerKey));

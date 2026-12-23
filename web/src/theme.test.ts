@@ -116,8 +116,6 @@ const NON_COLOUR_TOKENS = [
   "--elev-4",
   "--elev-pressed",
   "--elev-accent",
-  "--glass-blur",
-  "--glass-saturate",
   "--glass-bg",
   "--glass-bg-strong",
   "--glass-border",
@@ -535,15 +533,13 @@ describe("theme.css", () => {
     expect(css).toMatch(/\.md ol\s*\{\s*list-style: decimal;\s*\}/);
   });
 
-  it("the backdrop of a covered drawer does not dim, also in the fallback without blur (P2-FIX-35)", () => {
+  it("the backdrop of a covered drawer does not dim, and nothing pays for a blur behind an opaque layer (P2-FIX-35, P2-FIX-49)", () => {
     const css = stripComments(stylesheet("app.css"));
-    const rule = ".drawer-backdrop.is-covered";
     expect(css).toMatch(/\.drawer-backdrop\.is-covered\s*\{\s*background: transparent;\s*\}/);
     // It must come after every other background of the backdrop to win at the same weight.
-    const at = css.indexOf(rule);
-    const fallback = css.indexOf("@supports not ((backdrop-filter");
-    expect(fallback).toBeGreaterThan(-1);
-    expect(at).toBeGreaterThan(fallback);
+    expect(css.lastIndexOf(".drawer-backdrop {")).toBeGreaterThan(-1);
+    expect(css.indexOf(".drawer-backdrop.is-covered")).toBeGreaterThan(css.lastIndexOf(".drawer-backdrop {"));
+    expect(css).not.toContain("backdrop-filter");
     expect(css).not.toContain(".drawer-backdrop ~ .drawer-backdrop");
   });
 

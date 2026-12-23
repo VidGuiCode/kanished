@@ -657,9 +657,8 @@ ul.columns li {
   padding: var(--space);
 }
 
-/* Dialogs: strong glass over a slate scrim (P2-FIX-38). The scrim does not blur: the dialog blurs
-   what is behind itself, and a full-screen blur is slow. The dialog fades in with opacity only, so
-   its box is final from its first frame. */
+/* Dialogs: a sheet of paper over a dim (P2-FIX-38). The dim fades in and the dialog grows the last
+   few percent to its size; its layout is final from the first frame (P2-FIX-49). */
 .dialog-backdrop {
   position: fixed;
   z-index: var(--layer-dialog);
@@ -672,6 +671,7 @@ ul.columns li {
 }
 
 .dialog {
+  animation: pop-in var(--dur-2) var(--ease-out);
   background: var(--glass-bg-strong);
   color: var(--text);
   border: 1px solid var(--glass-border);
@@ -680,8 +680,6 @@ ul.columns li {
   max-width: 31.25rem;
   width: calc(100% - var(--space) * 2);
   box-shadow: var(--elev-4);
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
-  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
   /* No dialog is taller than the screen: the whole dialog scrolls inside this box, so its title
      and its Close or Cancel button stay reachable (P2-FIX-20). dvh follows a phone's URL bar;
      the vh line is the fallback for older browsers. */
@@ -1243,6 +1241,23 @@ form button[type="submit"] {
 .card-item {
   position: relative;
 }
+
+/* A card that glides in from another column (ui/motion.ts) crosses the edge of its list, which
+   clips and fades for as long as nothing flies. */
+.cards.has-flight {
+  overflow: visible;
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
+.card-item.in-flight {
+  z-index: 2;
+}
+
+/* The copy of a closed drawer, dialog, sheet or toast on its way out (ui/motion.ts). */
+.is-leaving {
+  pointer-events: none;
+}
 /* A card is a flat note in its column's paper (P2-FIX-48): straight, one keyline, a short shadow
    and one folded corner. The corner opens a little further under the pointer. Nothing is pinned
    or taped on, so the title is the first thing on it. */
@@ -1505,9 +1520,8 @@ form button[type="submit"] {
   width: 11.5rem;
 }
 
-/* Menu (P1-10). A menu is glass (P2-FIX-38): it floats over the board. It lies on the page
-   itself (ui/menu.ts), never inside another glass layer, where its blur would not render. It
-   fades in with opacity only, so its box is final from its first frame. */
+/* Menu (P1-10, P2-FIX-38): it floats over the board and lies on the page itself (ui/menu.ts). It
+   grows out of the button it belongs to (P2-FIX-49). */
 .menu {
   position: absolute;
   z-index: var(--layer-menu);
@@ -1515,14 +1529,13 @@ form button[type="submit"] {
   border: 1px solid var(--glass-border);
   border-radius: var(--radius-lg);
   box-shadow: var(--elev-3);
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
-  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
   padding: 0.375rem;
   display: flex;
   flex-direction: column;
   gap: 2px;
   min-width: 12rem;
-  animation: drawer-fade-in var(--dur-2) var(--ease-out);
+  transform-origin: top;
+  animation: pop-in var(--dur-1) var(--ease-out);
 }
 
 .menu-item {
@@ -1577,7 +1590,7 @@ form button[type="submit"] {
 
 /* The frame of every drawer (P2-FIX-28, P2-FIX-38): the card panel and every side panel
    (ui/side-panel.ts: People, Labels, Archived, Activity and any panel to come). A drawer is a
-   sheet of strong glass that floats 12 px inside the window. A panel's own rule only sets its
+   sheet that floats 12 px inside the window. A panel's own rule only sets its
    width. This rule stands before the phone block, where every drawer takes the whole screen. */
 .side-panel,
 .card-panel {
@@ -1595,9 +1608,7 @@ form button[type="submit"] {
   border: 1px solid var(--glass-border);
   border-radius: var(--radius-2xl);
   box-shadow: var(--elev-4);
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
-  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
-  animation: drawer-fade-in var(--dur-3) var(--ease-out);
+  animation: drawer-in var(--dur-3) var(--ease-out);
 }
 
 /* Card panel (P1-10) */
@@ -1926,8 +1937,6 @@ form button[type="submit"] {
     border: 0;
     border-radius: 0;
     background: var(--glass-solid);
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
     box-sizing: border-box;
     padding: 0 var(--space) calc(var(--space) + env(safe-area-inset-bottom));
   }
@@ -3238,6 +3247,11 @@ form button[type="submit"] {
 }
 
 @media (max-width: 640px) {
+  .side-panel,
+  .card-panel {
+    animation-name: sheet-in;
+  }
+
   .side-panel {
     inset: 0;
     width: auto;
@@ -3246,19 +3260,16 @@ form button[type="submit"] {
     border-radius: 0;
     padding: var(--space);
     background: var(--glass-solid);
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
   }
 }
 
 /* Modal drawers (P2-FIX-30, ui/drawer.ts): every side panel and the card panel. The backdrop is
    the node before its drawer and shares the panel layer, so it covers the whole app, the header
    and a drawer lower in the stack included, and stays under its own drawer and under every
-   dialog, menu and toast. It dims with the --scrim ink, lighter than a dialog's, and it does not
-   blur (P2-FIX-38): the drawer itself is glass, and a blur of the whole window is slow and made
-   the board look muddy. The backdrop and the drawer fade in: opacity only, so the drawer's box
-   is final from its first frame. The rule at the end of this file turns both animations off for
-   "reduce motion". */
+   dialog, menu and toast. It dims with the --scrim ink, lighter than a dialog's. Nothing in the
+   app blurs what is behind it (P2-FIX-49): the layers are opaque, and a blur nobody sees still
+   costs a phone every frame of an animation. The dim fades in, the drawer slides in. The rule at
+   the end of this file turns both animations off for "reduce motion". */
 .drawer-backdrop {
   position: fixed;
   inset: 0;
@@ -3269,22 +3280,10 @@ form button[type="submit"] {
   animation: drawer-fade-in var(--dur-3) var(--ease-out);
 }
 
-/* No blur (P2-FIX-38): where the browser cannot blur what is behind a layer, every glass layer
-   is solid. Its border and its shadow stay. The toast has the same block after its own rule. */
-@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .menu,
-  .dialog,
-  .side-panel,
-  .card-panel {
-    background: var(--glass-solid);
-  }
-}
-
 /* One dim, however many drawers are open (P2-FIX-35). The backdrop of a drawer that has another
    drawer above it (Archived under a card opened from it) stops dimming: the top drawer's backdrop
    dims the board and the drawer under it once. Two dims on each other were near black in the dark
-   theme. ui/drawer.ts sets the class. This rule comes after the no-blur block above, so it holds
-   there too. */
+   theme. ui/drawer.ts sets the class. */
 .drawer-backdrop.is-covered {
   background: transparent;
 }
@@ -3292,6 +3291,28 @@ form button[type="submit"] {
 @keyframes drawer-fade-in {
   from {
     opacity: 0;
+  }
+}
+
+/* A drawer comes in from the edge it stands at (P2-FIX-49): from the right on the desktop, from
+   below on a phone. The movement is a transform, so nothing in the drawer is laid out twice. */
+@keyframes drawer-in {
+  from {
+    opacity: 0;
+    transform: translateX(2.5rem);
+  }
+}
+
+@keyframes sheet-in {
+  from {
+    transform: translateY(100%);
+  }
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
   }
 }
 
@@ -3925,9 +3946,9 @@ form button[type="submit"] {
   gap: 0.25em;
 }
 
-/* A toast (ui/toast.ts): one line at the bottom of the window, above every panel. It is glass,
+/* A toast (ui/toast.ts): one line at the bottom of the window, above every panel. It looks
    like a menu, so it reads as a part of the app and not as an error; a refusal has the danger
-   line. It can lie over a primary button, so it is the strong glass. */
+   line. */
 .toast {
   position: fixed;
   left: 50%;
@@ -3946,18 +3967,11 @@ form button[type="submit"] {
   border: 1px solid var(--glass-border);
   border-radius: var(--radius-lg);
   box-shadow: var(--elev-3);
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
-  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
   font-size: var(--text-md);
   font-weight: 500;
   animation: toast-in var(--dur-2) var(--ease-out);
 }
 
-@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .toast {
-    background: var(--glass-solid);
-  }
-}
 
 .toast-alert {
   border-left: 3px solid var(--danger);
@@ -3981,10 +3995,7 @@ form button[type="submit"] {
 @keyframes toast-in {
   from {
     opacity: 0;
-  }
-
-  to {
-    opacity: 1;
+    translate: 0 0.75rem;
   }
 }
 
@@ -4018,15 +4029,8 @@ form button[type="submit"] {
   border-radius: var(--radius-xl);
   background: var(--glass-bg);
   box-shadow: 0 1px 2px var(--sh-1), 0 6px 20px -8px var(--sh-2);
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
-  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
 }
 
-@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .board-header {
-    background: var(--glass-solid);
-  }
-}
 
 .board-header:has(.board-usage:not(:empty)) {
   flex-wrap: wrap;
@@ -4287,8 +4291,7 @@ form button[type="submit"] {
 }
 
 /* The names of who is online: a small solid box under the stack, shown while the pointer is on
-   the stack or the keyboard focus is on its button. It opens inside the glass bar, so it is a
-   solid surface (a blur inside a blur does not render). Escape puts it away (is-dismissed). */
+   the stack or the keyboard focus is on its button. Escape puts it away (is-dismissed). */
 .people-tip {
   position: absolute;
   top: calc(100% + 6px);
@@ -4473,8 +4476,8 @@ form button[type="submit"] {
   white-space: nowrap;
 }
 
-/* The sheet of a phone (ui/menu.ts, sheet): the menu lies at the bottom of the screen on strong
-   glass, the page behind it is dimmed. Rows are 48 px. */
+/* The sheet of a phone (ui/menu.ts, sheet): the menu comes up from the bottom of the screen, the
+   page behind it is dimmed. Rows are 48 px. */
 .menu-scrim {
   position: fixed;
   inset: 0;
@@ -4496,14 +4499,9 @@ form button[type="submit"] {
   border-radius: var(--radius-2xl);
   background: var(--glass-bg-strong);
   box-shadow: var(--elev-4);
-  animation: drawer-fade-in var(--dur-3) var(--ease-out);
+  animation: sheet-in var(--dur-3) var(--ease-out);
 }
 
-@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .menu.menu-sheet {
-    background: var(--glass-solid);
-  }
-}
 
 /* The small bar at the top of a sheet: it says "this came up from the bottom". */
 .menu-sheet::before {
@@ -4901,13 +4899,10 @@ form button[type="submit"] {
   margin-top: var(--space);
 }
 
-/* A menu that opens over a drawer is a solid surface: the drawer is glass already, and glass on
-   glass is hard to read. */
+/* A menu that opens over a drawer has the ground of a card, so it stands out from the drawer. */
 .menu.menu-solid {
   background: var(--bg-raised);
   border-color: var(--border);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
 }
 
 /* Move to…, Archive and Delete card stay at the lower edge of the drawer while the card scrolls

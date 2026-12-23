@@ -12,7 +12,9 @@ export default defineConfig({
   retries: 0,
   timeout: 30_000,
   reporter: [["list"]],
-  use: { trace: "retain-on-failure" },
+  // The suite runs with "reduce motion", so a box is measured where it stays and an overlay that
+  // closes is gone at once. The motion itself is tested in motion.spec.ts, which turns it on.
+  use: { trace: "retain-on-failure", contextOptions: { reducedMotion: "reduce" } },
   projects: [
     {
       name: "desktop",

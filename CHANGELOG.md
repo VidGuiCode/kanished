@@ -139,6 +139,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MCP bridge: kanished mcp --token runs the board tools locally over stdio; the server never sees the room key (P3-06)
 
 ### Changed
+- Cards and columns glide to their new place after a drop, a sort, a filter or a change by someone else;
+  drawers, sheets, dialogs and messages slide in and out. "Reduce motion" turns all of it off (P2-FIX-49)
 - A calmer board: cards are flat notes with one folded corner, without tape, pins or tilt; headings use the
   system's sans-serif font; the filter buttons, column titles and the top bar are quieter (P2-FIX-48)
 - The setup lines for a local token pass it in KANISHED_TOKEN instead of the program's arguments; --token
@@ -180,6 +182,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Before, it kept the old board and could store it as the room's snapshot for everybody (pre-v1 audit)
 - When a link reset is refused after Share was closed, the next opening of Share says so and offers Try again,
   which also revokes the chosen API tokens (pre-v1 audit)
+- A dragged card no longer jumps under the pointer when the drag starts (P2-FIX-49)
 - Your own avatar in the top bar showed “A(” instead of your initial (P2-FIX-48)
 - When several people's browsers saved a large board's snapshot at the same moment, the server could refuse
   all of them. Now at least one is always stored (pre-v1 audit)

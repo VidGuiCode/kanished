@@ -169,8 +169,6 @@
   --elev-accent: 0 1px 2px var(--sh-2);
 
   /* Keep the floating layer tokens shared by menus, dialogs and drawers. */
-  --glass-blur: 20px;
-  --glass-saturate: 100%;
   --glass-bg: color-mix(in srgb, var(--glass) 98%, transparent);
   --glass-bg-strong: color-mix(in srgb, var(--glass) 99%, transparent);
   --glass-border: color-mix(in srgb, var(--glass-edge) 75%, transparent);

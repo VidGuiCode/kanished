@@ -27,6 +27,8 @@ import { checkText } from "../ui/text";
 import { columnMenuItems, renderColumn } from "./column";
 import type { ColumnCtx } from "./column";
 import { enableDrag } from "../ui/drag";
+import { captureBoard, celebrate, playBoard } from "../ui/motion";
+import type { DroppedCard } from "../ui/motion";
 import { T_CARD_MOVED, T_COLUMN_MOVED } from "../model/types";
 import { visibleCards } from "../model/derived";
 import { isFilterActive, loadFilterState, saveFilterState } from "../model/filter";
@@ -370,6 +372,7 @@ export function renderBoard(
   let focusRequest: string | null = null;
   let unreadableDismissed = false;
   let dragActive = false;
+  let dropped: DroppedCard | null = null; // the card a drag just let go, for the next render
   let offline = false;
   // What was already spoken (P2-FIX-28): the notes of the save status by their text, the banner by
   // its kind, and the "no cards match" line. A redraw that shows the same thing again says nothing.
@@ -444,12 +447,7 @@ export function renderBoard(
       setStatus({ kind: "info", text: res.message });
       return false;
     }
-    if (finish && main.isConnected && !root.querySelector(".finish-burst") &&
-        !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
-      const burst = h("div", { class: "finish-burst", "aria-hidden": "true" });
-      root.append(burst);
-      setTimeout(() => burst.remove(), 750);
-    }
+    if (finish && main.isConnected) celebrate(root);
     if (session.pendingCount === 0) showSaved();
     else awaitingSave = true;
     return true;
@@ -1074,6 +1072,7 @@ export function renderBoard(
     updateRefusal();
     // Remember the focused field (key, caret, scroll) and the scroll positions, restore them after
     // the re-render so remote changes never move the user's place (D-027).
+    const before = captureBoard(main);
     const snap = captureFocus(main);
     const colScroll = new Map<string, number>();
     for (const list of main.querySelectorAll(".cards")) {
@@ -1113,6 +1112,8 @@ export function renderBoard(
     applyOffline();
     applyPickupStyle();
     renderFilterNotes();
+    playBoard(main, before, dropped);
+    dropped = null;
   }
 
   // renderFilterNotes shows the muted lines above the columns (P2-14): the sorted hint when
@@ -1407,8 +1408,9 @@ export function renderBoard(
     onColumnDrop: (columnId, after) => {
       void save(T_COLUMN_MOVED, { columnId, after });
     },
-    onDragStateChange: (on) => {
+    onDragStateChange: (on, at) => {
       dragActive = on;
+      dropped = at;
       if (!on) renderContent();
     },
   });

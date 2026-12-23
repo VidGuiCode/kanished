@@ -227,6 +227,19 @@ compaction to delete old events and reclaim space. New events must fit the room 
   with `decodeJSON` and does not hold more than about 64 KiB while it writes. A flood that is fast
   enough can still take the server's time; that is left to the reverse proxy.
 
+### D-031 Motion plays after the state change, never before it
+- **Date:** 2026-12-23 · **Task:** P2-FIX-49 · **Status:** accepted
+- **Decision:** the app keeps its full rebuild (D-027). `ui/motion.ts` reads where the cards and
+  columns are before a rebuild and lets the new elements glide from there with the Web Animations
+  API. A closed overlay is removed at once; an inert copy fades or slides out for 160 ms. Only
+  `transform` and `opacity` move. With "reduce motion", in a hidden tab and in a browser without
+  the API, nothing plays. No library is added.
+- **Reason:** people asked where a card went after a drop, a sort or a change by someone else.
+  Waiting for an exit animation before removing a drawer would put a delay and a new state into
+  focus handling, `inert` and every test; a copy needs neither.
+- **Consequences:** a rebuild that moves more than 80 cards shows without motion. New overlays
+  leave through `leave()`; new enter animations are CSS keyframes in `app.css`.
+
 ## Workflow
 
 ### D-010 One worktree per task, autonomous merge

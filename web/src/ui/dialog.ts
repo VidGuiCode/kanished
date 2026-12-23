@@ -16,6 +16,7 @@
 //    danger), so one Enter never deletes.
 import { h } from "./dom";
 import { refocus } from "./focus-keep";
+import { leave } from "./motion";
 import { topPanel } from "./panels";
 
 // Every dialog gets a unique id prefix, so a second dialog on top of the first never repeats the
@@ -178,7 +179,7 @@ export function openDialog(
     const at = openDialogs.indexOf(entry);
     if (at >= 0) openDialogs.splice(at, 1);
     listen();
-    overlay.remove();
+    leave(overlay, "fade");
     refocus(previouslyFocused, previousKey);
   };
   document.body.append(overlay);

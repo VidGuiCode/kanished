@@ -304,14 +304,13 @@ test.describe("modal drawers (P2-FIX-30)", () => {
     await expectClosed(page, ".members-panel");
   });
 
-  // P2-FIX-38: the backdrop dims and no longer blurs; the drawer itself is glass and blurs what is
-  // behind it.
-  test("the backdrop dims, the drawer is glass in light and dark, and reduce-motion turns the fade off", async ({ page }) => {
+  // P2-FIX-38, P2-FIX-49: the backdrop dims, the drawer slides in, and neither blurs what is behind it.
+  test("the backdrop dims, the drawer slides in, in light and dark, and reduce-motion turns both off", async ({ page }) => {
     await createRoom(page);
     await waitForStoredChanges(page);
 
-    // style reads the backdrop's computed background, blur and animation, and the drawer's blur.
-    const style = async (): Promise<{ alpha: number; blur: string; panelBlur: string; animation: string; layer: string; panelLayer: string }> => {
+    // style reads the backdrop's computed background, blur and animation, and the drawer's.
+    const style = async (): Promise<{ alpha: number; blur: string; panelBlur: string; animation: string; panelAnimation: string; layer: string; panelLayer: string }> => {
       await roomMenu(page, "people");
       await expect(page.locator(".members-close")).toBeFocused({ timeout: T });
       const s = await page.evaluate(() => {
@@ -324,6 +323,7 @@ test.describe("modal drawers (P2-FIX-30)", () => {
           blur: backdrop.backdropFilter,
           panelBlur: panel.backdropFilter,
           animation: backdrop.animationName,
+          panelAnimation: panel.animationName,
           layer: backdrop.zIndex,
           panelLayer: panel.zIndex,
         };
@@ -337,11 +337,12 @@ test.describe("modal drawers (P2-FIX-30)", () => {
       await page.emulateMedia({ colorScheme: scheme, reducedMotion: "no-preference" });
       const s = await style();
       expect(s.blur, scheme).toBe("none");
-      expect(s.panelBlur, scheme).toContain("blur(20px)");
+      expect(s.panelBlur, scheme).toBe("none");
       // A dim, not a cover: the board stays visible behind it.
       expect(s.alpha, scheme).toBeGreaterThan(0.2);
       expect(s.alpha, scheme).toBeLessThan(0.6);
       expect(s.animation, scheme).toBe("drawer-fade-in");
+      expect(s.panelAnimation, scheme).toBe("drawer-in");
       expect(s.layer, scheme).toBe(s.panelLayer); // the backdrop shares the panel layer
     }
 
@@ -349,6 +350,6 @@ test.describe("modal drawers (P2-FIX-30)", () => {
     const still = await style();
     expect(still.animation).toBe("none");
     expect(still.blur).toBe("none");
-    expect(still.panelBlur).toContain("blur(20px)"); // the blur is no motion and stays
+    expect(still.panelAnimation).toBe("none");
   });
 });

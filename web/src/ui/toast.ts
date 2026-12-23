@@ -8,6 +8,7 @@
 // lives on document.body above every panel, and a drawer never makes it inert (ui/drawer.ts).
 import { announce, announceAlert } from "./announce";
 import { h } from "./dom";
+import { leave } from "./motion";
 
 export type ToastOpts = {
   text: string;
@@ -39,7 +40,7 @@ export function showToast(opts: ToastOpts): () => void {
       if (closed) return;
       closed = true;
       if (timer !== null) clearTimeout(timer);
-      el.remove();
+      leave(el, "fade");
       if (current === entry) current = null;
     },
   };

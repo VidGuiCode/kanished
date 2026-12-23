@@ -11,12 +11,15 @@
 // something scrolls during the drag (the wheel, a trackpad), and the drop uses the point where the
 // pointer let go, not the point of the last drawn frame.
 import { afterFor, columnUnderPointer, dropIndex, isNoop } from "./drop-position";
+import { finishBoardMotion } from "./motion";
+import type { DroppedCard } from "./motion";
 
 export type DragOptions = {
   canEdit: () => boolean;
   onCardDrop: (cardId: string, columnId: string, after: string | null) => void;
   onColumnDrop: (columnId: string, after: string | null) => void;
-  onDragStateChange?: (active: boolean) => void;
+  // dropped is where the card was let go, when a card drag ends: the board starts its glide there.
+  onDragStateChange?: (active: boolean, dropped: DroppedCard | null) => void;
   // columnTabs: the phone layout's column switcher as drop targets (P2-FIX-19). list returns the
   // tab elements (each with data-column-id); a card dropped on one is handed to onCardDrop, which
   // moves it to the end of that column.
@@ -28,6 +31,8 @@ export type DragOptions = {
 
 const MOVE_THRESHOLD_PX = 5;
 const TOUCH_SLOP_PX = 8;
+// A finger covers what it drags: the card is held a little higher than it was picked up.
+const TOUCH_LIFT_PX = 14;
 const LONG_PRESS_MS = 300;
 const AUTO_SCROLL_PX = 40;
 const AUTO_SCROLL_STEP = 8;
@@ -60,6 +65,10 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
   let active = false;
   let longPressTimer: ReturnType<typeof setTimeout> | null = null;
   let ghost: HTMLElement | null = null;
+  // Where in the card the pointer took it, so the card does not jump when the drag starts.
+  let grabX = 0;
+  let grabY = 0;
+  let touch = false;
   let placeholder: HTMLElement | null = null;
   let raf = 0;
   let pendingX = 0;
@@ -76,10 +85,10 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
   let dwellUntil = 0;
   let swallowClick = false;
 
-  const setActive = (on: boolean) => {
+  const setActive = (on: boolean, dropped: DroppedCard | null = null) => {
     active = on;
     board.classList.toggle("drag-active", on);
-    opts.onDragStateChange?.(on);
+    opts.onDragStateChange?.(on, dropped);
   };
 
   const cleanupDrag = () => {
@@ -93,6 +102,11 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
     scrollRaf = 0;
     setTargetTab(null);
     tabRects = [];
+    let dropped: DroppedCard | null = null;
+    if (ghost !== null && source?.kind === "card") {
+      const at = ghost.getBoundingClientRect();
+      dropped = { cardId: source.cardId, left: at.left, top: at.top };
+    }
     ghost?.remove();
     ghost = null;
     placeholder?.remove();
@@ -102,7 +116,7 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
     targetColumnId = null;
     document.removeEventListener("touchmove", onTouchMove, { passive: false } as AddEventListenerOptions);
     document.removeEventListener("scroll", onScroll, true);
-    if (active) setActive(false);
+    if (active) setActive(false, dropped);
   };
 
   // setTargetTab marks the column tab the card would drop on (P2-FIX-19); null clears the mark.
@@ -168,6 +182,7 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
   const startDrag = (src: DragSource, x: number, y: number) => {
     pendingX = x;
     pendingY = y;
+    finishBoardMotion(); // the drag measures the cards where they belong
     paged = snapsColumns(board); // before drag-active turns snapping off
     dwellUntil = 0;
     setActive(true);
@@ -181,7 +196,10 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
     ghost = src.el.cloneNode(true) as HTMLElement;
     ghost.classList.add("drag-ghost");
     ghost.classList.remove("dragging");
-    ghost.style.width = `${src.el.getBoundingClientRect().width}px`;
+    const box = src.el.getBoundingClientRect();
+    ghost.style.width = `${box.width}px`;
+    grabX = startX - box.left;
+    grabY = startY - box.top + (touch ? TOUCH_LIFT_PX : 0);
     // The paper of a note comes from its column (app.css), which the ghost leaves.
     const look = getComputedStyle(src.el);
     for (const name of ["--paper", "--paper-edge"]) ghost.style.setProperty(name, look.getPropertyValue(name));
@@ -218,7 +236,7 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
   };
 
   const moveGhost = (x: number, y: number) => {
-    if (ghost !== null) ghost.style.transform = `translate(${x}px, ${y}px)`;
+    if (ghost !== null) ghost.style.transform = `translate(${x - grabX}px, ${y - grabY}px)`;
   };
 
   const midpointsOf = (columnId: string, excludeCardId: string | null): number[] => {
@@ -469,7 +487,8 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
     startX = e.clientX;
     startY = e.clientY;
     moved = false;
-    if (e.pointerType === "touch") {
+    touch = e.pointerType === "touch";
+    if (touch) {
       longPressTimer = setTimeout(() => {
         longPressTimer = null;
         if (source !== null && !moved) startDrag(source, startX, startY);
