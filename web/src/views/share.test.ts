@@ -7,7 +7,8 @@ import type { DeviceRoom } from "../device/rooms";
 import { makeState, TEST_ROOM } from "../testutil/fakes";
 import { waitUntil } from "../testutil/wait";
 import type { RoomSession } from "../room/session";
-import { ApiClient } from "../api/client";
+import { ApiClient, ApiError } from "../api/client";
+import { messageFor } from "../api/messages";
 import { hashSecret } from "../crypto/secrets";
 import { importKey, seal } from "../crypto/aead";
 import { LINKS_CHECKING, LINKS_NOT_CHECKED, oldTokensLine, openShareDialog, shareLinks, TOKENS_NOT_CHECKED } from "./share";
@@ -1252,6 +1253,175 @@ describe("openShareDialog reset link (P2-18)", () => {
     await waitUntil(() => document.querySelector(".share-revoke-done") !== null, "the revoke result");
     expect(rowOf("edit").querySelector(".share-reset-note")).not.toBeNull();
     await linkIs("edit", 2);
+    expect(revoked(calls)).toEqual(["tokenid0001"]);
+  });
+
+  // ---- A reset that fails after Share was closed ----
+
+  const statusOf = (role: "edit" | "view"): string => rowOf(role).querySelector(".share-reset-status")?.textContent ?? "";
+  const RATE_LIMITED = "Too many requests. Please wait a moment and try again.";
+  const CONFLICT = "Someone else changed this at the same time. Try again.";
+
+  // closedWhileSending answers "Reset and revoke these" for the join link and takes Share away (leave)
+  // before the first reset is answered with the given error. fail lets that answer arrive.
+  async function closedWhileSending(status: number, code: string, leave: () => void = closeShare) {
+    const hold = gate();
+    const made = roomServer({ tokens: [await tokenRow("tokenid0001", "Agent A", { role: "edit", linkVersion: 1 })] });
+    const replaceLink = made.api.replaceLink.bind(made.api);
+    const sent = vi.spyOn(made.api, "replaceLink").mockImplementationOnce(async () => {
+      await hold.wait;
+      throw new ApiError(status, code, messageFor(code));
+    });
+    sent.mockImplementation(replaceLink);
+    const session = fakeSession("owner", OWNER, { view: 1, edit: 1 });
+    await openShare(session, made.api);
+    press("edit");
+    await waitUntil(questionOpen, "the question");
+    answer(".dialog-confirm");
+    await waitUntil(() => sent.mock.calls.length === 1, "the reset");
+    leave();
+    const fail = async (): Promise<void> => {
+      hold.open();
+      await settled();
+    };
+    return { ...made, session, sent, fail };
+  }
+
+  const refusals: { status: number; code: string; text: string }[] = [
+    { status: 429, code: "rate_limited", text: RATE_LIMITED },
+    { status: 403, code: "forbidden", text: messageFor("forbidden") },
+  ];
+
+  it.each(refusals)("a $status after Share was closed shows when it opens again; Try again also revokes the chosen tokens", async ({ status, code, text }) => {
+    const { calls, api, session, sent, fail } = await closedWhileSending(status, code);
+    await fail();
+    await openShare(session, api);
+    await settled();
+    expect(statusOf("edit")).toBe(`${text}Try again`);
+    expect(rowOf("edit").querySelector(".share-reset-note")).toBeNull();
+    await linkIs("edit", 1);
+    expect(revoked(calls)).toEqual([]);
+    retryOf("edit")?.click();
+    await waitUntil(() => document.querySelector(".share-revoke-done") !== null, "the revoke result");
+    expect(sent).toHaveBeenCalledTimes(2);
+    expect(revoked(calls)).toEqual(["tokenid0001"]);
+    await linkIs("edit", 2);
+  });
+
+  it("a refusal that a dialog showed is dropped when Share opens again, also when it came after Share was closed", async () => {
+    const { api, session, fail } = await closedWhileSending(429, "rate_limited");
+    await fail();
+    await openShare(session, api);
+    await waitUntil(() => retryOf("edit") !== null, "the refusal");
+    closeShare();
+    await openShare(session, api);
+    await settled();
+    expect(statusOf("edit")).toBe("");
+  });
+
+  it("a refusal shown at once is dropped when Share opens again", async () => {
+    const { api, session } = await refusedOnce();
+    closeShare();
+    await openShare(session, api);
+    await settled();
+    expect(statusOf("edit")).toBe("");
+  });
+
+  it("Try again that is refused after Share was closed shows again", async () => {
+    const hold = gate();
+    const { api, session } = await refusedOnce();
+    const sent = vi.spyOn(api, "replaceLink").mockImplementationOnce(async () => {
+      await hold.wait;
+      throw new ApiError(429, "rate_limited", RATE_LIMITED);
+    });
+    retryOf("edit")?.click();
+    await waitUntil(() => sent.mock.calls.length === 1, "the second attempt");
+    closeShare();
+    hold.open();
+    await settled();
+    await openShare(session, api);
+    await settled();
+    expect(statusOf("edit")).toBe(`${RATE_LIMITED}Try again`);
+  });
+
+  it("a refusal stays when its dialog left the page without being closed, or closed before its rows were there", async () => {
+    const { api, server, session, fail } = await closedWhileSending(429, "rate_limited", () => document.body.replaceChildren());
+    await fail();
+    const versions = gate();
+    server.gate = versions.wait;
+    void openShareDialog(session, { device: device("owner"), api });
+    expect(document.querySelector(".share-row")).toBeNull();
+    closeShare();
+    server.gate = null;
+    versions.open();
+    await settled();
+    await openShare(session, api);
+    await settled();
+    expect(statusOf("edit")).toBe(`${RATE_LIMITED}Try again`);
+  });
+
+  it("a refusal that arrives after Share was closed and opened again shows there, next to a second reset", async () => {
+    const { calls, api, session, fail } = await closedWhileSending(429, "rate_limited");
+    await openShare(session, api);
+    press("view");
+    await waitUntil(questionOpen, "the question about the view link");
+    await fail();
+    answer(".dialog-confirm");
+    await waitUntil(() => rowOf("view").querySelector(".share-reset-note") !== null, "the new view link");
+    await settled();
+    await linkIs("view", 2);
+    expect(statusOf("edit")).toBe(`${RATE_LIMITED}Try again`);
+    expect(revoked(calls)).toEqual([]);
+    closeShare();
+    await openShare(session, api);
+    await settled();
+    expect(statusOf("edit")).toBe("");
+  });
+
+  it.each([
+    { status: 429, code: "rate_limited" },
+    { status: 409, code: "conflict" },
+  ])("a $status after Share was closed, and another device replaced the link: the row says so and the chosen tokens are revoked", async ({ status, code }) => {
+    const { calls, api, server, session, sent, fail } = await closedWhileSending(status, code);
+    await fail();
+    server.stored = { view: 1, edit: 3 };
+    await openShare(session, api);
+    await waitUntil(() => document.querySelector(".share-revoke-done") !== null, "the revoke result");
+    expect(statusOf("edit")).toBe(`${CONFLICT}Reload`);
+    expect(rowOf("edit").querySelector(".share-reset-note")).toBeNull();
+    await linkIs("edit", 3);
+    retryOf("edit")?.click();
+    await waitUntil(() => retryOf("edit") === null, "the row without its message");
+    expect(revoked(calls)).toEqual(["tokenid0001"]);
+    expect(sent).toHaveBeenCalledTimes(1);
+  });
+
+  it("a 409 that Share showed is not shown again when it opens again, and the chosen tokens are revoked", async () => {
+    const { calls, api, server, session, fail } = await closedWhileSending(409, "conflict", () => {});
+    server.stored = { view: 1, edit: 3 };
+    await fail();
+    expect(statusOf("edit")).toBe(`${CONFLICT}Reload`);
+    closeShare();
+    await openShare(session, api);
+    await waitUntil(() => document.querySelector(".share-revoke-done") !== null, "the revoke result");
+    expect(statusOf("edit")).toBe("");
+    await linkIs("edit", 3);
+    expect(revoked(calls)).toEqual(["tokenid0001"]);
+  });
+
+  it("Reload after a 409 that came while Share was closed finishes the reset at the first press", async () => {
+    const { calls, api, server, session, fail } = await closedWhileSending(409, "conflict");
+    await fail();
+    server.stored = { view: 1, edit: 3 };
+    server.down = true;
+    await openShare(session, api);
+    await waitUntil(() => document.querySelector(".share-unchecked") !== null, "the failed check");
+    expect(statusOf("edit")).toBe(`${CONFLICT}Reload`);
+    server.down = false;
+    retryOf("edit")?.click();
+    await waitUntil(() => document.querySelector(".share-revoke-done") !== null, "the revoke result");
+    expect(statusOf("edit")).toBe("");
+    await linkIs("edit", 3);
     expect(revoked(calls)).toEqual(["tokenid0001"]);
   });
 
