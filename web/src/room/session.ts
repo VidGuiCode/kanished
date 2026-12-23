@@ -177,6 +177,8 @@ export class RoomSession {
   private checkedOpen = 0;
   // restores counts how often the page loaded a restored backup.
   private restores = 0;
+  // askedAfter is the position from which the newest stream request asked for events.
+  private askedAfter = 0;
   private fetchedTotal = 0;
   private decryptFailsTotal = 0;
   private snapshotSeq = 0;
@@ -415,7 +417,7 @@ export class RoomSession {
     this.stream = makeStream({
       api: this.api,
       roomId: this.roomId,
-      after: () => this.lastSeq,
+      after: () => (this.askedAfter = this.lastSeq),
       onEvent: (env) => {
         this.receive(env).catch((err: unknown) => this.onSyncFailure(err));
       },
@@ -433,7 +435,12 @@ export class RoomSession {
       onOpen: () => {
         this.opens += 1;
         void this.sync(async () => {
-          if (!this.checked) await this.catchUpNow(true); // sendWaiting can have done it
+          if (this.checked) return; // sendWaiting can have done it
+          // The board can have been loaded again since the request, to a lower lastSeq. The stream then
+          // leaves out the events up to askedAfter. And it brings nothing for an answered change that a
+          // snapshot covers. A whole catch-up settles both.
+          const wholeStream = this.askedAfter <= this.lastSeq && this.unsentCount === this.pendingCount;
+          await this.catchUpNow(wholeStream);
         });
       },
       onFatal: (code) => this.fatal(code),

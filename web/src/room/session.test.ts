@@ -1270,6 +1270,54 @@ describe("RoomSession live updates (P2-02)", () => {
       s.stop();
     });
 
+    // The page asks for a stream after seq 4 while a reload is under way that ends at seq 2. The server
+    // sends nothing up to 4, and a reset message that names a seq above 2 changes nothing.
+    it.each([
+      ["ends before the position of the stream", ["new 3"], 3],
+      ["has reached the position of the stream", ["new 3", "new 4"], null],
+      ["has grown past the position of the stream", ["new 3", "new 4", "new 5"], null],
+    ])("a stream that was asked for before the reload leaves no hole (the log %s)", async (_name, titles, reset) => {
+      const { s, o, key, fake } = await connected();
+      fake.events.length = 2;
+      expect(o.after()).toBe(4);
+      await s.retrySync();
+      expect(s.lastSeq).toBe(2);
+      fake.mocks.getEvents.mockClear();
+      await restore(key, fake, titles);
+      o.onOpen!();
+      if (reset !== null) o.onReset!(reset);
+      else for (const env of fake.events.slice(4)) o.onEvent(env);
+      await idle(s);
+      expect([s.lastSeq, s.state.cards[CARD]?.title]).toEqual([2 + titles.length, titles.at(-1)]);
+      // It takes the place of the check for one event, which is back with the next connect.
+      expect(requests(fake)).toEqual([[1, 500]]);
+      expect(o.after()).toBe(s.lastSeq);
+      o.onOpen!();
+      await idle(s);
+      expect(requests(fake).slice(1)).toEqual([[s.lastSeq - 1, 1]]);
+      s.stop();
+    });
+
+    it("a reconnect settles an answered change that only a snapshot covers", async () => {
+      const { s, key, keyBytes, fake, open } = await connected();
+      await s.send("card.updated", { cardId: CARD, title: "Mine" });
+      await s.flush();
+      const mine = fake.events.at(-1)!;
+      await restore(key, fake, ["new 3"]);
+      fake.events.push({ ...mine, seq: 4, ts: mine.ts + 1 });
+      await rename(key, fake, "new 5");
+      fake.setSnapshot(await sealSnapshot(keyBytes, 5, { raw: serializeState((await openWith(keyBytes, fake)).confirmedState) }));
+      await s.retrySync(); // the board comes from the snapshot, and the change is sent again
+      await waitUntil(() => s.unsentCount === 0, "the answer");
+      expect([s.lastSeq, s.pendingCount, s.state.cards[CARD]?.title]).toEqual([5, 1, "Mine"]);
+      fake.mocks.getEvents.mockClear();
+      await open();
+      expect([s.pendingCount, requests(fake)]).toEqual([0, [[4, 500]]]);
+      await open();
+      expect(requests(fake)).toEqual([[4, 500], [4, 1]]);
+      s.stop();
+    });
+
     it("the catch-up before waiting changes are sent is the whole check", async () => {
       const { s, o, fake } = await connected();
       await s.send("card.updated", { cardId: CARD, title: "Mine" });

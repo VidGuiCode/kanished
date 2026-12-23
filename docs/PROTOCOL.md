@@ -541,6 +541,9 @@ data: {}
     and applies no event of the stream before the answer. A request that fails is repeated with
     backoff. Live events cost no request. `lastSeq` 0 has no event to compare. When this check has
     loaded the restored backup, the `reset` of the same stream does not load it a second time.
+    When the board was loaded again after the stream was asked for, `lastSeq` can be below that
+    `after`, and the stream leaves out the events between. The check then reads all events after
+    `lastSeq` instead of the one. So it does while an answered change was not seen in the log.
   - Every page of a load or a catch-up of the web app also starts with the event it has last.
   - When another event stands there, the client loads the room again as after a `reset`, own changes
     included. The web app compares `id` and `ts`: a change that its sender sent again after the
