@@ -195,12 +195,14 @@ compaction to delete old events and reclaim space. New events must fit the room 
     8 KiB of a body are free. When the memory is used up, an upload that needs more waits for it
     up to 5 s, then it gets `429`. Meanwhile uploads end with `429`, only as many as the missing
     bytes ask for: first those that are behind 256 KiB/s after their first second, which can be
-    the one that asks. Of these the one goes that would still need the longest, by the length it
-    announced and its speed so far, so new slow uploads do not end one that is almost done. When
-    all are in time, a newer upload that waits too gives way to the older one: at once when nobody
-    else is still arriving, otherwise after 2.5 s. So of uploads that arrive together at least one
-    is always stored. When only the share of one address is used up, only uploads of that address
-    end;
+    the one that asks. Of these the one goes that would still need the longest: as long as the last
+    part of the same length took, plus the silence since then. So new slow uploads do not end one
+    that is almost done, also not when it pauses for a moment. The rest counts as at least an eighth
+    of the body, so one that sent all but a few bytes and then stalls or drips them goes once that
+    takes longer than another upload still needs. When all are in time, a newer upload that waits too
+    gives way to the older one: at once when nobody else is still arriving, otherwise after 2.5 s.
+    So of uploads that arrive together at least one is always stored. When only the share of one
+    address is used up, only uploads of that address end;
   - at most 350 open streams, 150 per client address and 200 per credential of a room; queued live
     messages of all streams together at most 8 MiB (the streams furthest behind are ended);
   - every write of every response has a deadline of 30 s per 32 KiB; request headers at most 16

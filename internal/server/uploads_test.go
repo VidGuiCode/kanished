@@ -26,7 +26,9 @@ import (
 // ends when stop is closed, as a read does at its deadline.
 type slowSource struct {
 	left, rate int
-	stalls     int // this many bytes before the end nothing more comes
+	stalls     int           // this many bytes before the end nothing more comes
+	drip       time.Duration // or, when set, one byte each time
+	pause      time.Duration // or, when set, the rest comes after this time
 	stop       chan struct{}
 }
 
@@ -34,13 +36,21 @@ func (r *slowSource) Read(p []byte) (int, error) {
 	if r.left == 0 {
 		return 0, io.EOF
 	}
-	if r.left <= r.stalls {
-		<-r.stop
-		return 0, os.ErrDeadlineExceeded
-	}
 	n := min(len(p), r.left-r.stalls)
+	wait := time.Duration(n) * time.Second / time.Duration(r.rate)
+	if r.left <= r.stalls {
+		switch {
+		case r.pause > 0:
+			n, wait, r.stalls = 1, r.pause, 0
+		case r.drip > 0:
+			n, wait = 1, r.drip
+		default:
+			<-r.stop
+			return 0, os.ErrDeadlineExceeded
+		}
+	}
 	select {
-	case <-time.After(time.Duration(n) * time.Second / time.Duration(r.rate)):
+	case <-time.After(wait):
 	case <-r.stop:
 		return 0, os.ErrDeadlineExceeded
 	}
@@ -54,6 +64,8 @@ type client struct {
 	size, rate int
 	after      time.Duration // when it starts
 	stalls     int           // the last bytes, which never come
+	drip       time.Duration // or one by one, with this time between them
+	pause      time.Duration // or after this time
 }
 
 // uploadAll runs the uploads against us with the server's times and returns how many were stored
@@ -65,7 +77,7 @@ func uploadAll(us *uploads, clients []client) (stored int, took time.Duration) {
 	for _, c := range clients {
 		wg.Go(func() {
 			time.Sleep(c.after)
-			src := &slowSource{left: c.size, rate: c.rate, stalls: c.stalls, stop: make(chan struct{})}
+			src := &slowSource{left: c.size, rate: c.rate, stalls: c.stalls, drip: c.drip, pause: c.pause, stop: make(chan struct{})}
 			end := sync.OnceFunc(func() { close(src.stop) })
 			timeout := time.AfterFunc(30*time.Second, end) // the server's ReadTimeout
 			defer timeout.Stop()
@@ -73,7 +85,7 @@ func uploadAll(us *uploads, clients []client) (stored int, took time.Duration) {
 			us.start(u)
 			defer us.release(u)
 			var err error
-			for buf := make([]byte, 64<<10); err == nil; {
+			for buf := make([]byte, 4<<10); err == nil; {
 				_, err = u.Read(buf)
 			}
 			if u.arrived() || err != io.EOF {
@@ -213,11 +225,59 @@ func TestSlowUploadsKeepComing(t *testing.T) {
 	})
 }
 
+// TestStalledUploadsGiveWay fills the memory for changes with uploads that sent almost all and then
+// stall, and new ones keep coming: a client on a slow line still gets its changes stored.
+func TestStalledUploadsGiveWay(t *testing.T) {
+	const n = 10
+	for _, c := range []struct {
+		name  string
+		rest  int
+		every time.Duration // between two bytes of the rest; 0: they never come
+	}{
+		{"last byte missing", 1, 0},
+		{"a byte per second", 40, time.Second},
+		{"many small bytes", 800, 50 * time.Millisecond},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var clients []client
+				for i := range 150 { // none of these is ever complete: the ReadTimeout comes first
+					after := time.Duration(max(0, i-24)) * 500 * time.Millisecond
+					clients = append(clients, client{key: fmt.Sprint(i % 6), size: apiBodyLimit, rate: 100 << 20, after: after, stalls: c.rest, drip: c.every})
+				}
+				for i := range n {
+					clients = append(clients, client{key: "slow", size: 125_000, rate: 20_000, after: time.Duration(3+7*i) * time.Second})
+				}
+				if stored, _ := uploadAll(newUploads(apiBodyMemory, apiBodyMemoryPerClient), clients); stored < n-1 {
+					t.Errorf("%d of %d slow changes stored, want at least %d", stored, n, n-1)
+				}
+			})
+		})
+	}
+}
+
+// TestPausedUploads sends more changes over slow lines than there is memory for, and each pauses once
+// on its way: those that pause are not ended for the ones that have just begun. About 410 are
+// stored, and 70 when a pause counts for much more than its length.
+func TestPausedUploads(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		clients := make([]client, 1000)
+		for i := range clients {
+			clients[i] = client{key: fmt.Sprint(i), size: 64_000, rate: 12_000, after: time.Duration(i) * 40 * time.Millisecond, stalls: 19_000, pause: 2500 * time.Millisecond}
+		}
+		if stored, _ := uploadAll(newUploads(apiBodyMemory, apiBodyMemoryPerClient), clients); stored < 350 {
+			t.Errorf("%d of %d stored, want at least 350", stored, len(clients))
+		}
+	})
+}
+
 // TestWhichLateUploadGivesWay checks the choice between uploads that are all late.
 func TestWhichLateUploadGivesWay(t *testing.T) {
 	type up struct {
 		size, got int64
-		sending   time.Duration
+		sending   time.Duration // at a steady speed
+		silent    time.Duration // since then, while the server waits for the client
+		waits     time.Duration // since then, while it waits for memory
 	}
 	const kb, s = 1000, time.Second
 	cases := []struct {
@@ -225,12 +285,15 @@ func TestWhichLateUploadGivesWay(t *testing.T) {
 		ups  []up // the first one asks
 		ends int
 	}{
-		{"same size and speed: the newer one", []up{{5000 * kb, 4000 * kb, 20 * s}, {5000 * kb, 1000 * kb, 5 * s}}, 1},
-		{"it can be the one that asks", []up{{5000 * kb, 1000 * kb, 5 * s}, {5000 * kb, 4000 * kb, 20 * s}}, 0},
-		{"same size and part: the slower one", []up{{5000 * kb, 2000 * kb, 10 * s}, {5000 * kb, 2000 * kb, 15 * s}}, 1},
-		{"same part and speed: the larger one", []up{{3000 * kb, 2000 * kb, 10 * s}, {5000 * kb, 2000 * kb, 10 * s}}, 1},
-		{"one that stalls", []up{{5000 * kb, 2000 * kb, 10 * s}, {5000 * kb, 3000 * kb, 29 * s}}, 1},
-		{"never one in time", []up{{5000 * kb, 4000 * kb, 20 * s}, {5000 * kb, 100 * kb, s}}, 0},
+		{"same size and speed: the newer one", []up{{5000 * kb, 4000 * kb, 20 * s, 0, 0}, {5000 * kb, 1000 * kb, 5 * s, 0, 0}}, 1},
+		{"it can be the one that asks", []up{{5000 * kb, 1000 * kb, 5 * s, 0, 0}, {5000 * kb, 4000 * kb, 20 * s, 0, 0}}, 0},
+		{"same size and part: the slower one", []up{{5000 * kb, 2000 * kb, 10 * s, 0, 0}, {5000 * kb, 2000 * kb, 15 * s, 0, 0}}, 1},
+		{"same part and speed: the larger one", []up{{3000 * kb, 2000 * kb, 10 * s, 0, 0}, {5000 * kb, 2000 * kb, 10 * s, 0, 0}}, 1},
+		{"one that stalls", []up{{5000 * kb, 2000 * kb, 10 * s, 0, 0}, {5000 * kb, 3000 * kb, 29 * s, 0, 0}}, 1},
+		{"one that is silent before its last bytes", []up{{5000 * kb, 1000 * kb, 5 * s, 0, 0}, {5000 * kb, 4999 * kb, 20 * s, 18 * s, 0}}, 1},
+		{"not one that pauses before its last bytes", []up{{64 * kb, 16 * kb, 1333 * time.Millisecond, 0, 0}, {64 * kb, 57 * kb, 4750 * time.Millisecond, 3 * s, 0}}, 0},
+		{"not one that waits for memory", []up{{5000 * kb, 4000 * kb, 20 * s, 0, 4 * s}, {5000 * kb, 1000 * kb, 5 * s, 0, 0}}, 1},
+		{"never one in time", []up{{5000 * kb, 4000 * kb, 20 * s, 0, 0}, {5000 * kb, 100 * kb, s, 0, 0}}, 0},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -239,7 +302,16 @@ func TestWhichLateUploadGivesWay(t *testing.T) {
 			var ended []*bool
 			for _, h := range c.ups {
 				u, e := holder(us, "a", 50, 0)
-				u.size, u.got, u.began = h.size, h.got, time.Now().Add(-h.sending)
+				u.size = h.size
+				sent := time.Now().Add(-h.silent - h.waits)
+				u.began = sent.Add(-h.sending)
+				const parts = 100
+				for i := range time.Duration(parts) {
+					u.arrive(h.got/parts, u.began.Add((i+1)*h.sending/parts))
+				}
+				if h.waits > 0 {
+					u.since = sent
+				}
 				ups, ended = append(ups, u), append(ended, e)
 			}
 			us.makeRoom(ups[0], 10, time.Now())
@@ -249,6 +321,21 @@ func TestWhichLateUploadGivesWay(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestDripGetsSlower lets half of the last bytes arrive every 3 s, so they never take long at the speed
+// just before: the upload does not seem almost done.
+func TestDripGetsSlower(t *testing.T) {
+	now := time.Now()
+	u := &upload{from: newUploads(1, 1), size: apiBodyLimit, began: now}
+	u.arrive(apiBodyLimit-1024, now)
+	for n := int64(512); n > 0; n /= 2 {
+		now = now.Add(3 * time.Second)
+		u.arrive(n, now)
+	}
+	if left := u.left(now); left < 20 {
+		t.Errorf("%.1f s left after 30 s of dripping, want at least 20", left)
 	}
 }
 
