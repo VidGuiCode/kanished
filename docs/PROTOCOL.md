@@ -534,6 +534,10 @@ data: {}
   - A later own change can still be in the log before a missing earlier one. When both name the same
     thing (card, column, label or member), or when the later one was ignored, it is sent once more
     after the earlier one, with the same blob and a **new** `id`, unless it would change nothing then.
+    A snapshot can cover the later one, so that the loaded events do not show it. Then the `seq` in the
+    answer to sending it again tells, compared with where the earlier one was stored.
+  - An answer can come late, from the time before the backup. When the client has read the log past its
+    `seq` since it sent the change, and did not see the change, it sends the change once more.
 - **Restored backup, and the log has grown since.** When others stored as many events as were lost,
   or more, before a client is back, its `after` is not above `lastSeq` and no `reset` comes. So a
   client remembers the event at its `lastSeq`:

@@ -179,6 +179,8 @@ export class RoomSession {
   private restores = 0;
   // askedAfter is the position from which the newest stream request asked for events.
   private askedAfter = 0;
+  // passed are the own changes that came to the log while others still waited (renewOvertaken).
+  private passed: { id: string; payload: Payload; seq: number }[] = [];
   private fetchedTotal = 0;
   private decryptFailsTotal = 0;
   private snapshotSeq = 0;
@@ -234,8 +236,13 @@ export class RoomSession {
     this._displayed = this._confirmed;
     this.queue = new PendingQueue({
       post: async (id, blob) => {
+        const from = this.lastSeq;
         const res = await this.api.postEvent(this.roomId, { id, blob });
-        return { seq: res.seq };
+        // The page read the log past this seq in the meantime and did not see the change. Either a
+        // snapshot covers it, or the answer is from before a restored backup and the log holds another
+        // event there. Asked again, the server says where the change is now, or stores it.
+        const missed = res.seq > from && res.seq <= this.lastSeq && this.queue.items().some((x) => x.id === id);
+        return missed ? this.api.postEvent(this.roomId, { id, blob }) : res;
       },
       onOutcome: (o, rejected) => this.onQueueOutcome(o, rejected),
       onRateLimit: (message) => {
@@ -859,9 +866,13 @@ export class RoomSession {
   // it. The earlier one would undo it (an older title over the newer one), or was needed by it (a new
   // card and its description). Such a change is sent once more, as a new event after the earlier one.
   // A change that has nothing to do with the earlier one, or that would change nothing any more,
-  // stays as it is.
+  // stays as it is. A reload does not see the changes its snapshot covers: only the answer to sending
+  // such a change again says where it stands. The earlier one can have left the queue by then, so
+  // passed remembers it for as long as others wait.
   private renewOvertaken(ignored: string[], seen: ReadonlyMap<string, number>, restoredLog: boolean): void {
-    const earlier: { payload: Payload; seq: number | null }[] = []; // seq null: not in the log
+    // After a restored backup only those count that the new log can hold.
+    const passed = this.passed.filter((p) => !restoredLog || seen.has(p.id) || p.seq <= this.snapshotSeq);
+    const earlier: { id: string; payload: Payload; seq: number | null }[] = passed.map((p) => ({ ...p, seq: seen.get(p.id) ?? p.seq })); // seq null: not in the log
     for (const { id, payload, sentSeq } of [...this.queue.items()]) {
       const answered = restoredLog || sentSeq === null || sentSeq > this.lastSeq ? null : sentSeq;
       let seq = seen.get(id) ?? answered;
@@ -875,8 +886,10 @@ export class RoomSession {
           seq = null;
         }
       }
-      earlier.push({ payload, seq });
+      earlier.push({ id, payload, seq });
     }
+    const stored = earlier.flatMap((e) => (e.seq === null ? [] : [{ ...e, seq: e.seq }]));
+    this.passed = stored.length < earlier.length ? stored : [];
   }
 
   // appliesAfter says whether the reducer would apply a change once the waiting ones are stored.
