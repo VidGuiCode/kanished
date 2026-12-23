@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import type { ApiClient } from "../api/client";
 import { renderBoard as render } from "./board";
 import type { LeaveGuard } from "./board";
-import { clearDraft, setDraft } from "./card/drafts";
+import { clearDraft, getDraft, setDraft } from "./card/drafts";
 import { closeAllDialogs, confirmDialog } from "../ui/dialog";
 import { rebuilding } from "../ui/focus-keep";
 import { closeMenu } from "../ui/menu";
@@ -1149,6 +1149,176 @@ describe("renderBoard sync banner and beforeunload (P2-FIX-03b)", () => {
   });
 });
 
+describe("a refused text whose editor was opened again meanwhile", () => {
+  afterEach(() => document.body.replaceChildren());
+  const q = <T extends HTMLElement>(selector: string): T => document.querySelector<T>(selector) as T;
+
+  // Each editor shows the waiting text, which the board has already; nothing is typed in it. Then
+  // the change is refused: the board falls back to the old text first and the refusal follows.
+  it.each<[string, Change, () => void, string]>([
+    ["title", { type: "card.updated", data: { cardId: "card1", title: "typed" } }, () => q(".card-panel-edit-title").click(), ".card-panel-title-input"],
+    ["description", { type: "card.updated", data: { cardId: "card1", description: "typed" } }, () => q(".card-panel-edit-desc").click(), ".card-panel-desc-input"],
+    ["comment", { type: "comment.edited", data: { cardId: "card1", commentId: "k1", text: "typed" } }, () => q(".comment-edit").click(), ".comment-edit-input"],
+    [
+      "checklist item",
+      { type: "checklist.updated", data: { cardId: "card1", itemId: "i1", text: "typed" } },
+      () => {
+        q(".checklist-item-menu").click();
+        q(".checklist-menu-edit").click();
+      },
+      ".checklist-edit-input",
+    ],
+  ])("the open %s editor shows it, also when the redraw had to wait for the end of a press", async (_name, change, edit, field) => {
+    for (const pressed of [false, true]) {
+      const root = document.createElement("div");
+      document.body.append(root);
+      const session = makeFakeSession(makeState());
+      const text = (value: string): void => {
+        Object.assign(session.state.cards.card1 ?? {}, {
+          title: change.data.title === undefined ? "First" : value,
+          description: value,
+          comments: [{ commentId: "k1", by: "AAAAAAAAAAA", at: 1, text: value, edited: false }],
+          checklist: [{ itemId: "i1", text: value, done: false }],
+        });
+      };
+      text("typed");
+      const cleanup = renderBoard(root, session);
+      q('.card-open[data-card-id="card1"]').click();
+      edit();
+      expect(q<HTMLInputElement>(field).value).toBe("typed");
+      if (pressed) q(".card-panel").dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+      text("old");
+      session.notify({ kind: "state", rollback: true });
+      session.notify({ kind: "rejected", message: "This room is full (50 MB).", change });
+      if (pressed) q(".card-panel").dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      session.notify();
+      expect(q<HTMLInputElement>(field).value).toBe("typed");
+      expect(q(".card-panel .draft-note").textContent).toContain("Your unsaved text is back.");
+
+      // Escape leaves the editor and keeps the text; the next editor has it again.
+      q(field).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      session.notify();
+      expect(document.querySelector(field)).toBeNull();
+      edit();
+      expect(q<HTMLInputElement>(field).value).toBe("typed");
+      await flush();
+      cleanup();
+      document.body.replaceChildren();
+    }
+  });
+
+  it("the text of an editor in which something was typed stays, and the refused one is shown on the board", () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState());
+    renderBoard(root, session);
+    q('.card-open[data-card-id="card1"]').click();
+    q(".card-panel-add-desc").click();
+    const field = q<HTMLTextAreaElement>(".card-panel-desc-input");
+    field.value = "newer";
+    field.dispatchEvent(new Event("input"));
+    session.notify({ kind: "rejected", message: "No.", change: { type: "card.updated", data: { cardId: "card1", description: "refused" } } });
+    expect(q<HTMLTextAreaElement>(".card-panel-desc-input").value).toBe("newer");
+    expect(root.querySelector<HTMLTextAreaElement>(".unsaved-text-value")?.value).toBe("refused");
+  });
+
+  it("a column name goes back into its input although someone else renamed the column meanwhile, and Enter asks", async () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState());
+    renderBoard(root, session);
+    const name = (value: string): void => void Object.assign(session.state.columns[0] ?? {}, { title: value });
+    name("Mine"); // on its way, and shown already
+    session.notify();
+    root.querySelector<HTMLElement>(".column-title")?.click(); // opened again, nothing typed
+    name("Hers");
+    session.notify({ kind: "state", rollback: true });
+    session.notify({ kind: "rejected", message: "No.", change: { type: "column.renamed", data: { columnId: "colA", title: "Mine" }, seen: { title: ["To do"] } } });
+    const input = root.querySelector(".column-rename") as HTMLInputElement;
+    expect(input.value).toBe("Mine");
+    expect(root.querySelector(".changed-note-text")?.textContent).toBe("Hers");
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await flush();
+    expect(document.querySelector(".dialog")?.textContent).toContain("Replace the changed name?");
+    expect(session.send).not.toHaveBeenCalled();
+  });
+});
+
+describe("the forms of a column that someone deletes", () => {
+  afterEach(() => document.body.replaceChildren());
+
+  function mount() {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState());
+    let guard: LeaveGuard | null = null;
+    renderBoard(root, session, { onGuard: (g) => (guard = g) });
+    const remove = (): void => {
+      session.state.columns.shift();
+      session.notify();
+    };
+    const texts = (): string[] => Array.from(root.querySelectorAll<HTMLTextAreaElement>(".unsaved-text-value")).map((t) => t.value);
+    return { root, session, guard: guard as unknown as LeaveGuard, remove, texts };
+  }
+
+  it("a name in which nothing was typed leaves nothing behind, and no way out asks", () => {
+    const { root, guard, remove } = mount();
+    root.querySelector<HTMLElement>(".column-title")?.click();
+    expect(guard.needed()).toBe(false);
+    remove();
+    expect(guard.needed()).toBe(false);
+    expect(root.querySelector(".msg-bar")).toBeNull();
+  });
+
+  it("typed text is shown above the columns, and Dismiss ends the question", () => {
+    const { root, guard, remove, texts } = mount();
+    root.querySelector<HTMLElement>(".column-title")?.click();
+    const name = root.querySelector(".column-rename") as HTMLInputElement;
+    name.value = "A better name";
+    name.dispatchEvent(new Event("input"));
+    root.querySelector<HTMLElement>(".add-card")?.click();
+    const card = root.querySelector(".add-card-input") as HTMLTextAreaElement;
+    card.value = "My card";
+    card.dispatchEvent(new Event("input"));
+    remove();
+    expect(texts().sort()).toEqual(["A better name", "My card"]);
+    expect(root.querySelector(".msg-bar")?.textContent).toContain("The column was deleted. Your text is on the board, above the columns.");
+    expect(guard.needed()).toBe(true);
+    root.querySelector<HTMLElement>(".msg-bar [aria-label='Dismiss']")?.click();
+    expect(guard.needed()).toBe(false);
+  });
+
+  it("over an open card a toast says it", () => {
+    const { root, remove, session } = mount();
+    root.querySelector<HTMLElement>(".add-card")?.click();
+    const card = root.querySelector(".add-card-input") as HTMLTextAreaElement;
+    card.value = "My card";
+    card.dispatchEvent(new Event("input"));
+    root.querySelector<HTMLElement>(".card-open")?.click();
+    expect(session.state.cards.card1).toBeDefined();
+    remove();
+    expect(document.querySelector(".toast-alert")?.textContent).toContain("The column was deleted.");
+  });
+
+  it("a name that is refused after the column is gone does not come back as a hidden field", async () => {
+    const { root, session, guard, texts } = mount();
+    let answer: (r: unknown) => void = () => {};
+    session.send.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    root.querySelector<HTMLElement>(".column-title")?.click();
+    const name = root.querySelector(".column-rename") as HTMLInputElement;
+    name.value = "A better name";
+    name.dispatchEvent(new Event("input"));
+    name.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    session.state.columns.shift();
+    session.notify();
+    answer({ ok: false, code: "ignored", message: "This change is not possible right now." });
+    await flush();
+    expect(texts()).toEqual(["A better name"]);
+    root.querySelector<HTMLElement>(".msg-bar [aria-label='Dismiss']")?.click();
+    expect(guard.needed()).toBe(false);
+  });
+});
+
 describe("leaving a room with something unsaved", () => {
   afterEach(() => document.body.replaceChildren());
 
@@ -1234,6 +1404,82 @@ describe("leaving a room with something unsaved", () => {
     await answer(".dialog-cancel");
     expect(go).not.toHaveBeenCalled();
     expect((root.querySelector(".add-card-input") as HTMLTextAreaElement).value).toBe("Refused card");
+  });
+
+  it.each<[string, (root: HTMLElement) => HTMLInputElement]>([
+    [
+      "a card title",
+      (root) => {
+        root.querySelector<HTMLElement>(".card-open")?.click();
+        document.querySelector<HTMLElement>(".card-panel-edit-title")?.click();
+        return document.querySelector(".card-panel-title-input") as HTMLInputElement;
+      },
+    ],
+    [
+      "a column name",
+      (root) => {
+        root.querySelector<HTMLElement>(".column-title")?.click();
+        return root.querySelector(".column-rename") as HTMLInputElement;
+      },
+    ],
+  ])("the question does not save %s that is half typed; Stay gives the field back", async (_name, open) => {
+    const { root, guard, session } = mount();
+    const field = open(root);
+    await flush();
+    field.focus();
+    field.value = "Half ty";
+    field.dispatchEvent(new Event("input"));
+    const go = vi.fn();
+    guard.leave(go);
+    await flush();
+    expect(dialog()?.textContent).toContain("You typed text that is not saved.");
+    expect(document.activeElement?.textContent).toBe("Stay"); // the focus left the field
+    expect(session.send).not.toHaveBeenCalled();
+    await answer(".dialog-cancel");
+    expect(document.activeElement).toBe(field);
+    expect(field.value).toBe("Half ty");
+    expect(session.send).not.toHaveBeenCalled();
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await flush();
+    expect(session.send.mock.calls[0]?.[1]).toMatchObject({ title: "Half ty" });
+    expect(go).not.toHaveBeenCalled();
+  });
+
+  it("a panel that closes with a half-typed title in the focus saves nothing and keeps the text", async () => {
+    const { root, session } = mount();
+    root.querySelector<HTMLElement>(".card-open")?.click();
+    document.querySelector<HTMLElement>(".card-panel-edit-title")?.click();
+    await flush();
+    const field = document.querySelector(".card-panel-title-input") as HTMLInputElement;
+    field.value = "Half ty";
+    field.dispatchEvent(new Event("input"));
+    closeAllPanels();
+    field.dispatchEvent(new FocusEvent("blur")); // Chromium sends it when the field is removed
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+    expect(getDraft(session, "card1", "title")).toBe("Half ty");
+  });
+
+  it("a date that is typed and not saved asks, and is shown when the room closes", async () => {
+    const { root, guard, session } = mount();
+    root.querySelector<HTMLElement>(".card-open")?.click();
+    const due = document.querySelector("#card-due-date") as HTMLInputElement;
+    due.focus();
+    due.dispatchEvent(new KeyboardEvent("keydown", { key: "1", bubbles: true, cancelable: true }));
+    expect(guard.needed()).toBe(false); // nothing in the field yet
+    due.value = "2026-12-25";
+    expect(guard.needed()).toBe(true);
+    const go = vi.fn();
+    guard.leave(go);
+    await flush();
+    expect(dialog()?.textContent).toContain("You typed text that is not saved.");
+    expect(session.send).not.toHaveBeenCalled(); // the question saves nothing
+    await answer(".dialog-cancel");
+    expect(document.activeElement).toBe(due);
+    expect(due.value).toBe("2026-12-25");
+    session.notify({ kind: "fatal", code: "unauthorized" });
+    expect(root.querySelector<HTMLTextAreaElement>(".unsaved-text-value")?.value).toBe("2026-12-25");
+    expect(root.querySelector(".unsaved-text")?.textContent).toContain("Due date: “First”");
   });
 
   it("typed text asks too", async () => {
@@ -2711,6 +2957,75 @@ describe("the message of a refused change", () => {
     pending(0); // a later change is saved
     expect(bar()).toBeUndefined();
     cleanup();
+  });
+
+  // "Discard" in a card and "Cancel" in a form of the board change nothing in the room.
+  it("goes when the text that came back was discarded and the card closes, however it was opened", () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState());
+    const cleanup = renderBoard(root, session);
+    for (const opener of [".msg-open-card", '.card-open[data-card-id="card1"]']) {
+      session.notify({ kind: "rejected", message: "Full.", change: { type: "card.updated", data: { cardId: "card1", description: "typed" } } });
+      root.querySelector<HTMLElement>(opener)?.click();
+      document.querySelector<HTMLElement>(".card-panel-close")?.click();
+      expect(root.querySelector(".msg-bar")?.textContent).toContain("Your text is back in its field."); // it still is
+      root.querySelector<HTMLElement>(opener)?.click();
+      document.querySelector<HTMLElement>(".card-panel .draft-discard")?.click();
+      document.querySelector<HTMLElement>(".card-panel-close")?.click();
+      expect(root.querySelector(".msg-bar")).toBeNull();
+    }
+    cleanup();
+    root.remove();
+  });
+
+  it.each([
+    ["the new card", { type: "card.created", data: { cardId: "n", columnId: "colA", title: "typed", after: null } }, ".add-card-cancel"],
+    ["the new column", { type: "column.created", data: { columnId: "n", title: "typed", after: null } }, ".add-column-cancel"],
+  ])("goes when %s is cancelled", (_name, change, cancel) => {
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState());
+    const cleanup = renderBoard(root, session);
+    session.notify({ kind: "rejected", message: "Full.", change });
+    session.notify();
+    expect(root.querySelector(".msg-bar")?.textContent).toContain("Your text is back in its field.");
+    root.querySelector<HTMLElement>(cancel)?.click();
+    expect(root.querySelector(".msg-bar")).toBeNull();
+    cleanup();
+  });
+
+  // The person typed a card into a column that waits; the server refuses the column.
+  it.each([
+    ["is cancelled", (root: HTMLElement) => root.querySelector<HTMLElement>(".add-column-cancel")?.click()],
+    ["is emptied by hand", (root: HTMLElement, redraw: () => void) => {
+      const input = root.querySelector<HTMLInputElement>(".add-column-input")!;
+      input.value = "";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      redraw();
+    }],
+  ])("no longer says that the text is in its field when that %s and another text is listed", (_how, discard) => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState());
+    const cleanup = renderBoard(root, session);
+    const waiting = { columnId: "colN", title: "Later", done: false, limit: null, cards: [] };
+    session.state.columns.push(waiting);
+    session.notify();
+    root.querySelector<HTMLElement>('[data-column-id="colN"] .add-card')?.click();
+    const field = root.querySelector<HTMLTextAreaElement>(".add-card-input")!;
+    field.value = "typed card";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    session.state.columns.pop();
+    session.notify({ kind: "state", rollback: true });
+    session.notify({ kind: "rejected", message: "Full.", change: { type: "column.created", data: { columnId: "colN", title: "Later", after: null } } });
+    const text = (): string | null | undefined => root.querySelector(".msg-bar-text")?.textContent;
+    expect(text()).toBe("Full. Your text is back in its field.");
+    expect(root.querySelector<HTMLInputElement>(".add-column-input")?.value).toBe("Later");
+    discard(root, () => session.notify());
+    expect(text()).toBe("Full. Your text is on the board, above the columns.");
+    expect(root.querySelector<HTMLTextAreaElement>(".unsaved-text-value")?.value).toBe("typed card");
+    cleanup();
+    root.remove();
   });
 
   it("a refused next change leaves the newer message", () => {

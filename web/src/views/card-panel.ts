@@ -35,7 +35,7 @@ import { renderCommentsSection } from "./card/comments";
 import { renderHistorySection } from "./card/history";
 import { applyPendingFocus, focusAfterRender, setPanelHost } from "./card/panel-host";
 import { clearCardDrafts, clearDraft, getDraft, getDraftBase, renderDraftNote, setDraft } from "./card/drafts";
-import { askOverwrite, followStored, inEditorNote, renderChangedNote, wouldOverwrite } from "./card/overwrite";
+import { askOverwrite, followStored, inEditorNote, missesDraft, renderChangedNote, wouldOverwrite } from "./card/overwrite";
 import type { TextEdit } from "./card/overwrite";
 import { isPhoneLayout } from "../ui/media";
 import { openMoveDialog } from "./move-dialog";
@@ -225,6 +225,9 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
     const top = h("div", { class: "card-panel-top" });
     top.append(closeBtn);
 
+    // A refused text came back into the field of the open editor.
+    if (editing !== null && missesDraft(editing, getDraft(session, cardId, editing.field))) editing = openEditor(editing.field);
+
     // Title: h2, or an input while editing.
     if (editing?.field === "title") {
       const mine = editing;
@@ -293,9 +296,10 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
       });
       // Chromium fires blur when the rebuild removes the input; that blur is not the user leaving
       // the field and must not save a half-typed title (P2-FIX-04a). A blur towards the button of a
-      // note must not save the text the person is about to drop.
+      // note must not save the text the person is about to drop, and one towards a dialog must not
+      // answer its question. A panel that closes with the field in it keeps the text as a draft.
       input.addEventListener("blur", (ev) => {
-        if (isRebuilding()) return;
+        if (closed || isRebuilding()) return;
         if (inEditorNote((ev as FocusEvent).relatedTarget)) return;
         commit(false);
       });

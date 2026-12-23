@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { askOverwrite, followStored, inEditorNote, renderChangedNote, wouldOverwrite } from "./overwrite";
+import { askOverwrite, followStored, inEditorNote, missesDraft, renderChangedNote, wouldOverwrite } from "./overwrite";
 import type { TextEdit } from "./overwrite";
 import * as announcer from "../../ui/announce";
 
@@ -32,6 +32,26 @@ describe("a text that changed while it was being edited", () => {
     expect(said).toHaveBeenCalledTimes(1);
     expect(followStored(typed, "theirs again", "title")).toBe(true);
     expect(said).toHaveBeenCalledTimes(2);
+  });
+
+  it("an open editor misses a refused text that came back as the draft of its field", () => {
+    expect(missesDraft(edit(), "refused")).toBe(true);
+    expect(missesDraft(edit(), undefined)).toBe(false);
+    expect(missesDraft(edit({ value: "" }), "refused")).toBe(true); // emptied: an empty field is no draft
+    expect(missesDraft(edit({ value: "mine" }), "mine")).toBe(false); // the draft is its own text
+    // The render that waited for the end of a press: the editor still shows the refused text as the
+    // stored one, and followStored would replace it.
+    expect(missesDraft(edit({ value: "refused", base: "refused" }), "refused")).toBe(true);
+  });
+
+  it("a field that saves on blur saves nothing when the focus goes into a dialog", () => {
+    const dialog = document.createElement("div");
+    dialog.className = "dialog";
+    const stay = document.createElement("button");
+    dialog.append(stay);
+    expect(inEditorNote(stay)).toBe(true);
+    expect(inEditorNote(document.createElement("button"))).toBe(false);
+    expect(inEditorNote(null)).toBe(false);
   });
 
   it("the note shows the other text as text, and its button does not take the focus on a press", () => {

@@ -1,10 +1,64 @@
 // One own change as the session and the views talk about it: the event type and its data, without
 // the envelope. A change that was refused goes back to the view in this form, so the text a person
 // typed can go back into its field.
-import { T_CARD_ARCHIVED, T_CARD_ASSIGNED, T_CARD_DELETED, T_CARD_LABELED, T_CARD_RESTORED, T_CARD_UNASSIGNED, T_CARD_UNLABELED, T_CHECKLIST_DELETED, T_COLUMN_DELETED, T_COMMENT_DELETED, T_DEPENDENCY_ADDED, T_DEPENDENCY_REMOVED, T_LABEL_DELETED, T_LINK_DELETED } from "../model/types";
+import { T_CARD_ARCHIVED, T_CARD_ASSIGNED, T_CARD_DELETED, T_CARD_LABELED, T_CARD_RESTORED, T_CARD_UNASSIGNED, T_CARD_UNLABELED, T_CARD_UPDATED, T_CHECKLIST_DELETED, T_CHECKLIST_UPDATED, T_COLUMN_DELETED, T_COLUMN_RENAMED, T_COMMENT_DELETED, T_COMMENT_EDITED, T_DEPENDENCY_ADDED, T_DEPENDENCY_REMOVED, T_LABEL_DELETED, T_LINK_DELETED } from "../model/types";
 import type { BoardState } from "../model/types";
 
-export type Change = { type: string; data: Record<string, unknown> };
+// seen holds what the person knew of the texts the change replaces (SeenTexts).
+export type Change = { type: string; data: Record<string, unknown>; seen?: SeenTexts };
+
+// SeenTexts are, by the key of the new text in a change's data, the texts of that field its author
+// knew: first the one on the board when the change was made, then what their own waiting changes of
+// the same field held and replaced. A stored text that is not among them is someone else's, and the
+// author has not seen it: their own waiting change covered it.
+export type SeenTexts = Record<string, string[]>;
+
+// replacedTexts returns the texts on the board that a change replaces, by the key of the new text.
+// A change that replaces no typed text has none.
+export function replacedTexts(state: BoardState, change: Change): Record<string, string> {
+  const { type, data } = change;
+  const card = typeof data.cardId === "string" && Object.hasOwn(state.cards, data.cardId) ? state.cards[data.cardId] : undefined;
+  let now: Record<string, string | undefined> = {};
+  if (type === T_CARD_UPDATED) now = { title: card?.title, description: card?.description };
+  else if (type === T_COMMENT_EDITED) now = { text: card?.comments.find((c) => c.commentId === data.commentId)?.text };
+  else if (type === T_CHECKLIST_UPDATED) now = { text: card?.checklist.find((i) => i.itemId === data.itemId)?.text };
+  else if (type === T_COLUMN_RENAMED) now = { title: state.columns.find((c) => c.columnId === data.columnId)?.title };
+  const out: Record<string, string> = {};
+  for (const [key, text] of Object.entries(now)) {
+    if (text !== undefined && typeof data[key] === "string") out[key] = text;
+  }
+  return out;
+}
+
+// seenTexts adds to the replaced texts of a change what earlier, the author's changes that still wait
+// for the server or the stream, put into the same fields. undefined for a change that replaces none.
+export function seenTexts(replaced: Record<string, string>, change: Change, earlier: readonly Change[]): SeenTexts | undefined {
+  if (Object.keys(replaced).length === 0) return undefined;
+  const same = earlier.filter(
+    (e) => e.type === change.type && ["cardId", "commentId", "itemId", "columnId"].every((id) => e.data[id] === change.data[id]),
+  );
+  const out: SeenTexts = {};
+  for (const [key, text] of Object.entries(replaced)) {
+    out[key] = [text];
+    for (const e of same) {
+      const own = e.data[key];
+      if (typeof own === "string") out[key].push(own, ...(e.seen?.[key] ?? []));
+    }
+  }
+  return out;
+}
+
+// REFERENCES are the keys of a change's data that name a thing of the board. An item, comment or link
+// always comes with its card.
+const REFERENCES = ["cardId", "columnId", "labelId", "memberId", "blockedBy", "after"];
+
+// isRelated says whether two changes name the same thing of the board, so that their order can matter.
+// Changes that name nothing (the room's name) are related to those of the same type.
+export function isRelated(a: Change, b: Change): boolean {
+  const named = (c: Change): unknown[] => REFERENCES.map((key) => c.data[key]).filter((id) => typeof id === "string");
+  const ids = named(a);
+  return ids.length === 0 ? a.type === b.type : named(b).some((id) => ids.includes(id));
+}
 
 // isDone says whether the board already is the way an ignored change wanted it: two people
 // archived the same card, or deleted the same comment, at once. The second event changes nothing

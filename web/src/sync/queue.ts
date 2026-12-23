@@ -5,6 +5,7 @@
 import { ApiError, permanentCode } from "../api/client";
 import { messageFor } from "../api/messages";
 import type { Payload } from "../model/types";
+import type { SeenTexts } from "../room/change";
 import { backoffDelay } from "./backoff";
 
 // PendingItem is one queued event. sentSeq is set once the server answered 200/201; the item stays
@@ -15,6 +16,7 @@ export type PendingItem = {
   blob: string;
   attempts: number;
   sentSeq: number | null;
+  seen?: SeenTexts; // what its author knew of the texts it replaces (room/change.ts)
 };
 
 // QueueOutcome is what the queue reports per item.
@@ -42,6 +44,7 @@ export class PendingQueue {
   private running = false;
   private rateLimited = false;
   private stopped = false;
+  private held = false; // batch is changing the queue: nothing is sent before it is done
   private timer: ReturnType<typeof setTimeout> | null = null;
   private readonly waiters: Array<() => void> = [];
 
@@ -102,6 +105,40 @@ export class PendingQueue {
     this.pump();
   }
 
+  // sendAgain takes the server's answers back and sends every item once more, with the same id and
+  // blob: the log was replaced by an older backup, so what an answer said about it no longer holds.
+  // An event the backup does hold is not stored twice, because the server knows its id.
+  sendAgain(): void {
+    for (const item of this.items_) {
+      item.sentSeq = null;
+      item.attempts = 0;
+    }
+    this.pump();
+  }
+
+  // renew gives a queued item a new id and takes its answer back, so the server stores the change a
+  // second time: its first event stands in the log before a change that was made earlier.
+  renew(id: string, newId: string): void {
+    const i = this.items_.findIndex((x) => x.id === id);
+    const item = this.items_[i];
+    if (item === undefined) return;
+    // A new object: a request with the old id that is still running answers for the old one.
+    this.items_[i] = { ...item, id: newId, sentSeq: null, attempts: 0 };
+    this.pump();
+  }
+
+  // batch runs several changes of the queue as one: the next item is sent when all are made, so a
+  // half-changed queue never decides which one that is.
+  batch(change: () => void): void {
+    this.held = true;
+    try {
+      change();
+    } finally {
+      this.held = false;
+    }
+    this.pump();
+  }
+
   // unsentCount is the number of items the server has no answer for yet (never sent, or waiting
   // after a network error).
   get unsentCount(): number {
@@ -145,11 +182,14 @@ export class PendingQueue {
 
   // pump starts sending the first item that has no server answer yet.
   private pump(): void {
-    if (this.running || this.stopped) return;
-    const next = this.items_.find((x) => x.sentSeq === null);
-    if (next === undefined) return;
+    if (this.running || this.stopped || this.held) return;
+    if (this.nextItem() === undefined) return;
     this.running = true;
-    void this.sendOne(next);
+    void this.sendNext();
+  }
+
+  private nextItem(): PendingItem | undefined {
+    return this.items_.find((x) => x.sentSeq === null);
   }
 
   // wait resolves after ms or immediately when stop() is called.
@@ -180,9 +220,12 @@ export class PendingQueue {
     this.o.onRateLimit(null);
   }
 
-  private async sendOne(item: PendingItem): Promise<void> {
+  // sendNext sends the first item without an answer until one gets a final answer. It looks for that
+  // item before every attempt: during a wait, sendAgain can put an earlier change back.
+  private async sendNext(): Promise<void> {
     for (;;) {
-      if (this.stopped) {
+      const item = this.nextItem();
+      if (this.stopped || item === undefined) {
         this.running = false;
         return;
       }

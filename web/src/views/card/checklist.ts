@@ -20,7 +20,7 @@ import type { CardSectionContext } from "./context";
 import { renderSection } from "./context";
 import { focusAfterRender, onPanelClose, rerenderPanel } from "./panel-host";
 import { clearDraft, draftFields, getDraft, getDraftBase, renderDraftNote, setDraft } from "./drafts";
-import { askOverwrite, followStored, renderChangedNote, wouldOverwrite } from "./overwrite";
+import { askOverwrite, followStored, missesDraft, renderChangedNote, wouldOverwrite } from "./overwrite";
 import type { TextEdit } from "./overwrite";
 
 const MAX_TEXT = 500; // code points (PROTOCOL.md §4.3)
@@ -160,6 +160,8 @@ function renderItem(ctx: CardSectionContext, item: ChecklistItem, index: number,
     getOwn(ctx.session.state.cards, ctx.cardId)?.checklist.find((it) => it.itemId === item.itemId)?.text ?? item.text;
 
   if (edit?.itemId === item.itemId && ctx.editable) {
+    // A refused text came back into the field of this open editor.
+    if (missesDraft(edit, getDraft(ctx.session, ctx.cardId, `${EDIT_FIELD}${item.itemId}`))) edit = openEdit(ctx, item.itemId, item.text);
     const mine = edit;
     const changed = followStored(mine, item.text, "item");
     const ta = h("textarea", {

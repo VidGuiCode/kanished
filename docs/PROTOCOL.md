@@ -520,6 +520,16 @@ data: {}
   restored from an older backup, so what the client has after `lastSeq` is gone and those numbers
   are given out again. The client loads the room again like the first time; the stream goes on
   with the events after `lastSeq`. A client that does not know the message ignores it.
+- A change the server had answered can be missing from such a backup before its sender saw it on the
+  stream. The web app takes the log for a restored one also when it ends below the `seq` of an
+  answered change, when an event with another `id` stands at that `seq`, or when an own change stands
+  below one that was sent before it. It loads the room again and sends every own change that is not
+  among the loaded events once more, with the same `id` and blob; the server stores no `id` twice.
+  - Own changes keep their order. When the connection is back and an answered change was not seen on
+    the stream yet, the client reads the log before it sends the changes that wait.
+  - A later own change can still be in the log before a missing earlier one. When both name the same
+    thing (card, column, label or member), or when the later one was ignored, it is sent once more
+    after the earlier one, with the same blob and a **new** `id`, unless it would change nothing then.
 - A client that cannot keep up (more than 256 queued messages, or the furthest behind when all
   streams together hold too much) is disconnected; it reconnects with `after=lastSeq` and loses
   nothing.

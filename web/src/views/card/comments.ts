@@ -16,7 +16,7 @@ import type { CardSectionContext } from "./context";
 import { renderSection } from "./context";
 import { focusAfterRender, onPanelClose, rerenderPanel } from "./panel-host";
 import { clearDraft, draftFields, getDraft, getDraftBase, renderDraftNote, setDraft } from "./drafts";
-import { askOverwrite, followStored, renderChangedNote, wouldOverwrite } from "./overwrite";
+import { askOverwrite, followStored, missesDraft, renderChangedNote, wouldOverwrite } from "./overwrite";
 import type { TextEdit } from "./overwrite";
 
 const MAX_TEXT = 5000; // code points (PROTOCOL.md §4.3)
@@ -157,6 +157,8 @@ function renderComment(ctx: CardSectionContext, c: Comment, now: number): HTMLEl
   const li = h("li", { class: "comment", "data-comment-id": c.commentId });
 
   if (edit?.commentId === c.commentId && ctx.editable) {
+    // A refused text came back into the field of this open editor.
+    if (missesDraft(edit, getDraft(ctx.session, ctx.cardId, `${EDIT_FIELD}${c.commentId}`))) edit = openEdit(ctx, c.commentId, c.text);
     const mine = edit;
     const changed = followStored(mine, c.text, "comment");
     // The stored text when a handler runs: the panel can be older while a rebuild waits.

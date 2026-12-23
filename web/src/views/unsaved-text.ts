@@ -27,12 +27,13 @@ export type UnsavedText = { label: string; text: string };
 
 // BoardForms are the forms of the board itself (new card, new column, column name). open puts text
 // into the form with that key and reports false when the form holds other typed text already.
-// stored is what the form shows when nothing is typed.
-export type BoardForms = { open(key: string, text: string, stored: string): boolean };
+// base is the stored text it was typed over.
+export type BoardForms = { open(key: string, text: string, base: string): boolean };
 
 // Place is one text of a change and the field it came from: a draft field of a card, or a form of
-// the board. stored is what the field shows when nothing is typed.
-type Place = UnsavedText & { cardId?: string; field?: string; form?: string; stored?: string };
+// the board. stored is what the field shows when nothing is typed, and key names the text in the
+// data of a change that replaces a stored one.
+type Place = UnsavedText & { cardId?: string; field?: string; form?: string; stored?: string; key?: string };
 
 function cardOf(state: BoardState, cardId: string): Card | undefined {
   return Object.hasOwn(state.cards, cardId) ? state.cards[cardId] : undefined;
@@ -53,15 +54,15 @@ function places(state: BoardState, change: Change): Place[] {
       else out.push({ label: "New card", text: text("title") });
       break;
     case T_CARD_UPDATED:
-      out.push({ label: `Title of ${on}`, text: text("title"), cardId, field: "title", stored: card?.title });
-      out.push({ label: `Description of ${on}`, text: text("description"), cardId, field: "description", stored: card?.description });
+      out.push({ label: `Title of ${on}`, text: text("title"), cardId, field: "title", stored: card?.title, key: "title" });
+      out.push({ label: `Description of ${on}`, text: text("description"), cardId, field: "description", stored: card?.description, key: "description" });
       break;
     case T_COMMENT_ADDED:
       out.push({ label: `Comment on ${on}`, text: text("text"), cardId, field: "comment-add" });
       break;
     case T_COMMENT_EDITED: {
       const stored = card?.comments.find((c) => c.commentId === data.commentId);
-      out.push({ label: `Comment on ${on}`, text: text("text"), cardId, field: stored && `comment-edit:${stored.commentId}`, stored: stored?.text });
+      out.push({ label: `Comment on ${on}`, text: text("text"), cardId, field: stored && `comment-edit:${stored.commentId}`, stored: stored?.text, key: "text" });
       break;
     }
     case T_CHECKLIST_ADDED:
@@ -69,7 +70,7 @@ function places(state: BoardState, change: Change): Place[] {
       break;
     case T_CHECKLIST_UPDATED: {
       const stored = card?.checklist.find((i) => i.itemId === data.itemId);
-      out.push({ label: `Checklist item of ${on}`, text: text("text"), cardId, field: stored && `checklist-edit:${stored.itemId}`, stored: stored?.text });
+      out.push({ label: `Checklist item of ${on}`, text: text("text"), cardId, field: stored && `checklist-edit:${stored.itemId}`, stored: stored?.text, key: "text" });
       break;
     }
     case T_LINK_ADDED:
@@ -81,7 +82,7 @@ function places(state: BoardState, change: Change): Place[] {
       break;
     case T_COLUMN_RENAMED: {
       const col = state.columns.find((c) => c.columnId === columnId);
-      out.push({ label: "Column name", text: text("title"), form: col && `rename:${columnId}`, stored: col?.title });
+      out.push({ label: "Column name", text: text("title"), form: col && `rename:${columnId}`, stored: col?.title, key: "title" });
       break;
     }
     case T_ROOM_RENAMED:
@@ -133,15 +134,24 @@ export function placeBack(session: RoomSession, change: Change, forms: BoardForm
   const left: UnsavedText[] = [];
   let kept: string | null = null;
   for (const p of all) {
-    if (free && p.form !== undefined && forms.open(p.form, p.text, p.stored ?? "")) continue;
+    if (free && p.form !== undefined && forms.open(p.form, p.text, baseOf(p, change) ?? "")) continue;
     if (free && p.cardId !== undefined && p.field !== undefined) {
-      setDraft(session, p.cardId, p.field, p.text, p.stored);
+      setDraft(session, p.cardId, p.field, p.text, baseOf(p, change));
       kept = p.cardId;
       continue;
     }
     left.push({ label: p.label, text: p.text });
   }
   return { kept, left };
+}
+
+// baseOf is the stored text that a refused text counts as typed over. That is the one on the board
+// now, unless someone else stored it while the change was waiting: its author never saw it then, and
+// the field has to say so before it is replaced (views/card/overwrite.ts).
+function baseOf(p: Place, change: Change): string | undefined {
+  const seen = p.key === undefined ? undefined : change.seen?.[p.key];
+  if (p.stored === undefined || seen === undefined || seen.includes(p.stored)) return p.stored;
+  return seen.find((text) => text !== p.text) ?? p.stored;
 }
 
 // isEdit says whether a change writes a value that exists already, so that a later one replaces it.

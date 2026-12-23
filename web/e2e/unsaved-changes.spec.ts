@@ -2,7 +2,7 @@
 // not lost by a step away: "Rooms", the browser's Back button and a reload ask first, and a link
 // that is reset meanwhile leaves the text on the page, to be copied.
 import { expect, test } from "@playwright/test";
-import type { Page } from "@playwright/test";
+import type { Browser, Page } from "@playwright/test";
 import { addCard, baseUrl, createRoom, joinRoom, linksOf, mark, waitForStoredChanges } from "./helpers";
 
 const T = 5000;
@@ -148,5 +148,134 @@ test("a link reset while someone writes leaves the text on the page with a Copy 
     await expect(writer.locator(".unsaved-text-copy")).toBeVisible();
   } finally {
     await ctx.close();
+  }
+});
+
+// fromStart leaves the room and opens it again from the start page, so that Back leaves it.
+async function fromStart(page: Page): Promise<void> {
+  await page.goto(`${baseUrl()}/`);
+  await page.locator(".device-rooms-open").first().click();
+  await expect(page.locator("main.board")).toBeVisible({ timeout: T });
+}
+
+async function watcher(browser: Browser, owner: string) {
+  const { edit } = await linksOf(owner);
+  const ctx = await browser.newContext();
+  const bo = await ctx.newPage();
+  await bo.goto(edit);
+  await joinRoom(bo, `Bo ${mark()}`);
+  return { bo, done: () => ctx.close() };
+}
+
+test("the question about leaving saves no half-typed card title and no half-typed column name", async ({ page, browser }) => {
+  const { owner } = await createRoom(page, { roomName: `Half ${mark()}` });
+  const title = `Old name ${mark()}`;
+  await addCard(page, "To do", title);
+  await waitForStoredChanges(page);
+  const { bo, done } = await watcher(browser, owner);
+  try {
+    const half = `Half ty ${mark()}`;
+    const openers = [
+      async () => {
+        await page.locator(".card", { hasText: title }).first().click();
+        await page.locator(".card-panel-edit-title").click();
+        return page.locator(".card-panel-title-input");
+      },
+      async () => {
+        await page.locator(".column-title", { hasText: "Doing" }).click();
+        return page.locator(".column-rename");
+      },
+    ];
+    for (const open of openers) {
+      await fromStart(page);
+      const field = await open();
+      await field.fill(half);
+      await page.goBack();
+      await expect(question(page)).toContainText("It is lost when you leave.", { timeout: T });
+      await question(page).getByRole("button", { name: "Stay" }).click();
+      await expect(field).toBeFocused();
+      await expect(field).toHaveValue(half);
+      await page.goBack();
+      await question(page).getByRole("button", { name: "Leave" }).click();
+      await expect(page.locator("#room-name")).toBeVisible({ timeout: T });
+    }
+    // A later change that the other page shows proves that nothing was sent before it.
+    await fromStart(page);
+    const ping = `Ping ${mark()}`;
+    await addCard(page, "To do", ping);
+    await expect(bo.locator(".card", { hasText: ping })).toBeVisible({ timeout: T });
+    await expect(bo.locator(".card", { hasText: title })).toBeVisible();
+    await expect(bo.getByText(half)).toHaveCount(0);
+    await expect(bo.locator(".column-title", { hasText: "Doing" })).toBeVisible();
+  } finally {
+    await done();
+  }
+});
+
+test("a typed date asks before a reload and before Back, and Stay keeps it", async ({ page }) => {
+  await createRoom(page, { roomName: `Date ${mark()}` });
+  const title = `Card ${mark()}`;
+  await addCard(page, "To do", title);
+  await waitForStoredChanges(page);
+  await fromStart(page);
+  const asked: string[] = [];
+  page.on("dialog", (d) => {
+    asked.push(d.type());
+    void d.accept();
+  });
+  const due = page.locator('input[aria-label="Due date"]');
+  const type = async (keys: string): Promise<void> => {
+    await page.locator(".card", { hasText: title }).first().click();
+    await due.focus();
+    await page.keyboard.type(keys);
+  };
+  await type("12252027");
+  await expect(due).toHaveValue("2027-12-25");
+  await page.reload();
+  await expect(page.locator("main.board")).toBeVisible({ timeout: T });
+  expect(asked).toEqual(["beforeunload"]);
+
+  await type("1225"); // half a date
+  await page.goBack();
+  await expect(question(page)).toContainText("You typed text that is not saved.", { timeout: T });
+  await question(page).getByRole("button", { name: "Stay" }).click();
+  await expect(due).toBeFocused();
+  await page.keyboard.type("12252027");
+  await expect(due).toHaveValue("2027-12-25");
+  await page.locator(".card-panel-close").click(); // leaving the field saves it
+  await expect(page.locator(".card", { hasText: title }).first()).toContainText("25 Dec 2027", { timeout: T });
+  await waitForStoredChanges(page);
+  await page.goBack();
+  await expect(page.locator("#room-name")).toBeVisible({ timeout: T });
+  expect(asked).toHaveLength(1);
+});
+
+test("a column that someone deletes takes its open forms along: typed text is shown, and nothing else asks", async ({ page, browser }) => {
+  const { owner } = await createRoom(page, { roomName: `Deleted column ${mark()}` });
+  await waitForStoredChanges(page);
+  const { bo, done } = await watcher(browser, owner);
+  try {
+    const remove = async (name: string): Promise<void> => {
+      await bo.locator("section.column", { hasText: name }).locator(".column-menu").click();
+      await bo.locator(".menu").getByRole("menuitem", { name: "Delete" }).click();
+      await expect(page.locator("section.column")).toHaveCount(await bo.locator("section.column").count(), { timeout: T });
+    };
+    const text = `My typed card title ${mark()}`;
+    const doing = page.locator("section.column", { hasText: "Doing" });
+    await doing.locator(".add-card").click();
+    await doing.locator(".add-card-input").fill(text);
+    await remove("Doing");
+    await expect(page.locator(".msg-bar")).toContainText("The column was deleted.");
+    await expect(page.locator(".unsaved-text-value")).toHaveValue(text);
+    await page.locator(".msg-bar [aria-label='Dismiss']").click();
+
+    await page.locator(".column-title", { hasText: "Done" }).click();
+    await expect(page.locator(".column-rename")).toBeVisible();
+    await remove("Done");
+    await expect(page.locator(".column-rename")).toHaveCount(0);
+    await page.locator(".all-rooms-button").click();
+    await expect(page.locator("#room-name")).toBeVisible({ timeout: T });
+  } finally {
+    await done();
   }
 });
