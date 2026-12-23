@@ -18,6 +18,8 @@ const { showCreatedRoomMock } = vi.hoisted(() => ({ showCreatedRoomMock: vi.fn()
 vi.mock("./room", () => ({ showCreatedRoom: showCreatedRoomMock }));
 
 import { ApiError } from "../api/client";
+import { saveRoom } from "../device/rooms";
+import { formatLink } from "../crypto/link";
 import { renderStartView } from "./start";
 
 function fill(root: HTMLElement, room: string, name: string): { form: HTMLFormElement; submit: HTMLButtonElement } {
@@ -46,6 +48,69 @@ describe("renderStartView", () => {
     showCreatedRoomMock.mockReset();
     document.body.replaceChildren();
     localStorage.clear();
+    vi.unstubAllGlobals();
+  });
+
+  // layout stubs matchMedia; change(phone) is a turned phone or a resized window.
+  function layout(phone: boolean): { change: (phone: boolean) => void } {
+    const listeners = new Set<(ev: { matches: boolean }) => void>();
+    vi.stubGlobal("matchMedia", () => ({
+      matches: phone,
+      addEventListener: (_: string, cb: (ev: { matches: boolean }) => void) => listeners.add(cb),
+      removeEventListener: (_: string, cb: (ev: { matches: boolean }) => void) => listeners.delete(cb),
+    }));
+    return { change: (matches) => listeners.forEach((cb) => cb({ matches })) };
+  }
+
+  function rememberRoom(): void {
+    const roomId = "AAAAAAAAAAAAAAAAAAAAAA";
+    const link = formatLink({ host: location.origin, roomId, key: new Uint8Array(32).fill(7), secret: new Uint8Array(32).fill(9) });
+    saveRoom({
+      roomId, host: location.origin, link, role: "owner", name: "Alpha", memberId: "BBBBBBBBBBB", memberName: "Ana",
+      joined: true, ownerKeySaved: false, ownerKeyReminderOff: false, addedAt: 1000, lastOpenedAt: 2000,
+    });
+  }
+
+  // order is what stands under the introduction, from the top.
+  const order = (root: HTMLElement): string[] =>
+    Array.from(root.querySelectorAll("form, .device-rooms")).map((el) => (el.tagName === "FORM" ? "form" : "rooms"));
+
+  it("a phone opens the page without the keyboard, with the rooms of this device above the form (P2-FIX-54)", () => {
+    const { change } = layout(true);
+    rememberRoom();
+    const root = document.createElement("div");
+    document.body.append(root);
+    renderStartView(root);
+    expect(document.activeElement).toBe(document.body);
+    expect(order(root)).toEqual(["rooms", "form"]);
+    change(false);
+    expect(order(root)).toEqual(["form", "rooms"]);
+    change(true);
+    expect(order(root)).toEqual(["rooms", "form"]);
+  });
+
+  it("on a phone the form is first again when the last room is removed from the list (P2-FIX-54)", async () => {
+    layout(true);
+    rememberRoom();
+    const root = document.createElement("div");
+    document.body.append(root);
+    renderStartView(root);
+    root.querySelector<HTMLElement>(".device-rooms-remove")!.click();
+    document.querySelector<HTMLElement>(".dialog-confirm")!.click();
+    await vi.waitFor(() => expect(root.querySelector(".device-rooms-item")).toBeNull());
+    expect(order(root)).toEqual(["form", "rooms"]);
+  });
+
+  it("a phone without rooms and a desktop with rooms keep the form first (P2-FIX-54)", () => {
+    layout(true);
+    const first = document.createElement("div");
+    renderStartView(first);
+    expect(order(first)).toEqual(["form", "rooms"]);
+    layout(false);
+    rememberRoom();
+    const second = document.createElement("div");
+    renderStartView(second);
+    expect(order(second)).toEqual(["form", "rooms"]);
   });
 
   it("renders the heading, the explainer paragraph and the form", () => {

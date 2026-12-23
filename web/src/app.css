@@ -229,8 +229,9 @@ input[type="radio"]:disabled {
 .retry-button,
 .add-card-cancel,
 .add-column-cancel,
-.share-actions button:not(.share-copy),
-.share-row[data-role="view"] .share-copy,
+.share-actions button:not(.share-copy, .share-native),
+.share-native ~ .share-copy,
+.share-row[data-role="view"] :is(.share-copy, .share-native),
 .filter-menu-button,
 .filter-clear {
   --b-ink: var(--text);
@@ -490,7 +491,7 @@ p {
   background:
     radial-gradient(ellipse 75% 85% at 2% 124%, var(--accent-text) 99%, transparent 100%),
     radial-gradient(ellipse 65% 90% at 98% 111%, var(--accent-border) 99%, transparent 100%),
-    radial-gradient(circle at 56% 48%, var(--brand-spark) 1.65rem, transparent 1.7rem),
+    radial-gradient(circle at 56% 48%, var(--brand-spark) var(--sun, 1.65rem), transparent calc(var(--sun, 1.65rem) + 0.05rem)),
     repeating-linear-gradient(transparent 0 5px, var(--border) 5px 6px);
 }
 
@@ -538,6 +539,53 @@ p {
 
   .start-form + div {
     grid-column: 1 / -1;
+  }
+}
+
+/* The start page on a phone (P2-FIX-54): the introduction is short, so the form, or the rooms of
+   this device above it, starts near the top. The landscape is a strip, and it gives way to the
+   rooms when there are any. */
+@media (max-width: 640px) {
+  #app:has(.start-form) .start-brand {
+    margin-bottom: 0.75rem;
+  }
+
+  #app:has(.start-form) .start-brand h1 {
+    font-size: var(--text-3xl);
+  }
+
+  .start-brand .brand-mark {
+    width: 2.5rem;
+    height: 2.5rem;
+    padding: 0.5rem;
+  }
+
+  .start-lead {
+    max-width: none;
+    margin-bottom: var(--space-4);
+    font-size: var(--text-md);
+  }
+
+  #app:has(.start-form) .start-lead::after {
+    --sun: 0.625rem;
+    height: 2.25rem;
+    margin-top: var(--space-3);
+  }
+
+  #app:has(.start-form):has(.device-rooms-item) .start-lead::after {
+    display: none;
+  }
+
+  .start-form {
+    padding: var(--space-4);
+  }
+
+  .start-form button[type="submit"] {
+    margin-top: var(--space-4);
+  }
+
+  .start-lead + div .device-rooms {
+    margin: 0 0 var(--space-5);
   }
 }
 
@@ -844,6 +892,25 @@ form button[type="submit"] {
   color: var(--muted);
 }
 
+/* On a phone a room is two lines with Remove beside them (P2-FIX-54): the name, which is as wide
+   as the row so a thumb finds it, then the role and when it was opened. */
+@media (max-width: 640px) {
+  .device-rooms-item {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 0 0.5rem;
+  }
+
+  .device-rooms-open {
+    grid-column: 1 / 3;
+    overflow-wrap: anywhere;
+  }
+
+  .device-rooms-remove {
+    grid-area: 1 / 3 / 3;
+  }
+}
+
 /* A status badge (P2-FIX-38): a small tinted block, 22 px high, with a word and sometimes an icon.
    This rule is its shape and the light ring in its own colour; the rule of each badge gives the
    tint and the ink. A badge always says its state in words: colour is never the only signal. */
@@ -936,6 +1003,42 @@ form button[type="submit"] {
   font-size: 0.85rem;
 }
 
+.share-copy-note:not(:empty) {
+  flex-basis: 100%;
+}
+
+/* An empty note takes no room: it gives its gap back. */
+.share-copy-note:empty {
+  margin-left: -0.5rem;
+}
+
+/* "Copied" with its tick is wider than "Copy": the button has room for both, so the buttons after
+   it stay where they are (P2-FIX-54). */
+.share-copy {
+  min-width: 5.5rem;
+}
+
+.owner-key-copy {
+  min-width: 8.5rem;
+}
+
+.share-actions .icon {
+  margin-right: 0.375rem;
+  vertical-align: -1px;
+}
+
+/* On a phone "Share link" has the first line for itself, and Copy and the QR code share the
+   second one. */
+@media (max-width: 640px) {
+  .share-actions button {
+    flex: 1 1 auto;
+  }
+
+  .share-actions .share-native {
+    flex-basis: 100%;
+  }
+}
+
 /* The QR code stays black on white in both themes (P2-19a): the tokens have the same value in
    each theme block. CSS fills override the presentation attributes ui/qr.ts sets, which keep the
    downloaded SVG readable on its own. */
@@ -962,14 +1065,10 @@ form button[type="submit"] {
 }
 
 /* Resetting a link (P2-18) */
-/* "Reset link" has the danger style (its class, P2-FIX-37) and stands clear of Copy and the QR
-   button above it, so it is not taken for one of them. */
+/* "Reset link" is as quiet as every small remove action (its class, P2-FIX-54) and stands clear of
+   Copy and the QR button above it, so it is not taken for one of them (P2-FIX-37). */
 .share-reset {
-  --b-height: 1.875rem;
   margin-top: calc(var(--space) * 1.5);
-  border-radius: var(--radius-sm);
-  padding: 0.25rem 0.625rem;
-  font-size: var(--text-sm);
 }
 
 .share-reset-note {
@@ -2619,22 +2718,22 @@ form button[type="submit"] {
   padding: 0;
   margin: 0;
   display: grid;
+  gap: var(--space-2);
 }
 
 /* Every archived card has the same two lines (P2-FIX-36): the title, then where it was on the
    left and Restore and Delete together on the right. A long title wraps in the first line and a
-   long column name in its own cell, so the buttons stand in the same place in every row. A line
-   divides the rows. */
+   long column name in its own cell, so the buttons stand in the same place in every row. Every row
+   is a piece of paper of its own (P2-FIX-54). */
 .archived-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: calc(var(--space) / 4) calc(var(--space) / 2);
-  padding: calc(var(--space) * 0.625) 0;
-}
-
-.archived-row + .archived-row {
-  border-top: 1px solid var(--border);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-raised);
 }
 
 .archived-list > .hint {
@@ -2787,7 +2886,7 @@ form button[type="submit"] {
 }
 
 .members-panel {
-  width: 22rem;
+  width: 24rem;
 }
 
 .members-head {
@@ -2805,32 +2904,44 @@ form button[type="submit"] {
   padding: 0;
   margin: 0;
   display: grid;
-  gap: calc(var(--space) / 2);
+  gap: var(--space-3);
 }
 
-/* A name takes the width it needs, so "Ana (you)" stays on one line; when the row is too narrow
-   "Change your name" moves to the next line instead of squeezing the name (P2-FIX-24). A name
-   longer than the row wraps inside itself and leaves room for the avatar and the kind. */
+/* The avatar, the name over "Online · Person", and a pencil at the end of your own row (P2-FIX-54):
+   a button with a word took the room of the name, and "(you)" fell to a second line.
+   Every row has the same height, with or without a button; a long name wraps inside itself. */
 .member-row {
   display: flex;
   align-items: center;
-  gap: calc(var(--space) / 2);
-  flex-wrap: wrap;
+  gap: var(--space-3);
+  min-height: 2.75rem;
+}
+
+.member-row .avatar {
+  width: 2.25rem;
+  height: 2.25rem;
+}
+
+.member-words {
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 .member-name {
-  flex: 1 1 auto;
-  max-width: calc(100% - 6rem);
+  display: block;
+  font-weight: 600;
+  line-height: 1.3;
   overflow-wrap: anywhere;
 }
 
-.member-rename {
-  margin-left: auto;
+.member-meta {
+  display: block;
+  color: var(--muted);
+  font-size: var(--text-xs);
 }
 
-.member-kind {
-  color: var(--muted);
-  font-size: 0.85rem;
+.member-rename {
+  flex: none;
 }
 
 .assignee-list {
@@ -2911,9 +3022,8 @@ form button[type="submit"] {
   flex-wrap: wrap;
 }
 
-/* Wide enough for one line per label, also where the system font is wide. */
 .labels-panel {
-  width: 31rem;
+  width: 24rem;
 }
 
 .labels-head {
@@ -2934,8 +3044,8 @@ form button[type="submit"] {
   gap: calc(var(--space) / 2);
 }
 
-/* One label per line (P2-FIX-24): chip, count, then Rename, the colour and Delete as one group.
-   When the row is too narrow the group moves to the next line as a whole. */
+/* One label per line on every screen (P2-FIX-54): chip and count at the left, the button of the
+   row's menu at the right. The open colour dots take the next line. */
 .label-row {
   display: flex;
   align-items: center;
@@ -2945,6 +3055,7 @@ form button[type="submit"] {
 
 .label-row .label-chip {
   flex: none;
+  max-width: calc(100% - 9rem);
 }
 
 /* The count has a whole number of pixels as its line height, so its middle is exactly the middle
@@ -2955,25 +3066,6 @@ form button[type="submit"] {
   line-height: 1.25rem;
   flex: 1 0 auto;
   white-space: nowrap;
-}
-
-.label-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: calc(var(--space) / 2);
-  flex: none;
-}
-
-/* On a phone every label row is two lines: chip and count, then the three controls together. The
-   block sits here, after the rules it changes (the phone block above comes before them). */
-@media (max-width: 640px) {
-  .labels-list {
-    gap: var(--space);
-  }
-
-  .label-actions {
-    flex-basis: 100%;
-  }
 }
 
 .label-new {
@@ -2995,6 +3087,11 @@ form button[type="submit"] {
   flex-wrap: wrap;
 }
 
+/* The focus ring of the name field and the ring of the chosen dot do not touch (P2-FIX-54). */
+.label-new > .label-colour-group {
+  margin: calc(var(--space) / 2) 0;
+}
+
 /* The dots of an existing label open under its row and take the row's whole width. */
 .label-row-colours {
   flex-basis: 100%;
@@ -3011,9 +3108,13 @@ form button[type="submit"] {
    ring of the chip's text colour. The ring is the part that stands out from the panel (≥ 3:1,
    theme.test.ts); the fill is pale on purpose, as on the chip. */
 .label-swatch {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+}
+
+.label-dot {
   width: 1.4rem;
   height: 1.4rem;
   box-sizing: border-box;
@@ -3022,23 +3123,52 @@ form button[type="submit"] {
   background: var(--label-gray-bg);
 }
 
-
 .label-swatch input {
   position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   opacity: 0;
-  width: 1.4rem;
-  height: 1.4rem;
   margin: 0;
 }
 
-.label-swatch:has(input:checked) {
+.label-swatch:has(input:checked) .label-dot {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
 
-.label-swatch:has(input:focus-visible) {
+.label-swatch:has(input:focus-visible) .label-dot {
   outline: 2px dashed var(--accent);
   outline-offset: 1px;
+}
+
+/* For a finger the dot is 28 px in a target of 44 px (the "Touch targets" block, P2-FIX-54). */
+@media (max-width: 640px), (pointer: coarse) {
+  .label-colour-group {
+    gap: 4px;
+  }
+
+  .label-dot {
+    width: 28px;
+    height: 28px;
+  }
+}
+
+/* On a phone the heading of Labels, with Close, stays at the top while the panel scrolls. It is
+   solid and reaches to the edges of the screen, over the panel's padding. */
+@media (max-width: 640px) {
+  .labels-panel {
+    scroll-padding-top: 4.5rem;
+  }
+
+  .labels-head {
+    position: sticky;
+    top: calc(-1 * var(--space));
+    z-index: var(--layer-tile);
+    margin: calc(-1 * var(--space)) calc(-1 * var(--space)) 0;
+    padding: var(--space-2) var(--space);
+    background: var(--glass-solid);
+  }
 }
 
 .swatch-gray { background: var(--label-gray-bg); border-color: var(--label-gray-fg); }

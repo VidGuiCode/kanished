@@ -4,6 +4,7 @@
 // P2-FIX-39); this file holds the rule that says when. The key exists only in the page and in the
 // owner's own device record — never logged, never in an error or a URL query.
 import type { DeviceRoom } from "../device/rooms";
+import { copyHint, showCopied } from "../ui/copy";
 import { clear, h } from "../ui/dom";
 import { openDialog } from "../ui/dialog";
 import { downloadBlob } from "../ui/download";
@@ -53,7 +54,7 @@ export function openOwnerKeyDialog(o: {
     linkField.hidden = false;
     linkField.focus();
     linkField.select();
-    copyNote.textContent = "Press Ctrl+C to copy.";
+    copyNote.textContent = copyHint();
   };
   copy.addEventListener("click", () => {
     if (navigator.clipboard === undefined) {
@@ -62,7 +63,7 @@ export function openOwnerKeyDialog(o: {
     }
     void navigator.clipboard.writeText(o.ownerLink).then(
       () => {
-        copy.textContent = "Copied.";
+        showCopied(copy, "Copy owner link");
         copyNote.textContent = "";
         markSaved();
       },
@@ -107,7 +108,7 @@ export function openOwnerKeyDialog(o: {
       { class: "dialog-warning", role: "note" },
       "If you lose the owner key, nobody can recover it.",
     ),
-    h("div", { class: "share-actions" }, copy, copyNote, qrToggle),
+    h("div", { class: "share-actions" }, copy, qrToggle, copyNote),
     linkField,
     qrBox,
     h("div", { class: "share-actions" }, download),

@@ -255,7 +255,7 @@ function phrase(
   const col = columnText(state, e.columnId);
   // The thing a checklist, link or label line names (P2-FIX-36), and the card part that follows
   // it in room scope: a card's own history does not repeat "this card" after it.
-  const thing = d?.name === undefined ? null : quoted(cut(d.name));
+  const thing = d?.name === undefined ? null : quoted(cut(e.type.startsWith("checklist.") ? plainItem(d.name) : d.name));
   const onCard = (word: string): string => (scope === "card" ? "" : ` ${word} ${card}`);
   const renamed = d?.from !== undefined && d.to !== undefined ? { from: quoted(d.from), to: quoted(d.to) } : null;
   switch (e.type) {
@@ -350,12 +350,88 @@ function phrase(
   }
 }
 
+const PUNCT = /[!-/:-@[-`{-~]/;
+const LINK = /\[([^[\]]+)\]\([^\s)]+\)/y;
+const AUTOLINK = /<((?:https?:\/\/|mailto:)[^\s<>]*)>/y;
+const BARE_URL = /https?:\/\/[^\s<]*[^\s<*_]/y;
+
+// plainItem is a checklist item's text without its inline Markdown marks (P2-FIX-54): the words the
+// card shows, as plain text ("Ask **Marta**" → "Ask Marta"). It follows markdown/render.ts, which
+// builds DOM nodes and so is not for the model. A mark without its partner is text and stays.
+function plainItem(src: string): string {
+  const out: string[] = [];
+  const open: { mark: string; length: number; at: number }[] = []; // runs of * or _ without a closer yet
+  const isSpace = (c: string | undefined): boolean => c === undefined || /\s/.test(c);
+  const isWord = (c: string | undefined): boolean => c !== undefined && /[0-9A-Za-z]/.test(c);
+  let i = 0;
+  const match = (re: RegExp): RegExpExecArray | null => {
+    re.lastIndex = i;
+    return re.exec(src);
+  };
+  while (i < src.length) {
+    const c = src[i] ?? "";
+    if (c === "\\" && PUNCT.test(src[i + 1] ?? "")) {
+      out.push(src[i + 1] ?? "");
+      i += 2;
+      continue;
+    }
+    const link = c === "[" ? match(LINK) : null;
+    const url = c === "<" ? match(AUTOLINK) : c === "h" ? match(BARE_URL) : null;
+    if (link !== null || url !== null) {
+      out.push(link !== null ? plainItem(link[1] ?? "") : (url?.[1] ?? url?.[0] ?? ""));
+      i += (link ?? url)?.[0].length ?? 1;
+      continue;
+    }
+    if (c !== "`" && c !== "*" && c !== "_") {
+      out.push(c);
+      i += 1;
+      continue;
+    }
+    let end = i;
+    while (src[end] === c) end += 1;
+    let length = end - i;
+    if (c === "`") {
+      const close = closingTicks(src, end, length);
+      out.push(close < 0 ? src.slice(i, end) : src.slice(end, close).replace(/^ (.*\S.*) $/s, "$1"));
+      i = close < 0 ? end : close + length;
+      continue;
+    }
+    const inWord = c === "_" && isWord(src[i - 1]) && isWord(src[end]);
+    for (let k = open.length - 1; k >= 0 && length > 0 && !inWord && !isSpace(src[i - 1]); k--) {
+      const o = open[k];
+      if (o === undefined || o.mark !== c || o.length > length) continue;
+      // "x*y**2": two marks do not close one, unless the rest closes one further out ("**a *b***").
+      if (o.length === 1 && length > 1 && !open.some((p, at) => at < k && p.mark === c)) continue;
+      out[o.at] = "";
+      length -= o.length;
+      open.length = k; // what was opened inside and never closed stays as text
+    }
+    if (length > 0 && !inWord && !isSpace(src[end])) open.push({ mark: c, length, at: out.length });
+    out.push(c.repeat(length));
+    i = end;
+  }
+  const plain = out.join("");
+  return plain.trim() === "" ? src : plain;
+}
+
+// closingTicks returns where the next run of exactly n backticks starts at or after from, or -1.
+function closingTicks(src: string, from: number, n: number): number {
+  for (let k = src.indexOf("`", from); k >= 0; ) {
+    let end = k;
+    while (src[end] === "`") end += 1;
+    if (end - k === n) return k;
+    k = src.indexOf("`", end);
+  }
+  return -1;
+}
+
 // itemChangeText says what a checklist.updated changed: the item's text (old and new), its tick,
 // or both. thing is the quoted new text.
 function itemChangeText(thing: string, d: EntryDetail | undefined): string {
   const tick = d?.ticked === undefined ? null : d.ticked ? "done" : "not done";
-  if (d?.from !== undefined) {
-    const rename = `renamed the checklist item ${quoted(cut(d.from))} to ${thing}`;
+  // A change of the marks alone (bold, a link's address) reads the same before and after.
+  if (d?.from !== undefined && plainItem(d.from) !== plainItem(d.name ?? "")) {
+    const rename = `renamed the checklist item ${quoted(cut(plainItem(d.from)))} to ${thing}`;
     return tick === null ? rename : `${rename} and marked it as ${tick}`;
   }
   return tick === null ? `updated the checklist item ${thing}` : `marked the checklist item ${thing} as ${tick}`;

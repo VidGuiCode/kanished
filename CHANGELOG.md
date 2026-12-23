@@ -142,6 +142,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Cards and columns glide to their new place after a drop, a sort, a filter or a change by someone else;
   drawers, sheets, dialogs and messages slide in and out. "Reduce motion" turns all of it off (P2-FIX-49)
 - “Move to…” lists every position once, and a line says “Moved to …” after the move; on a phone its “Show” button goes to that column (P2-FIX-52)
+- The start page on a phone opens without the keyboard. Rooms on this device stand above the form, one tap
+  away, and the picture is a small strip that gives way to them (P2-FIX-54)
+- Share on a phone has a "Share link" button that opens the phone's own share sheet. Copy says "Copied" for
+  two seconds, and "Reset link" is a quiet button that turns red only when it is pointed at (P2-FIX-54)
+- Labels: every label is one line with one `⋯` button for Rename, Colour and Delete. On a phone the panel
+  opens without the keyboard, its heading and Close stay in sight, and the colour dots are easier to tell
+  apart (P2-FIX-54)
+- People shows the name over "Online · Person", with a pencil on your own row to rename yourself (P2-FIX-54)
+- Archived cards are separate rows of paper, and on a desktop the panel opens ready to search (P2-FIX-54)
 - A calmer board: cards are flat notes with one folded corner, without tape, pins or tilt; headings use the
   system's sans-serif font; the filter buttons, column titles and the top bar are quieter (P2-FIX-48)
 - On a phone the Filters sheet has a title, "Clear all" and a close button; every choice is a chip to tap instead
@@ -198,6 +207,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - “Add blocker” keeps the card you chose with the arrow keys when the list changes, chooses no other one when that card is gone, and scrolls the chosen one into view (P2-FIX-52)
 - A new checklist item over 500 characters says why it is not added (P2-FIX-52)
 - Reordering cards inside a column that is over its card limit no longer asks (P2-FIX-52)
+- When a phone's browser refuses to copy a link, the app no longer asks for Ctrl+C; it says to touch and hold
+  the selected link (P2-FIX-54)
+- History and Activity show a checklist item's words without its Markdown marks (P2-FIX-54)
+- "Card archived" no longer lies over the Archived panel that shows the card (P2-FIX-54)
 - Your own avatar in the top bar showed “A(” instead of your initial (P2-FIX-48)
 - A click beside the open Labels or Assign picker of a card now does what it was meant for; before, it only
   closed the picker and took the cursor away (P2-FIX-53)

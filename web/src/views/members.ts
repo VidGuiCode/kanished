@@ -1,5 +1,5 @@
 // The People panel (P2-08, FR-CARD-04/FR-TOKEN-07 members side): every member, people and agents,
-// with your own row first and a "Change your name" control. Escape or the close button closes it
+// with your own row first and a pencil to rename yourself. Escape or the close button closes it
 // and returns the focus to the opener. Live: member renames appear at once. The panel marks who is
 // online (FR-LINK-06, P2-FIX-39): a member who has the room open carries "Online", and a person
 // who looks at the room with a view link, who is no member, has a row of their own at the end.
@@ -12,6 +12,7 @@ import type { RoomSession } from "../room/session";
 import { renderAvatar } from "../ui/avatar";
 import { h } from "../ui/dom";
 import { promptDialog } from "../ui/dialog";
+import { renderIcon } from "../ui/icon";
 import { renderSidePanel } from "../ui/side-panel";
 import type { Presence } from "./online";
 
@@ -50,6 +51,14 @@ export function renderMembersPanel(session: RoomSession, o: { onClose: () => voi
   // onlineMark is the "Online" mark of a row: a dot and the word, so colour is not the only sign.
   const onlineMark = (): HTMLElement =>
     h("span", { class: "member-online" }, h("span", { class: "dot-live", "aria-hidden": "true" }), "Online");
+  // words are the two lines of a row (P2-FIX-54): the name, and under it "Online · Person".
+  const words = (name: string, online: boolean, kind: string): HTMLElement =>
+    h(
+      "div",
+      { class: "member-words" },
+      h("span", { class: "member-name" }, name),
+      h("span", { class: "member-meta" }, online ? onlineMark() : null, online ? " · " : null, h("span", { class: "member-kind" }, kind)),
+    );
   let stopPresence = (): void => {};
   const sp = renderSidePanel({
     name: "members",
@@ -70,13 +79,13 @@ export function renderMembersPanel(session: RoomSession, o: { onClose: () => voi
         const avatar = renderAvatar(m.name, id);
         if (online) avatar.classList.add("is-online");
         row.append(avatar);
-        row.append(
-          h("span", { class: "member-name" }, id === session.memberId ? `${m.name} (you)` : memberLabel(session.state, id, session.isRevoked)),
-        );
-        if (online) row.append(onlineMark());
-        row.append(h("span", { class: "member-kind" }, m.kind === "agent" ? "Agent" : "Person"));
+        row.append(words(id === session.memberId ? `${m.name} (you)` : memberLabel(session.state, id, session.isRevoked), online, m.kind === "agent" ? "Agent" : "Person"));
         if (id === session.memberId && session.role !== "view") {
-          const change = h("button", { type: "button", class: "member-rename secondary-button compact-button", "data-focus-key": "members:rename" }, "Change your name");
+          const change = h(
+            "button",
+            { type: "button", class: "member-rename icon-button", "aria-label": "Rename yourself", title: "Rename yourself", "data-focus-key": "members:rename" },
+            renderIcon("pencil"),
+          );
           change.addEventListener("click", () => {
             void changeName(session, refresh, error);
           });
@@ -95,9 +104,7 @@ export function renderMembersPanel(session: RoomSession, o: { onClose: () => voi
             "li",
             { class: "member-row is-viewer" },
             avatar,
-            h("span", { class: "member-name" }, p.self ? `${p.name} (you)` : p.name),
-            onlineMark(),
-            h("span", { class: "member-kind" }, "View only"),
+            words(p.self ? `${p.name} (you)` : p.name, true, "View only"),
           ),
         );
       }

@@ -153,8 +153,8 @@ describe("openShareDialog", () => {
     expect(b64u(parseLink(link0).secret)).toBe(b64u(await deriveLinkSecret(OWNER, "edit", 1)));
 
     (rows[0]?.querySelector(".share-copy") as HTMLElement).click();
-    await waitUntil(() => rows[0]?.querySelector(".share-copy")?.textContent === "Copied.", "the Copied. text");
-    expect(rows[0]?.querySelector(".share-copy")?.textContent).toBe("Copied.");
+    await waitUntil(() => rows[0]?.querySelector(".share-copy")?.textContent === "Copied", "the Copied text");
+    expect(rows[0]?.querySelector(".share-native")).toBeNull(); // no phone: Copy is the way (P2-FIX-54)
     expect((navigator.clipboard.writeText as ReturnType<typeof vi.fn>)).toHaveBeenCalledWith(link0);
 
     (rows[0]?.querySelector(".share-qr-toggle") as HTMLElement).click();
@@ -192,6 +192,43 @@ describe("openShareDialog", () => {
     await waitUntil(() => row.querySelector(".share-copy-note")?.textContent !== "", "the copy note");
     expect(row.querySelector(".share-copy-note")?.textContent).toBe("Press Ctrl+C to copy.");
     expect(document.activeElement?.classList.contains("share-link")).toBe(true);
+  });
+
+  // openOnPhone opens the owner's dialog in the phone layout with the given navigator parts.
+  async function openOnPhone(parts: Record<string, unknown>): Promise<HTMLElement> {
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    vi.stubGlobal("navigator", { ...navigator, ...parts });
+    void openShareDialog(fakeSession("owner", OWNER, { view: 1, edit: 1 }), { device: device("owner") });
+    await waitUntil(rowsShown, "the share rows");
+    return document.querySelector(".share-row") as HTMLElement;
+  }
+
+  it("on a phone “Share link” hands the link to the phone's share sheet; closing it says nothing (P2-FIX-54)", async () => {
+    const share = vi
+      .fn()
+      .mockRejectedValueOnce(new DOMException("closed", "AbortError"))
+      .mockRejectedValueOnce(new DOMException("already open", "InvalidStateError")) // a double tap
+      .mockRejectedValueOnce(new Error("no"));
+    const row = await openOnPhone({ share });
+    const button = row.querySelector(".share-native") as HTMLElement;
+    expect(button.textContent).toBe("Share link");
+    expect(Array.from(row.querySelectorAll(".share-actions button")).map((b) => b.textContent)).toEqual(["Share link", "Copy", "Show QR code"]);
+    button.click();
+    expect(share).toHaveBeenCalledWith({ url: (row.querySelector(".share-link") as HTMLInputElement).value });
+    button.click();
+    await new Promise((done) => setTimeout(done, 0));
+    expect(row.querySelector(".share-copy-note")?.textContent).toBe("");
+    button.click();
+    await waitUntil(() => row.querySelector(".share-copy-note")?.textContent !== "", "the note");
+    expect(row.querySelector(".share-copy-note")?.textContent).toBe("Sharing did not work. Use Copy.");
+  });
+
+  it("on a phone that cannot share or copy, the note speaks of touching, not of Ctrl (P2-FIX-54)", async () => {
+    const row = await openOnPhone({ share: undefined, clipboard: undefined });
+    expect(row.querySelector(".share-native")).toBeNull();
+    (row.querySelector(".share-copy") as HTMLElement).click();
+    expect(row.querySelector(".share-copy-note")?.textContent).toBe("The link is selected. Touch and hold it, then choose Copy.");
+    expect(document.activeElement).toBe(row.querySelector(".share-link"));
   });
 
   it("member: one join row plus the 'Only the owner…' line and no 'Owner key…' button", async () => {
@@ -362,14 +399,15 @@ describe("openShareDialog reset link (P2-18)", () => {
     }
   });
 
-  it("Reset link has the danger look in both rows; Copy and QR code do not (P2-FIX-37)", async () => {
+  it("Reset link is a quiet remove action in both rows; the red button is only in the question (P2-FIX-54)", async () => {
     const { api } = fakeApiClient(() => jsonResponse(200, roomInfoBody({ view: 1, edit: 1 })));
     for (const role of ["edit", "view"] as const) {
       const row = await openOwnerShare(api, { view: 1, edit: 1 }, role);
       const reset = row.querySelector(".share-reset") as HTMLElement;
       expect(reset.textContent).toBe("Reset link");
-      expect(reset.classList.contains("danger-button")).toBe(true);
-      expect(row.querySelectorAll(".danger-button").length).toBe(1);
+      expect(reset.classList.contains("remove-button")).toBe(true);
+      expect(row.querySelectorAll(".remove-button").length).toBe(1);
+      expect(row.querySelector(".danger-button")).toBeNull();
     }
   });
 

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderArchivedPanel } from "./archived";
 import { makeCard, makeFakeSession, makeState } from "../testutil/fakes";
+import { showToast } from "../ui/toast";
 import type { Card } from "../model/types";
 import type { RoomSession } from "../room/session";
 
@@ -167,5 +168,27 @@ describe("the Archived panel's button hierarchy (P2-FIX-28)", () => {
     const root = mount(sessionWith([archivedCard("Alpha", 1000)], "view"));
     expect(root.querySelector(".archived-actions")).toBeNull();
     expect(root.querySelectorAll(".archived-row button")).toHaveLength(1); // the title only
+  });
+});
+
+describe("opening the Archived panel (P2-FIX-54)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("takes the “Card archived” toast away: the card is in the list", () => {
+    showToast({ text: "Card archived", action: { label: "Undo", onSelect: vi.fn() } });
+    expect(document.querySelector(".toast")).not.toBeNull();
+    mount(sessionWith([archivedCard("Alpha", 1000)]));
+    expect(document.querySelector(".toast")).toBeNull();
+  });
+
+  it.each([
+    { phone: false, cards: 1, target: ".archived-search" },
+    { phone: false, cards: 0, target: ".archived-close" },
+    { phone: true, cards: 1, target: ".archived-close" },
+  ])("phone $phone, $cards archived: the focus is on $target", async ({ phone, cards, target }) => {
+    vi.stubGlobal("matchMedia", () => ({ matches: phone, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    const root = mount(sessionWith(cards === 1 ? [archivedCard("Alpha", 1000)] : []));
+    await Promise.resolve();
+    expect(document.activeElement).toBe(root.querySelector(target));
   });
 });

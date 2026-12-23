@@ -2,16 +2,20 @@
 // delete — with the number of cards using each label. Non-modal; Escape or the close button closes
 // it and returns the focus to the opener. Live: label changes appear at once.
 import { labelKey, sortedLabels } from "../model/labels";
+import { getOwn } from "../model/records";
 import { newId } from "../crypto/secrets";
 import { codePoints, trimAscii } from "../model/validate";
 import { LABEL_COLORS, MAX_LABEL_NAME, T_LABEL_CREATED, T_LABEL_DELETED, T_LABEL_UPDATED } from "../model/types";
-import type { LabelColor } from "../model/types";
+import type { Label, LabelColor } from "../model/types";
 import type { RoomSession } from "../room/session";
 import { canEdit } from "../room/session";
 import { confirmDialog, promptDialog } from "../ui/dialog";
 import { h } from "../ui/dom";
 import { fieldError } from "../ui/field-error";
+import { focusKeySelector } from "../ui/focus-keep";
 import { renderLabelChip } from "../ui/label-chip";
+import { isPhoneLayout } from "../ui/media";
+import { openMenu } from "../ui/menu";
 import { renderSidePanel } from "../ui/side-panel";
 
 const DEFAULT_COLOR: LabelColor = "gray";
@@ -49,47 +53,70 @@ export function renderLabelManager(session: RoomSession, o: { onClose: () => voi
         const row = h("li", { class: "label-row" });
         row.append(renderLabelChip(l), h("span", { class: "label-count" }, `${using} card${using === 1 ? "" : "s"}`));
         if (editable) {
-          const rename = h("button", { type: "button", class: "label-rename secondary-button compact-button", "data-focus-key": `label:rename:${l.labelId}` }, "Rename");
-          rename.addEventListener("click", () => void renameLabel(session, l.labelId, l.name, refresh, error));
-          // "Colour" opens the same dots the new-label form has, under this row (P2-FIX-36). One
-          // row's dots are open at a time; the button closes them again.
+          // One button opens the row's menu (P2-FIX-54), so a label is one line on every screen.
+          // The panel can be built again while the menu is open (another person's change), so an
+          // entry reads the label as it is when it is pressed; a label that is gone does nothing.
           const open = colourOpen === l.labelId;
-          const recolour = h(
-            "button",
-            {
-              type: "button",
-              class: "label-recolour secondary-button compact-button",
-              "aria-expanded": String(open),
-              "aria-label": `Colour of ${l.name}`,
-              "data-focus-key": `label:colour:${l.labelId}`,
-            },
-            "Colour",
-          );
-          recolour.addEventListener("click", () => {
-            colourOpen = open ? null : l.labelId;
+          const now = (): Label | undefined => getOwn(session.state.labels, l.labelId);
+          const menuKey = focusKeySelector(`label:menu:${l.labelId}`);
+          const rename = (): void => {
+            const label = now();
+            if (label !== undefined) void renameLabel(session, l.labelId, label.name, refresh, error);
+          };
+          // "Colour" opens the same dots the new-label form has, under this row (P2-FIX-36). One
+          // row's dots are open at a time; the entry closes them again.
+          const recolour = (): void => {
+            const opens = colourOpen !== l.labelId;
+            colourOpen = opens ? l.labelId : null;
             refresh();
             // Opened: the chosen dot takes the focus, so the arrow keys work at once. Closed: the
-            // button keeps it (a click does not focus a button in every browser).
-            const next = open ? `[data-focus-key="label:colour:${l.labelId}"]` : ".label-row-colours input:checked";
-            sp.panel.querySelector<HTMLElement>(next)?.focus();
-          });
-          const del = h("button", { type: "button", class: "label-delete remove-button" }, "Delete");
-          del.addEventListener("click", () => {
+            // menu's button keeps it.
+            sp.panel.querySelector<HTMLElement>(opens ? ".label-row-colours input:checked" : menuKey)?.focus();
+          };
+          const remove = (): void => {
+            const label = now();
+            if (label === undefined) return;
+            const count = cardsUsing(session, l.labelId);
             void confirmDialog({
-              title: `Delete label “${l.name}”?`,
-              message: `It is removed from ${using} card${using === 1 ? "" : "s"}. This cannot be undone.`,
+              title: `Delete label “${label.name}”?`,
+              message: `It is removed from ${count} card${count === 1 ? "" : "s"}. This cannot be undone.`,
               confirmLabel: "Delete label",
               danger: true,
             }).then((ok) => {
               if (!ok) return;
               void session.send(T_LABEL_DELETED, { labelId: l.labelId }).then((res) => {
                 error(res.ok ? "" : res.message);
+                // The row took its button, and with it the focus, away.
+                if (sp.panel.isConnected && document.activeElement === document.body) sp.panel.querySelector<HTMLElement>(".labels-close")?.focus();
               });
             });
+          };
+          const name = `Actions for: ${l.name}`;
+          const more = h(
+            "button",
+            {
+              type: "button",
+              class: "label-menu-button icon-button",
+              "aria-haspopup": "menu",
+              "aria-expanded": "false",
+              "aria-label": name,
+              "data-focus-key": `label:menu:${l.labelId}`,
+            },
+            "⋯",
+          );
+          more.addEventListener("click", () => {
+            openMenu(
+              more,
+              [
+                { label: "Rename", icon: "pencil", className: "label-menu-rename", onSelect: rename },
+                { label: "Colour", icon: "label", className: "label-menu-colour", onSelect: recolour },
+                { label: "Delete", icon: "trash", className: "label-menu-delete", danger: true, separator: true, onSelect: remove },
+              ],
+              // The menu lies on the drawer's glass: it is a solid surface, not glass on glass.
+              { label: name, className: "menu-solid", align: "end" },
+            );
           });
-          // One group, so a narrow panel wraps the three controls together and never leaves
-          // Delete alone on a line (P2-FIX-24).
-          row.append(h("span", { class: "label-actions" }, rename, recolour, del));
+          row.append(more);
           if (open) {
             const dots = colourDots({
               group: `label-colour-${l.labelId}`,
@@ -114,7 +141,9 @@ export function renderLabelManager(session: RoomSession, o: { onClose: () => voi
       if (editable) nodes.push(newLabelForm(session, refresh, draft, error));
       return nodes;
     },
-    initialFocus: (panel) => panel.querySelector<HTMLElement>(editable ? ".label-name-input" : ".labels-close"),
+    // Not the name field on a phone: its focus opens the keyboard and scrolls the heading, with
+    // Close and the labels, off the screen (P2-FIX-54).
+    initialFocus: (panel) => panel.querySelector<HTMLElement>(editable && !isPhoneLayout() ? ".label-name-input" : ".labels-close"),
     onClose: o.onClose,
   });
   return sp.panel;
@@ -154,7 +183,8 @@ function colourDots(o: {
     });
     radio.setAttribute("aria-label", colourName(c));
     radio.setAttribute("title", colourName(c));
-    radios.append(h("label", { class: `label-swatch swatch-${c}` }, radio));
+    // The label is the target (44 px on a touch screen), the dot in it is what one sees.
+    radios.append(h("label", { class: "label-swatch" }, radio, h("span", { class: `label-dot swatch-${c}` })));
   }
   radios.append(chosen);
   return radios;

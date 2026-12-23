@@ -16,10 +16,10 @@ function displayName(r: DeviceRoom): string {
 }
 
 // renderDeviceRooms renders the list into container. o.now supplies the clock (tests), o.navigate
-// is the router's navigate.
+// is the router's navigate, o.onRemoved runs after a room left the list.
 export function renderDeviceRooms(
   container: HTMLElement,
-  o: { now: () => number; navigate: (path: string) => void },
+  o: { now: () => number; navigate: (path: string) => void; onRemoved?: () => void },
 ): void {
   const section = h("section", { class: "device-rooms" });
   section.append(h("h2", {}, "Rooms on this device"));
@@ -70,7 +70,7 @@ export function renderDeviceRooms(
 async function onRemove(
   r: DeviceRoom,
   section: HTMLElement,
-  o: { now: () => number; navigate: (path: string) => void },
+  o: { now: () => number; navigate: (path: string) => void; onRemoved?: () => void },
 ): Promise<void> {
   const name = displayName(r);
   let message = `You will need the link to open “${name}” again. The room itself is not deleted.`;
@@ -87,4 +87,5 @@ async function onRemove(
   const parent = section.parentElement;
   section.remove();
   if (parent !== null) renderDeviceRooms(parent, o);
+  o.onRemoved?.();
 }

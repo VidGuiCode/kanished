@@ -17,7 +17,9 @@ import type { DeviceRole, DeviceRoom } from "../device/rooms";
 import type { RoomSession } from "../room/session";
 import { clear, h } from "../ui/dom";
 import { announce, announceAlert } from "../ui/announce";
+import { copyHint, showCopied } from "../ui/copy";
 import { openDialog } from "../ui/dialog";
+import { isPhoneLayout } from "../ui/media";
 import { qrSvg } from "../ui/qr";
 import { renderError, renderLoading } from "../ui/states";
 import { openOwnerKeyDialog } from "./owner-key";
@@ -508,10 +510,10 @@ export async function openShareDialog(
   const revokeBox = h("div", { class: "share-revoke-status" });
   body.append(renderLoading("Preparing links…"), h("div", { class: "dialog-actions" }, closeBtn));
   const name = session.state.name === "" ? "Unnamed room" : session.state.name;
-  // The first useful control is the first Copy button. The rows are built after the links were
+  // The first useful control is the first Copy button (on a phone "Share link"). The rows are built after the links were
   // derived, and every rebuild takes the focused button out of the page: the dialog then puts the
   // focus on that Copy button again, and on Close while there is none (P2-FIX-32).
-  const dialog = openDialog(`Share “${name}”`, body, () => body.querySelector<HTMLElement>(".share-copy") ?? closeBtn, () => close());
+  const dialog = openDialog(`Share “${name}”`, body, () => body.querySelector<HTMLElement>(".share-native, .share-copy") ?? closeBtn, () => close());
   const view: ShareView = { idle: () => body.isConnected && asking === null, patch, update };
   const close = (): void => {
     dialog.close();
@@ -784,9 +786,9 @@ export async function openShareDialog(
       if (session.role !== "owner") return;
       const btn = h(
         "button",
-        // It disconnects everyone who uses the link: the danger style, and a gap from Copy
-        // (P2-FIX-37).
-        { type: "button", class: "share-reset danger-button", "aria-label": l.role === "edit" ? "Reset the join link" : "Reset the view link" },
+        // It disconnects everyone who uses the link: a gap from Copy (P2-FIX-37), and the quiet look
+        // of a remove action (P2-FIX-54). The red button is the last step, in the question.
+        { type: "button", class: "share-reset remove-button", "aria-label": l.role === "edit" ? "Reset the join link" : "Reset the view link" },
         "Reset link",
       );
       btn.addEventListener("click", () => {
@@ -816,21 +818,33 @@ export async function openShareDialog(
       if (navigator.clipboard === undefined) {
         input.focus();
         input.select();
-        note.textContent = "Press Ctrl+C to copy.";
+        note.textContent = copyHint();
         return;
       }
       void navigator.clipboard.writeText(link).then(
         () => {
-          copy.textContent = "Copied.";
+          showCopied(copy, "Copy");
           note.textContent = "";
         },
         () => {
           input.focus();
           input.select();
-          note.textContent = "Press Ctrl+C to copy.";
+          note.textContent = copyHint();
         },
       );
     });
+    // On a phone the link mostly goes into another app: the phone's own share sheet (P2-FIX-54).
+    let native: HTMLButtonElement | null = null;
+    if (isPhoneLayout() && typeof navigator.share === "function") {
+      native = h("button", { type: "button", class: "share-native" }, "Share link");
+      native.addEventListener("click", () => {
+        note.textContent = "";
+        navigator.share({ url: link }).catch((err: unknown) => {
+          // AbortError: the person closed the sheet. InvalidStateError: a second tap while it opens.
+          if (!(err instanceof DOMException && ["AbortError", "InvalidStateError"].includes(err.name))) note.textContent = "Sharing did not work. Use Copy.";
+        });
+      });
+    }
     const qrToggle = h("button", { type: "button", class: "share-qr-toggle" }, "Show QR code");
     const qrBox = h("div", { class: "share-qr" });
     qrBox.style.display = "none";
@@ -845,7 +859,7 @@ export async function openShareDialog(
         qrToggle.textContent = "Show QR code";
       }
     });
-    row.append(input, h("div", { class: "share-actions" }, copy, note, qrToggle), qrBox);
+    row.append(input, h("div", { class: "share-actions" }, native, copy, qrToggle, note), qrBox);
     addReset();
     return row;
   }

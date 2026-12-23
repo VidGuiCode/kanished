@@ -197,12 +197,15 @@ describe("renderMembersPanel", () => {
 });
 
 describe("the People panel's button hierarchy (P2-FIX-23)", () => {
-  it("Change your name is a secondary button and the panel has no filled button", () => {
+  it("Rename is a secondary button and the panel has no filled button", () => {
     const { panel } = mount(sessionWith());
     const quiet = ["secondary-button", "danger-button", "muted-button", "icon-button"];
     const filled = Array.from(panel.querySelectorAll("button")).filter((b) => !quiet.some((c) => b.classList.contains(c)));
     expect(filled.map((b) => b.textContent)).toEqual([]);
-    expect(panel.querySelector(".member-rename")?.classList.contains("secondary-button")).toBe(true);
+    expect(panel.querySelector(".member-rename")?.classList.contains("icon-button")).toBe(true);
+    expect(panel.querySelector(".member-rename svg")).not.toBeNull();
+    expect(panel.querySelector(".member-rename")?.getAttribute("title")).toBe("Rename yourself");
+    expect(panel.querySelector(".member-rename")?.getAttribute("aria-label")).toBe("Rename yourself");
   });
 });
 
@@ -289,6 +292,13 @@ describe("the People panel marks who is online (P2-FIX-39, FR-LINK-06)", () => {
     expect(rows(panel)).toEqual(["*Ana (you)|Online|Person", "*Bo|Online|Person", "Zoe|-|Person", "Claude|-|Agent"]);
     // The word is text, so the state does not rest on a colour; the dot beside it is a picture.
     const mark = panel.querySelector(".member-online") as HTMLElement;
+    // One line under the name: the state, then the kind (P2-FIX-54).
+    expect(Array.from(panel.querySelectorAll(".member-meta")).map((el) => el.textContent)).toEqual([
+      "Online · Person",
+      "Online · Person",
+      "Person",
+      "Agent",
+    ]);
     expect(mark.querySelector("[aria-hidden]")?.getAttribute("aria-hidden")).toBe("true");
     expect(mark.getAttribute("role")).toBeNull(); // rebuilt with the panel: never a live region
   });

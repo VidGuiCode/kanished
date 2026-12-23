@@ -1,5 +1,5 @@
 // The start page (FR-UI-01): room name + display name → "Create room" → the board at once (P2-03,
-// no key card), plus "Rooms on this device" below the form. A server with a room creation password
+// no key card), plus "Rooms on this device" below the form (on a phone above it, P2-FIX-54). A server with a room creation password
 // answers 403 create_password_required; the page then asks for it in a dialog (FR-LIMIT-05).
 import { ApiError } from "../api/client";
 import { errorCode, messageFor } from "../api/messages";
@@ -10,6 +10,8 @@ import { clear, h } from "../ui/dom";
 import { announceAlert } from "../ui/announce";
 import { renderBrandMark } from "../ui/brand";
 import { openDialog } from "../ui/dialog";
+import { isPhoneLayout, onLayoutChange } from "../ui/media";
+import { listRooms } from "../device/rooms";
 import { renderDeviceRooms } from "./device-rooms";
 import { showCreatedRoom } from "./room";
 
@@ -87,13 +89,24 @@ export function renderStartView(root: HTMLElement): void {
     formError,
   );
   root.append(form);
-  // The cursor starts in "Room name" (P2-FIX-37): creating a room needs no click first.
-  roomName.focus();
+  // The cursor starts in "Room name" (P2-FIX-37): creating a room needs no click first. Not on a
+  // phone, where the focus opens the keyboard over the page (P2-FIX-54).
+  if (!isPhoneLayout()) roomName.focus();
 
-  // "Rooms on this device" below the create form (P2-03, FR-UI-01).
+  // "Rooms on this device" below the create form (P2-03, FR-UI-01). On a phone the form fills the
+  // screen, so a list with rooms stands above it: a known room opens with one tap (P2-FIX-54).
   const roomsSlot = h("div", {});
-  root.append(roomsSlot);
-  renderDeviceRooms(roomsSlot, { now: () => Date.now(), navigate });
+  const placeRooms = (phone: boolean): void => {
+    if (phone && listRooms().length > 0) form.before(roomsSlot);
+    else form.after(roomsSlot);
+  };
+  placeRooms(isPhoneLayout());
+  // Without its last room the list gives the place above the form back.
+  renderDeviceRooms(roomsSlot, { now: () => Date.now(), navigate, onRemoved: () => placeRooms(isPhoneLayout()) });
+  const stop = onLayoutChange((phone) => {
+    if (roomsSlot.isConnected) placeRooms(phone);
+    else stop(); // the page is gone
+  });
 
   // A retry with unchanged inputs resumes the same room, even from the main button.
   let pending: { room: string; name: string; creator: RoomCreator } | null = null;

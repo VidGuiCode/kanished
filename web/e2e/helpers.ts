@@ -201,6 +201,16 @@ export async function checklistMenu(page: Page, item: string, action: ChecklistA
   await menu.getByRole("menuitem", { name: action, exact: true }).click();
 }
 
+// labelMenu opens the "⋯" menu of a label row of the open Labels panel and presses one entry, the
+// way a person does (P2-FIX-54).
+export type LabelAction = "Rename" | "Colour" | "Delete";
+export async function labelMenu(page: Page, label: string, action: LabelAction): Promise<void> {
+  await page.getByRole("button", { name: `Actions for: ${label}`, exact: true }).click();
+  const menu = page.getByRole("menu", { name: `Actions for: ${label}`, exact: true });
+  await expect(menu).toBeVisible();
+  await menu.getByRole("menuitem", { name: action, exact: true }).click();
+}
+
 // roomMenuYou opens the Room menu, reads its head line (who you are) and closes it.
 export async function roomMenuYou(page: Page): Promise<string> {
   const menu = await openRoomMenu(page);
@@ -211,8 +221,8 @@ export async function roomMenuYou(page: Page): Promise<string> {
 }
 
 // The side panels the Room menu opens (P2-FIX-29): the menu item, the panel, and the element that
-// has the focus once the panel is open (the Labels panel starts in its name field, the others on
-// their close button). The list holds the owner's four panels.
+// has the focus once the panel is open (the Labels panel starts in its name field, on a phone on its
+// close button like the others). The list holds the owner's four panels.
 const SIDE_PANELS = [
   { name: "People", item: "people", panel: ".members-panel", focus: ".members-close" },
   { name: "Labels", item: "labels", panel: ".labels-panel", focus: ".label-name-input" },
@@ -268,13 +278,15 @@ export async function expectOneSidePanelPerPair(page: Page, phone: boolean): Pro
   expect(labels.slice(0, SIDE_PANELS.length + 1)).toEqual([...SIDE_PANELS.map((p) => p.name), "AI agents"]);
   const opener = page.locator(roomMenuButton(page));
   let n = 0;
+  // No panel opens the keyboard of a phone (P2-FIX-54).
+  const focusOf = (p: (typeof SIDE_PANELS)[number]): string => (phone ? 'button[aria-label="Close"]' : p.focus);
   for (const first of SIDE_PANELS) {
     for (const second of SIDE_PANELS) {
       if (first === second) continue;
       const what = `${first.name} then ${second.name}`;
       await openSidePanel(page, first);
       await expect(page.locator(`aside.side-panel${first.panel}`), what).toBeVisible();
-      await expect(page.locator(`${first.panel} ${first.focus}`), what).toBeFocused();
+      await expect(page.locator(`${first.panel} ${focusOf(first)}`), what).toBeFocused();
       // The second panel cannot be opened over the first: the way to it is out of reach.
       expect(await outOfReach(opener), what).toEqual({ inert: true, covered: true });
       await closeSidePanel(page, first.panel, n, phone);
@@ -284,7 +296,7 @@ export async function expectOneSidePanelPerPair(page: Page, phone: boolean): Pro
       await openSidePanel(page, second);
       await expect(page.locator(`aside.side-panel${second.panel}`), what).toBeVisible();
       await expect(page.locator(".side-panel"), what).toHaveCount(1);
-      await expect(page.locator(`${second.panel} ${second.focus}`), what).toBeFocused();
+      await expect(page.locator(`${second.panel} ${focusOf(second)}`), what).toBeFocused();
       // The menu is closed again.
       await expect(page.locator(".menu"), what).toHaveCount(0);
 

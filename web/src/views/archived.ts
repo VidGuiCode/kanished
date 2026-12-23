@@ -2,7 +2,9 @@
 // field, and Restore / Delete on editable sessions. The panel follows the board live.
 import { confirmDialog } from "../ui/dialog";
 import { h } from "../ui/dom";
+import { isPhoneLayout } from "../ui/media";
 import { renderSidePanel } from "../ui/side-panel";
+import { closeToast } from "../ui/toast";
 import { archivedCards } from "../model/derived";
 import { T_CARD_DELETED, T_CARD_RESTORED } from "../model/types";
 import { canEdit } from "../room/session";
@@ -19,6 +21,8 @@ export type ArchivedPanelOpts = {
 // search field and the rows.
 export function renderArchivedPanel(session: RoomSession, o: ArchivedPanelOpts): HTMLElement {
   let filterText = "";
+  // "Card archived" with Undo would lie over the list that shows the card (P2-FIX-54).
+  closeToast();
   const sp = renderSidePanel({
     name: "archived",
     label: "Archived cards",
@@ -56,6 +60,10 @@ export function renderArchivedPanel(session: RoomSession, o: ArchivedPanelOpts):
       }
       return [search, list];
     },
+    // With cards in the list a person types what they look for at once. Not on a phone, where the
+    // focus opens the keyboard over the list (P2-FIX-54).
+    initialFocus: (panel) =>
+      !isPhoneLayout() && archivedCards(session.state).length > 0 ? panel.querySelector<HTMLElement>(".archived-search") : null,
     onClose: o.onClose,
   });
   return sp.panel;

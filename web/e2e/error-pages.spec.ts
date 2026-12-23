@@ -145,7 +145,7 @@ test.describe("error pages, the start page and the Share dialog (P2-FIX-37)", ()
     await waitForStoredChanges(page);
   });
 
-  test("Share: the link fields have names, Reset link is a danger button with a gap from Copy", async ({ page }) => {
+  test("Share: the link fields have names, Reset link is quiet until it is pointed at, with a gap from Copy", async ({ page }) => {
     await createRoom(page, { roomName: `Share ${mark()}` });
     await waitForStoredChanges(page);
     await page.click(".share-button");
@@ -165,11 +165,10 @@ test.describe("error pages, the start page and the Share dialog (P2-FIX-37)", ()
         const s = getComputedStyle(el);
         return { text: s.color, border: s.borderTopColor };
       });
-      expect(look, role).toEqual({ text: danger, border: danger });
-      // Copy and the QR button keep the plain look.
-      for (const plain of [".share-copy", ".share-qr-toggle"]) {
-        expect(await row.locator(plain).evaluate((el) => getComputedStyle(el).color), `${role} ${plain}`).not.toBe(danger);
-      }
+      // The look of every small remove action (P2-FIX-54): grey, and red under the pointer.
+      expect(look, role).toEqual({ text: await tokenColour(page, "--muted"), border: await tokenColour(page, "--border") });
+      await reset.hover();
+      await expect.poll(() => reset.evaluate((el) => getComputedStyle(el).color), role).toBe(danger);
       // A clear gap under Copy, so one is not pressed for the other.
       const copy = await boxOf(row.locator(".share-copy"));
       const resetBox = await boxOf(reset);

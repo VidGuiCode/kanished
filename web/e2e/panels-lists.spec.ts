@@ -3,7 +3,7 @@
 // a line that does not break exist only in a browser with the real stylesheet.
 import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
-import { addCard, boxOf, card, createRoom, mark, roomMenu, waitForStoredChanges } from "./helpers";
+import { addCard, boxOf, card, createRoom, labelMenu, mark, roomMenu, waitForStoredChanges } from "./helpers";
 
 const T = 10_000;
 
@@ -84,7 +84,7 @@ test.describe("panels and lists (P2-FIX-36)", () => {
     await waitForStoredChanges(page);
   });
 
-  test("every Archived row has the same two lines and a divider, whatever the title's length", async ({ page }) => {
+  test("every Archived row has the same two lines and an edge of its own, whatever the title's length", async ({ page }) => {
     const short = `A ${mark()}`;
     const long = `A much longer card title that cannot fit on one line of the panel ${mark()}`;
     for (const title of [short, long]) {
@@ -108,7 +108,7 @@ test.describe("panels and lists (P2-FIX-36)", () => {
         boxOf(row.locator(".archived-restore")),
         boxOf(row.locator(".archived-delete")),
       ]);
-      // inner is the row's height without its divider line.
+      // inner is the row's height without its border.
       const inner = await row.evaluate((el) => el.clientHeight);
       return { r, inner, title, where, restore, del };
     };
@@ -132,9 +132,10 @@ test.describe("panels and lists (P2-FIX-36)", () => {
     const flat = taller === a ? b : a;
     expect(taller.title.height).toBeGreaterThan(flat.title.height);
     expect(taller.inner - flat.inner).toBe(taller.title.height - flat.title.height);
-    // A line divides the rows.
+    // Every row is a piece of paper of its own, with a gap to the next one (P2-FIX-54).
     const borders = await rows.evaluateAll((els) => els.map((el) => getComputedStyle(el).borderTopWidth));
-    expect(borders).toEqual(["0px", "1px"]);
+    expect(borders).toEqual(["1px", "1px"]);
+    expect(Math.abs(a.r.y - b.r.y)).toBeGreaterThanOrEqual((a.r.y < b.r.y ? a : b).r.height + 8);
   });
 
   test("a label's colour is chosen with the same dots when it is made and when it is changed; a dot has the chip's colours", async ({ page }) => {
@@ -142,7 +143,7 @@ test.describe("panels and lists (P2-FIX-36)", () => {
     await roomMenu(page, "labels");
     const panel = page.locator(".labels-panel");
     await panel.locator(".label-name-input").fill(name);
-    await panel.locator(".label-new .swatch-red").click();
+    await panel.locator(".label-new .label-swatch:has(.swatch-red)").click();
     await expect(panel.locator(".label-new .label-colour-name")).toHaveText("Red");
     await panel.locator(".label-create").click();
     const chip = panel.locator(".label-row .label-chip", { hasText: name });
@@ -159,9 +160,8 @@ test.describe("panels and lists (P2-FIX-36)", () => {
 
     // Changing the colour: the same nine dots under the row, no select.
     await expect(panel.locator("select")).toHaveCount(0);
-    const button = panel.locator(".label-recolour");
-    await button.click();
-    await expect(button).toHaveAttribute("aria-expanded", "true");
+    const button = panel.locator(".label-menu-button");
+    await labelMenu(page, name, "Colour");
     const dots = panel.locator(".label-row-colours");
     await expect(dots.locator(".label-swatch")).toHaveCount(9);
     await expect(dots.locator("input:checked")).toHaveValue("red");
@@ -177,7 +177,7 @@ test.describe("panels and lists (P2-FIX-36)", () => {
     expect(dotsBox.y).toBeGreaterThan((await boxOf(button)).y);
     expect(dotsBox.y + dotsBox.height).toBeLessThanOrEqual(rowBox.y + rowBox.height + 1);
 
-    await dots.locator(".swatch-teal").click();
+    await dots.locator(".label-swatch:has(.swatch-teal)").click();
     await expect(chip).toHaveAttribute("data-color", "teal");
     await expect(dots.locator(".label-colour-name")).toHaveText("Teal");
     await waitForStoredChanges(page);
@@ -187,8 +187,8 @@ test.describe("panels and lists (P2-FIX-36)", () => {
     expect(tealDot.ring).toBe(teal.text);
     expect(teal.fill).not.toBe(red.fill);
 
-    // The button closes the dots again and keeps the focus.
-    await button.click();
+    // The entry closes the dots again, and the button of the menu has the focus.
+    await labelMenu(page, name, "Colour");
     await expect(dots).toHaveCount(0);
     await expect(button).toBeFocused();
   });

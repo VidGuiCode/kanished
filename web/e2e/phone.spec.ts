@@ -10,6 +10,7 @@ import {
   createRoom,
   expectOneSidePanelPerPair,
   expectOnTop,
+  labelMenu,
   mark,
   openBoard,
   openRoomMenu,
@@ -705,21 +706,22 @@ test.describe("phone layout polish (P2-FIX-24)", () => {
     await waitForStoredChanges(page);
   });
 
-  test("a label row is two lines: chip and count, then Rename, the colour and Delete together", async ({ page }) => {
+  test("a label row is one line: chip and count at the left, one menu button at the right (P2-FIX-54)", async ({ page }) => {
     await createRoom(page);
     await roomMenu(page, "labels");
     await expect(page.locator(".labels-panel")).toBeVisible();
-    for (const name of [`Bug ${mark()}`, `A longer label ${mark()}`]) {
+    // The longest name allowed (40 characters) too.
+    for (const name of [`Bug ${mark()}`, `Long ${mark()} ${"x".repeat(40)}`.slice(0, 40)]) {
       await page.fill(".labels-panel .label-name-input", name);
       await page.click(".labels-panel .label-create");
       await expect(page.locator(".labels-panel .label-chip", { hasText: name })).toBeVisible();
     }
 
-    // lines gives, per row, the line (0 or 1) of chip, count, Rename, colour and Delete.
+    // lines gives, per row, the line (0 or 1) of chip, count and menu button.
     const lines = async (): Promise<number[][]> =>
       page.evaluate(() =>
         Array.from(document.querySelectorAll(".labels-panel .label-row")).map((row) => {
-          const ys = Array.from(row.querySelectorAll(".label-chip, .label-count, .label-rename, .label-recolour, .label-delete")).map((el) => {
+          const ys = Array.from(row.querySelectorAll(".label-chip, .label-count, .label-menu-button")).map((el) => {
             const r = el.getBoundingClientRect();
             return Math.round(r.y + r.height / 2);
           });
@@ -728,9 +730,12 @@ test.describe("phone layout polish (P2-FIX-24)", () => {
         }),
       );
     await expect.poll(lines).toEqual([
-      [0, 0, 1, 1, 1],
-      [0, 0, 1, 1, 1],
+      [0, 0, 0],
+      [0, 0, 0],
     ]);
+    // The buttons stand under each other at the right edge.
+    const buttons = await page.locator(".label-menu-button").evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().right)));
+    expect(buttons).toEqual([348, 348]);
     // Nothing reaches past the panel.
     const overflow = await page.evaluate(() => {
       const panel = document.querySelector(".labels-panel");
@@ -768,10 +773,11 @@ test.describe("consistency leftovers (P2-FIX-27)", () => {
     await expect(page.locator(".labels-panel")).toBeVisible();
     const field = ".labels-panel .label-name-input";
     // P2-FIX-38: a field is a well, with the --field fill, the --border-control line and 10 px
-    // corners. The panel opens with the focus in this field, and a field that has the focus has
+    // corners. The panel opens on its Close button (P2-FIX-54). A field that has the focus has
     // the focus colour as its line, so the resting look is read after the focus left it. The line
     // changes its colour over 120 ms, so both colours are polled.
-    await expect(page.locator(field)).toBeFocused();
+    await expect(page.locator(".labels-close")).toBeFocused();
+    await page.locator(field).focus();
     await expect.poll(() => styleOf(page, field, "border-top-color")).toBe(await tokenColour(page, "--focus"));
     await page.locator(field).blur();
     expect(await styleOf(page, field, "background-color")).toBe(await tokenColour(page, "--field"));
@@ -791,7 +797,7 @@ test.describe("consistency leftovers (P2-FIX-27)", () => {
     await page.fill(field, name);
     await page.click(".labels-panel .label-create");
     await expect(page.locator(".labels-panel .label-chip", { hasText: name })).toBeVisible();
-    await page.click(".labels-panel .label-rename");
+    await labelMenu(page, name, "Rename");
     await expect(page.locator(".dialog .dialog-label")).toBeVisible();
     expect(await styleOf(page, ".dialog .dialog-label", "font-size")).toBe("13.6px");
     expect(await styleOf(page, ".dialog .dialog-label", "font-weight")).toBe("600");
@@ -1385,11 +1391,11 @@ test.describe("phone card sheet and fields fit (P2-FIX-33)", () => {
     await page.click(".card-panel-close");
     await expect(page.locator(".card-panel")).toHaveCount(0);
 
-    // The Labels panel with a label row (its Colour button) and the new-label field.
+    // The Labels panel with a label row and the new-label field.
     await roomMenu(page, "labels");
     await page.fill(".labels-panel .label-name-input", `Legal ${mark()}`);
     await page.click(".labels-panel .label-create");
-    await expect(page.locator(".labels-panel .label-recolour")).toBeVisible();
+    await expect(page.locator(".labels-panel .label-menu-button")).toBeVisible();
     expect(await smallText(page)).toEqual([]);
     await page.click(".labels-close");
     await expect(page.locator(".labels-panel")).toHaveCount(0);
@@ -1513,9 +1519,11 @@ test.describe("panels and lists on a phone (P2-FIX-36)", () => {
     await createRoom(page);
     await roomMenu(page, "labels");
     const panel = page.locator(".labels-panel");
-    await panel.locator(".label-name-input").fill(`Bug ${mark()}`);
+    const name = `Bug ${mark()}`;
+    await panel.locator(".label-name-input").fill(name);
     await panel.locator(".label-create").click();
-    await panel.locator(".label-recolour").click();
+    await expect(panel.locator(".label-row")).toBeVisible();
+    await labelMenu(page, name, "Colour");
     const dots = panel.locator(".label-row-colours .label-swatch");
     await expect(dots).toHaveCount(9);
     const boxes = await dots.evaluateAll((els) => els.map((el) => el.getBoundingClientRect()).map((r) => ({ w: r.width, h: r.height, right: r.right })));
@@ -1524,7 +1532,10 @@ test.describe("panels and lists on a phone (P2-FIX-36)", () => {
       expect(b.h).toBeGreaterThanOrEqual(44);
       expect(b.right).toBeLessThanOrEqual(360);
     }
-    await panel.locator(".label-row-colours .swatch-blue").click();
+    // What one sees in the target is a circle of 28 px (P2-FIX-54).
+    const dot = await boxOf(dots.first().locator(".label-dot"));
+    expect([dot.width, dot.height]).toEqual([28, 28]);
+    await panel.locator(".label-row-colours .label-swatch:has(.swatch-blue)").click();
     await expect(panel.locator(".label-row .label-chip")).toHaveAttribute("data-color", "blue");
     await expect(panel.locator(".label-row-colours .label-colour-name")).toHaveText("Blue");
     await fits(page);
@@ -1580,13 +1591,89 @@ test.describe("the start page, Share and the error pages on a phone (P2-FIX-37)"
     await expect(page.locator("main.board")).toBeVisible();
   });
 
-  test("the start page starts in Room name and still fits", async ({ page }) => {
+  test("the start page opens without the keyboard, the form is in sight, and known rooms stand above it (P2-FIX-54)", async ({ page }) => {
     await page.goto(`${baseUrl()}/`);
-    await expect(page.locator("#room-name")).toBeFocused();
+    const submit = page.locator(".start-form button[type=submit]");
+    await expect(submit).toBeVisible();
+    await expect(page.locator("#room-name")).not.toBeFocused();
+    // Nearly the whole form is above a keyboard that takes the lower part of the screen.
+    expect((await boxOf(page.locator("#display-name"))).y).toBeLessThan(400);
+    expect((await boxOf(page.locator(".device-rooms"))).y).toBeGreaterThan((await boxOf(submit)).y);
+    await fits(page);
+
+    const { roomName } = await createRoom(page);
+    await waitForStoredChanges(page);
+    await page.goto(`${baseUrl()}/`);
+    const room = page.locator(".device-rooms-open", { hasText: roomName });
+    await expect(room).toBeVisible();
+    expect((await boxOf(room)).y).toBeLessThan(300);
+    expect((await boxOf(page.locator(".device-rooms"))).y).toBeLessThan((await boxOf(page.locator(".start-form"))).y);
     await fits(page);
   });
 
-  test("Share at 360 px: Reset link is a 44 px danger button clear of Copy, and the Scan line stays with the code", async ({ page }) => {
+  test("Labels keeps its heading and Close at the top while it scrolls (P2-FIX-54)", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 420 });
+    await createRoom(page);
+    await roomMenu(page, "labels");
+    const panel = page.locator(".labels-panel");
+    for (const name of ["One", "Two", "Three"]) {
+      await panel.locator(".label-name-input").fill(name);
+      await panel.locator(".label-create").click();
+      await expect(panel.locator(".label-chip", { hasText: name })).toBeVisible();
+    }
+    const top = await panel.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+      return el.scrollTop;
+    });
+    expect(top).toBeGreaterThan(60); // it did scroll
+    const head = await boxOf(panel.locator(".labels-head"));
+    expect([head.x, head.y, head.width]).toEqual([0, 0, 360]);
+    await expectOnTop(panel.locator(".labels-close"));
+    await waitForStoredChanges(page);
+  });
+
+  test("People has one row per person: avatar, name over state and kind, Rename (P2-FIX-54)", async ({ page }) => {
+    const { displayName } = await createRoom(page);
+    await roomMenu(page, "people");
+    const row = page.locator(".member-row").first();
+    await expect(row.locator(".member-name")).toHaveText(`${displayName} (you)`);
+    await expect(row.locator(".member-meta")).toHaveText("Online · Person");
+    const [name, meta, rename, box] = await Promise.all([
+      boxOf(row.locator(".member-name")),
+      boxOf(row.locator(".member-meta")),
+      boxOf(row.locator(".member-rename")),
+      boxOf(row),
+    ]);
+    expect(meta.x).toBe(name.x);
+    expect(meta.y).toBeGreaterThanOrEqual(name.y + name.height);
+    expect(rename.height).toBeGreaterThanOrEqual(44);
+    expect(Math.abs(rename.y + rename.height / 2 - (box.y + box.height / 2))).toBeLessThanOrEqual(1);
+    expect(Math.round(rename.x + rename.width)).toBe(348);
+    await fits(page);
+    await waitForStoredChanges(page);
+  });
+
+  test("Share puts “Share link” first where the phone can share, with Copy and the QR code under it (P2-FIX-54)", async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "share", { configurable: true, value: () => Promise.resolve() });
+    });
+    await createRoom(page);
+    await waitForStoredChanges(page);
+    await page.click(".share-button");
+    const row = page.locator('.share-row[data-role="edit"]');
+    await expect(row.locator(".share-native")).toBeFocused();
+    const [native, copy, qr] = await Promise.all([
+      boxOf(row.locator(".share-native")),
+      boxOf(row.locator(".share-copy")),
+      boxOf(row.locator(".share-qr-toggle")),
+    ]);
+    expect(copy.y).toBeGreaterThanOrEqual(native.y + native.height);
+    expect(qr.y).toBe(copy.y);
+    for (const b of [native, copy, qr]) expect(b.height).toBeGreaterThanOrEqual(44);
+    await fits(page);
+  });
+
+  test("Share at 360 px: Reset link is a quiet 44 px button clear of Copy, and the Scan line stays with the code", async ({ page }) => {
     await createRoom(page);
     await waitForStoredChanges(page);
     await page.click(".share-button");
@@ -1594,11 +1681,11 @@ test.describe("the start page, Share and the error pages on a phone (P2-FIX-37)"
     await expect(dialog.locator(".share-row")).toHaveCount(2);
     await expect(page.getByRole("textbox", { name: "Join link", exact: true })).toBeVisible();
     await expect(page.getByRole("textbox", { name: "View link", exact: true })).toBeVisible();
-    const danger = await tokenColour(page, "--danger");
+    const muted = await tokenColour(page, "--muted");
     for (const role of ["edit", "view"]) {
       const row = dialog.locator(`.share-row[data-role="${role}"]`);
       const reset = row.locator(".share-reset");
-      expect(await reset.evaluate((el) => getComputedStyle(el).color), role).toBe(danger);
+      expect(await reset.evaluate((el) => getComputedStyle(el).color), role).toBe(muted);
       const resetBox = await boxOf(reset);
       const rowBox = await boxOf(row);
       expect(resetBox.height, role).toBeGreaterThanOrEqual(44);

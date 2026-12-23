@@ -79,8 +79,9 @@ export function renderSidePanel(o: SidePanelOpts): SidePanel {
   };
   const onKeyDown = (ev: Event): void => {
     const ke = ev as KeyboardEvent;
-    // Only the panel on top closes: a card panel opened above this one answers Escape instead.
-    if (ke.key === "Escape" && document.querySelector(".dialog") === null && isTopPanel(panel)) {
+    // Only the panel on top closes: a card panel opened above this one answers Escape instead, and
+    // so does a dialog or the menu of a row (P2-FIX-54).
+    if (ke.key === "Escape" && document.querySelector(".dialog, .menu") === null && isTopPanel(panel)) {
       ke.preventDefault();
       close();
     }

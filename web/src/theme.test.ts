@@ -445,12 +445,14 @@ describe("theme.css", () => {
     return body;
   };
 
-  it("every Archived row has the same two lines with a divider between rows (P2-FIX-36)", () => {
+  it("every Archived row has the same two lines, on a piece of paper of its own (P2-FIX-36, P2-FIX-54)", () => {
     const app = stripComments(stylesheet("app.css"));
     const row = ruleBody(app, ".archived-row");
     expect(row).toContain("display: grid");
     expect(row).toContain("grid-template-columns: minmax(0, 1fr) auto");
-    expect(ruleBody(app, ".archived-row + .archived-row")).toContain("border-top: 1px solid var(--border)");
+    expect(row).toContain("border: 1px solid var(--border)");
+    expect(row).toContain("background: var(--bg-raised)");
+    expect(ruleBody(app, ".archived-list")).toContain("gap: var(--space-2)");
     // The title has the first line for itself, whatever its length.
     expect(ruleBody(app, ".archived-card")).toContain("grid-column: 1 / -1");
     expect(ruleBody(app, ".archived-card")).not.toContain("max-width");
@@ -503,7 +505,7 @@ describe("theme.css", () => {
     expect(hot).toContain("color: var(--danger);");
     expect(hot).toContain("border-color: var(--danger);");
     // No remove action sizes itself: the rules of the single classes keep at most a margin.
-    for (const own of ["date-clear", "assignee-remove", "link-delete", "dep-remove", "comment-delete", "label-delete"]) {
+    for (const own of ["date-clear", "assignee-remove", "link-delete", "dep-remove", "comment-delete"]) {
       for (const match of css.matchAll(new RegExp(`(?:^|[},])\\s*\\.${own}\\s*\\{([^}]*)\\}`, "g"))) {
         expect(match[1], own).not.toMatch(/font-size|padding|border|background|color/);
       }

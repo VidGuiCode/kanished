@@ -37,6 +37,15 @@ function wireOptimistic(session: FakeSession): void {
   });
 }
 
+// rowMenu opens the "⋯" menu of a label row and returns it; pick presses one of its entries.
+function rowMenu(panel: HTMLElement, labelId: string): HTMLElement {
+  (panel.querySelector(`[data-focus-key="label:menu:${labelId}"]`) as HTMLElement).click();
+  return document.querySelector(".menu") as HTMLElement;
+}
+function pick(panel: HTMLElement, labelId: string, item: "rename" | "colour" | "delete"): void {
+  (rowMenu(panel, labelId).querySelector(`.label-menu-${item}`) as HTMLElement).click();
+}
+
 function mount(session: FakeSession): HTMLElement {
   wireOptimistic(session);
   const opener = document.createElement("button");
@@ -119,7 +128,7 @@ describe("renderLabelManager", () => {
   it("rename sends label.updated with the new name", async () => {
     const s = sessionWith({ [L1]: { name: "Bug", color: "red" } });
     const panel = mount(s);
-    (panel.querySelector(".label-rename") as HTMLElement).click();
+    pick(panel, L1, "rename");
     await flush();
     const input = document.querySelector<HTMLInputElement>(".dialog-input");
     expect(input?.value).toBe("Bug");
@@ -133,7 +142,7 @@ describe("renderLabelManager", () => {
   it("recolour sends label.updated with the colour", async () => {
     const s = sessionWith({ [L1]: { name: "Bug", color: "red" } });
     const panel = mount(s);
-    (panel.querySelector(".label-recolour") as HTMLElement).click();
+    pick(panel, L1, "colour");
     const teal = panel.querySelector<HTMLInputElement>('.label-row-colours input[value="teal"]');
     teal!.checked = true;
     teal!.dispatchEvent(new Event("change", { bubbles: true }));
@@ -145,7 +154,7 @@ describe("renderLabelManager", () => {
     const s = sessionWith({ [L1]: { name: "Bug", color: "red" } });
     s.state.cards.card1 = { ...(s.state.cards.card1 as Card), labels: [L1] };
     const panel = mount(s);
-    (panel.querySelector(".label-delete") as HTMLElement).click();
+    pick(panel, L1, "delete");
     await flush();
     expect(s.send).not.toHaveBeenCalled();
     expect(document.querySelector(".dialog h2")?.textContent).toBe("Delete label “Bug”?");
@@ -284,43 +293,73 @@ describe("the new-label form's error message (P2-FIX-21)", () => {
 });
 
 describe("the label manager's button hierarchy (P2-FIX-23)", () => {
-  it("Create is the only filled button; Rename is secondary and Delete has the look of every small remove action (P2-FIX-35)", () => {
+  it("Create is the only filled button, and a row has one quiet button (P2-FIX-54)", () => {
     const panel = mount(sessionWith({ [L1]: { name: "Bug", color: "red" }, [L2]: { name: "ui", color: "blue" } }));
     const quiet = ["secondary-button", "danger-button", "muted-button", "remove-button", "icon-button"];
     const filled = Array.from(panel.querySelectorAll("button"))
       .filter((b) => !quiet.some((c) => b.classList.contains(c)))
       .map((b) => b.textContent);
     expect(filled).toEqual(["Create"]);
-    expect(Array.from(panel.querySelectorAll(".label-rename")).map((b) => b.classList.contains("secondary-button"))).toEqual([true, true]);
-    expect(Array.from(panel.querySelectorAll(".label-delete")).map((b) => b.className)).toEqual([
-      "label-delete remove-button",
-      "label-delete remove-button",
+    expect(Array.from(panel.querySelectorAll(".label-row button")).map((b) => b.className)).toEqual([
+      "label-menu-button icon-button",
+      "label-menu-button icon-button",
     ]);
   });
 });
 
 describe("the label rows' layout hooks (P2-FIX-24)", () => {
-  it("keeps Rename, the colour and Delete in one group, so a narrow panel wraps them together", () => {
+  it("a row is the chip, the count and one menu button named after the label (P2-FIX-54)", () => {
     const panel = mount(sessionWith({ [L1]: { name: "Bug", color: "red" } }));
     const row = panel.querySelector(".label-row") as HTMLElement;
-    expect(Array.from(row.children).map((el) => el.classList[0])).toEqual(["label-chip", "label-count", "label-actions"]);
-    const actions = row.querySelector(".label-actions") as HTMLElement;
-    expect(Array.from(actions.children).map((el) => el.classList[0])).toEqual(["label-rename", "label-recolour", "label-delete"]);
+    expect(Array.from(row.children).map((el) => el.classList[0])).toEqual(["label-chip", "label-count", "label-menu-button"]);
+    const button = row.querySelector(".label-menu-button") as HTMLElement;
+    expect(button.getAttribute("aria-label")).toBe("Actions for: Bug");
+    expect(button.getAttribute("aria-haspopup")).toBe("menu");
+    expect(panel.querySelector("select")).toBeNull(); // no second kind of colour control
+    const menu = rowMenu(panel, L1);
+    expect(menu.getAttribute("aria-label")).toBe("Actions for: Bug");
+    expect(Array.from(menu.querySelectorAll("[role=menuitem]")).map((b) => b.textContent)).toEqual(["Rename", "Colour", "Delete"]);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(document.querySelector(".menu")).toBeNull();
+    expect(document.querySelector(".labels-panel")).not.toBeNull(); // the menu answers Escape, not the panel
+    expect(document.activeElement).toBe(button);
   });
 
-  it("the Colour button says whose colour it is and whether its dots are open", () => {
+  it("an entry acts on the label as it is when it is pressed, after another person's change too (P2-FIX-54)", async () => {
+    const s = sessionWith({ [L1]: { name: "Bug", color: "red" } });
+    const panel = mount(s);
+    let menu = rowMenu(panel, L1);
+    s.state.labels = { [L1]: { name: "Defect", color: "red" } };
+    s.notify({ kind: "state" });
+    (menu.querySelector(".label-menu-rename") as HTMLElement).click();
+    await flush();
+    expect(document.querySelector<HTMLInputElement>(".dialog-input")?.value).toBe("Defect");
+    (document.querySelector(".dialog-cancel") as HTMLElement).click();
+
+    menu = rowMenu(panel, L1);
+    s.state.labels = {};
+    s.notify({ kind: "state" });
+    (menu.querySelector(".label-menu-delete") as HTMLElement).click();
+    await flush();
+    expect(document.querySelector(".dialog")).toBeNull();
+    expect(s.send).not.toHaveBeenCalled();
+  });
+
+  it("after a delete the focus is on Close, not lost with the row (P2-FIX-54)", async () => {
     const panel = mount(sessionWith({ [L1]: { name: "Bug", color: "red" } }));
-    const button = panel.querySelector(".label-recolour") as HTMLElement;
-    expect(button.textContent).toBe("Colour");
-    expect(button.getAttribute("aria-label")).toBe("Colour of Bug");
-    expect(button.getAttribute("aria-expanded")).toBe("false");
-    expect(panel.querySelector("select")).toBeNull(); // no second kind of colour control
+    pick(panel, L1, "delete");
+    await flush();
+    (document.querySelector(".dialog-confirm") as HTMLElement).click();
+    await flush();
+    expect(panel.querySelector(".label-row")).toBeNull();
+    expect(document.activeElement).toBe(panel.querySelector(".labels-close"));
   });
 
   it("a viewer's rows have no controls", () => {
     const panel = mount(sessionWith({ [L1]: { name: "Bug", color: "red" } }, "view"));
     expect(panel.querySelector(".label-row")).not.toBeNull();
-    expect(panel.querySelector(".label-actions")).toBeNull();
+    expect(panel.querySelector(".label-menu-button")).toBeNull();
   });
 });
 
@@ -382,13 +421,11 @@ describe("one colour control for a new label and for an existing one (P2-FIX-36)
   const COLOURS = ["gray", "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink"];
   const dotsOf = (group: Element): string[] => Array.from(group.querySelectorAll("input[type=radio]")).map((r) => (r as HTMLInputElement).value);
   const rowDots = (panel: HTMLElement): HTMLElement | null => panel.querySelector(".label-row-colours");
-  const recolour = (panel: HTMLElement, labelId: string): HTMLElement =>
-    panel.querySelector(`[data-focus-key="label:colour:${labelId}"]`) as HTMLElement;
 
   it("Colour opens the form's dots under the row, with the label's colour chosen", () => {
     const panel = mount(sessionWith({ [L1]: { name: "Bug", color: "red" } }));
     expect(rowDots(panel)).toBeNull();
-    recolour(panel, L1).click();
+    pick(panel, L1, "colour");
     const group = rowDots(panel) as HTMLElement;
     expect(group.parentElement?.classList.contains("label-row")).toBe(true);
     expect(group.getAttribute("role")).toBe("radiogroup");
@@ -401,14 +438,13 @@ describe("one colour control for a new label and for an existing one (P2-FIX-36)
       Array.from(form.querySelectorAll("label")).map((l) => l.className),
     );
     expect(group.querySelector<HTMLInputElement>("input:checked")?.value).toBe("red");
-    expect(recolour(panel, L1).getAttribute("aria-expanded")).toBe("true");
     // The chosen dot has the focus, so the arrow keys work at once.
     expect(document.activeElement).toBe(group.querySelector("input:checked"));
   });
 
   it("the two groups are separate radio groups: a choice in one leaves the other alone", () => {
     const panel = mount(sessionWith({ [L1]: { name: "Bug", color: "red" } }));
-    recolour(panel, L1).click();
+    pick(panel, L1, "colour");
     const row = rowDots(panel)!.querySelector<HTMLInputElement>("input")!;
     const form = panel.querySelector<HTMLInputElement>(".label-new .label-colour-group input")!;
     expect(row.name).not.toBe(form.name);
@@ -417,7 +453,7 @@ describe("one colour control for a new label and for an existing one (P2-FIX-36)
 
   it("the name of the chosen colour stands after the dots, in the row and in the form", () => {
     const panel = mount(sessionWith({ [L1]: { name: "Bug", color: "red" } }));
-    recolour(panel, L1).click();
+    pick(panel, L1, "colour");
     expect(rowDots(panel)!.querySelector(".label-colour-name")?.textContent).toBe("Red");
     const form = panel.querySelector(".label-new .label-colour-group") as HTMLElement;
     expect(form.querySelector(".label-colour-name")?.textContent).toBe("Gray");
@@ -430,7 +466,7 @@ describe("one colour control for a new label and for an existing one (P2-FIX-36)
   it("a pick recolours the label, keeps the dots open and the focus on the picked dot", async () => {
     const s = sessionWith({ [L1]: { name: "Bug", color: "red" } });
     const panel = mount(s);
-    recolour(panel, L1).click();
+    pick(panel, L1, "colour");
     const blue = rowDots(panel)!.querySelector<HTMLInputElement>('input[value="blue"]')!;
     blue.focus();
     blue.checked = true;
@@ -449,7 +485,7 @@ describe("one colour control for a new label and for an existing one (P2-FIX-36)
     const s = sessionWith({ [L1]: { name: "Bug", color: "red" } });
     const panel = mount(s);
     s.send.mockImplementationOnce(async () => ({ ok: false as const, code: "offline", message: "You are offline." }));
-    recolour(panel, L1).click();
+    pick(panel, L1, "colour");
     const blue = rowDots(panel)!.querySelector<HTMLInputElement>('input[value="blue"]')!;
     blue.checked = true;
     blue.dispatchEvent(new Event("change", { bubbles: true }));
@@ -461,19 +497,32 @@ describe("one colour control for a new label and for an existing one (P2-FIX-36)
 
   it("Colour closes its dots again, and opening another row's dots closes the first", () => {
     const panel = mount(sessionWith({ [L1]: { name: "Bug", color: "red" }, [L2]: { name: "Docs", color: "teal" } }));
-    recolour(panel, L1).click();
+    pick(panel, L1, "colour");
     expect(panel.querySelectorAll(".label-row-colours")).toHaveLength(1);
-    recolour(panel, L2).click();
+    pick(panel, L2, "colour");
     expect(panel.querySelectorAll(".label-row-colours")).toHaveLength(1);
     expect(rowDots(panel)!.getAttribute("aria-label")).toBe("Colour of Docs");
-    expect(recolour(panel, L1).getAttribute("aria-expanded")).toBe("false");
-    recolour(panel, L2).click();
+    pick(panel, L2, "colour");
     expect(rowDots(panel)).toBeNull();
-    expect(document.activeElement).toBe(recolour(panel, L2));
+    expect(document.activeElement).toBe(panel.querySelector(`[data-focus-key="label:menu:${L2}"]`));
   });
 
-  it("a viewer has no Colour button", () => {
+  it("a viewer has no way to the colours", () => {
     const panel = mount(sessionWith({ [L1]: { name: "Bug", color: "red" } }, "view"));
-    expect(panel.querySelector(".label-recolour")).toBeNull();
+    expect(panel.querySelector(".label-row button")).toBeNull();
+  });
+});
+
+describe("where the focus starts (P2-FIX-54)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    { matches: false, target: ".label-name-input" },
+    { matches: true, target: ".labels-close" },
+  ])("phone layout $matches: on $target", async ({ matches, target }) => {
+    vi.stubGlobal("matchMedia", () => ({ matches, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    const panel = mount(sessionWith());
+    await flush();
+    expect(document.activeElement).toBe(panel.querySelector(target));
   });
 });

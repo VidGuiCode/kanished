@@ -274,15 +274,15 @@ test.describe("panel layout polish (P2-FIX-24)", () => {
       await expect(page.locator(".labels-panel .label-chip", { hasText: name })).toBeVisible();
     }
 
-    // Per row: how many different lines chip, count, Rename, colour and Delete sit on.
+    // Per row: how many different lines chip, count and the menu button sit on.
     const linesPerRow = async (): Promise<number[]> =>
       page.evaluate(() =>
         Array.from(document.querySelectorAll(".labels-panel .label-row")).map((row) => {
-          const ys = Array.from(row.querySelectorAll(".label-chip, .label-count, .label-rename, .label-recolour, .label-delete")).map((el) => {
+          const ys = Array.from(row.querySelectorAll(".label-chip, .label-count, .label-menu-button")).map((el) => {
             const r = el.getBoundingClientRect();
             return Math.round((r.y + r.height / 2) / 4);
           });
-          return ys.length === 5 ? new Set(ys).size : -1;
+          return ys.length === 3 ? new Set(ys).size : -1;
         }),
       );
     await expect.poll(linesPerRow).toEqual([1, 1]);
