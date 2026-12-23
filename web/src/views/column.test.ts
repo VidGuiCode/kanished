@@ -57,15 +57,15 @@ describe("renderColumn", () => {
     document.body.replaceChildren();
   });
 
-  it("card decorations follow random card ids through filtering and reordering", () => {
+  it("draws the visible cards in the given order, skips an unknown id, and ticks the cards of a Done column", () => {
     const { ctx } = makeCtx();
     const col = ctx.state.columns[0]!;
-    const designs = (ids: string[]) => Array.from(renderColumn(ctx, col, ids).querySelectorAll(".card-item"),
-      (item) => item.getAttribute("data-design"));
+    const drawn = (ids: string[]) => Array.from(renderColumn(ctx, col, ids).querySelectorAll(".card"),
+      (card) => card.getAttribute("data-card-id"));
     ctx.state.cards["d1"] = ctx.state.cards.card1!;
-    expect(designs(["card1", "d1"])).toEqual(["flower", "check"]);
-    expect(designs(["d1", "card1"])[1]).toBe(designs(["card1"])[0]);
-    expect(designs(["missing"])).toEqual([]);
+    expect(drawn(["card1", "d1"])).toEqual(["card1", "d1"]);
+    expect(drawn(["d1", "card1"])).toEqual(["d1", "card1"]);
+    expect(drawn(["missing"])).toEqual([]);
     const done = renderColumn(ctx, { ...col, done: true });
     expect(done.querySelector(".finish-star")?.getAttribute("aria-hidden")).toBe("true");
     expect(renderColumn(ctx, col).querySelector(".finish-star")).toBeNull();

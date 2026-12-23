@@ -11,6 +11,8 @@ describe("initials", () => {
 
   it("is code-point safe with an emoji first character", () => {
     expect(initials("😀 Ana")).toBe("😀A");
+    expect(initials("Ana (Berlin)")).toBe("AB");
+    expect(initials("()")).toBe("?");
   });
 
   it("empty → ?", () => {

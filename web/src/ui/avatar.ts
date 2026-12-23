@@ -3,9 +3,13 @@
 import { h } from "./dom";
 
 // initials returns the badge text of a name: the first code point of the first two words,
-// uppercased ("Ana Lima" → "AL", "bo" → "B"); "?" when the name has none.
+// uppercased ("Ana Lima" → "AL", "bo" → "B"); "?" when the name has none. Brackets, quotes and other
+// ASCII punctuation in front of a word are skipped ("Ana (Berlin)" → "AB").
 export function initials(name: string): string {
-  const words = name.split(" ").filter((w) => w.length > 0);
+  const words = name
+    .split(" ")
+    .map((w) => w.replace(/^[!-/:-@[-`{-~]+/, ""))
+    .filter((w) => w.length > 0);
   const firstWord = words[0] ?? "";
   const secondWord = words[1] ?? "";
   if (firstWord === "") return "?";

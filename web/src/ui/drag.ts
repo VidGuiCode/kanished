@@ -182,6 +182,9 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
     ghost.classList.add("drag-ghost");
     ghost.classList.remove("dragging");
     ghost.style.width = `${src.el.getBoundingClientRect().width}px`;
+    // The paper of a note comes from its column (app.css), which the ghost leaves.
+    const look = getComputedStyle(src.el);
+    for (const name of ["--paper", "--paper-edge"]) ghost.style.setProperty(name, look.getPropertyValue(name));
     document.body.append(ghost);
     moveGhost(x, y);
     placeholder = document.createElement(src.kind === "card" ? "li" : "div");

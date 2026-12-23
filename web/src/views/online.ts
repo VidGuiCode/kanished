@@ -165,17 +165,21 @@ export function renderAvatarStack(session: RoomSession, presence: Presence, o: {
     shown = key;
     button.setAttribute("aria-label", label);
 
-    type Face = { id: string; name: string; online: boolean };
+    // name gives the initials, label is what the tooltip says (“Ana (you)”).
+    type Face = { id: string; name: string; label: string; online: boolean };
     const faces: Face[] = [
-      ...online.map((p): Face => ({ id: p.memberId, name: onlineLabel(p), online: !offline })),
-      ...others.map((id): Face => ({ id, name: getOwn(session.state.members, id)?.name ?? "", online: false })),
+      ...online.map((p): Face => ({ id: p.memberId, name: p.name, label: onlineLabel(p), online: !offline })),
+      ...others.map((id): Face => {
+        const name = getOwn(session.state.members, id)?.name ?? "";
+        return { id, name, label: name, online: false };
+      }),
     ];
     clear(avatars);
     const visible = faces.length > STACK_MAX ? faces.slice(0, STACK_MAX - 1) : faces;
     for (const face of visible) {
       const avatar = renderAvatar(face.name, face.id);
       // The native tooltip of one avatar names that person, with the state in words.
-      avatar.title = face.online ? `${face.name}, online` : face.name;
+      avatar.title = face.online ? `${face.label}, online` : face.label;
       if (face.online) avatar.classList.add("is-online");
       avatars.append(avatar);
     }

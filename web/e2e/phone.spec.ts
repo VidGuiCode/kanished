@@ -733,7 +733,7 @@ test.describe("consistency leftovers (P2-FIX-27)", () => {
     await expect.poll(() => styleOf(page, field, "border-top-color")).toBe(await tokenColour(page, "--border-control"));
     expect(await styleOf(page, field, "border-top-width")).toBe("1px");
     expect(await styleOf(page, field, "border-top-style")).toBe("solid");
-    expect(await styleOf(page, field, "border-top-left-radius")).toBe("4px");
+    expect(await styleOf(page, field, "border-top-left-radius")).toBe("8px");
     expect(await styleOf(page, field, "font-family")).toBe(await styleOf(page, "body", "font-family"));
     // Its label: 0.85rem (13.6 px), semibold, on a line of its own.
     const fieldLabel = ".labels-panel .label-new > label";

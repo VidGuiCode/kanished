@@ -6,7 +6,8 @@
   /* ---- Type: system fonts only, nothing loaded (PRD §7, FR-UI-03). ------------------------ */
   --font-sans: "Segoe UI Variable Text", "Segoe UI Variable", -apple-system, BlinkMacSystemFont,
     "SF Pro Text", system-ui, "Segoe UI", Roboto, sans-serif;
-  --font-display: Georgia, "Iowan Old Style", "Palatino Linotype", serif;
+  --font-display: "Segoe UI Variable Display", -apple-system, BlinkMacSystemFont, "SF Pro Display",
+    system-ui, "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, "Cascadia Mono", "SFMono-Regular", Menlo, Consolas, monospace;
 
   /* type scale 12 / 13 / 14 / 16 / 20 / 24 / 32. Nothing is under 12 px. */
@@ -31,15 +32,20 @@
   --bg-tint-b: #f2ecde;
 
   /* ---- Surfaces. --------------------------------------------------------------------------- */
-  --stamp-ink: #202e26;
-  --pin: #ed5c47;
-  --tape-violet: #6551ad;
-  --tape-jade: #14776d;
-  --tape-gold: #f9bd35;
-  --note-yellow: #fff1a1;
-  --note-peach: #ffddc1;
-  --note-mint: #cef1cc;
-  --note-blue: #d1eaff;
+  /* The burst when a card reaches Done. */
+  --confetti-1: #ed5c47;
+  --confetti-2: #f9bd35;
+  --confetti-3: #14776d;
+  --confetti-4: #6551ad;
+  /* The four papers of the columns, each with the ink of its keyline and its folded corner. */
+  --note-yellow: #fff3b8;
+  --note-yellow-edge: #e6cf73;
+  --note-peach: #ffe3cd;
+  --note-peach-edge: #eebf9a;
+  --note-mint: #d8f2d6;
+  --note-mint-edge: #a5d3a4;
+  --note-blue: #d9ecfb;
+  --note-blue-edge: #a6cbe6;
 
   --bg-raised: #fffdf7;
   --bg-raised-2: #f7f4eb;
@@ -130,11 +136,11 @@
   --space-6: 2rem;
 
   /* ---- Radii: the radius grows with the size of the thing. --------------------------------- */
-  --radius-sm: 3px; /* badges, small buttons, menu items */
-  --radius: 4px; /* buttons, inputs */
-  --radius-lg: 5px; /* card tiles, menus, toasts */
-  --radius-xl: 6px; /* column trays, the top bar, form cards */
-  --radius-2xl: 8px; /* drawers, dialogs, the phone sheet */
+  --radius-sm: 6px; /* badges, small buttons, menu items */
+  --radius: 8px; /* buttons, inputs */
+  --radius-lg: 10px; /* card tiles, menus, toasts */
+  --radius-xl: 14px; /* column trays, the top bar, form cards */
+  --radius-2xl: 18px; /* drawers, dialogs, the phone sheet */
   --radius-pill: 999px; /* label chips, avatars, counts */
 
   /* ---- Motion. Every transition is off under prefers-reduced-motion (rule in app.css). ----- */
@@ -155,12 +161,12 @@
   --edge-2: color-mix(in srgb, var(--edge) 50%, transparent);
   --elev-0: none;
   --elev-well: inset 0 0 0 1px var(--edge-1);
-  --elev-1: inset 0 0 0 1px var(--edge-1), 0 2px 0 var(--sh-1);
+  --elev-1: inset 0 0 0 1px var(--edge-1), 0 1px 2px var(--sh-1);
   --elev-2: inset 0 0 0 1px var(--edge-2), 0 3px 6px var(--sh-1);
   --elev-3: 0 2px 4px var(--sh-1), 0 8px 20px var(--sh-2);
   --elev-4: 0 4px 12px var(--sh-1), 0 16px 48px var(--sh-3);
   --elev-pressed: inset 0 0 0 1px var(--edge-2);
-  --elev-accent: 0 2px 0 var(--sh-2);
+  --elev-accent: 0 1px 2px var(--sh-2);
 
   /* Keep the floating layer tokens shared by menus, dialogs and drawers. */
   --glass-blur: 20px;
@@ -168,7 +174,7 @@
   --glass-bg: color-mix(in srgb, var(--glass) 98%, transparent);
   --glass-bg-strong: color-mix(in srgb, var(--glass) 99%, transparent);
   --glass-border: color-mix(in srgb, var(--glass-edge) 75%, transparent);
-  --canvas: linear-gradient(110deg, var(--bg-tint-a), var(--bg) 45%, var(--bg-tint-b));
+  --canvas: linear-gradient(var(--bg), var(--bg));
 
   /* ---- Old names, kept as aliases of the elevation levels. --------------------------------- */
   --shadow-card: var(--elev-1);
@@ -200,15 +206,18 @@
     --bg-tint-a: #1d201c;
     --bg-tint-b: #171a17;
 
-    --stamp-ink: #202e26;
-    --pin: #ff796a;
-    --tape-violet: #a898ff;
-    --tape-jade: #50cabb;
-    --tape-gold: #ffc650;
-    --note-yellow: #433c20;
-    --note-peach: #493128;
-    --note-mint: #243e30;
-    --note-blue: #253a4a;
+    --confetti-1: #ff796a;
+    --confetti-2: #ffc650;
+    --confetti-3: #50cabb;
+    --confetti-4: #a898ff;
+    --note-yellow: #333022;
+    --note-yellow-edge: #565035;
+    --note-peach: #382b25;
+    --note-peach-edge: #5f483c;
+    --note-mint: #21332a;
+    --note-mint-edge: #3a5747;
+    --note-blue: #21303c;
+    --note-blue-edge: #3b5265;
 
     --bg-raised: #292d27;
     --bg-raised-2: #242822;

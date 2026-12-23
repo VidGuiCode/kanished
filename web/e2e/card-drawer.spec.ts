@@ -46,7 +46,7 @@ test.describe("the card drawer (P2-FIX-40)", () => {
     expect(Math.round(box.y)).toBe(12);
     expect(Math.round(1280 - (box.x + box.width))).toBe(12);
     expect(Math.round(720 - (box.y + box.height))).toBe(12);
-    expect(await panel.evaluate((el) => getComputedStyle(el).borderTopLeftRadius)).toBe("8px");
+    expect(await panel.evaluate((el) => getComputedStyle(el).borderTopLeftRadius)).toBe("18px");
 
     // Priority, Start date and Due date: one row, the same width, each label above its field.
     const fields = ["#card-priority", "#card-start-date", "#card-due-date"];

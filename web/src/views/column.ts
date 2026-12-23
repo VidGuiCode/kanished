@@ -321,18 +321,10 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
 
   // Cards: the visible order when the filter bar gave one, else the column's own.
   const list = h("ol", { class: "cards" });
-  const designs = ["stripe", "pin", "dots", "flower", "check", "clip"];
   for (const cardId of visible ?? col.cards) {
     const card = ctx.state.cards[cardId];
     if (card === undefined || card.archived) continue;
-    // Card ids are random. Reuse their entropy so sorting, filtering and reloads
-    // preserve each decoration without storing a preference or sending an event.
-    const design = designs[cardId.charCodeAt(0) % designs.length] ?? "stripe";
-    const li = h("li", {
-      class: "card-item",
-      "data-design": design,
-      "data-lean": cardId.charCodeAt(1) % 2 === 1 ? "right" : "left",
-    });
+    const li = h("li", { class: "card-item" });
     const btn = h(
       "button",
       {
