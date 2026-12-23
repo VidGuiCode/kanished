@@ -112,22 +112,33 @@ let outsideListener: (() => void) | null = null;
 
 function syncOutsideListener(): void {
   if (pickerOpen && outsideListener === null) {
+    // Capture: the picker goes before the clicked control answers, so it still closes when that
+    // control rebuilds the card. The click that opened the picker is past this phase already.
     const listener = (ev: Event) => {
       const target = ev.target;
-      // isConnected: the click that opened the picker keeps bubbling after the re-render
-      // detached its button — that click must not close the picker it just opened.
-      if (target instanceof Node && target.isConnected && sectionRoot()?.contains(target) === false) {
-        pickerOpen = false;
-        rerenderPanel();
-        toggleInDom()?.focus();
-      }
+      if (!(target instanceof Element) || sectionRoot()?.contains(target) !== false) return;
+      // A layer above the card (the Labels panel, a question, a toast) leaves the picker open.
+      if (target.closest(".side-panel, .drawer-backdrop, .dialog-backdrop, .toast") !== null) return;
+      closePicker();
     };
-    outsideListener = () => document.removeEventListener("click", listener);
-    document.addEventListener("click", listener);
+    outsideListener = () => document.removeEventListener("click", listener, true);
+    document.addEventListener("click", listener, true);
   } else if (!pickerOpen && outsideListener !== null) {
     outsideListener();
     outsideListener = null;
   }
+}
+
+// closePicker takes the picker out of the card and leaves the rest of the card as it is. A rebuild
+// here would replace the control under the click, and a tick or a press on it would be lost
+// (P2-FIX-53). The focus stays where the click put it; it goes to the toggle only when nothing has it.
+function closePicker(): void {
+  pickerOpen = false;
+  for (const el of sectionRoot()?.querySelectorAll(".assignee-picker") ?? []) el.remove();
+  const toggle = toggleInDom();
+  toggle?.setAttribute("aria-expanded", "false");
+  if (document.activeElement === null || document.activeElement === document.body) toggle?.focus({ preventScroll: true });
+  syncOutsideListener();
 }
 
 function toggleInDom(): HTMLElement | null {

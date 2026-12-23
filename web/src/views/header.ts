@@ -58,6 +58,7 @@ export interface HeaderActions {
   activity?: () => void; // the room's activity log: owner only
   tokens?: () => void; // the API tokens page: edit and owner links (P3-02)
   tokensOpen?: () => boolean; // the API tokens page is on screen
+  toBoard?: () => void; // back from the API tokens page to the board
   // Filters and Sort are in the menu on a phone, where the filter bar has no row of its own.
   filters?: { open(): void; count(): number; sort(): CardSort; setSort(sort: CardSort): void };
   // The owner key (FR-ROOM-03), owner only. reminder says whether this device still reminds
@@ -78,8 +79,8 @@ export interface BoardHeader {
   // that was opened from the menu gives the focus back to it.
   menuButton(): HTMLButtonElement;
   update(state: BoardState): void;
-  // refresh rewrites what follows something other than the board state: the owner-key chip and
-  // the dot on the phone's menu button.
+  // refresh rewrites what follows something other than the board state: the owner-key chip, the
+  // dot on the phone's menu button and where the phone's back arrow leads.
   refresh(): void;
   // relayout shows the parts of the phone layout or of the desktop layout (P2-19b).
   relayout(): void;
@@ -109,7 +110,19 @@ export function renderBoardHeader(
     renderBrandMark(20),
     h("span", { class: "all-rooms-text" }, "Rooms"),
   );
-  allRooms.addEventListener("click", () => o.navigate("/"));
+  // On a phone the arrow is the one way back (P2-FIX-53): from the API tokens page it leads to the
+  // board, and only from the board to the rooms.
+  const backToBoard = (): (() => void) | null =>
+    isPhoneLayout() && o.actions.tokensOpen?.() === true ? (o.actions.toBoard ?? null) : null;
+  const renderBack = (): void => {
+    const text = allRooms.querySelector(".all-rooms-text");
+    if (text !== null) text.textContent = backToBoard() === null ? "Rooms" : "Back to board";
+  };
+  allRooms.addEventListener("click", () => {
+    const toBoard = backToBoard();
+    if (toBoard !== null) toBoard();
+    else o.navigate("/");
+  });
   const nameEl = h("h1", { class: "board-name" }, session.state.name === "" ? "Unnamed room" : session.state.name);
   nameEl.title = nameEl.textContent;
   const badge = h("span", { class: `role-badge role-${session.role}` }, ROLE_BADGE[session.role] ?? session.role);
@@ -334,6 +347,7 @@ export function renderBoardHeader(
       className: "room-menu",
       align: "end",
       sheet: phone,
+      fallbackFocus: menuButton,
     });
   };
   const openSortMenu = (filters: NonNullable<HeaderActions["filters"]>): void => {
@@ -346,7 +360,13 @@ export function renderBoardHeader(
         radio: true,
         onSelect: () => filters.setSort(value),
       })),
-      { label: "Sort cards", className: "room-menu", sheet: true },
+      {
+        label: "Sort cards",
+        head: h("div", { class: "menu-head" }, h("strong", { class: "menu-head-name" }, "Sort cards")),
+        className: "room-menu",
+        sheet: true,
+        fallbackFocus: menuButton,
+      },
     );
   };
   roomButton.addEventListener("click", () => openRoomMenu(roomButton));
@@ -371,12 +391,16 @@ export function renderBoardHeader(
     phoneDot.hidden = !remind;
     // The dot alone says nothing to a screen reader: the button's name says it in words.
     phoneButton.setAttribute("aria-label", remind ? "Menu. Owner key not saved." : "Menu");
+    renderBack();
   };
   const relayout = (): void => {
     const phone = isPhoneLayout();
+    const focused = document.activeElement === menuButton();
     phoneButton.hidden = !phone;
     roomButton.hidden = phone;
+    if (focused) menuButton().focus(); // the focus does not go with the button of the old layout
     el.classList.toggle("is-phone", phone);
+    renderBack();
   };
   refresh();
   relayout();

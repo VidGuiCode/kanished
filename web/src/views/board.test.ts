@@ -763,7 +763,7 @@ describe("renderBoard filter and sort (P2-14)", () => {
     expect(root.querySelector(".filter-empty")).toBeNull();
   });
 
-  it("on a phone the no-match line carries Clear filters, because the bar's button is inside the sheet (P2-FIX-34)", () => {
+  it("on a phone the filter line carries Clear, and the no-match line does not repeat it (P2-FIX-34, P2-FIX-53)", () => {
     stubMediaQuery(true);
     onTestFinished(() => {
       vi.unstubAllGlobals();
@@ -781,13 +781,46 @@ describe("renderBoard filter and sort (P2-14)", () => {
     } finally {
       vi.useRealTimers();
     }
-    const clear = root.querySelector(".filter-empty .filter-clear") as HTMLButtonElement;
-    expect(clear.textContent).toBe("Clear filters");
-    expect(clear.type).toBe("button");
+    expect(root.querySelector(".filter-empty")?.textContent).toBe("No cards match these filters.");
+    const clear = root.querySelector(".filter-line-clear") as HTMLButtonElement;
+    expect(clear.hidden).toBe(false);
+    expect(clear.getAttribute("aria-label")).toBe("Clear filters");
     clear.click();
+    expect(clear.hidden).toBe(true);
     expect(root.querySelector(".filter-empty")).toBeNull();
     expect(root.querySelectorAll('[data-column-id="colA"] .card')).toHaveLength(2);
     expect((root.querySelector(".filter-search") as HTMLInputElement).value).toBe("");
+    expect(document.activeElement).toBe(root.querySelector(".header-menu-button"));
+  });
+
+  it("Reset beside the sort note goes back to manual order; a redraw keeps the button (P2-FIX-53)", () => {
+    for (const phone of [false, true]) {
+      stubMediaQuery(phone);
+      onTestFinished(() => {
+        vi.unstubAllGlobals();
+      });
+      const root = document.createElement("div");
+      document.body.append(root);
+      const session = makeFakeSession(makeState(), "edit");
+      renderBoard(root, session);
+      const select = root.querySelector(".filter-sort-select") as HTMLSelectElement;
+      select.value = "due";
+      select.dispatchEvent(new Event("change"));
+      expect(root.querySelector(".filter-note")?.textContent).toBe(
+        phone ? "Sorted by due date" : "Cards are sorted by due date. Choose Manual order to drag them.",
+      );
+      const reset = root.querySelector(".sort-reset") as HTMLButtonElement;
+      expect(reset.textContent).toBe("Reset");
+      reset.focus();
+      session.notify();
+      expect(root.querySelector(".sort-reset")).toBe(reset);
+      expect(document.activeElement).toBe(reset);
+      reset.click();
+      expect(select.value).toBe("manual");
+      expect(root.querySelector(".filter-note")).toBeNull();
+      expect(document.activeElement).toBe(select);
+      root.remove();
+    }
   });
 
   it("sort not manual shows the hint and turns dragging off; Manual order turns it back on", async () => {
@@ -2753,10 +2786,11 @@ describe("renderBoard: the phone bar (P2-FIX-39)", () => {
       secret: new Uint8Array(32).fill(2),
     };
     const api = { listTokens: vi.fn(async () => []), createToken: vi.fn(), revokeToken: vi.fn() };
-    const cleanup = renderBoard(root, session, { tokensApi: api as unknown as ApiClient, address: memoryAddress() });
+    const address = memoryAddress();
+    const cleanup = renderBoard(root, session, { tokensApi: api as unknown as ApiClient, address });
     const slot = root.querySelector(".board-header > .header-tabs") as HTMLElement;
     const menu = root.querySelector(".header-menu-button") as HTMLButtonElement;
-    return { root, session, cleanup, slot, menu };
+    return { root, session, cleanup, slot, menu, address };
   }
 
   const menuLabels = (): string[] =>
@@ -2836,7 +2870,7 @@ describe("renderBoard: the phone bar (P2-FIX-39)", () => {
     expect(button().disabled).toBe(false);
   });
 
-  it("Filters in the menu sheet opens the filter sheet; Done gives the focus back to the three-line button", () => {
+  it("Filters in the menu sheet opens the filter sheet; its last button gives the focus back to the three-line button", () => {
     const { root, menu } = mountPhone();
     // The bar has no Filters button of its own any more.
     expect(root.querySelector(".filter-toggle")).toBeNull();
@@ -2844,16 +2878,15 @@ describe("renderBoard: the phone bar (P2-FIX-39)", () => {
     expect(document.querySelector(".menu")?.classList.contains("menu-sheet")).toBe(true);
     expect(meta("menu-filters")).toBe("None");
     (document.querySelector(".menu .menu-filters") as HTMLElement).click();
-    const sheet = root.querySelector(".filter-sheet") as HTMLElement;
-    expect(sheet.hidden).toBe(false);
-    expect(document.activeElement).toBe(sheet.querySelector(".filter-search"));
+    const sheet = document.querySelector(".filter-sheet") as HTMLElement;
+    expect(document.activeElement).toBe(sheet.querySelector(".filter-sheet-close"));
 
     // One filter on: Blocked.
-    (Array.from(sheet.querySelectorAll<HTMLButtonElement>(".filter-menu-button")).find((b) => b.textContent === "Blocked") as HTMLButtonElement).click();
-    const options = document.querySelector(".filter-menu") as HTMLElement;
-    (Array.from(options.querySelectorAll("button")).find((b) => b.textContent === "Blocked") as HTMLButtonElement).click();
-    (sheet.querySelector(".filter-sheet-done") as HTMLElement).click();
-    expect(sheet.hidden).toBe(true);
+    (Array.from(sheet.querySelectorAll<HTMLButtonElement>(".filter-chip")).find((b) => b.textContent === "Blocked") as HTMLButtonElement).click();
+    const done = sheet.querySelector(".filter-sheet-done") as HTMLElement;
+    expect(done.textContent).toBe("Show 0 cards");
+    done.click();
+    expect(document.querySelector(".filter-sheet")).toBeNull();
     expect(document.activeElement).toBe(menu);
 
     // The menu says that a filter is on.
@@ -2875,6 +2908,84 @@ describe("renderBoard: the phone bar (P2-FIX-39)", () => {
     expect(sessionStorage.length).toBeGreaterThan(0);
     menu.click();
     expect(meta("menu-sort")).toBe("Priority");
+  });
+
+  it("the browser's Forward to the API tokens page closes the filter sheet for good (P2-FIX-53)", () => {
+    const { root, menu, address } = mountPhone("owner");
+    menu.click();
+    (document.querySelector(".menu .menu-filters") as HTMLElement).click();
+    expect(document.querySelector(".filter-sheet")).not.toBeNull();
+    address.show("tokens");
+    expect(document.querySelector(".filter-sheet")).toBeNull();
+    expect(root.hasAttribute("inert")).toBe(false);
+    address.show("board");
+    expect(document.querySelector(".filter-sheet")).toBeNull();
+  });
+
+  it("while the API tokens page is open the arrow in the bar leads to the board, not out of the room (P2-FIX-53)", () => {
+    const { root, address } = mountPhone("owner");
+    const arrow = root.querySelector(".all-rooms-button") as HTMLButtonElement;
+    expect(arrow.textContent).toBe("Rooms");
+    address.show("tokens");
+    expect(arrow.textContent).toBe("Back to board");
+    const before = location.pathname;
+    arrow.click();
+    expect(address.current()).toBe("board");
+    expect(root.querySelector(".tokens-page")).toBeNull();
+    expect(arrow.textContent).toBe("Rooms");
+    expect(location.pathname).toBe(before);
+  });
+
+  it("after a layout change the focus goes to the menu button in view: a side panel, the Room menu, the filter sheet, a column's menu (P2-FIX-53)", () => {
+    // This layout tells its listeners when it changes, as a browser does.
+    let phone = true;
+    const listeners = new Set<(ev: { matches: boolean }) => void>();
+    vi.stubGlobal("matchMedia", () => ({
+      get matches() {
+        return phone;
+      },
+      addEventListener: (_: string, cb: (ev: { matches: boolean }) => void) => listeners.add(cb),
+      removeEventListener: (_: string, cb: (ev: { matches: boolean }) => void) => listeners.delete(cb),
+    }));
+    const session = makeFakeSession(makeState(), "edit");
+    const page = document.createElement("div");
+    document.body.append(page);
+    const cleanup = renderBoard(page, session);
+    const phoneButton = page.querySelector(".header-menu-button") as HTMLElement;
+    const roomButton = page.querySelector(".room-menu-button") as HTMLElement;
+    const flip = (to: boolean): void => {
+      phone = to;
+      for (const cb of Array.from(listeners)) cb({ matches: to });
+    };
+
+    phoneButton.click();
+    (document.querySelector(".menu .menu-labels") as HTMLElement).click();
+    flip(false);
+    (document.querySelector(".labels-close") as HTMLElement).click();
+    expect(document.activeElement).toBe(roomButton);
+
+    roomButton.click();
+    expect(document.querySelector(".room-menu")).not.toBeNull();
+    flip(true);
+    expect(document.querySelector(".room-menu")).toBeNull();
+    expect(document.activeElement).toBe(phoneButton);
+
+    phoneButton.click();
+    (document.querySelector(".menu .menu-filters") as HTMLElement).click();
+    expect(document.querySelector(".filter-sheet")).not.toBeNull();
+    flip(false);
+    expect(document.querySelector(".filter-sheet")).toBeNull();
+    expect(document.activeElement).toBe(roomButton);
+
+    // The menu of a column: its button is another one in the other layout.
+    flip(true);
+    (page.querySelector(".column-tabs-menu") as HTMLElement).click();
+    expect(document.querySelector(".menu")).not.toBeNull();
+    flip(false);
+    expect(document.querySelector(".menu")).toBeNull();
+    expect(document.activeElement).toBe(roomButton);
+    cleanup();
+    expect(listeners.size).toBe(0);
   });
 
   it("the API tokens page hides the tab row with the board, and Back to board shows it again", () => {

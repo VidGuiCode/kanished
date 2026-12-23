@@ -173,6 +173,31 @@ describe("renderAssigneesSection", () => {
     expect(document.activeElement?.classList.contains("assignee-assign")).toBe(true);
   });
 
+  it("a click on another control of the card closes the picker, keeps the control and leaves the focus there (P2-FIX-53)", () => {
+    const root = mount(sessionWith([]));
+    const panel = root.closest(".card-panel") as HTMLElement;
+    const tick = h("input", { type: "checkbox" });
+    const changed = vi.fn();
+    tick.addEventListener("change", changed);
+    (root.querySelector(".assignee-assign") as HTMLElement).click();
+    root.append(tick); // a rebuild of the card would take it away
+    tick.focus();
+    tick.click();
+    expect(root.querySelector(".assignee-picker")).toBeNull();
+    expect(root.querySelector(".assignee-assign")?.getAttribute("aria-expanded")).toBe("false");
+    expect(tick.isConnected).toBe(true); // the card was not built again under the click
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(tick);
+
+    // It closes also when the clicked control goes with its own click.
+    (root.querySelector(".assignee-assign") as HTMLElement).click();
+    const gone = h("button", {}, "Edit");
+    gone.addEventListener("click", () => gone.remove());
+    panel.append(gone);
+    gone.click();
+    expect(root.querySelector(".assignee-picker")).toBeNull();
+  });
+
   it("not editable (view role): assignees listed, no buttons", () => {
     const root = mount(sessionWith([BO], "view"));
     expect(root.querySelectorAll(".assignee-row").length).toBe(1);

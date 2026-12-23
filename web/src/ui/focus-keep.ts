@@ -117,6 +117,16 @@ export function refocus(el: HTMLElement | null, key: string | null): boolean {
   return false;
 }
 
+// focusOr gives the focus to el, or to fallback() when el cannot take it: it left the page, or the
+// layout changed since and hides it (P2-FIX-53).
+export function focusOr(el: HTMLElement | null, fallback: () => HTMLElement): void {
+  if (el !== null && el.isConnected && el.closest("[hidden]") === null) {
+    el.focus();
+    if (document.activeElement === el) return;
+  }
+  fallback().focus();
+}
+
 // isInside reports whether el is a descendant of container (ParentNode alone has no contains).
 function isInside(container: ParentNode, el: Node): boolean {
   return container instanceof Node && container.contains(el);

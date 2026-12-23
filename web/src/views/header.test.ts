@@ -443,16 +443,20 @@ describe("the Room menu (P2-FIX-39)", () => {
     expect(header.menuButton()).toBe(room);
     expect(header.el.classList.contains("is-phone")).toBe(false);
 
+    room.focus();
     setPhone(true);
     header.relayout();
+    expect(document.activeElement).toBe(phone); // the focus follows the button (P2-FIX-53)
     expect(room.hidden).toBe(true);
     expect(phone.hidden).toBe(false);
     expect(header.menuButton()).toBe(phone);
     expect(header.el.classList.contains("is-phone")).toBe(true);
 
+    phone.blur();
     setPhone(false);
     header.relayout();
     expect(header.menuButton()).toBe(room);
+    expect(document.activeElement).toBe(document.body); // a layout change alone takes no focus
   });
 });
 
@@ -625,6 +629,7 @@ describe("the phone's menu sheet (P2-19b, P2-FIX-39)", () => {
     expect(sheet.classList.contains("menu-sheet")).toBe(true);
     const options = Array.from(sheet.querySelectorAll<HTMLButtonElement>(".menu-item"));
     expect(options.map((b) => b.textContent)).toEqual(["Manual order", "Priority", "Due date"]);
+    expect(q(sheet, ".menu-head").textContent).toBe("Sort cards"); // a visible title (P2-FIX-53)
     expect(options.map((b) => b.getAttribute("role"))).toEqual(["menuitemradio", "menuitemradio", "menuitemradio"]);
     expect(options.map((b) => b.getAttribute("aria-checked"))).toEqual(["true", "false", "false"]);
     expect(button.getAttribute("aria-expanded")).toBe("true");

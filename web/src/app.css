@@ -1878,8 +1878,9 @@ form button[type="submit"] {
     outline-offset: 2px;
   }
 
-  /* The filter sheet (P2-19b): the search field and the five filter menus stacked in a
-     full-screen sheet with Clear filters and Done. "Filters" in the header's menu opens it. */
+  /* The filter sheet (P2-19b, P2-FIX-53): a full-screen drawer with the search field and every
+     choice as a chip. The head and the button that says how many cards show stay in view while the
+     choices scroll. "Filters" in the header's menu and "Edit" on the board open it. */
   .filter-sheet {
     position: fixed;
     inset: 0;
@@ -1888,36 +1889,83 @@ form button[type="submit"] {
     display: flex;
     flex-direction: column;
     gap: var(--space);
-    padding: calc(var(--space) * 2) var(--space) calc(var(--space) + env(safe-area-inset-bottom));
+    padding: 0 var(--space);
     background: var(--glass-solid);
     overflow-y: auto;
+    overscroll-behavior: contain;
+    scroll-padding: 4rem 0 5rem;
   }
 
-  .filter-sheet[hidden] {
-    display: none;
+  .filter-sheet-head,
+  .filter-sheet-foot {
+    position: sticky;
+    z-index: var(--layer-tile);
+    flex: none;
+    margin: 0 calc(-1 * var(--space));
+    background: var(--glass-solid);
   }
 
-  .filter-sheet .filter-groups {
+  .filter-sheet-head {
+    top: 0;
     display: flex;
-    flex-direction: column;
-    align-items: stretch;
-    gap: var(--space);
+    align-items: center;
+    gap: calc(var(--space) / 2);
+    padding: calc(var(--space) / 2) calc(var(--space) / 2) calc(var(--space) / 2) var(--space);
+    border-bottom: 1px solid var(--border);
   }
 
-  .filter-sheet .filter-search,
-  .filter-sheet .filter-menu-button,
-  .filter-sheet .filter-clear {
+  .filter-sheet-title {
+    flex: 1;
+    margin: 0;
+    font-size: var(--text-lg);
+  }
+
+  .filter-sheet-foot {
+    bottom: 0;
+    margin-top: auto;
+    padding: var(--space) var(--space) calc(var(--space) + env(safe-area-inset-bottom));
+    border-top: 1px solid var(--border);
+  }
+
+  .filter-sheet-done {
     width: 100%;
-    max-width: none;
+    --b-height: 3rem;
   }
 
   /* The sheet is a column: the search field's "grow" would make it tall, not wide (P2-FIX-33). */
   .filter-sheet .filter-search {
     flex: none;
+    width: 100%;
+    max-width: none;
   }
 
-  .filter-sheet-done {
-    margin-top: auto;
+  .filter-choices {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr); /* a long name must not make the sheet wider than the screen */
+    gap: var(--space);
+  }
+
+  .filter-choice-title {
+    margin: 0 0 0.375rem;
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+
+  .filter-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+
+  .filter-chip {
+    max-width: 100%;
+    padding: 0 0.75rem;
+    overflow-wrap: anywhere;
+  }
+
+  .filter-chip .label-chip {
+    vertical-align: middle;
+    max-width: 100%; /* as much of the name as fits: a finger has no tooltip for a cut one */
   }
 
   /* Text fields and selects are touch targets too: at least 44 px high (P2-FIX-24, PRD §7). */
@@ -3077,6 +3125,20 @@ form button[type="submit"] {
   --b-lift: 0px;
 }
 
+/* A chosen chip of the phone's filter sheet: the same tint, with a ring that is twice as strong,
+   because no count beside it says that it is on (P2-FIX-53). */
+.filter-chip[aria-pressed="true"] {
+  --b-ink: var(--accent-text);
+  --b-ink-hover: var(--accent-text);
+  --b-fill: var(--accent-soft);
+  --b-fill-hover: var(--accent-soft);
+  --b-fill-down: var(--accent-soft);
+  --b-shadow: inset 0 0 0 2px var(--accent);
+  --b-shadow-hover: inset 0 0 0 2px var(--accent);
+  --b-shadow-down: inset 0 0 0 2px var(--accent);
+  --b-lift: 0px;
+}
+
 .filter-sort {
   margin-left: auto;
   display: inline-flex;
@@ -3092,19 +3154,21 @@ form button[type="submit"] {
 }
 
 /* On a phone the bar has no row of its own (P2-FIX-39): "Filters" and "Sort" are in the header's
-   menu. The bar shows its status line, "Showing 2 of 7 cards", while a filter is on, and it holds
-   the filter sheet, which covers the screen. The block follows the rules it changes. */
+   menu. The bar shows one line while a filter is on: "Showing 2 of 7 cards" with "Edit" and
+   "Clear" (P2-FIX-53). The block follows the rules it changes. */
 @media (max-width: 640px) {
   .filter-bar.is-phone {
     padding: 0;
   }
 
+  .filter-bar.is-phone > .filter-groups,
   .filter-bar.is-phone > .filter-sort {
     display: none;
   }
 
-  .filter-bar.is-phone > .filter-status:not(:empty) {
-    padding: 0 0.25rem 0.5rem;
+  .filter-bar.is-phone > .filter-status {
+    flex: 1;
+    padding-left: 0.25rem;
   }
 }
 
@@ -3124,12 +3188,40 @@ form button[type="submit"] {
   font-size: 0.875rem;
 }
 
-.filter-empty {
+/* The sort line with its "Reset" (P2-FIX-53): beside the note, at the right edge on a phone. */
+.sort-bar {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--space) / 2);
   margin: 0 0 calc(var(--space) / 2);
 }
 
-.filter-empty .filter-clear {
-  margin-left: calc(var(--space) / 2);
+.sort-bar .filter-note {
+  margin: 0;
+}
+
+.sort-reset {
+  flex: none;
+}
+
+@media (max-width: 640px) {
+  .sort-bar {
+    margin: 0.25rem 0;
+  }
+
+  .sort-bar .filter-note {
+    flex: 1;
+    padding-left: 0.25rem;
+  }
+
+  /* The arrow in the bar is the way back to the board (P2-FIX-53). */
+  .tokens-head .tokens-back {
+    display: none;
+  }
+}
+
+.filter-empty {
+  margin: 0 0 calc(var(--space) / 2);
 }
 
 .filter-menu .menu-empty {

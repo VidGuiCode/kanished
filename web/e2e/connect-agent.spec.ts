@@ -263,6 +263,33 @@ test.describe("connecting an AI agent (P3-FIX-03)", () => {
     await expect(page.locator(".dialog")).toHaveCount(0);
   });
 
+  test("the browser's Back while the token is being created asks, and the token is still shown (P2-FIX-53)", async ({ page }) => {
+    await createRoom(page, { roomName: `Slow ${mark()}` });
+    await roomMenu(page, "tokens");
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(/\/api\/v1\/rooms\/[^/]+\/tokens$/, async (route) => {
+      if (route.request().method() === "POST") await held;
+      await route.continue();
+    });
+    await page.fill(".token-name-input", `Agent ${mark()}`);
+    await page.click(".token-create");
+    await expect(page.locator(".token-create")).toHaveText("Creating…");
+    await page.goBack();
+    const dialog = page.locator(".dialog", { hasText: "Leave before the token is shown?" });
+    await expect(dialog).toBeVisible({ timeout: T });
+    await expect(page).toHaveURL(tokensUrl);
+    await dialog.locator(".dialog-cancel").click();
+    release();
+    await expect(page.locator(".token-once-title")).toHaveText("Copy your token now", { timeout: T });
+    await recordToken(await page.locator(".token-value").inputValue());
+    await page.unroute(/\/api\/v1\/rooms\/[^/]+\/tokens$/);
+    await page.click(".token-done");
+    await expect(page.locator(".token-row")).toHaveCount(1, { timeout: T });
+  });
+
   test("a local token: Creating…, two setup blocks without Docker, a wrapped JSON line keeps its indent, and Revoke names the token once", async ({ page }) => {
     await createRoom(page, { roomName: `Local ${mark()}` });
     await roomMenu(page, "tokens");

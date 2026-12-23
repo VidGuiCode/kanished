@@ -259,6 +259,8 @@ adds one line here with the task ID, in the right group. Delete lines that are n
 - `openMenu` puts a menu above its anchor when there is no room under it. An e2e check of a menu's place therefore accepts both sides, and checks that the menu is inside the window (P2-FIX-40).
 - `position: sticky` stops at the inner edge of the scroll container's padding, not at its border. A footer that must reach the drawer's own edge has a negative `bottom` of the size of the padding and the same negative margin; the drawer gets `scroll-padding-bottom`, so that a field which takes the focus is not left under the footer (P2-FIX-40).
 - A button that must be 44 px high for a finger inside a line that must stay low ("Clear" in a date's label line) keeps its height and gives it back with a negative vertical margin. Do not make it lower than 44 px on a phone (P2-FIX-40).
+- A click outside a picker closes only the picker: the listener runs in the capture phase and takes the picker's own nodes out of the page. A full rebuild there replaces the control under the click, and a tick box that leaves the page during its click never sends `change` (P2-FIX-53).
+- Whatever gives the focus back to an opener uses `focusOr(opener, fallback)` (`ui/focus-keep.ts`): the layout can have changed since, and `focus()` on a hidden control fails without an error. The header's own layout listener is registered before the others of the board, so `boardHeader.menuButton()` is already the button of the new layout when a menu or a sheet closes on the same change (P2-FIX-53).
 
 **Docker**
 - Check the finished image with `docker image inspect kanished:dev --format '{{.Size}}'`.

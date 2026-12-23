@@ -26,6 +26,7 @@ import { announce, announceAlert } from "../ui/announce";
 import { confirmDialog } from "../ui/dialog";
 import { clear, h } from "../ui/dom";
 import { fieldError } from "../ui/field-error";
+import { focusOr } from "../ui/focus-keep";
 import { renderEmpty, renderError, renderLoading } from "../ui/states";
 import { formatDateTime } from "../ui/time";
 import { snippetsFor } from "./snippets";
@@ -118,16 +119,21 @@ export async function createTokenFlow(
 
 export const LEAVE_TITLE = "Did you copy the token?";
 export const LEAVE_MESSAGE = "It is not shown again.";
+// The same step away while the server still makes the token (P2-FIX-53).
+export const LEAVE_CREATING_TITLE = "Leave before the token is shown?";
+export const LEAVE_CREATING_MESSAGE =
+  "The token is still being created. If you leave now, you never see it and have to revoke it in the list.";
 
 // TokensView is what renderTokensView returns: the cleanup function of the page, with the two
 // questions the board has for it.
 export type TokensView = {
   (): void;
   // leave is "the user wants to go": it runs then (default: onBack) at once, or — while a token
-  // is on screen — after the user answered "Leave" to the question. "Go back to the token" keeps
-  // the page and runs nothing.
+  // is on screen or being created — after the user answered "Leave" to the question. "Go back to
+  // the token" and "Stay" keep the page and run nothing.
   leave(then?: () => void): void;
-  // holdsToken is true while the "Copy your token now" panel is on screen.
+  // holdsToken is true while the "Copy your token now" panel is on screen, and before that while
+  // the token is being created.
   holdsToken(): boolean;
 };
 
@@ -248,6 +254,7 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
   );
 
   let creating = false;
+  let givenUp = false; // the user agreed to leave without the token that is being created
   const submit = async (): Promise<void> => {
     if (creating) return;
     formErr.clear();
@@ -257,6 +264,7 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
       rights: rightsRead.input.checked ? "read" : "edit",
     };
     creating = true;
+    givenUp = false;
     create.disabled = true;
     create.textContent = "Creating…";
     const result = await createTokenFlow(session, api, input);
@@ -375,19 +383,21 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
 
   // leave: see TokensView. One question at a time, whatever asks.
   let asking = false;
+  const holdsToken = (): boolean => hideOnce !== null || (creating && !givenUp);
   function leave(then: () => void = onBack): void {
     if (closed) return;
-    if (hideOnce === null) {
+    if (!holdsToken()) {
       then();
       return;
     }
     if (asking) return;
     asking = true;
+    const shown = hideOnce !== null;
     void confirmDialog({
-      title: LEAVE_TITLE,
-      message: LEAVE_MESSAGE,
+      title: shown ? LEAVE_TITLE : LEAVE_CREATING_TITLE,
+      message: shown ? LEAVE_MESSAGE : LEAVE_CREATING_MESSAGE,
       confirmLabel: "Leave",
-      cancelLabel: "Go back to the token",
+      cancelLabel: shown ? "Go back to the token" : "Stay",
       danger: true, // starts on "Go back to the token": one Enter loses nothing
     }).then(
       (yes) => {
@@ -397,6 +407,7 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
           focusToken?.();
           return;
         }
+        givenUp = creating;
         endOnce();
         then();
       },
@@ -464,7 +475,7 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
     focusToken = () => fieldCopy.button.focus();
     done.addEventListener("click", () => {
       endOnce();
-      back.focus();
+      focusOr(back, () => title); // a phone hides "Back to board": the arrow in the bar does it
       announce("The token is hidden. It is not shown again.");
     });
     form.remove();
@@ -599,7 +610,7 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
     timers.clear();
     clear(root);
   };
-  return Object.assign(cleanup, { leave, holdsToken: (): boolean => hideOnce !== null });
+  return Object.assign(cleanup, { leave, holdsToken });
 }
 
 // fillSnippet writes a setup text into its box, one element per line. A line that starts with

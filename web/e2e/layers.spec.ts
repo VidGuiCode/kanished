@@ -172,3 +172,92 @@ test.describe("layers: one side panel at a time (P2-FIX-29)", () => {
     await expect(page.locator(".card-panel")).toHaveCount(0, { timeout: T });
   });
 });
+
+// P2-FIX-53: a layer that closes takes nothing with it, and the focus lands on what is in view.
+test.describe("layers and the layout, pickers and clicks (P2-FIX-53)", () => {
+  test("a click beside an open Labels or Assign picker does what it was meant for", async ({ page }) => {
+    await createRoom(page);
+    const title = `Picker ${mark()}`;
+    await addCard(page, "To do", title);
+    await page.locator(".card", { hasText: title }).first().click();
+    await page.fill(".checklist-add-input", "Item");
+    await page.click(".checklist-add-button");
+    await waitForStoredChanges(page);
+    const tick = page.locator(".checklist-toggle");
+    let ticked = false;
+    for (const [button, open] of [
+      [".label-edit", ".label-manage"],
+      [".assignee-assign", ".assignee-picker"],
+    ] as const) {
+      await page.click(button);
+      await expect(page.locator(open)).toBeVisible();
+      await tick.click();
+      ticked = !ticked;
+      await expect(page.locator(open)).toHaveCount(0);
+      await expect(tick).toBeChecked({ checked: ticked });
+
+      await page.click(button);
+      await expect(page.locator(open)).toBeVisible();
+      await page.locator(".comment-add-input").first().click();
+      await page.keyboard.type("typed");
+      await expect(page.locator(open)).toHaveCount(0);
+      await expect(page.locator(".comment-add-input").first()).toHaveValue("typed");
+      await page.locator(".comment-add-input").first().fill("");
+    }
+    await waitForStoredChanges(page);
+  });
+
+  test("the label picker of a card is still open after a label was created in the Labels panel", async ({ page }) => {
+    await createRoom(page);
+    const title = `Create ${mark()}`;
+    await addCard(page, "To do", title);
+    await page.locator(".card", { hasText: title }).first().click();
+    await page.click(".label-edit");
+    await page.click(".label-manage");
+    await page.click(".labels-panel .label-new .label-name-input");
+    await page.keyboard.type("Bug");
+    await page.click(".labels-panel .label-create");
+    await expect(page.locator(".labels-panel")).toContainText("Bug");
+    await page.click(".labels-close");
+    await expect(page.locator(".labels-panel")).toHaveCount(0);
+    await expect(page.locator(".label-manage")).toBeFocused();
+    await page.locator(".label-option", { hasText: "Bug" }).click();
+    await expect(page.locator(".card-panel .label-chips")).toHaveText("Bug");
+    await waitForStoredChanges(page);
+  });
+
+  test("a resize into the other layout closes the Room menu, and the focus goes to the menu button in view", async ({ page }) => {
+    const wide = { width: 1280, height: 840 };
+    const narrow = { width: 360, height: 800 };
+    await page.setViewportSize(wide);
+    await createRoom(page);
+    await page.click(".room-menu-button");
+    await expect(page.locator(".room-menu")).toBeVisible();
+    await page.setViewportSize(narrow);
+    await expect(page.locator(".room-menu")).toHaveCount(0);
+    await expect(page.locator(".header-menu-button")).toBeFocused();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+
+    // A side panel that was opened from the phone's menu.
+    await roomMenu(page, "labels");
+    await expect(page.locator(".labels-panel")).toBeVisible();
+    await page.setViewportSize(wide);
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".labels-panel")).toHaveCount(0);
+    await expect(page.locator(".room-menu-button")).toBeFocused();
+
+    // People from the avatar stack, which a phone does not have.
+    await page.click(".people-stack-button");
+    await expect(page.locator(".members-panel")).toBeVisible();
+    await page.setViewportSize(narrow);
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".header-menu-button")).toBeFocused();
+
+    // The phone's filter sheet has no place on a wide window.
+    await roomMenu(page, "filters");
+    await expect(page.locator(".filter-sheet")).toBeVisible();
+    await page.setViewportSize(wide);
+    await expect(page.locator(".filter-sheet")).toHaveCount(0);
+    await expect(page.locator(".room-menu-button")).toBeFocused();
+  });
+});

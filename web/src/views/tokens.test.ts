@@ -12,6 +12,8 @@ import { waitUntil } from "../testutil/wait";
 import { closeAllDialogs } from "../ui/dialog";
 import {
   createTokenFlow,
+  LEAVE_CREATING_MESSAGE,
+  LEAVE_CREATING_TITLE,
   LEAVE_MESSAGE,
   LEAVE_TITLE,
   MEMBER_NOT_ADDED,
@@ -953,6 +955,62 @@ describe("renderTokensView: leaving while the token is on screen (P3-FIX-03)", (
     await waitUntil(() => dialogs() === 0, "the question closed");
     expect(onBack).not.toHaveBeenCalled();
     expect(need<HTMLInputElement>(".token-value").value).toBe(token);
+  });
+
+  // heldCreate mounts the page and presses "Create token" with the server's answer held back.
+  async function heldCreate() {
+    const { api, createToken } = fakeApi();
+    let answer: (v: { tokenId: string }) => void = () => {};
+    let refuse: (err: unknown) => void = () => {};
+    createToken.mockImplementationOnce(
+      () =>
+        new Promise((resolve, reject) => {
+          answer = resolve;
+          refuse = reject;
+        }),
+    );
+    const onBack = vi.fn();
+    const { cleanup: view } = mount(session(), api, onBack);
+    expect(view.holdsToken()).toBe(false);
+    need<HTMLInputElement>(".token-name-input").value = "Agent A";
+    need(".token-create").click();
+    await waitUntil(() => createToken.mock.calls.length === 1, "the request");
+    return { view, onBack, answer: () => answer({ tokenId: TOKEN_ID }), refuse: (err: unknown) => refuse(err) };
+  }
+
+  it("leaving while the token is being created asks first; Stay shows the token when it arrives (P2-FIX-53)", async () => {
+    const { view, onBack, answer } = await heldCreate();
+    expect(view.holdsToken()).toBe(true); // the browser's Back and "Rooms" ask the page
+    view.leave();
+    expect(q(".dialog h2")?.textContent).toBe(LEAVE_CREATING_TITLE);
+    expect(q(".dialog-body p")?.textContent).toBe(LEAVE_CREATING_MESSAGE);
+    expect(document.activeElement).toBe(q(".dialog-cancel"));
+    need(".dialog-cancel").click();
+    await waitUntil(() => q(".dialog") === null, "the question to go");
+    expect(onBack).not.toHaveBeenCalled();
+    answer();
+    await waitUntil(() => q(".token-once") !== null, "the shown-once panel");
+    expect(parseToken(need<HTMLInputElement>(".token-value").value).tokenId).toBe(TOKEN_ID);
+    expect(view.holdsToken()).toBe(true);
+  });
+
+  it("Leave while the token is being created goes at once and asks nothing again (P2-FIX-53)", async () => {
+    const { view, onBack } = await heldCreate();
+    // The board asks holdsToken again when the address has changed.
+    onBack.mockImplementation(() => expect(view.holdsToken()).toBe(false));
+    view.leave();
+    need(".dialog-confirm").click();
+    await waitUntil(() => onBack.mock.calls.length === 1, "onBack");
+    expect(q(".dialog")).toBeNull();
+  });
+
+  it("after a refused creation the page leaves without a question (P2-FIX-53)", async () => {
+    const { view, onBack, refuse } = await heldCreate();
+    refuse(new ApiError(403, "token_limit_reached", LIMIT_TEXT));
+    await waitUntil(() => !need<HTMLButtonElement>(".token-create").disabled, "the refusal");
+    expect(view.holdsToken()).toBe(false);
+    view.leave();
+    expect(onBack).toHaveBeenCalledTimes(1);
   });
 
   it("leave(then) asks too and runs then, not onBack, after Leave", async () => {

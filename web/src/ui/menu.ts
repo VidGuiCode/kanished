@@ -4,9 +4,10 @@
 // menu can have a name, a head line and, on a phone, the form of a sheet at the bottom of the
 // screen (P2-FIX-39).
 import { h } from "./dom";
-import { refocus } from "./focus-keep";
+import { focusOr, refocus } from "./focus-keep";
 import { renderIcon } from "./icon";
 import type { IconName } from "./icon";
+import { onLayoutChange } from "./media";
 
 export type MenuItem = {
   label: string;
@@ -33,6 +34,8 @@ export type MenuOptions = {
   className?: string;
   align?: "start" | "end"; // which edge of the anchor the menu lines up with; default "start"
   sheet?: boolean; // a sheet at the bottom of the screen with a dimmed page behind it
+  // What takes the focus when the anchor cannot: the layout changed and hides it (P2-FIX-53).
+  fallbackFocus?: () => HTMLElement;
 };
 
 let current: {
@@ -41,6 +44,8 @@ let current: {
   anchor: HTMLElement;
   onDocDown: (ev: Event) => void;
   onKeyDown: (ev: Event) => void;
+  stopLayout: () => void;
+  fallbackFocus: (() => HTMLElement) | undefined;
 } | null = null;
 
 function closeCurrent(): void {
@@ -52,9 +57,11 @@ function closeCurrent(): void {
   c.scrim?.remove();
   document.removeEventListener("pointerdown", c.onDocDown, true);
   document.removeEventListener("keydown", c.onKeyDown, true);
+  c.stopLayout();
   // The anchor may have been rebuilt while the menu was open: fall back to its focus key
   // (P2-FIX-04b).
-  refocus(c.anchor, c.anchor.getAttribute("data-focus-key"));
+  if (c.fallbackFocus !== undefined) focusOr(c.anchor, c.fallbackFocus);
+  else refocus(c.anchor, c.anchor.getAttribute("data-focus-key"));
 }
 
 // closeMenu closes the open menu, if any (a view that is replaced calls it, P2-FIX-05).
@@ -189,6 +196,9 @@ export function openMenu(anchor: HTMLElement, items: MenuItem[], o: MenuOptions 
   };
   document.addEventListener("pointerdown", onDocDown, true);
   document.addEventListener("keydown", onKeyDown, true);
-  current = { menu, scrim, anchor, onDocDown, onKeyDown };
+  // The place and the form of a menu belong to the layout it was opened in: a turned phone or a
+  // resized window closes it (P2-FIX-53).
+  const stopLayout = onLayoutChange(closeCurrent);
+  current = { menu, scrim, anchor, onDocDown, onKeyDown, stopLayout, fallbackFocus: o.fallbackFocus };
   enabled()[0]?.focus();
 }

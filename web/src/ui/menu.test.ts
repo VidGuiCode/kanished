@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { closeMenu, openMenu } from "./menu";
 
 function setup() {
@@ -340,5 +340,35 @@ describe("openMenu", () => {
     expect(document.querySelector(".menu-scrim")).toBeNull();
     openMenu(anchor, [{ label: "A", onSelect }]);
     expect(document.querySelector(".menu-scrim")).toBeNull();
+  });
+
+  it("a layout change closes the menu; a hidden anchor leaves the focus to the fallback (P2-FIX-53)", () => {
+    let change: (ev: { matches: boolean }) => void = () => {};
+    const removed = vi.fn();
+    vi.stubGlobal("matchMedia", () => ({
+      matches: false,
+      addEventListener: (_: string, cb: typeof change) => {
+        change = cb;
+      },
+      removeEventListener: removed,
+    }));
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const { anchor, onSelect } = setup();
+    const other = document.createElement("button");
+    document.body.append(other);
+    openMenu(anchor, [{ label: "A", onSelect }], { fallbackFocus: () => other });
+    anchor.hidden = true;
+    change({ matches: true });
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    expect(document.activeElement).toBe(other);
+    expect(removed).toHaveBeenCalledTimes(1);
+
+    // An anchor that is still there keeps the focus.
+    anchor.hidden = false;
+    openMenu(anchor, [{ label: "A", onSelect }], { fallbackFocus: () => other });
+    change({ matches: false });
+    expect(document.activeElement).toBe(anchor);
   });
 });

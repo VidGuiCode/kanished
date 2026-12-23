@@ -3,7 +3,7 @@
 // status line. Everything runs locally on the decrypted board; the bar never mutates the
 // session's state and hands every change to onChange as fresh values. On a phone the bar has no
 // row of its own (P2-FIX-39): the header's menu opens the filter sheet and sets the sort, and the
-// bar shows only its status line while a filter is on.
+// bar shows only its status line, with "Edit" and "Clear", while a filter is on.
 import { memberIdsSorted } from "./members";
 import { sortedLabels } from "../model/labels";
 import { memberLabel } from "../model/derived";
@@ -11,7 +11,10 @@ import { activeFilterCount } from "../model/filter";
 import type { BlockedFilter, CardFilter, CardSort, DueFilter } from "../model/filter";
 import type { BoardState, LabelColor, Priority } from "../model/types";
 import type { RoomSession } from "../room/session";
+import { announce } from "../ui/announce";
 import { clear, h } from "../ui/dom";
+import { openDrawer } from "../ui/drawer";
+import { captureFocus, focusOr, restoreFocus } from "../ui/focus-keep";
 import { registerPanel } from "../ui/panels";
 import { renderLabelChip } from "../ui/label-chip";
 import { isPhoneLayout, onLayoutChange } from "../ui/media";
@@ -31,6 +34,13 @@ const BLOCKED_OPTIONS: { value: BlockedFilter; label: string }[] = [
 ];
 
 type MenuKind = "assignee" | "label" | "priority" | "due" | "blocked";
+const KINDS: [MenuKind, string][] = [
+  ["assignee", "Assignee"],
+  ["label", "Label"],
+  ["priority", "Priority"],
+  ["due", "Due"],
+  ["blocked", "Blocked"],
+];
 
 // One filter menu at a time, like ui/menu.ts. `rebuild` lets update(state) refresh an open
 // menu's member or label list without closing it.
@@ -47,11 +57,12 @@ export function renderFilterBar(
     initial: { filter: CardFilter; sort: CardSort };
     onChange: (s: { filter: CardFilter; sort: CardSort }) => void;
     visibleCount: () => { shown: number; total: number };
+    // What takes the focus when the control that had it is gone (the board's menu button).
+    fallbackFocus?: () => HTMLElement;
   },
 ): {
   el: HTMLElement;
   update: (state: BoardState) => void;
-  clear: () => void;
   // openSheet opens the phone's filter sheet; returnFocus gets the focus when the sheet closes.
   openSheet: (returnFocus: HTMLElement) => void;
   activeCount: () => number; // how many filters are on
@@ -69,6 +80,9 @@ export function renderFilterBar(
     blocked: o.initial.filter.blocked,
   };
   let sort: CardSort = o.initial.sort;
+  const fallbackFocus = o.fallbackFocus ?? ((): HTMLElement => search);
+  // The open filter sheet of the phone layout, or null.
+  let sheet: { close: () => void; refresh: () => void; rebuild: () => void } | null = null;
 
   const el = h("div", { class: "filter-bar", role: "search" });
   const search = h("input", {
@@ -79,13 +93,15 @@ export function renderFilterBar(
   });
   search.value = filter.text;
   let debounce = 0;
-  search.addEventListener("input", () => {
+  const onSearchInput = (field: HTMLInputElement): void => {
     window.clearTimeout(debounce);
     debounce = window.setTimeout(() => {
-      filter.text = search.value;
+      filter.text = field.value;
+      search.value = field.value; // the sheet has a field of its own
       commit();
     }, DEBOUNCE_MS);
-  });
+  };
+  search.addEventListener("input", () => onSearchInput(search));
 
   const buttons = new Map<MenuKind, HTMLButtonElement>();
   const mkButton = (kind: MenuKind, label: string): HTMLButtonElement => {
@@ -104,16 +120,11 @@ export function renderFilterBar(
     buttons.set(kind, b);
     return b;
   };
-  // The phone layout (P2-19b) moves this group into a sheet behind one "Filters (N)" button; the
-  // controls are the same nodes either way, so no listener is lost and nothing is duplicated.
+  // The controls of the desktop layout. A phone hides them and has the filter sheet (openSheet).
   const groups = h("div", { class: "filter-groups" });
   groups.append(
     search,
-    mkButton("assignee", "Assignee"),
-    mkButton("label", "Label"),
-    mkButton("priority", "Priority"),
-    mkButton("due", "Due"),
-    mkButton("blocked", "Blocked"),
+    ...KINDS.map(([kind, label]) => mkButton(kind, label)),
   );
   el.append(groups);
 
@@ -153,61 +164,32 @@ export function renderFilterBar(
   const status = h("span", { class: "filter-status", role: "status" });
   el.append(status);
 
-  // The phone sheet: the search field and the five filter menus stacked in a full-screen sheet
-  // with "Clear filters" and "Done" (P2-19b). "Filters" in the header's menu opens it (P2-FIX-39).
-  const sheet = h("div", { class: "filter-sheet", role: "dialog", "aria-label": "Filters", hidden: true });
-  const done = h("button", { type: "button", class: "filter-sheet-done" }, "Done");
-  // The control that opened the sheet: it gets the focus back.
-  let sheetOpener: HTMLElement | null = null;
-
-  const setSheetOpen = (open: boolean): void => {
-    sheet.hidden = !open;
-    if (open) {
-      search.focus();
-      return;
-    }
-    const opener = sheetOpener;
-    sheetOpener = null;
-    if (opener !== null && opener.isConnected) opener.focus();
-  };
-  done.addEventListener("click", () => setSheetOpen(false));
-  // The sheet is a dialog on the phone layout: Escape closes it and Tab stays inside it (P2-REVIEW).
-  sheet.addEventListener("keydown", (ev) => {
-    const ke = ev as KeyboardEvent;
-    if (ke.key === "Escape") {
-      ke.preventDefault();
-      setSheetOpen(false);
-      return;
-    }
-    if (ke.key !== "Tab") return;
-    const items = Array.from(sheet.querySelectorAll<HTMLElement>("input, select, button")).filter(
-      (e) => !e.hasAttribute("disabled") && e.offsetParent !== null,
-    );
-    if (items.length === 0) return;
-    const first = items[0] as HTMLElement;
-    const last = items[items.length - 1] as HTMLElement;
-    if (ke.shiftKey && document.activeElement === first) {
-      ke.preventDefault();
-      last.focus();
-    } else if (!ke.shiftKey && document.activeElement === last) {
-      ke.preventDefault();
-      first.focus();
-    }
+  // The phone's line under the header while a filter is on: the status with "Edit" and "Clear"
+  // (P2-FIX-53). Both buttons go with the last filter, so the focus moves on to the menu button.
+  const edit = h(
+    "button",
+    { type: "button", class: "filter-edit secondary-button compact-button", "aria-label": "Edit filters" },
+    "Edit",
+  );
+  edit.addEventListener("click", () => openSheet(edit));
+  const lineClear = h(
+    "button",
+    { type: "button", class: "filter-line-clear secondary-button compact-button", "aria-label": "Clear filters" },
+    "Clear",
+  );
+  lineClear.addEventListener("click", () => {
+    resetFilter();
+    focusOr(null, fallbackFocus);
   });
+  el.append(edit, lineClear);
 
-  // applyLayout follows the phone layout: the group sits in the sheet on a phone and inline in the
-  // bar otherwise.
+  // applyLayout follows the phone layout: the stylesheet hides the desktop controls on a phone. A
+  // sheet or a menu of the other layout closes.
   const applyLayout = (): void => {
-    const phone = isPhoneLayout();
-    el.classList.toggle("is-phone", phone);
-    if (phone) {
-      if (!sheet.contains(groups)) sheet.append(groups, done);
-      if (!el.contains(sheet)) el.append(sheet);
-    } else {
-      if (!sheet.hidden) setSheetOpen(false);
-      if (!el.contains(groups)) el.insertBefore(groups, sortLabel);
-      sheet.remove();
-    }
+    el.classList.toggle("is-phone", isPhoneLayout());
+    closeMenu();
+    sheet?.close();
+    refresh();
   };
   const stopLayout = onLayoutChange(applyLayout);
 
@@ -382,6 +364,10 @@ export function renderFilterBar(
         closeMenu();
         return;
       }
+      if (ke.key === "Tab") {
+        closeMenu(); // the focus is on the filter's button again and moves on from there
+        return;
+      }
       const enabled = itemButtons.filter((b) => !b.disabled);
       if (enabled.length === 0) return;
       const idx = enabled.indexOf(document.activeElement as HTMLButtonElement);
@@ -412,12 +398,122 @@ export function renderFilterBar(
         popup.remove();
         document.removeEventListener("pointerdown", onDocDown, true);
         document.removeEventListener("keydown", onKeyDown, true);
-        anchor.focus();
+        focusOr(anchor, fallbackFocus);
       },
       rebuild: fill,
     };
     fill();
     itemButtons[0]?.focus();
+  }
+
+  // openSheet opens the phone's filter sheet (P2-19b, P2-FIX-53): a full-screen drawer with the
+  // search field and every choice as a chip, so nothing opens over it. The drawer (ui/drawer.ts)
+  // keeps Tab inside, makes the board inert and closes the sheet with the page. The sheet is built
+  // for each opening; opener gets the focus back.
+  function openSheet(opener: HTMLElement): void {
+    if (!isPhoneLayout() || sheet !== null) return;
+    const id = `${barId}-sheet`;
+    const title = h("h2", { id: `${id}-title`, class: "filter-sheet-title" }, "Filters");
+    const clearAll = h("button", { type: "button", class: "filter-sheet-clear secondary-button" }, "Clear all");
+    const closeBtn = h("button", { type: "button", class: "filter-sheet-close icon-button", "aria-label": "Close" }, "×");
+    const field = h("input", {
+      type: "search",
+      class: "filter-search",
+      "aria-label": "Filter cards",
+      placeholder: "Filter cards…",
+    });
+    field.value = filter.text;
+    field.addEventListener("input", () => onSearchInput(field));
+    const choices = h("div", { class: "filter-choices" });
+    const show = h("button", { type: "button", class: "filter-sheet-done" });
+    const panel = h(
+      "div",
+      { class: "filter-sheet", role: "dialog", "aria-labelledby": title.id },
+      h("div", { class: "filter-sheet-head" }, title, clearAll, closeBtn),
+      field,
+      choices,
+      h("div", { class: "filter-sheet-foot" }, show),
+    );
+
+    let chips: { button: HTMLButtonElement; checked: () => boolean }[] = [];
+    let built = "";
+    let counted = "";
+    const refreshSheet = (): void => {
+      for (const c of chips) c.button.setAttribute("aria-pressed", String(c.checked()));
+      const active = activeFilterCount(filter) > 0;
+      clearAll.disabled = !active;
+      const { shown, total } = o.visibleCount();
+      const text = `Show ${String(shown)} ${shown === 1 ? "card" : "cards"}`;
+      if (show.textContent !== text) show.textContent = text;
+      // The status line of the bar is inert under the sheet, so the count is spoken here. The board
+      // itself says that no card matches.
+      const count = active && shown > 0 ? `Showing ${String(shown)} of ${String(total)} cards` : "";
+      if (count !== "" && count !== counted) announce(count);
+      counted = count;
+    };
+    // rebuild makes the chips again when a member or a label changed, and only then: a chip that is
+    // being pressed must stay.
+    const rebuild = (): void => {
+      const groups = KINDS.map(([kind, label]) => ({ kind, label, ...entries(kind) }));
+      const next = JSON.stringify(groups.map((g) => g.list.map((e) => [e.value, e.label, e.chip === true ? labelColorOf(e.value) : ""])));
+      if (next !== built) {
+        built = next;
+        const focus = captureFocus(choices);
+        clear(choices);
+        chips = [];
+        for (const g of groups) {
+          const row = h("div", { class: "filter-chips" });
+          for (const e of g.list) {
+            if (e.value === "any") continue; // no chip pressed means "Any"
+            const b = h(
+              "button",
+              { type: "button", class: "filter-chip secondary-button", "data-focus-key": `filter:${g.kind}:${e.value}` },
+              e.chip === true ? renderLabelChip({ name: e.label, color: labelColorOf(e.value) }) : e.label,
+            );
+            b.addEventListener("click", () => {
+              if (g.multi) e.onToggle();
+              else if (e.checked()) g.list.find((x) => x.value === "any")?.onPick();
+              else e.onPick();
+              commit();
+            });
+            chips.push({ button: b, checked: e.checked });
+            row.append(b);
+          }
+          if (g.list.length === 0) row.append(h("p", { class: "hint" }, g.empty ?? ""));
+          const heading = h("h3", { id: `${id}-${g.kind}`, class: "filter-choice-title" }, g.label);
+          choices.append(h("div", { class: "filter-choice", role: "group", "aria-labelledby": heading.id }, heading, row));
+        }
+        restoreFocus(choices, focus);
+      }
+      refreshSheet();
+    };
+
+    const onKeyDown = (ev: KeyboardEvent): void => {
+      // A question over the sheet ("Leave this room?") answers Escape itself.
+      if (ev.key !== "Escape" || document.querySelector(".dialog") !== null) return;
+      ev.preventDefault();
+      close();
+    };
+    const close = (): void => {
+      if (sheet === null) return;
+      sheet = null;
+      document.removeEventListener("keydown", onKeyDown, true);
+      closeDrawer();
+      focusOr(opener, fallbackFocus);
+    };
+    clearAll.addEventListener("click", () => {
+      field.value = "";
+      closeBtn.focus(); // the pressed button is disabled with the last filter
+      resetFilter();
+    });
+    closeBtn.addEventListener("click", close);
+    show.addEventListener("click", close);
+    document.addEventListener("keydown", onKeyDown, true);
+    sheet = { close, refresh: refreshSheet, rebuild };
+    rebuild();
+    const closeDrawer = openDrawer(panel, close);
+    // Not the search field: it would bring the keyboard up over the choices.
+    closeBtn.focus();
   }
 
   function closeMenu(): void {
@@ -477,6 +573,8 @@ export function renderFilterBar(
       text = `Showing ${shown} of ${total} cards`;
     }
     if (status.textContent !== text) status.textContent = text;
+    edit.hidden = lineClear.hidden = !active || !isPhoneLayout();
+    sheet?.refresh();
   }
 
   // update refreshes the member and label lists (new or renamed members, new labels) without
@@ -485,19 +583,14 @@ export function renderFilterBar(
     state = next;
     refresh();
     if (open !== null) open.rebuild();
+    sheet?.rebuild();
   }
 
   applyLayout();
-  refresh();
   return {
     el,
     update,
-    clear: resetFilter,
-    openSheet: (returnFocus) => {
-      if (!isPhoneLayout() || !sheet.hidden) return;
-      sheetOpener = returnFocus;
-      setSheetOpen(true);
-    },
+    openSheet,
     activeCount: () => activeFilterCount(filter),
     setSort: (next) => {
       if (next === sort) return;
@@ -509,6 +602,7 @@ export function renderFilterBar(
     destroy: () => {
       stopLayout();
       closeMenu();
+      sheet?.close();
     },
   };
 }

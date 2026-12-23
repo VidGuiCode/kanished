@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { captureFocus, captureScroll, focusKeySelector, isRebuilding, rebuilding, refocus, restoreFocus } from "./focus-keep";
+import { captureFocus, captureScroll, focusKeySelector, focusOr, isRebuilding, rebuilding, refocus, restoreFocus } from "./focus-keep";
 
 function field(tag: "input" | "textarea", key?: string, value = "abcdef"): HTMLInputElement | HTMLTextAreaElement {
   const el = document.createElement(tag);
@@ -196,5 +196,33 @@ describe("refocus", () => {
     const spy = vi.spyOn(detached, "focus");
     expect(refocus(detached, null)).toBe(false);
     expect(spy).not.toHaveBeenCalled();
+  });
+});
+
+describe("focusOr", () => {
+  it("focuses the element, or the fallback when the element is gone, hidden or cannot take the focus", () => {
+    const el = document.createElement("button");
+    const box = document.createElement("div");
+    const other = document.createElement("button");
+    box.append(el);
+    document.body.append(box, other);
+    focusOr(el, () => other);
+    expect(document.activeElement).toBe(el);
+    const cases: (() => void)[] = [
+      () => void (box.hidden = true),
+      () => void ((box.hidden = false), (el.disabled = true)),
+      () => el.remove(),
+    ];
+    for (const make of cases) {
+      (document.activeElement as HTMLElement).blur();
+      make();
+      focusOr(el, () => other);
+      expect(document.activeElement).toBe(other);
+    }
+    other.blur();
+    focusOr(null, () => other);
+    expect(document.activeElement).toBe(other);
+    box.remove();
+    other.remove();
   });
 });

@@ -14,7 +14,7 @@ import { canEdit, RoomSession } from "../room/session";
 import { MAX_COLUMN_TITLE, T_COLUMN_CREATED } from "../model/types";
 import { clear, h } from "../ui/dom";
 import { draftErrorSlot, fieldError } from "../ui/field-error";
-import { captureFocus, focusKeySelector, rebuilding, restoreFocus } from "../ui/focus-keep";
+import { captureFocus, focusKeySelector, focusOr, rebuilding, restoreFocus } from "../ui/focus-keep";
 import { closeAllDialogs, confirmDialog, promptDialog } from "../ui/dialog";
 import { closeMenu, openMenu } from "../ui/menu";
 import { closeToast, showToast } from "../ui/toast";
@@ -132,6 +132,7 @@ export function renderBoard(
     }
     boardHeader.refresh();
   };
+  let closeTokensPage: (() => void) | null = null;
   const boardHeader = renderBoardHeader(session, {
     navigate: (url) => guard.leave(() => navigate(url)),
     device,
@@ -146,6 +147,7 @@ export function renderBoard(
       // The API tokens page (P3-02, FR-TOKEN-01): edit and owner links only.
       tokens: session.role !== "view" ? () => showTokens(menuOpener()) : undefined,
       tokensOpen: () => closeTokensPage !== null,
+      toBoard: () => tokensView?.leave(),
       filters: {
         open: () => filterBar.openSheet(boardHeader.menuButton()),
         count: () => filterBar.activeCount(),
@@ -181,6 +183,9 @@ export function renderBoard(
           : undefined,
     },
   });
+  // The header follows a layout change before everything else on the board: what closes on the same
+  // change gives the focus to the menu button of the new layout (P2-FIX-53).
+  const stopHeaderLayout = onLayoutChange(boardHeader.relayout);
   // menuOpener is the control a panel or a page gives the focus back to: the header control that
   // has the focus now (a menu that closes puts the focus on its button first; the avatar stack
   // opens People itself), or else the menu button of the current layout.
@@ -202,7 +207,6 @@ export function renderBoard(
   // While the tokens page is open the board's own parts are hidden, not removed: the board keeps
   // following the room, so "Back to board" shows the current state at once.
   const boardParts = [filterSlot, noteSlot, tabsSlot, main];
-  let closeTokensPage: (() => void) | null = null;
   let tokensView: TokensView | null = null;
   // The control that opened the page; it gets the focus back.
   let tokensOpener: HTMLElement | null = null;
@@ -229,7 +233,9 @@ export function renderBoard(
       view();
       tokensSlot.hidden = true;
       for (const el of boardParts) el.hidden = false;
+      boardHeader.refresh();
     };
+    boardHeader.refresh();
   }
   // The page follows the address: a press on a button of this board, "Back to board", and the
   // browser's Back and Forward buttons all arrive here.
@@ -271,7 +277,8 @@ export function renderBoard(
   boardHeader.saveSlot.append(saveStatusEl);
 
   // The side panels of the Room menu (P2-FIX-39). Each closes with the focus on the control that
-  // opened it: the menu button, or the avatar stack for People.
+  // opened it: the menu button, or the avatar stack for People. When the layout changed meanwhile
+  // and hides that control, the menu button of the new layout takes it (P2-FIX-53).
 
   // The People panel (P2-08): it marks who is online (FR-LINK-06).
   let peoplePanel: HTMLElement | null = null;
@@ -289,7 +296,7 @@ export function renderBoard(
       presence,
       onClose: () => {
         peoplePanel = null;
-        opener.focus();
+        focusOr(opener, boardHeader.menuButton);
       },
     });
   };
@@ -307,7 +314,7 @@ export function renderBoard(
     labelsPanel = renderLabelManager(session, {
       onClose: () => {
         labelsPanel = null;
-        opener.focus();
+        focusOr(opener, boardHeader.menuButton);
       },
     });
   };
@@ -333,7 +340,7 @@ export function renderBoard(
         }),
       onClose: () => {
         archivedPanel = null;
-        opener.focus();
+        focusOr(opener, boardHeader.menuButton);
       },
     });
   };
@@ -357,7 +364,7 @@ export function renderBoard(
         }),
       onClose: () => {
         activityPanel = null;
-        opener.focus();
+        focusOr(opener, boardHeader.menuButton);
       },
       now: () => Date.now(),
     });
@@ -495,6 +502,7 @@ export function renderBoard(
       renderContent();
     },
     visibleCount: countVisible,
+    fallbackFocus: boardHeader.menuButton,
   });
   filterSlot.append(filterBar.el);
 
@@ -1116,29 +1124,38 @@ export function renderBoard(
     dropped = null;
   }
 
+  // The line that says the cards are sorted, with the way back to manual order (P2-FIX-53). It is
+  // built once: a redraw of the board must not take a pressed or focused button away.
+  const sortText = h("p", { class: "filter-note" });
+  const sortReset = h(
+    "button",
+    { type: "button", class: "sort-reset secondary-button compact-button", "aria-label": "Reset to manual order" },
+    "Reset",
+  );
+  const sortBar = h("div", { class: "sort-bar" }, sortText, sortReset);
+  sortReset.addEventListener("click", () => {
+    filterBar.setSort("manual");
+    focusOr(filterSlot.querySelector<HTMLElement>(".filter-sort-select"), boardHeader.menuButton);
+  });
+
   // renderFilterNotes shows the muted lines above the columns (P2-14): the sorted hint when
   // dragging is off, and the board-wide empty message when a filter hides every card.
   function renderFilterNotes(): void {
-    clear(noteSlot);
-    if (filterState.sort !== "manual") {
+    if (filterState.sort === "manual") {
+      sortBar.remove();
+    } else {
       const by = filterState.sort === "priority" ? "priority" : "due date";
-      noteSlot.append(
-        h("p", { class: "filter-note" }, `Cards are sorted by ${by}. Choose Manual order to drag them.`),
-      );
+      const text = isPhoneLayout() ? `Sorted by ${by}` : `Cards are sorted by ${by}. Choose Manual order to drag them.`;
+      if (sortText.textContent !== text) sortText.textContent = text;
+      if (!sortBar.isConnected) noteSlot.prepend(sortBar);
     }
     // The line is plain text: this runs with every board change, and a role="status" line that is
     // built again is read again. It is spoken once, when it appears (P2-FIX-28).
+    noteSlot.querySelector(".filter-empty")?.remove();
     const empty = isFilterActive(filterState.filter) && countVisible().shown === 0;
     if (empty) {
-      const line = h("p", { class: "filter-empty" }, "No cards match these filters.");
-      // One "Clear filters" on the screen (P2-FIX-34): the filter bar shows its own while a filter
-      // is on. On a phone that button is inside the Filters sheet, so the line carries one here.
-      if (isPhoneLayout()) {
-        const clearBtn = h("button", { type: "button", class: "filter-clear" }, "Clear filters");
-        clearBtn.addEventListener("click", () => filterBar.clear());
-        line.append(" ", clearBtn);
-      }
-      noteSlot.append(line);
+      // One "Clear filters" on the screen (P2-FIX-34): the filter bar has it in both layouts.
+      noteSlot.append(h("p", { class: "filter-empty" }, "No cards match these filters."));
       if (!filterEmptySpoken) announce("No cards match these filters.");
     }
     filterEmptySpoken = empty;
@@ -1416,9 +1433,14 @@ export function renderBoard(
   });
   // A window resized into or out of the phone layout rebuilds the board, so the tabs (or the plain
   // columns) are what the new layout needs.
+  // An open menu closes first, and when the control that opened it is not in the new layout (the menu
+  // of a column), the focus goes to the menu button in view (P2-FIX-53).
+  const nothingFocused = (): boolean => document.activeElement === null || document.activeElement === document.body;
   const stopLayout = onLayoutChange(() => {
-    boardHeader.relayout();
+    const had = !nothingFocused();
+    closeMenu();
     renderContent();
+    if (had && nothingFocused()) boardHeader.menuButton().focus();
   });
 
   // The address can name the tokens page before the board is there (a reload on that page, or the
@@ -1433,6 +1455,7 @@ export function renderBoard(
     stopAddress();
     closeTokensPage?.(); // a shown token leaves the page with the view
     boardHeader.destroy();
+    stopHeaderLayout();
     stopLayout();
     stopTabsWatch?.();
     filterBar.destroy();

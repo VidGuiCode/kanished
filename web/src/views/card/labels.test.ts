@@ -165,6 +165,46 @@ describe("renderLabelsSection", () => {
     expect(document.activeElement?.classList.contains("label-edit")).toBe(true);
   });
 
+  it("a click on another control of the card closes the picker, keeps the control and leaves the focus there (P2-FIX-53)", () => {
+    const root = mount(sessionWith([], ROOM));
+    const panel = root.closest(".card-panel") as HTMLElement;
+    const tick = h("input", { type: "checkbox" });
+    const changed = vi.fn();
+    tick.addEventListener("change", changed);
+    (root.querySelector(".label-edit") as HTMLElement).click();
+    root.append(tick); // a rebuild of the card would take it away
+    tick.focus();
+    tick.click();
+    expect(root.querySelector(".label-picker, .label-manage")).toBeNull();
+    expect(root.querySelector(".label-edit")?.getAttribute("aria-expanded")).toBe("false");
+    expect(tick.isConnected).toBe(true); // the card was not built again under the click
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(tick);
+
+    // It closes also when the clicked control goes with its own click.
+    (root.querySelector(".label-edit") as HTMLElement).click();
+    const gone = h("button", {}, "Edit");
+    gone.addEventListener("click", () => gone.remove());
+    panel.append(gone);
+    gone.click();
+    expect(root.querySelector(".label-picker, .label-manage")).toBeNull();
+  });
+
+  it("clicks in the Labels panel over the card leave the picker open, with the label that was created there (P2-FIX-53)", () => {
+    const session = sessionWith([], {});
+    const root = mount(session);
+    (root.querySelector(".label-edit") as HTMLElement).click();
+    for (const layer of ["side-panel", "drawer-backdrop", "dialog-backdrop"]) {
+      const inside = h("button", {}, "x");
+      document.body.append(h("div", { class: layer }, inside));
+      inside.click();
+    }
+    session.state.labels[L1] = { name: "Bug", color: "red" };
+    session.notify({ kind: "state" });
+    expect(root.querySelector(".label-edit")?.getAttribute("aria-expanded")).toBe("true");
+    expect(Array.from(root.querySelectorAll(".label-option")).map((el) => el.textContent)).toEqual(["Bug"]);
+  });
+
   it("not editable (view role): chips only, no Edit labels button", () => {
     const root = mount(sessionWith([L1], ROOM, "view"));
     expect(root.querySelectorAll(".label-chip").length).toBe(1);

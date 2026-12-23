@@ -11,6 +11,7 @@ import {
   expectOneSidePanelPerPair,
   expectOnTop,
   mark,
+  openBoard,
   openRoomMenu,
   openViewer,
   roomMenu,
@@ -1103,7 +1104,7 @@ test.describe("API tokens page on a phone (P3-02)", () => {
     await fits();
 
     // Back to the board: the note stays, also after a reload.
-    await page.click(".tokens-back");
+    await page.click(".all-rooms-button"); // the arrow leads to the board (P2-FIX-53)
     await expect(page.locator("main.board")).toBeVisible();
     await expect(note).toBeVisible();
     await page.reload();
@@ -1687,8 +1688,8 @@ test.describe("connecting an AI agent on a phone (P3-FIX-03)", () => {
     expect(first - line.box).toBeGreaterThan(30);
     for (const left of line.rows) expect(Math.abs(left - first)).toBeLessThan(1.5);
 
-    // Back to board asks; the question and its two buttons fit, and both are touch targets.
-    await page.locator(".tokens-back").tap();
+    // The arrow back to the board asks; the question and its two buttons fit, and both are touch targets.
+    await page.locator(".all-rooms-button").tap();
     const dialog = page.locator(".dialog", { hasText: "Did you copy the token?" });
     await expect(dialog.locator(".dialog-body p")).toHaveText("It is not shown again.");
     await inside(dialog);
@@ -1807,5 +1808,176 @@ test.describe("the phone bar (P2-FIX-39)", () => {
     await page.keyboard.press("Escape");
     await expect(page.locator(".menu")).toHaveCount(0);
     await expect(tabMenu).toBeFocused();
+  });
+});
+
+// P2-FIX-53: the filter sheet holds every choice itself, the board says what narrows or sorts it,
+// and the arrow in the bar goes one step back.
+test.describe("filters, sort and the way back (P2-FIX-53)", () => {
+  // focusIn says which part of the page has the focus.
+  const focusIn = (page: Page): Promise<string> =>
+    page.evaluate(() => {
+      const el = document.activeElement;
+      if (el === null || el === document.body) return "body";
+      return el.closest(".filter-sheet") !== null ? "sheet" : (el.className || el.tagName);
+    });
+
+  test("the filter sheet: no keyboard, chips instead of popups, Tab stays inside, the last button counts", async ({ page }) => {
+    await createRoom(page);
+    const one = `One ${mark()}`;
+    await addCard(page, "To do", one);
+    await addCard(page, "To do", `Two ${mark()}`);
+    await page.locator(".card", { hasText: one }).first().click();
+    await page.selectOption(".priority-select", "urgent");
+    await page.click(".card-panel-close");
+    await waitForStoredChanges(page);
+
+    await roomMenu(page, "filters");
+    const sheet = page.locator(".filter-sheet");
+    await expect(sheet.locator("h2")).toHaveText("Filters");
+    await expect(sheet.locator(".filter-sheet-close")).toBeFocused();
+    await expect(sheet.locator(".filter-sheet-done")).toHaveText("Show 2 cards");
+    await expect(sheet.locator(".filter-sheet-clear")).toBeDisabled();
+    // Every control is a touch target inside the screen.
+    const small = await sheet.locator("button, input").evaluateAll((els) =>
+      els
+        .map((el) => ({ name: el.textContent, r: el.getBoundingClientRect() }))
+        .filter(({ r }) => r.width < 44 || r.height < 44 || r.left < 0 || r.right > 360.5)
+        .map(({ name }) => name),
+    );
+    expect(small).toEqual([]);
+
+    await sheet.getByRole("button", { name: "Urgent", exact: true }).tap();
+    await expect(sheet.getByRole("button", { name: "Urgent", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator(".menu")).toHaveCount(0);
+    await expect(sheet.locator(".filter-sheet-done")).toHaveText("Show 1 card");
+
+    // Tab goes round inside the sheet, in both directions.
+    for (let i = 0; i < 24; i++) {
+      await page.keyboard.press(i < 20 ? "Tab" : "Shift+Tab");
+      expect(await focusIn(page)).toBe("sheet");
+    }
+
+    // On a short screen (an open keyboard) the head and the last button stay in view.
+    await page.setViewportSize({ width: 360, height: 420 });
+    await sheet.getByRole("button", { name: "Not blocked", exact: true }).scrollIntoViewIfNeeded();
+    const [head, foot] = await Promise.all([boxOf(sheet.locator(".filter-sheet-head")), boxOf(sheet.locator(".filter-sheet-done"))]);
+    expect(Math.round(head.y)).toBe(0);
+    expect(foot.y + foot.height).toBeLessThanOrEqual(420.5);
+    await page.setViewportSize({ width: 360, height: 740 });
+
+    await sheet.locator(".filter-sheet-done").tap();
+    await expect(sheet).toHaveCount(0);
+    await expect(page.locator(".header-menu-button")).toBeFocused();
+  });
+
+  test("the longest names stay inside the filter sheet, and Escape on a question over it leaves it open", async ({ page }) => {
+    // 40 characters without a space, the longest name a label or a member can have.
+    const wide = (letter: string): string => `${mark()}`.padEnd(40, letter);
+    const { roomName } = await createRoom(page, { displayName: wide("M") });
+    await roomMenu(page, "labels");
+    for (const name of [wide("W"), "A label name with many words, 40 letters"]) {
+      await page.fill(".labels-panel .label-new .label-name-input", name);
+      await page.click(".labels-panel .label-create");
+      await expect(page.locator(".labels-panel .label-row", { hasText: name })).toBeVisible();
+    }
+    await page.click(".labels-close");
+    await waitForStoredChanges(page);
+    // Through the list of rooms, so that the browser's Back stays inside the app.
+    await page.click(".all-rooms-button");
+    await page.locator("a, button").filter({ hasText: roomName }).first().click();
+    await openBoard(page);
+
+    await roomMenu(page, "filters");
+    const sheet = page.locator(".filter-sheet");
+    await expect(sheet.locator(".filter-chip .label-chip")).toHaveCount(2);
+    expect(await sheet.evaluate((el) => [el.scrollWidth - el.clientWidth, Math.round(el.getBoundingClientRect().width)])).toEqual([0, 360]);
+    const outside = await sheet.locator(".filter-chip").evaluateAll((els) => els.filter((el) => el.getBoundingClientRect().right > 348.5).length);
+    expect(outside).toBe(0);
+    // A name with words is readable in full.
+    const words = sheet.locator(".label-chip", { hasText: "many words" });
+    expect(await words.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await sheet.locator(".filter-sheet-close").tap();
+
+    // A change that the server does not answer: Back asks, over the sheet.
+    await page.route(/\/events/, (route) => (route.request().method() === "POST" ? undefined : route.continue()));
+    await addCard(page, "To do", `Held ${mark()}`);
+    await roomMenu(page, "filters");
+    await page.goBack();
+    const question = page.locator(".dialog", { hasText: "Leave this room?" });
+    await expect(question).toBeVisible({ timeout: 10_000 });
+    await page.keyboard.press("Escape");
+    await expect(question).toHaveCount(0);
+    await expect(sheet).toBeVisible();
+    await expect(sheet.locator(".filter-sheet-close")).toBeFocused();
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+  });
+
+  test("one line on the board says what is filtered and sorted, with Edit, Clear and Reset", async ({ page }) => {
+    await createRoom(page);
+    await addCard(page, "To do", `Plain ${mark()}`);
+    await waitForStoredChanges(page);
+    await expect(page.locator(".filter-edit")).toBeHidden();
+    await expect(page.locator(".sort-bar")).toHaveCount(0);
+
+    await roomMenu(page, "sort");
+    const sort = page.getByRole("menu", { name: "Sort cards" });
+    await expect(sort.locator(".menu-head")).toHaveText("Sort cards");
+    await expect(sort.locator(".menu-head")).toBeVisible();
+    await sort.getByRole("menuitemradio", { name: "Due date" }).tap();
+    await roomMenu(page, "filters");
+    await page.locator(".filter-sheet").getByRole("button", { name: "Urgent", exact: true }).tap();
+    await page.locator(".filter-sheet-close").tap();
+
+    await expect(page.locator(".filter-status")).toHaveText("Showing 0 of 1 cards");
+    await expect(page.locator(".filter-note")).toHaveText("Sorted by due date");
+    // Each is one line with buttons a finger can hit.
+    for (const bar of [".filter-bar", ".sort-bar"]) {
+      const box = await boxOf(page.locator(bar));
+      expect(box.height).toBeGreaterThanOrEqual(44);
+      expect(box.height).toBeLessThanOrEqual(48);
+      expect(box.x + box.width).toBeLessThanOrEqual(360.5);
+    }
+    for (const button of [".filter-edit", ".filter-line-clear", ".sort-reset"]) {
+      const box = await boxOf(page.locator(button));
+      expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+    }
+
+    await page.locator(".filter-edit").tap();
+    await expect(page.locator(".filter-sheet")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".filter-edit")).toBeFocused();
+    await page.locator(".filter-line-clear").tap();
+    await expect(page.locator(".filter-status")).toHaveText("");
+    await expect(page.locator(".filter-line-clear")).toBeHidden();
+    await expect(page.locator(".card")).toHaveCount(1);
+    await expect(page.locator(".header-menu-button")).toBeFocused();
+    await page.locator(".sort-reset").tap();
+    await expect(page.locator(".sort-bar")).toHaveCount(0);
+    await expect(page.locator(".header-menu-button")).toBeFocused();
+  });
+
+  test("the arrow leads from AI agents to the board; Back and Forward close the filter sheet", async ({ page }) => {
+    await createRoom(page);
+    await addCard(page, "To do", `Under ${mark()}`);
+    await waitForStoredChanges(page);
+    await roomMenu(page, "tokens");
+    await expect(page.locator(".tokens-title")).toBeFocused();
+    await expect(page.locator(".tokens-back")).toBeHidden(); // one way back
+    const arrow = page.getByRole("button", { name: "Back to board", exact: true });
+    await expect(arrow).toHaveCount(1);
+    await arrow.tap();
+    await expect(page.locator("main.board")).toBeVisible();
+    await expect(page).toHaveURL(/\/r\/[A-Za-z0-9_-]{22}$/);
+    await expect(page.getByRole("button", { name: "Rooms", exact: true })).toBeVisible();
+
+    await roomMenu(page, "filters");
+    await expect(page.locator(".filter-sheet")).toBeVisible();
+    await page.goForward();
+    await expect(page.locator(".tokens-page")).toBeVisible();
+    await page.goBack();
+    await expect(page.locator("main.board")).toBeVisible();
+    await expect(page.locator(".filter-sheet")).toHaveCount(0);
+    expect(await focusIn(page)).not.toBe("body");
   });
 });

@@ -144,6 +144,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - “Move to…” lists every position once, and a line says “Moved to …” after the move; on a phone its “Show” button goes to that column (P2-FIX-52)
 - A calmer board: cards are flat notes with one folded corner, without tape, pins or tilt; headings use the
   system's sans-serif font; the filter buttons, column titles and the top bar are quieter (P2-FIX-48)
+- On a phone the Filters sheet has a title, "Clear all" and a close button; every choice is a chip to tap instead
+  of a menu over the sheet, the keyboard stays down until the search is tapped, and the last button says how many
+  cards show (P2-FIX-53)
+- On a phone the board shows one line with "Edit" and "Clear" while a filter is on (P2-FIX-53)
+- The line that says the cards are sorted has a "Reset" button, and on a phone it is one short line (P2-FIX-53)
+- The Sort sheet on a phone has a visible title (P2-FIX-53)
+- On a phone the arrow in the top bar leads from the API tokens page back to the board, and the second back button
+  is gone (P2-FIX-53)
 - The setup lines for a local token pass it in KANISHED_TOKEN instead of the program's arguments; --token
   still works (pre-v1 audit)
 - The web app is sent compressed and is not downloaded again while it is unchanged (pre-v1 audit)
@@ -191,6 +199,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A new checklist item over 500 characters says why it is not added (P2-FIX-52)
 - Reordering cards inside a column that is over its card limit no longer asks (P2-FIX-52)
 - Your own avatar in the top bar showed “A(” instead of your initial (P2-FIX-48)
+- A click beside the open Labels or Assign picker of a card now does what it was meant for; before, it only
+  closed the picker and took the cursor away (P2-FIX-53)
+- The label picker of a card stays open while a label is created in the Labels panel (P2-FIX-53)
+- Leaving the API tokens page while a token is being created asks first; before, the token was created and never
+  shown (P2-FIX-53)
+- The Filters sheet no longer comes back without the keyboard focus after the browser's Back and Forward, and Tab
+  stays inside it (P2-FIX-53)
+- Tab closes an open filter menu instead of leaving it open behind the focus (P2-FIX-53)
+- An open menu closes when the window changes between the phone and the desktop layout; after that, and after
+  closing a side panel, the focus is on the menu button that is in view (P2-FIX-53)
 - When several people's browsers saved a large board's snapshot at the same moment, the server could refuse
   all of them. Now at least one is always stored (pre-v1 audit)
 - While many slow uploads of large boards kept coming, each new one could end one that was almost done, so
