@@ -444,9 +444,13 @@ while the body was still on its way, the answer is `401 unauthorized` and nothin
   that are catching up) **and** it is older than 7 days. A new snapshot at an `upToSeq` that is
   stored already is not written: the stored snapshot stays.
 - A `lastSeq` below the client's own position means that the operator restored an older backup of
-  the room. The client drops its state and loads the room again (§7, `reset`).
+  the room. The client drops its state and loads the room again (§7, `reset`). The log can also have
+  grown to that position or past it since: then another event stands there (§7, "Restored backup").
 - Loading a room: `GET snapshot` (`blob: null` = none) → `GET events?after=upToSeq` until
-  `lastSeq` → apply.
+  `lastSeq` → apply. The web app and the bridge ask for the events after `upToSeq - 1`: the snapshot
+  does not name its last event, and the client learns there which one it is.
+- Everybody loads the board from a snapshot, so the web app reads the event at `upToSeq` once more
+  right before it uploads one. When that is not the last event it applied, it writes nothing.
 - A snapshot that fails to decrypt or parse is ignored; the client then loads
   `GET snapshot?before=<its upToSeq>` once (the snapshot behind it) and falls back to the oldest
   available event, reporting "history before #<seq> is not available". The MCP tools then answer
@@ -530,6 +534,18 @@ data: {}
   - A later own change can still be in the log before a missing earlier one. When both name the same
     thing (card, column, label or member), or when the later one was ignored, it is sent once more
     after the earlier one, with the same blob and a **new** `id`, unless it would change nothing then.
+- **Restored backup, and the log has grown since.** When others stored as many events as were lost,
+  or more, before a client is back, its `after` is not above `lastSeq` and no `reset` comes. So a
+  client remembers the event at its `lastSeq`:
+  - Each time its stream opens, the web app reads that event again (`GET events?after=<lastSeq - 1>&limit=1`)
+    and applies no event of the stream before the answer. A request that fails is repeated with
+    backoff. Live events cost no request. `lastSeq` 0 has no event to compare.
+  - Every page of a load or a catch-up of the web app also starts with the event it has last.
+  - When another event stands there, the client loads the room again as after a `reset`, own changes
+    included. The web app compares `id` and `ts`: a change that its sender sent again after the
+    restore keeps its `id`, can get its old `seq` and has a new `ts`. The bridge compares the `id` (§6.3).
+  - When the event is not there any more (deleted, §6.3), nothing shows whether the log is the same.
+    The web app loads the room again, but sends no answered change once more.
 - A client that cannot keep up (more than 256 queued messages, or the furthest behind when all
   streams together hold too much) is disconnected; it reconnects with `after=lastSeq` and loses
   nothing.

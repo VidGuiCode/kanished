@@ -128,6 +128,7 @@ export interface EventStreamOptions {
   onRoom?: (msg: RoomMessage) => void; // the room's timer and web connector state changed (P3-02)
   onReset?: (lastSeq: number) => void; // the server's log ends at lastSeq, before this client's
   onStatus: (s: StreamStatus) => void;
+  onOpen?: () => void; // every (re)connect, before its first message; onStatus tells only changes
   onFatal: (code: string) => void; // "unauthorized" | "room_not_found" | "forbidden"
   watchdogMs?: number; // default 60_000; keep-alive is 25 s (PROTOCOL.md §7)
   offlineAfterMs?: number; // default 2_000
@@ -153,6 +154,7 @@ export class EventStream {
   private readonly onRoom: ((msg: RoomMessage) => void) | null;
   private readonly onReset: ((lastSeq: number) => void) | null;
   private readonly onStatus: (s: StreamStatus) => void;
+  private readonly onOpen: (() => void) | null;
   private readonly onFatal: (code: string) => void;
   private readonly watchdogMs: number;
   private readonly offlineAfterMs: number;
@@ -197,6 +199,7 @@ export class EventStream {
     this.onRoom = o.onRoom ?? null;
     this.onReset = o.onReset ?? null;
     this.onStatus = o.onStatus;
+    this.onOpen = o.onOpen ?? null;
     this.onFatal = o.onFatal;
     this.watchdogMs = o.watchdogMs ?? 60_000;
     this.offlineAfterMs = o.offlineAfterMs ?? 2_000;
@@ -342,6 +345,7 @@ export class EventStream {
         this.attempt = 0;
         this.clearOfflineTimer();
         this.setStatus("online");
+        this.onOpen?.();
         this.resetWatchdog();
         const parser = createSseParser((m) => this.onSse(m));
         const reader = res.body?.getReader();

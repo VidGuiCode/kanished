@@ -76,6 +76,7 @@ export type SendResult = { ok: true; id: string } | { ok: false; code: string; m
 type FetchResult = {
   state: BoardState;
   cursor: number;
+  lastMark: string | null; // markOf the event at cursor
   fetched: number;
   decryptFails: number;
   unreadable: number;
@@ -84,6 +85,12 @@ type FetchResult = {
   ignored: string[];
   seen: Map<string, number>; // the fetched events: id to seq
 };
+
+// markOf names one stored event. An event that is sent again after a restored backup keeps its id and
+// can even get its old seq, after other events than before; its ts is new.
+function markOf(env: Envelope): string {
+  return `${env.id}@${env.ts}`;
+}
 
 // applyRecording applies one event to a draft (draftOf) and, when the reducer applied it, records
 // what the event says beyond its stored entry (the assignee, the changed fields, old and new name,
@@ -161,6 +168,13 @@ export class RoomSession {
   private _memberId: string | null = null;
   private _unreadable = 0;
   private cursor = 0;
+  // lastMark is markOf the event at lastSeq, by which the page knows its log again (PROTOCOL.md §7);
+  // null when the log did not show that event.
+  private lastMark: string | null = null;
+  // opens counts the connects of the stream, checkedOpen is the last one after which the page asked
+  // whether the server still has its log. No stream event is applied before that answer.
+  private opens = 0;
+  private checkedOpen = 0;
   private fetchedTotal = 0;
   private decryptFailsTotal = 0;
   private snapshotSeq = 0;
@@ -413,6 +427,12 @@ export class RoomSession {
         if (s === "online") this.sendWaiting();
         this.emit({ kind: "status", status: s });
       },
+      onOpen: () => {
+        this.opens += 1;
+        void this.sync(async () => {
+          if (!this.checked) await this.catchUpNow(true); // sendWaiting can have done it
+        });
+      },
       onFatal: (code) => this.fatal(code),
     });
     this.stream.start();
@@ -563,6 +583,10 @@ export class RoomSession {
     return run;
   }
 
+  private get checked(): boolean {
+    return this.checkedOpen === this.opens;
+  }
+
   // load fetches every event after the cursor and applies them in seq order, then notifies the
   // subscribers once. A network error rejects and leaves the session unchanged.
   load(): Promise<void> {
@@ -573,10 +597,13 @@ export class RoomSession {
   // error rejects and leaves the session unchanged. An event that fails to decrypt counts as
   // unreadable and still moves lastSeq on, so one bad event never blocks the rest (FR-E2E-05).
   // When the first stored event is beyond cursor + 1 the older events were compacted: gapFrom is
-  // set (PROTOCOL.md §6.3).
-  private async fetchEvents(base: BoardState, cursor: number, gapFrom: number | null): Promise<FetchResult> {
+  // set (PROTOCOL.md §6.3). Every page also holds the event at the cursor, which lastMark names
+  // (null: not known yet). null when the log does not hold it: an older backup was restored since.
+  private async fetchEvents(base: BoardState, cursor: number, lastMark: string | null, gapFrom: number | null): Promise<FetchResult | null> {
     const state = draftOf(base); // one copy for all pages; nobody sees it before the fetch is done
     let cur = cursor;
+    let last = lastMark;
+    let after = Math.max(0, cur - 1);
     let gap = gapFrom;
     let fetched = 0;
     let decryptFails = 0;
@@ -585,11 +612,16 @@ export class RoomSession {
     const ignored: string[] = [];
     const seen = new Map<string, number>();
     for (;;) {
-      const page = await this.api.getEvents(this.roomId, cur, 500);
+      const page = await this.api.getEvents(this.roomId, after, 500);
+      const at = page.events.find((env) => env.seq === cur);
+      if (page.lastSeq < cur || (after < cur && last !== null && (at === undefined || markOf(at) !== last))) return null;
+      if (at !== undefined) last = markOf(at);
+      const start = cur;
       for (const env of page.events) {
         if (env.seq <= cur) continue;
         if (env.seq > cur + 1 && gap === null) gap = env.seq;
         cur = env.seq;
+        last = markOf(env);
         fetched += 1;
         seen.set(env.id, env.seq);
         try {
@@ -603,17 +635,25 @@ export class RoomSession {
         }
       }
       if (page.events.length === 0 || cur >= page.lastSeq) break;
+      after = cur > start ? cur - 1 : cur; // a page with nothing new is not asked for again
     }
-    return { state, cursor: cur, fetched, decryptFails, unreadable, gapFrom: gap, details, ignored, seen };
+    return { state, cursor: cur, lastMark: last, fetched, decryptFails, unreadable, gapFrom: gap, details, ignored, seen };
   }
 
   // loadNow is load inside the apply chain: applies the fetched events, confirms the own events
   // they cover, rebuilds the displayed state and triggers the background snapshot write.
   private async loadNow(): Promise<void> {
-    const r = await this.fetchEvents(this._confirmed, this.cursor, this._historyGapFrom);
+    const open = this.opens;
+    const r = await this.fetchEvents(this._confirmed, this.cursor, this.lastMark, this._historyGapFrom);
+    if (r === null) {
+      await this.reloadFromSnapshot(true);
+      return;
+    }
     this._confirmed = r.state;
     this.keepDetails(r.details);
     this.cursor = r.cursor;
+    this.lastMark = r.lastMark;
+    this.checkedOpen = open;
     this._historyGapFrom = r.gapFrom;
     this.fetchedTotal += r.fetched;
     this.decryptFailsTotal += r.decryptFails;
@@ -627,13 +667,18 @@ export class RoomSession {
   // ignored; a gap triggers a catch-up first. Exported for tests; it joins the apply chain like the
   // stream callback does.
   receive(env: Envelope): Promise<void> {
-    return this.enqueue(() => this.receiveNow(env));
+    const open = this.opens;
+    return this.enqueue(async () => {
+      // An event of an earlier connection can belong to a log that is gone; this one sends it again.
+      if (open === this.opens) await this.receiveNow(env);
+    });
   }
 
   // receiveNow is receive inside the apply chain: no other apply runs while it awaits its decrypt,
   // so an event is never applied twice and lastSeq never goes back (P2-FIX-03a).
   private async receiveNow(env: Envelope): Promise<void> {
     if (!Number.isInteger(env.seq) || env.seq <= this.lastSeq) return;
+    if (!this.checked) return; // the check failed: its retry catches up
     if (env.seq > this.lastSeq + 1) await this.catchUpNow();
     if (env.seq <= this.lastSeq) return; // the catch-up applied it already
     if (this.isReplaced(env)) {
@@ -655,6 +700,7 @@ export class RoomSession {
       this.onUnreadable(err);
     }
     this.cursor = Math.max(this.cursor, env.seq);
+    this.lastMark = markOf(env);
     this.settle(ignored, new Map([[env.id, env.seq]]));
     this.maybeWriteSnapshot();
   }
@@ -678,29 +724,44 @@ export class RoomSession {
   // catchUpNow fetches the missed events after lastSeq and applies them through the same rules as
   // receiveNow. When the first stored event is beyond lastSeq + 1 the older events were compacted:
   // reload from the snapshot exactly like the first load, then re-apply pending. Runs only inside
-  // the apply chain.
-  private async catchUpNow(): Promise<void> {
+  // the apply chain. Every page also holds the event at lastSeq: another one there shows an older
+  // backup whose log has grown past this page since. checkOnly asks for that event alone: the stream
+  // that was just opened sends the newer ones.
+  private async catchUpNow(checkOnly = false): Promise<void> {
+    const open = this.opens;
+    let after = Math.max(0, this.lastSeq - 1);
     for (;;) {
       const answered = this.queue.items().filter((x) => x.sentSeq !== null);
-      const page = await this.api.getEvents(this.roomId, this.lastSeq, 500);
+      const page = await this.api.getEvents(this.roomId, after, checkOnly ? 1 : 500);
+      const start = this.lastSeq;
+      const at = page.events.find((env) => env.seq === start);
+      const newer = page.events.filter((env) => env.seq > start);
       // The log ends before this page's state or before a change the server had answered already:
       // an older backup (resetNow). The second case is a backup that lacks only what this page has
       // not seen on the stream yet.
       const end = page.lastSeq;
-      if (end < this.lastSeq || answered.some((x) => (x.sentSeq ?? 0) > end) || page.events.some((env) => this.isReplaced(env))) {
+      const lastMark = at === undefined ? this.lastMark : markOf(at);
+      const otherLast = this.lastMark !== null && lastMark !== this.lastMark;
+      if (end < start || otherLast || answered.some((x) => (x.sentSeq ?? 0) > end) || newer.some((env) => this.isReplaced(env))) {
         await this.reloadFromSnapshot(true);
         return;
       }
-      if (page.events.length > 0 && page.events[0]!.seq > this.lastSeq + 1) {
+      // Without the event at lastSeq nothing shows that this is still the same log.
+      const lastGone = after < start && at === undefined && this.lastMark !== null;
+      if (lastGone || (newer.length > 0 && newer[0]!.seq > start + 1)) {
         await this.reloadFromSnapshot(false);
+        return;
+      }
+      this.lastMark = lastMark;
+      if (checkOnly) {
+        this.checkedOpen = open;
         return;
       }
       // The page goes into one draft, which becomes the confirmed state when it is complete.
       const next = draftOf(this._confirmed);
       const ignored: string[] = [];
       const seen = new Map<string, number>();
-      for (const env of page.events) {
-        if (env.seq <= next.lastSeq) continue;
+      for (const env of newer) {
         try {
           const payload = await decryptEnvelope(this.key, this.roomId, env);
           applyRecording(next, env, payload, this.confirmedDetails, ignored);
@@ -711,11 +772,15 @@ export class RoomSession {
         }
         seen.set(env.id, env.seq);
       }
+      const newest = newer.at(-1);
+      if (newest !== undefined) this.lastMark = markOf(newest);
       this._confirmed = next;
       this.cursor = Math.max(this.cursor, next.lastSeq);
       this.settle(ignored, seen);
       if (page.events.length === 0 || this.lastSeq >= page.lastSeq) break;
+      after = newer.length > 0 ? this.lastSeq - 1 : this.lastSeq; // a page with nothing new is not asked for again
     }
+    this.checkedOpen = open;
     this.maybeWriteSnapshot();
   }
 
@@ -725,12 +790,14 @@ export class RoomSession {
   // that the log was replaced by an older backup: the answers to own changes that are not in it no
   // longer hold, so these changes are sent again. Runs only inside the apply chain.
   private async reloadFromSnapshot(restoredLog: boolean): Promise<void> {
+    const open = this.opens;
     // The same loader as the first load: the newest snapshot, else the one behind it, else the
     // events (PROTOCOL.md §6.3).
     const restored = await this.loadSnapshot();
     const base = restored?.state ?? initialState(this._info.limits);
     const cursor = restored?.upToSeq ?? 0;
-    const r = await this.fetchEvents(base, cursor, null);
+    const r = await this.fetchEvents(base, cursor, null, null);
+    if (r === null) throw new Error("the log was replaced while it was read");
     // After a restored backup neither the old snapshot position nor the old details hold.
     const wentBack = restoredLog || r.state.lastSeq < this.lastSeq;
     const snapSeq = restored?.upToSeq ?? (wentBack ? 0 : this.snapshotSeq);
@@ -738,6 +805,8 @@ export class RoomSession {
     this._confirmed = r.state;
     this.keepDetails(r.details);
     this.cursor = r.cursor;
+    this.lastMark = r.lastMark;
+    this.checkedOpen = open;
     this.snapshotSeq = snapSeq;
     this._historyGapFrom = r.gapFrom;
     this._unreadable = r.unreadable; // the count of the reloaded range
@@ -976,12 +1045,17 @@ export class RoomSession {
   // retrySync catches up at once and clears the sync error when it works. It never rejects: a
   // failure goes back through onSyncFailure. The board's retry control uses it (P2-FIX-03b).
   retrySync(): Promise<void> {
+    return this.sync(() => this.catchUpNow());
+  }
+
+  // sync is retrySync for any task of the apply chain that catches up.
+  private sync(catchUp: () => Promise<void>): Promise<void> {
     if (this.syncTimer !== null) {
       clearTimeout(this.syncTimer);
       this.syncTimer = null;
     }
     if (this.stopped) return Promise.resolve();
-    return this.enqueue(() => this.catchUpNow()).then(
+    return this.enqueue(catchUp).then(
       () => {
         if (this._syncError !== null) {
           this._syncError = null;
@@ -1049,6 +1123,8 @@ export class RoomSession {
   // the UI and are never logged with content; they are retried after the next load or, on an open
   // board, with the first event after snapshotRetryMs. A board that is too large for a snapshot is
   // tried again only after SNAPSHOT_WRITE_THRESHOLD more events (PROTOCOL.md §6.3).
+  // Everybody loads the board from the snapshot, so the log is asked right before the upload whether
+  // it still holds the last event: a page can wake up long after its last check.
   private maybeWriteSnapshot(): void {
     if (this._info.role === "view") return;
     if (this.snapshotWrite !== null) return;
@@ -1060,6 +1136,7 @@ export class RoomSession {
     if (this._confirmed.lastSeq < this.snapshotSkipUntil || Date.now() < this.snapshotRetryAt) return;
     const state = this._confirmed;
     const upToSeq = state.lastSeq;
+    const lastMark = this.lastMark;
     const run = (async () => {
       try {
         const blob = await seal(this.key, this.roomId, "snapshot", new TextEncoder().encode(serializeState(state)));
@@ -1067,6 +1144,8 @@ export class RoomSession {
           this.setSnapshotTooLarge(upToSeq);
           return;
         }
+        const { events } = await this.api.getEvents(this.roomId, upToSeq - 1, 1);
+        if (events[0]?.seq !== upToSeq || markOf(events[0]) !== lastMark) throw new Error("the log was replaced");
         await this.api.putSnapshot(this.roomId, { upToSeq, blob, formatVersion: FORMAT_VERSION });
         this.snapshotSeq = upToSeq;
         this.setSnapshotTooLarge(null);
