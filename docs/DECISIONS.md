@@ -64,7 +64,7 @@ a dependency or changing an approach described here. Never delete an entry; mark
 ### D-006 Always-on end-to-end encryption
 - **Date:** 2026-11-27 · **Task:** prep · **Status:** accepted
 - **Decision:** AES-256-GCM with a per-room key carried only in the link fragment; the server
-  stores ciphertext. Exception: web connector tokens decrypt in memory (DESIGN.md).
+  stores ciphertext. Exception: AI connections decrypt in memory (DESIGN.md, D-032).
 - **Reason:** the operator must not be able to read boards.
 
 ### D-007 Web dev-tool versions pinned below their newest releases
@@ -239,6 +239,31 @@ compaction to delete old events and reclaim space. New events must fit the room 
   focus handling, `inert` and every test; a copy needs neither.
 - **Consequences:** a rebuild that moves more than 80 cards shows without motion. New overlays
   leave through `leave()`; new enter animations are CSS keyframes in `app.css`.
+
+### D-032 One AI connection for several boards, one code for all boards of a person
+- **Date:** 2026-12-23 · **Task:** P3-16 · **Status:** accepted
+- **Decision:** a web AI app gets one token (`kan_ai_…`) that opens a sealed list of boards on the
+  server, instead of one token per room with the room key in it (`kan_web_…`, retired). A person can
+  have one optional personal code that opens a sealed list of all their boards. Both lists use the
+  existing blob format with new purposes; every key is derived with HKDF-SHA256 from a random secret.
+  Formats, routes and rules: PROTOCOL.md §3.1, §6.4–6.6, §9 and §11.
+- **Reason:** a web AI app keeps one address and one token per connector, so a token per room meant one
+  connector per board, and every change of boards had to be made in the AI app. With the list on the
+  server the person adds and removes boards in Kanished, and the server still stores nothing it can read:
+  the AI app holds the only secret that opens the list for a call. A generated code instead of a chosen
+  password: 128 random bits need no slow hash and cannot be guessed; 12 check bits find a typing mistake
+  before a request is sent. It is an optional, anonymous
+  account: no name, email or address is stored.
+- **Merge:** two browsers can change the list at the same time, so every value has its own time and the
+  merge must not depend on the order. Two rules follow from that alone (PROTOCOL.md §9.4): a removed board
+  that was joined or renamed later stays in the list without a link, and the key and unknown fields of a
+  board come from the side with the latest time. Dropping the entry, or taking "the larger text" for
+  those two, gives another result when three lists are merged in another order.
+- **Rejected:** new room tokens with every new AI token (helps only against a thief who has the token
+  **and** an old copy of the database); turns between waiting connections (one place per connection is
+  enough); deleting unused connections after 7 days (surprises people who connect later).
+- **Consequences:** the format is fixed by `testdata/vectors/ai.json`. The routes, `/mcp` and the pages
+  follow in P3-17 to P3-21, P3-07 and P3-08. A new secret type implements `LogValue`.
 
 ## Workflow
 

@@ -86,11 +86,16 @@ describe("aead", () => {
     );
   });
 
-  it("isPurpose accepts exactly the four purposes", () => {
+  it("isPurpose accepts exactly the eight purposes", () => {
     expect(isPurpose("event")).toBe(true);
     expect(isPurpose("snapshot")).toBe(true);
     expect(isPurpose("token-name")).toBe(true);
     expect(isPurpose("presence")).toBe(true);
+    expect(isPurpose("ai-key")).toBe(true);
+    expect(isPurpose("ai-owner-key")).toBe(true);
+    expect(isPurpose("ai-list")).toBe(true);
+    expect(isPurpose("my-boards")).toBe(true);
+    expect(isPurpose("my-board")).toBe(false);
     expect(isPurpose("card")).toBe(false);
   });
 

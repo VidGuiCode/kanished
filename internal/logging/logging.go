@@ -13,21 +13,24 @@ import (
 )
 
 var (
-	// tokenRe matches API tokens (kan_local_… / kan_web_…).
-	tokenRe = regexp.MustCompile(`kan_(local|web)_[A-Za-z0-9_-]+`)
+	// tokenRe matches API tokens and the tokens of AI connections (kan_local_… / kan_web_… / kan_ai_…).
+	tokenRe = regexp.MustCompile(`kan_(local|web|ai)_[A-Za-z0-9_-]+`)
 	// authRe matches the value of an Authorization header, e.g. "Authorization: Bearer x".
 	authRe = regexp.MustCompile(`(?i)(Authorization:\s*(?:Bearer\s+)?)[^\s,;]+`)
 	// fragmentRe matches the fragment of an absolute URL, e.g. "https://host/r/abc#k=…".
 	fragmentRe = regexp.MustCompile(`(?i)((?:https?|wss?)://[^\s#]*)#[^\s]*`)
-	// linkSecretRe matches the secret part of a room link without its host, also with an escaped
-	// "#", e.g. "/r/abc#k=…&t=…" or "/r/abc%23k=…".
-	linkSecretRe = regexp.MustCompile(`(?i)(#|%(?:25)*23)[kt](?:=|%(?:25)*3d)[^\s]*`)
-	// pathValueRe matches a k= or t= value that ended up in a path without a "#".
-	pathValueRe = regexp.MustCompile(`(?i)([^a-z0-9]|^)([kt](?:=|%(?:25)*3d))[^/]*`)
+	// linkSecretRe matches the secret part of a room link or of the link with a personal code, without
+	// its host, also with an escaped "#", e.g. "/r/abc#k=…&t=…", "/r/abc%23k=…" or "/my-boards#c=…".
+	linkSecretRe = regexp.MustCompile(`(?i)(#|%(?:25)*23)[ckt](?:=|%(?:25)*3d)[^\s]*`)
+	// pathValueRe matches a c=, k= or t= value that ended up in a path without a "#".
+	pathValueRe = regexp.MustCompile(`(?i)([^a-z0-9]|^)([ckt](?:=|%(?:25)*3d))[^/]*`)
 	// longIDRe matches a run as long as a room key or an access secret (43 characters); the ids in
 	// this app's paths have at most 22.
 	longIDRe = regexp.MustCompile(`[A-Za-z0-9_-]{40,}`)
 )
+
+// codePage is the page that takes a personal code. Whatever follows it in a path may be the code.
+const codePage = "/my-boards"
 
 // maxPath is how much of a request path is logged.
 const maxPath = 200
@@ -35,9 +38,9 @@ const maxPath = 200
 // redacted is the placeholder that replaces anything sensitive.
 const redacted = "[redacted]"
 
-// Redact replaces, in any string: API tokens (kan_local_… / kan_web_…), the value of an
-// Authorization header, everything after the "#" of a URL and the secret part of a room link
-// without a host, with "[redacted]".
+// Redact replaces, in any string: API tokens and tokens of AI connections (kan_local_… / kan_web_… /
+// kan_ai_…), the value of an Authorization header, everything after the "#" of a URL and the secret
+// part of a room link or of the link with a personal code without a host, with "[redacted]".
 func Redact(s string) string {
 	s = tokenRe.ReplaceAllString(s, redacted)
 	s = authRe.ReplaceAllString(s, "${1}"+redacted)
@@ -47,11 +50,16 @@ func Redact(s string) string {
 }
 
 // Path returns a request path in a form that is safe to log. A room link whose "#" was escaped on
-// the way sends its room key and access secret as part of the path; they are cut out here. The
-// text is short and printable ASCII, so a request cannot fill the log.
+// the way sends its room key and access secret as part of the path; they are cut out here. Of a path
+// that begins with /my-boards nothing but that is logged. The text is short and printable ASCII
+// without spaces, so a request cannot fill the log.
 func Path(p string) string {
+	if len(p) >= len(codePage) && strings.EqualFold(p[:len(codePage)], codePage) {
+		return codePage
+	}
+	// A space goes too: a personal code may be written with spaces, and Redact stops at the first one.
 	p = strings.Map(func(r rune) rune {
-		if r < 0x20 || r > 0x7e {
+		if r <= 0x20 || r > 0x7e {
 			return '?'
 		}
 		return r
@@ -77,8 +85,9 @@ func Method(m string) string {
 
 // New returns a JSON slog logger writing to w at the given level (debug, info, warn, error).
 // Every string attribute — and every error or Stringer attribute, whose text may hold a secret —
-// passes through Redact via ReplaceAttr. A byte array, a byte slice and a struct are replaced by
-// "[redacted]": they may hold key material or content (FR-OPS-04).
+// passes through Redact via ReplaceAttr. Bytes, a struct, and a list or map that holds bytes, structs
+// or values of any type are replaced by "[redacted]": they may hold key material or content
+// (FR-OPS-04).
 func New(w io.Writer, level string) *slog.Logger {
 	lvl := slog.LevelInfo
 	switch strings.ToLower(level) {
@@ -118,24 +127,36 @@ func New(w io.Writer, level string) *slog.Logger {
 	return slog.New(h)
 }
 
-// secretShaped reports whether a logged value may hold key material or content: a struct, an
-// array or slice of bytes, or a pointer to one. Such values are never logged (FR-OPS-04).
+// maxNesting is how deep secretShaped looks into a type; a deeper or endless one counts as secret.
+const maxNesting = 10
+
+// secretShaped reports whether a logged value may hold key material or content: a struct, or an
+// array, slice or map whose innermost elements are bytes, structs or of any type, or a pointer to
+// one. Such values are never logged (FR-OPS-04). The handler writes the elements of a list or map
+// without asking for their LogValue.
 func secretShaped(x any) bool {
 	v := reflect.ValueOf(x)
-	for v.IsValid() {
-		switch v.Kind() {
-		case reflect.Ptr, reflect.Interface:
-			if v.IsNil() {
-				return false
-			}
-			v = v.Elem()
-			continue
-		case reflect.Struct:
-			return true
-		case reflect.Array, reflect.Slice:
-			return v.Type().Elem().Kind() == reflect.Uint8
+	for v.Kind() == reflect.Ptr || v.Kind() == reflect.Interface {
+		if v.IsNil() {
+			return false
 		}
+		v = v.Elem()
+	}
+	switch v.Kind() {
+	case reflect.Struct:
+		return true
+	case reflect.Array, reflect.Slice, reflect.Map:
+	default:
 		return false
 	}
-	return false
+	elem := v.Type().Elem()
+	for range maxNesting {
+		switch elem.Kind() {
+		case reflect.Ptr, reflect.Array, reflect.Slice, reflect.Map:
+			elem = elem.Elem()
+		default:
+			return elem.Kind() == reflect.Uint8 || elem.Kind() == reflect.Struct || elem.Kind() == reflect.Interface
+		}
+	}
+	return true
 }

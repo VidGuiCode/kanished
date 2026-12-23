@@ -7,6 +7,10 @@ import { CryptoError } from "./errors";
 import { parseLink } from "./link";
 import { parseToken } from "./token";
 import { fromB64u } from "./b64u";
+import { formatAiToken, parseAiToken } from "./ai";
+import { parseAiList } from "./ai-list";
+import { formatCode, parseCode } from "./code";
+import { formatMyBoards, parseMyBoards } from "./my-boards";
 
 // Valid seeds from the shared vectors, so the property test also exercises the success paths.
 const vectors = import.meta.glob("../../../testdata/vectors/crypto.json", { eager: true, import: "default" }) as Record<
@@ -81,6 +85,53 @@ describe("fuzz parseLink / parseToken / fromB64u (seeded, deterministic)", () =>
     expect(links).toBeGreaterThanOrEqual(VALID_LINKS.length);
     expect(tokens).toBeGreaterThanOrEqual(VALID_TOKENS.length);
     expect(decoded).toBeGreaterThan(0);
+  });
+});
+
+describe("fuzz AI tokens, personal codes and lists (seeded, deterministic)", () => {
+  const TOKEN = "kan_ai_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+  const CODE = "208H-44RM-2MB1-E60S-38DH-R78Y-3WYP";
+  const SECRET = "A".repeat(43);
+  const ID = "A".repeat(22);
+  const AI_LIST = `{"v":1,"boards":[{"r":"${ID}","t":"tokAAAAAAAA","s":"${SECRET}","k":"${SECRET}","n":"Board"}],"x":[1]}`;
+  const MY_BOARDS =
+    `{"v":1,"boards":[{"r":"${ID}","k":"${SECRET}","l":{"edit":[5,"${SECRET}"]},"m":[4,"memberAna01","Ana"],"n":[3,"Board"]}],` +
+    `"gone":[{"r":"${ID}","at":2}],"ai":[{"c":"${ID}","x":[5,"${SECRET}"],"n":"Claude","u":"","at":5,"off":true}]}`;
+
+  // changed returns s with one to three characters replaced, removed or doubled.
+  function changed(rand: () => number, s: string): string {
+    let out = s;
+    for (let n = 1 + Math.floor(rand() * 3); n > 0; n--) {
+      const i = Math.floor(rand() * out.length);
+      const by = [ALPHABET[Math.floor(rand() * ALPHABET.length)] ?? "", "", out.slice(i, i + 1).repeat(2), "null", "0"];
+      out = out.slice(0, i) + (by[Math.floor(rand() * by.length)] ?? "") + out.slice(i + 1);
+    }
+    return out;
+  }
+
+  it("2000 changed inputs of each kind: a CryptoError or a value that is written back the same", async () => {
+    const rand = mulberry32(0x5eed1235);
+    const utf8 = (s: string): Uint8Array => new TextEncoder().encode(s);
+    const kinds: [string, (s: string) => unknown][] = [
+      [TOKEN, (s) => expect(formatAiToken(parseAiToken(s))).toBe(s)],
+      [CODE, async (s) => expect(await parseCode(await formatCode(await parseCode(s)))).toEqual(await parseCode(s))],
+      [AI_LIST, (s) => expect(parseAiList(utf8(s))).toStrictEqual(JSON.parse(s))],
+      [MY_BOARDS, (s) => expect(JSON.parse(formatMyBoards(parseMyBoards(utf8(s))))).toStrictEqual(JSON.parse(s))],
+    ];
+    for (const [valid, check] of kinds) {
+      await check(valid);
+      let refused = 0;
+      for (let i = 0; i < 2000; i++) {
+        const s = i % 10 === 0 ? randomString(rand) : changed(rand, valid);
+        try {
+          await check(s);
+        } catch (err) {
+          expect(err, `not a CryptoError for ${JSON.stringify(s)}`).toBeInstanceOf(CryptoError);
+          refused += 1;
+        }
+      }
+      expect(refused).toBeGreaterThan(200);
+    }
   });
 });
 

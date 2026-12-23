@@ -10,7 +10,8 @@ export type CryptoErrorCode =
   | "unsupported_blob_version"
   | "decrypt"
   | "bad_link"
-  | "bad_token";
+  | "bad_token"
+  | "bad_code";
 
 const messages: Record<CryptoErrorCode, string> = {
   bad_b64u: "invalid base64url",
@@ -22,6 +23,7 @@ const messages: Record<CryptoErrorCode, string> = {
   decrypt: "decryption failed",
   bad_link: "invalid link",
   bad_token: "invalid token",
+  bad_code: "invalid code",
 };
 
 export class CryptoError extends Error {

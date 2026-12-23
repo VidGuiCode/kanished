@@ -169,3 +169,55 @@ func FuzzParseToken(f *testing.F) {
 		}
 	})
 }
+
+// FuzzParseAIToken fuzzes ParseAIToken (PROTOCOL.md §9.2): never panics; an error is ErrBadToken; a
+// success is written back as exactly the same 50 characters.
+func FuzzParseAIToken(f *testing.F) {
+	v := loadAIVectors(f)
+	for _, c := range v.AITokens {
+		f.Add(c.Input)
+	}
+	for _, c := range v.AITokenErrors {
+		f.Add(c.Input)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		tok, err := ParseAIToken(s)
+		if err != nil {
+			if !errors.Is(err, ErrBadToken) {
+				t.Fatalf("unexpected error %v", err)
+			}
+			return
+		}
+		if tok.String() != s || len(s) != 50 {
+			t.Fatal("an accepted token has a second form")
+		}
+	})
+}
+
+// FuzzParseCode fuzzes ParseCode (PROTOCOL.md §9.3): never panics; an error is ErrBadCode; a success
+// is stable under String() → ParseCode.
+func FuzzParseCode(f *testing.F) {
+	v := loadAIVectors(f)
+	for _, c := range v.Codes {
+		f.Add(c.Input)
+	}
+	for _, c := range v.CodeErrors {
+		f.Add(c.Input)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		code, err := ParseCode(s)
+		if err != nil {
+			if !errors.Is(err, ErrBadCode) {
+				t.Fatalf("unexpected error %v", err)
+			}
+			return
+		}
+		shown := code.String()
+		if back, err := ParseCode(shown); err != nil || back != code {
+			t.Fatalf("String() is not stable: %v", err)
+		}
+		if len(shown) != 34 || strings.Count(shown, "-") != 6 {
+			t.Fatal("the shown form is not 7 groups of 4 characters")
+		}
+	})
+}

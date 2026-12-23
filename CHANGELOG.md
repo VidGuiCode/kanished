@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
+- Formats for connecting a web AI app to several boards and for one personal code that opens all your boards: PROTOCOL.md §3.1, §6.4–6.6, §9 and §11, the Go and web code that reads and writes them, and shared test vectors in `testdata/vectors/ai.json`. No page or route uses them yet. The log hides the new tokens and codes (P3-16).
 - The app and AI agents refuse to create more cards or columns than the server allows, with a clear message (P4-07).
 - Rate limits per link and room, per address, for presence and per API token (P4-06).
 - Sliding 24-hour room creation quotas per network and per-room storage limits. Full rooms remain readable and accept snapshots (P4-05).

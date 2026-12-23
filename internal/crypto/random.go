@@ -70,6 +70,9 @@ func ValidRoomID(s string) bool {
 	return err == nil && len(b) == 16
 }
 
+// ValidTokenID reports whether s has the form of a token id (PROTOCOL.md §1).
+func ValidTokenID(s string) bool { return validShortID(s) }
+
 // validShortID reports whether s is an 11-character base64url id (token ids, PROTOCOL.md §1).
 func validShortID(s string) bool {
 	if len(s) != 11 {

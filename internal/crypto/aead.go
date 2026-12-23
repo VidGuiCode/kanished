@@ -14,12 +14,19 @@ const (
 	PurposeSnapshot  = "snapshot"
 	PurposeTokenName = "token-name"
 	PurposePresence  = "presence"
+	// The four purposes of sealed records (PROTOCOL.md §3.1). The id in their additional data is a
+	// connection id or a record id instead of a room id.
+	PurposeAIKey      = "ai-key"
+	PurposeAIOwnerKey = "ai-owner-key"
+	PurposeAIList     = "ai-list"
+	PurposeMyBoards   = "my-boards"
 )
 
-// validPurpose reports whether p is one of the four purposes above.
+// validPurpose reports whether p is one of the purposes above.
 func validPurpose(p string) bool {
 	switch p {
-	case PurposeEvent, PurposeSnapshot, PurposeTokenName, PurposePresence:
+	case PurposeEvent, PurposeSnapshot, PurposeTokenName, PurposePresence,
+		PurposeAIKey, PurposeAIOwnerKey, PurposeAIList, PurposeMyBoards:
 		return true
 	}
 	return false

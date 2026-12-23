@@ -2,9 +2,10 @@
 
 The wire format shared by the web app (TypeScript), the bridge and `/mcp` (Go) and the server:
 encodings, secrets, encryption, events, board state, snapshots, HTTP API, Server-Sent Events, API
-tokens, MCP and OAuth. **Browser and Go implement exactly this document.** Shared test vectors in
-`testdata/vectors/` prove both sides match (AGENTS.md rule 11). A change here changes the vectors,
-the Go code and the TypeScript code in the same commit.
+tokens, AI connections, personal codes, MCP and OAuth. **Browser and Go implement exactly this
+document.** Shared test vectors in `testdata/vectors/` prove both sides match (AGENTS.md rule 11). A
+change here changes the vectors, the Go code and the TypeScript code in the same commit. "Added by
+P3-xx" marks a part that is fixed here before that task builds it.
 
 Protocol version: **1**. Format version: **1** (§4.6). All JSON is UTF-8. Field names are
 camelCase.
@@ -21,6 +22,8 @@ camelCase.
 | Column / card / label / checklist item / comment / link id | 8 random bytes → `b64u`, created by the client. |
 | Token id | 8 random bytes → `b64u`, created by the **server**. |
 | Event id | 16 random bytes → `b64u`, created by the client (idempotency key). |
+| Connection id | 16 random bytes → `b64u` (22 chars), created by the browser: one AI connection (§9.2). Not secret. |
+| Record id | `b64u(first 16 bytes of SHA-256(auth))` (22 chars), `auth` = the 32 bytes that authenticate a sealed record (§3.1). |
 | Time | integer milliseconds since Unix epoch (UTC). |
 | Date | string `YYYY-MM-DD` (calendar date, no time zone). |
 
@@ -32,7 +35,8 @@ without a prototype; `constructor` is a valid id, `__proto__` is not).
 ## 2. Secrets and links
 
 - **Room key** `K`: 32 random bytes, created in the browser at room creation. Never sent to the
-  server (exception: web connector tokens, §9).
+  server in readable form. Exception: an AI connection (§9.2) carries it sealed, and the server opens
+  it in memory while it answers a call of that AI app.
 - **Access secret** `S`: 32 random bytes, one per credential (view link, edit link, owner link, each
   API token). Created by the client.
 - The server stores only `hash(S) = hex(SHA-256(S))` (lowercase, 64 chars) and compares in
@@ -41,7 +45,7 @@ without a prototype; `constructor` is a valid id, `__proto__` is not).
   (`view`, `edit`, `owner`), same `K`, different `S`. The scheme is `http` or `https`. `<host>` is a
   name of the characters `A-Z a-z 0-9 . _ -` that neither starts nor ends with `.` or `-`, or an
   IPv6 address in square brackets, with an optional port 1–65535; it is lowercased (ASCII). The
-  `u` of an API token (§9) follows the same rule. (Underscores and IPv6 addresses were added
+  `u` of an API token (§9.1) follows the same rule. (Underscores and IPv6 addresses were added
   later: a web app or bridge from before refuses such a link or token.)
 - Requests authenticate with `Authorization: Bearer <b64u(S)>`. The server finds the credential by
   hash; the credential's role decides what is allowed (§6.2).
@@ -67,14 +71,37 @@ without a prototype; `constructor` is a valid id, `__proto__` is not).
 
 - **Cipher:** AES-256-GCM, key `K`, 12-byte random nonce per message, 16-byte tag.
 - **Additional data (AAD):** the ASCII string `kanished/1/<roomId>/<purpose>`, where `purpose` is
-  one of `event`, `snapshot`, `token-name`, `presence`. A blob from one room or purpose never
-  decrypts in another.
+  one of `event`, `snapshot`, `token-name`, `presence`; sealed records (§3.1) use four more purposes
+  and another id in place of the room id. A blob from one room, record or purpose never decrypts in
+  another.
 - **Blob:** `b64u( 0x01 || nonce(12) || ciphertext+tag )`. The first byte is the format version.
   Any other version byte → error `unsupported_blob_version`.
-- Plaintext inside a blob is UTF-8 JSON.
+- Plaintext inside a blob is UTF-8 JSON (exception: the two key purposes of §3.1 hold 32 raw bytes).
 - Decryption failure (wrong key, damaged data, wrong AAD) is an error value, never a crash
   (FR-E2E-05). The client shows "This link's key does not match this room" or "Some data could not
   be read" and keeps everything else working.
+
+### 3.1 Sealed records
+
+A sealed record is a list of boards that the server stores and cannot read: the list of an AI
+connection (§9.2) or a person's own list (§9.3). `HKDF(ikm, salt, info)` below and in §9 is
+HKDF-SHA256 with UTF-8 `salt` and `info` and 32 bytes of output.
+
+| Purpose | Id in the AAD | Plaintext | Longest plaintext |
+|---|---|---|---|
+| `ai-key` | connection id | the 32 bytes of the list key | 32 bytes |
+| `ai-owner-key` | connection id | the 32 bytes of the list key | 32 bytes |
+| `ai-list` | connection id | padded JSON (§9.2) | 16 384 bytes |
+| `my-boards` | record id | padded JSON (§9.3) | 184 320 bytes |
+
+- The connection id takes the place of the record id because the `auth` of an AI connection can be
+  replaced while its blobs stay. The record id of a list is the start of the hash the server stores.
+- **Padding:** the JSON text is followed by spaces (0x20) up to the next multiple of 4 096 bytes;
+  nothing is added when it already is one. A reader refuses a plaintext that is empty, longer than the
+  table allows or of another length, and then reads the JSON by the rules of §4.2 "Decoding the
+  payload" (exact names, the last of a duplicate name, broken text as U+FFFD, no byte order mark).
+- An `ai-key` or `ai-owner-key` plaintext of another length than 32 bytes is `bad_key`. Every other
+  refused content is `bad_blob`.
 
 ## 4. Events
 
@@ -376,10 +403,11 @@ and a missing header are `400 bad_request` "Content-Type must be application/jso
 
 **Room activity (inactivity timer, §8).** Only these reset a room's last-activity time:
 `POST /rooms/{id}/events`, `POST /rooms/{id}/events/batch`, `PUT /rooms/{id}/snapshot`,
-`GET /rooms/{id}` (the web app calls it once per page open), token create and revoke
-(`POST`/`DELETE /rooms/{id}/tokens…`), and every MCP tool call (bridge or `/mcp`). **Not** the
-stream, presence, `GET events`, `GET snapshot` or a link reset (`POST /rooms/{id}/links/{role}`) —
-so an idle open tab does not keep a room alive, and a reset changes a hash, not the board.
+`GET /rooms/{id}` (the web app calls it once per page open), token create, change and revoke
+(`POST`/`PATCH`/`DELETE /rooms/{id}/tokens…`), and every MCP tool call that opens the board (bridge
+or `/mcp`, §11.2). **Not** the stream, presence, `GET events`, `GET snapshot`, a link reset
+(`POST /rooms/{id}/links/{role}`) or the proof of a new sealed record (§6.6) — so an idle open tab does
+not keep a room alive, and a reset changes a hash, not the board.
 The server writes the activity time to disk at most once per minute per room (newer activity is
 kept in memory in between).
 
@@ -388,7 +416,7 @@ kept in memory in between).
 | Method + path | Role | Body → Response |
 |---|---|---|
 | `POST /rooms` | none (open) | `{secretHashes:{view,edit,owner}, linkVersion?, createPassword?}` → `201 {roomId}`; `linkVersion` omitted → 0, `1` → 1, anything else → `400 bad_request` "linkVersion must be 0 or 1". `linkVersion` is stored on the `view` and `edit` credentials (the owner row keeps 0). `createPassword`: any string, compared byte for byte (no normalization), at most 256 bytes; required when the server has a create password, else ignored. Missing or wrong → `403 create_password_required` ("This server needs a password to create rooms. Ask the server's operator for it." / "The room creation password is not correct."), checked before every other field |
-| `GET /rooms/{id}` | view | → `{roomId, role, createdAt, lastActivityAt, expiresAt, inactivityDays, webConnectorActive, webConnectorSince, limits:{maxCardsPerRoom,maxColumnsPerBoard,maxRoomSize}, sizeBytes, formatVersion}` (`formatVersion` is the server's format version, §4.6, for every role; `webConnectorSince` is ms or `null`: the time of the room's first web connector token, never cleared; the request itself is room activity, so `lastActivityAt` and `expiresAt` already count it); **only when the caller's role is owner** the response additionally has `linkVersions:{view, edit}` (the stored link versions; other roles never see the field); `rights` (`read` or `edit`) is present only when the caller is an API token |
+| `GET /rooms/{id}` | view | → `{roomId, role, createdAt, lastActivityAt, expiresAt, inactivityDays, webConnectorActive, webConnectorSince, limits:{maxCardsPerRoom,maxColumnsPerBoard,maxRoomSize}, sizeBytes, formatVersion}` (`formatVersion` is the server's format version, §4.6, for every role; `webConnectorSince` is ms or `null`: the time of the room's first `web` token, never cleared; the request itself is room activity, so `lastActivityAt` and `expiresAt` already count it); **only when the caller's role is owner** the response additionally has `linkVersions:{view, edit}` (the stored link versions; other roles never see the field); `rights` (`read` or `edit`) is present only when the caller is an API token |
 | `PATCH /rooms/{id}` | owner | `{inactivityDays}` (7, 30, 90, 180) → `200` room info |
 | `DELETE /rooms/{id}` | owner | → `204` (burn, §8) |
 | `POST /rooms/{id}/events` | edit | `{id, blob}` → `201 {seq, ts}` (or `200` same if `id` exists) |
@@ -402,10 +430,15 @@ kept in memory in between).
 | `GET /rooms/{id}/tokens` | edit link or owner link (never a token) | → `{tokens:[{tokenId, kind, rights, nameBlob, createdAt, lastUsedAt}]}`, active tokens only, ordered by `createdAt`; `lastUsedAt` ms or `null` (never used; written at most once a minute). **Only for the owner link** each item also has `createdBy:{role:"edit"\|"owner", linkVersion}`: the link that created the token (OQ-19) |
 | `POST /rooms/{id}/tokens` | edit link or owner link (never a token) | `{secretHash, kind, rights, nameBlob}` (body ≤ 8 KiB; `nameBlob` 1–1 024 base64url characters; any other field, `burn` included, → `400`) → `201 {tokenId}` (11 base64url characters). `kind: web` needs the owner link → else `403 forbidden` "Only the owner can create a web connector token."; `403 token_limit_reached` at `KANISHED_MAX_TOKENS_PER_ROOM` active tokens; a `secretHash` any credential already uses (also one of the 200 tokens revoked last, which the server keeps for this) → `409 conflict`; `507 room_full` or `storage_full` at the room size or total storage limit |
 | `DELETE /rooms/{id}/tokens/{tokenId}` | edit link or owner link (never a token) | → `204`; any kind. The token stops working at once (`401`), its open streams end and the server deletes its `nameBlob`; unknown → `404 not_found` |
+| `PATCH /rooms/{id}/tokens/{tokenId}` (added by P3-17) | owner link only | `{rights}` (`read` or `edit`) → `204`. `web` tokens only, else `400 bad_request`. Rights and role of the token change in one transaction and count from its next call; unknown or revoked → `404 not_found` |
 | `GET /healthz` | none | → `{status:"ok"}` |
 
 `kind`: `local` or `web`. `rights`: `read` or `edit`. `nameBlob` is encrypted (purpose
-`token-name`); its plaintext is the UTF-8 JSON `{"name":"<1–40 code points, trimmed>"}` (§9).
+`token-name`); its plaintext is the UTF-8 JSON `{"name":"<1–40 code points, trimmed>"}` (§9.1).
+
+**`web` tokens stay out of this API** (added by P3-17): a token of kind `web` is refused on every
+`/api/v1/rooms/…` route with `403 forbidden` "This token works only through an AI connection." Its
+secret is stored only in the sealed list of an AI connection and used only behind `/mcp` (§11.2).
 
 **Batch events** (`POST /rooms/{id}/events/batch`, used by the import): the events are applied
 **atomically in order** (all stored or none), each one idempotent by its `id` exactly like the
@@ -419,18 +452,20 @@ inside the batch), `413 payload_too_large`, `507 room_full` / `storage_full` (no
 
 | Credential | May |
 |---|---|
-| view link, `read` token | all `GET` except the token list; plus the stream and presence of §7 |
-| `edit` token | + post events (single and batch), put snapshot |
+| view link, `read` token (kind `local`) | all `GET` except the token list; plus the stream and presence of §7 |
+| `edit` token (kind `local`) | + post events (single and batch), put snapshot |
 | edit link | + list, create (local only) and revoke tokens |
-| owner link | + create web connector tokens, change inactivity, rotate links, burn; only `room.renamed` events from `link:owner` are applied |
+| owner link | + create `web` tokens and change their rights, change inactivity, rotate links, burn; only `room.renamed` events from `link:owner` are applied |
 
-API tokens never manage tokens (`GET`/`POST`/`DELETE …/tokens` with a token → `403 forbidden`):
+API tokens never manage tokens (`GET`/`POST`/`PATCH`/`DELETE …/tokens` with a token → `403 forbidden`):
 an agent cannot create or revoke tokens.
 
 **A credential is checked twice.** Every request is authenticated when its headers arrive. A request
 that stores something (event, snapshot, token create or revoke, link reset) is checked again in the
 transaction that stores it: when the link was reset or the token was revoked in between, for example
-while the body was still on its way, the answer is `401 unauthorized` and nothing is stored.
+while the body was still on its way, the answer is `401 unauthorized` and nothing is stored. From
+P3-17 on the stored role must still allow the write as well (the rights of a `web` token can change in
+between), else `403 forbidden`.
 
 ### 6.3 Snapshots
 
@@ -493,6 +528,70 @@ while the body was still on its way, the answer is `401 unauthorized` and nothin
   - a card has at most 100 history entries, the room at most 2 000 audit entries.
   Card and column counts are **not** checked: the limits may be lowered later and existing cards
   always stay (OQ-21). Go `LoadState` must apply the same rules before it uses a snapshot (P3-11).
+
+### 6.4 AI connection — `/api/v1/ai-connection` (added by P3-17)
+
+The sealed record of one AI connection; the names of the values are those of §9.2. The rules of §6.6
+hold for every request.
+
+| Request | Body → Response |
+|---|---|
+| `POST /ai-connection` | `{room, roomSecret, connectionId, tokenHash, wrapped, mine, list}` → `201 {"version":1}` |
+| `GET /ai-connection` | → `{connectionId, version, mine, list, lastUsedDay}` (`YYYY-MM-DD`, or `null` when no AI app used it yet) |
+| `PUT /ai-connection` | `{ifVersion, list}` → `200 {version}` |
+| `POST /ai-connection/token` | `{ifVersion, tokenHash, wrapped, mine, list}` → `200 {version}`; the old token stops at once |
+| `POST /ai-connection/secret` | `{ifVersion, newAuthHash, mine}` → `200 {version}`; the old `auth` stops at once |
+| `DELETE /ai-connection` | → `204` |
+
+### 6.5 A person's list — `/api/v1/my-boards` (added by P3-17)
+
+The sealed record behind a personal code (§9.3). The rules of §6.6 hold for every request.
+
+| Request | Body → Response |
+|---|---|
+| `POST /my-boards` | `{room, roomSecret, list}` → `201 {"version":1}` |
+| `GET /my-boards` | → `{version, list}` |
+| `PUT /my-boards` | `{ifVersion, list}` → `200 {version}` |
+| `POST /my-boards/code` | `{ifVersion, newAuthHash, list}` → `200 {version}`: replaces the hash of `auth` and the list in one transaction; no creation or storage limit applies |
+| `DELETE /my-boards` | → `204` |
+
+**Retired codes.** `DELETE` and `POST …/code` keep the old hash and the day for 365 days (at most
+10 000, the oldest leave first). Every request with a retired `auth`, `POST` included, →
+`410 gone` "This code was replaced or deleted."
+
+### 6.6 Rules of both sealed records (added by P3-17)
+
+- **Bearer:** `Authorization: Bearer <b64u(auth)>` on every request, and no id in a URL. The server
+  stores `hash(auth)`. A missing or malformed bearer → `401 unauthorized`. An unknown `auth` →
+  `404 not_found`, charged to the strict address budget (not for the `POST` of a new record). A request
+  that succeeds is charged to the link budget (key: the record) and the address budget.
+  Every response has `Cache-Control: no-store`.
+- **Versions:** a record starts at version 1 and every write raises it by one. `ifVersion` that is not
+  the stored version → `409 conflict`, and nothing changes. A hash or a connection id that is in use
+  already → `409 conflict`.
+- **Proof for a new record:** `room` and `roomSecret` name a link of a room that exists on this server:
+  the owner link for an AI connection, any link for a person's list, never an API token. The `POST` is
+  charged to the strict address budget before its body is read. A proof that fails →
+  `403 forbidden` "This needs a board that exists on this server.", the same for an unknown room and a
+  wrong secret. The proof is no room activity and is never stored or logged.
+- **Limits:** new records of a kind within 24 hours: 10 per address and 5 per proof room, counted in
+  memory → `429 rate_limited` with `Retry-After`. Records of a kind: `KANISHED_MAX_RECORDS`, default
+  1 000 → `403 record_limit_reached`; the log warns at 80 %. A new record at the total storage limit →
+  `507 storage_full`.
+- **Bodies:** at most 256 KiB for `/my-boards` and 64 KiB for `/ai-connection`, within the server's
+  memory share for uploads. A blob is base64url with the version byte 0x01 and at most as long as the
+  longest plaintext of its purpose (§3.1) gives; the server cannot check more.
+- **Storage:** tables `ai_connections` and `my_boards` in `/data/instance.db` (primary key
+  `hash(auth)`, without a row id) and `retired_codes`. They hold no room id, name, address or exact
+  time. Deleted bytes are overwritten (`secure_delete`), and the WAL is emptied after a list was replaced
+  or deleted.
+- **Expiry:** an AI connection has the day of its last `/mcp` call (`lastUsedDay`) and of its creation
+  or last write; it is deleted 90 days after the later one, and a `GET` changes neither. A person's list
+  has the day of its last authenticated request and is deleted after 365 days without one. A day is
+  written at most once a day; a write that fails is logged and does not fail the request. Expiry runs at
+  start and once a day, and an expired record is refused before that too.
+- Restoring a backup of the server brings back tokens and codes that were replaced since; the guide for
+  operators says so.
 
 ## 7. Server-Sent Events
 
@@ -601,33 +700,215 @@ data: {}
   credentials, send `burned` to open streams. Afterwards every request for the room returns
   `404 room_not_found`.
 
-## 9. API tokens
+## 9. API tokens, AI connections and personal codes
 
-String format (shown once, copied by the user):
+### 9.1 API tokens
 
-```
-kan_local_<b64u(JSON)>      JSON = {"u":"https://host","r":"<roomId>","t":"<tokenId>","s":"<b64u(S)>","k":"<b64u(K)>"}
-kan_web_<b64u(JSON)>        same JSON
-```
+An API token is a credential of **one** room for one AI agent. There are two kinds:
 
-- **Local token** → bridge: `kanished mcp` with the token in the environment variable
-  `KANISHED_TOKEN`, or as `--token kan_local_…` (which wins when both are set). The bridge calls
-  the HTTP API with `Authorization: Bearer <b64u(S)>` and decrypts with `K` locally.
-- **Web token** → `POST https://host/mcp` with `Authorization: Bearer kan_web_…`. The server parses
-  it, checks `hash(S)` against token `t` of room `r` and that `kind == web`, decrypts in memory for
-  this request, and forgets `K` when the request ends. `K` and the token are never logged, stored
-  or put in errors.
+- **`local`** → bridge. The person copies this string, which is shown once:
+
+  ```
+  kan_local_<b64u(JSON)>      JSON = {"u":"https://host","r":"<roomId>","t":"<tokenId>","s":"<b64u(S)>","k":"<b64u(K)>"}
+  ```
+
+  `kanished mcp` takes it in the environment variable `KANISHED_TOKEN`, or as
+  `--token kan_local_…` (which wins when both are set). The bridge calls the HTTP API with
+  `Authorization: Bearer <b64u(S)>` and decrypts with `K` locally.
+- **`web`** → a board of an AI connection (§9.2). It has no string of its own: its id, its secret and the
+  room key are an entry of the connection's sealed list, and it works only behind `/mcp` (from P3-17 on
+  every room route refuses it, §6.1).
+
+The older string `kan_web_<b64u(JSON)>` with the same JSON is **retired**: no server accepts it. Parsers
+still know it, only to say what to do instead. The tokens page stops offering it with P3-17.
+
 - The token's member id is `tok_<tokenId>`; creating a token also posts `member.joined`
   `{memberId:"tok_<tokenId>", name:<token name>, kind:"agent"}`.
 - A change with `by = tok_<tokenId>` counts only when the server-assigned actor is
   `token:<tokenId>` (§4.5 rule 18), except the creator's `member.joined` for the token.
-- Only the owner link creates `web` tokens (OQ-08). Tokens have no burn right (OQ-10).
-- `webConnectorActive` is `true` while the room has at least one non-revoked `web` token.
-- `webConnectorSince` stays set after the last web token is revoked (OQ-09). Creating or revoking a
+- Only the owner link creates `web` tokens (OQ-08) and changes their rights (§6.1); every edit link can
+  revoke them. Tokens have no burn right (OQ-10).
+- **A `web` token ends 90 days after its last use**, or after its creation when it was never used (added
+  by P3-17). From then on it counts as revoked everywhere: authentication, token list, token limit and
+  `webConnectorActive`.
+- `webConnectorActive` is `true` while the room has at least one active `web` token.
+- `webConnectorSince` stays set after the last `web` token ended (OQ-09). Creating or revoking a
   `web` token sends a `room` message (§7) to the room's open streams.
 - **Token name:** `nameBlob` is encrypted with purpose `token-name`; plaintext
   `{"name":"<1–40 code points, trimmed>"}`. The web app limits the name to 40 code points,
   because the same name is posted as the token's member name (member name limit, §4.3).
+
+### 9.2 AI connections
+
+One AI connection lets one web AI app (claude.ai, for example) work on the boards a person chose. The
+person gives the app one token; boards are added and removed later without touching the app. The formats
+are in the code since P3-16; the routes come with P3-17 (§6.4), `/mcp` with P3-07 (§11.2), the page with
+P3-19.
+
+| Value | Made from | Held by |
+|---|---|---|
+| `c` connection id | 16 random bytes, `b64u` (22 characters) | browser, server; not secret |
+| `X` manage secret | 32 random bytes | browser, the person's list (§9.3) |
+| `auth` | `HKDF(X, "kanished ai v1", "manage")` | browser; the bearer of `/api/v1/ai-connection`; the server stores its hash |
+| `M` owner key | `HKDF(X, "kanished ai v1", "owner")` | browser |
+| `T` call token | 32 random bytes | the AI app; the server stores `hash(T)` |
+| `W` wrap key | `HKDF(T, "kanished ai v1", "wrap")` | derived during a call |
+| `L` list key | 32 random bytes, new with every token | browser; the server in memory during a call |
+
+- **Token string:** `kan_ai_` + `b64u(T)`, exactly 50 characters. It names no server, room or key.
+- `wrapped` = seal(`W`, `c`, `ai-key`, the 32 bytes of `L`) and `mine` = seal(`M`, `c`, `ai-owner-key`, the
+  32 bytes of `L`): two copies of the list key, one for a call and one for the person's browser.
+- `list` = seal(`L`, `c`, `ai-list`, the padded JSON of §3.1):
+
+  ```json
+  {"v":1,"boards":[{"r":"<roomId>","t":"<tokenId>","s":"<b64u(S)>","k":"<b64u(K)>","n":"<board name>"}]}
+  ```
+
+  `s` is the secret of the room's `web` token `t`, `k` the room key. `n` is the name the board had when the
+  entry was written: trimmed (§4.3 "Trimming"), 0 to 100 code points.
+- 0 to 20 boards, no room twice, plaintext at most 16 384 bytes. All five fields of an entry are required.
+  A `v` other than 1, an invalid entry or a room twice: the **whole** list is refused.
+- Unknown fields are ignored by the server and kept by a browser that rewrites the list.
+- A new token makes a new `T` and a new `L`. A new `X` (after a new personal code) keeps `T` and `L` and
+  replaces `auth` and `mine`.
+- **What the server can read:** nothing while no call runs, except that it holds `T` in memory for at most
+  60 s while an AI app is being connected with OAuth (§12). During a call it holds `T`, `L`, the list and
+  the board that the call opens, in memory only. Never log, store or put into an error: `T`, `X`, `auth`,
+  a key, an entry of the list.
+
+### 9.3 Personal code and the person's list
+
+A person can save one code that opens the list of their boards on every browser. The formats are in the
+code since P3-16; the browser keeps the list in step from P3-20 on, the screens come with P3-21.
+
+- `P` = 16 random bytes. **Code** = Crockford base32 (`0123456789ABCDEFGHJKMNPQRSTVWXYZ`, 5 bits per
+  character, highest bit first) of 140 bits: the 128 bits of `P`, then the first 12 bits of
+  `SHA-256("kanished code v1" || P)`. 28 characters, shown as 7 groups of 4 joined by `-`.
+- **Reading a code:** upper and lower case ASCII letters are the same; `O` reads as `0`, `I` and `L` as `1`;
+  spaces (0x20) and `-` are ignored anywhere. Any other character, another length or wrong check bits:
+  refused (`bad_code`) before a request is sent. The 12 check bits let 1 mistake in 4 096 pass.
+- `auth` = `HKDF(P, "kanished code v1", "auth")` (the bearer of `/api/v1/my-boards`) and `key` =
+  `HKDF(P, "kanished code v1", "key")`. The browser never sends `P` or `key`.
+- QR code and link: `https://<host>/my-boards#c=<28 characters>`.
+- `list` = seal(`key`, record id, `my-boards`, the padded JSON of §3.1):
+
+  ```json
+  {"v":1,
+   "boards":[{"r":"<roomId>","k":"<b64u(K)>",
+              "l":{"view":[at,"<secret>"],"edit":[at,"<secret>"],"owner":[at,"<secret>"]},
+              "m":[at,"<memberId>","<member name>"],"n":[at,"<board name>"]}],
+   "gone":[{"r":"<roomId>","at":0}],
+   "ai":[{"c":"<connection id>","x":[at,"<b64u(X)>"],"n":"<name of the AI app>","u":"<return address>","at":0,"off":true}]}
+  ```
+
+| Field | Rule |
+|---|---|
+| `at` | integer milliseconds 0 … 2^53 − 1, set only when that one value is set (below) |
+| `l` | only the roles the person has a link for, and no other name. The secret is `b64u` of 32 bytes, or `""` for a link the server refused. It is empty only when `m` or `n` is there (§9.4 rule 3) |
+| `m` | missing until the person joined; a person's own member id (11 characters, §1; never `ai` or `tok_…`), name trimmed, 1 to 40 code points |
+| `n` of a board | may be missing; trimmed, 0 to 100 code points |
+| `gone` | rooms the person removed, with the time |
+| `n` of an AI app | trimmed, 0 to 100 code points |
+| `u` | the exact return address of the AI app (§12), at most 2 000 code points, or `""` |
+| `off` | `true` when the connection was disconnected, else missing |
+
+- **The link in use** is the one of the highest role (owner, edit, view) whose secret is not empty. A
+  board without one opens nothing, and a browser does not add it to its rooms.
+- **A new `at`** is `max(own clock, 1 + the largest at known for this room or connection, gone included)`.
+  Opening a board changes no `at`.
+- **Reading:** a `v` other than 1, a missing field, another shape, an invalid entry, or a room twice in
+  `boards`, twice in `gone` or a connection twice: the whole list is refused and nothing is written ("Your
+  list was saved by a newer version of Kanished. Reload this page."). Unknown fields of the list and of an
+  entry are kept and written back.
+- **Limits** are checked before a write, never while reading or merging. First these are left out, the
+  oldest first (same time: the smaller id first): every `gone` above 200; boards with an empty `l` while
+  there are more than 200 boards (their time is the larger `at` of `m` and `n`); `off` entries while
+  there are more than 20 `ai` entries. Then: at most 200 boards, 20 `ai` entries and 184 320 bytes. Over
+  a limit nothing is written and no board with a link is dropped: "Your list is full. Remove a board from
+  it to save again."
+
+### 9.4 Merging two lists
+
+`merge(a, b)` of two person's lists is a pure function without a clock. It is commutative, associative and
+idempotent: browsers that merge the same lists in any order end with the same one. "Text" is the
+`JSON.stringify` text of a value, compared by UTF-16 code units (JavaScript `<`).
+
+1. Per room, `gone` is the larger `at` of both sides. The merge never drops a `gone`.
+2. `l.view`, `l.edit`, `l.owner`, `m` and `n` are merged each alone: the value with the larger `at`; at the
+   same `at` the larger text.
+3. Then every one of these values with an `at` ≤ the `at` in `gone` is removed. A board with nothing left
+   in `l`, `m` and `n` is left out. One that has only `m` or `n` left stays in the list without a link: the
+   person removed the board on one device while another one joined or renamed it. It counts as removed
+   everywhere, but its later values must not get lost, or the result would depend on the order.
+   Only the limits of §9.3 take it out of the list.
+4. `k` and the unknown fields of a board come from the side whose largest `at` in `l`, `m` and `n` (before
+   rule 3) is larger, also when that side does not have the field. At the same `at` each is merged alone:
+   the larger text, and a field that one side does not have comes from the other. (The room key of a room
+   never changes, so `k` differs only when a list is damaged.)
+5. `ai` entries are merged by `c`: `off` wins; `x` as in rule 2; `at` the larger; `n` and `u` the larger
+   text.
+6. Unknown fields of the list, of a `gone` and of an `ai` entry: each alone, the larger text; a field that
+   one side does not have comes from the other.
+7. The output is sorted by `r` or `c` (code units). Merging a list with itself sorts it and applies rule 3,
+   and changes nothing after that.
+
+### 9.5 What a browser does with the person's list (added by P3-20)
+
+- Under `kanished.code.v1` it stores the code, its own copy of the list, and `only`: the rooms that stay on
+  this device. Only that copy is merged with the server's list, never `kanished.rooms.v1`.
+- **Every write is `GET`, merge, `PUT` with the version of that `GET`.** On `409` again from the `GET`, at
+  most 5 times, then at the next sync. The limits of §9.3 are applied to the merge first: that reduced
+  list is compared with the server's list, written, and kept as the browser's own copy. Nothing is written
+  when it equals the server's list.
+- A board that comes from the list becomes a room of this device: `host` = this origin; link and role = the
+  link in use; `name` = `n`; member = `m`, else a new member id, an empty name and `joined: false`;
+  `addedAt` and `lastOpenedAt` = the `at` of the link in use; `ownerKeySaved: false`,
+  `ownerKeyReminderOff: true`.
+- A room the device already has: the room key never changes, so an entry with another `k` is ignored on
+  this device. Link and role are replaced only after `GET /rooms/{id}` with the new secret worked and named
+  a role that is not lower, unless the present link was refused. The name follows. A device that joined
+  keeps its own member id and name; an open board never changes them.
+- A room in `only` is never uploaded, changed or removed by a merge, and removing it writes no `gone`. A
+  `gone` that arrives removes the room from this device, unless it is in `only` or the list has a link in
+  use for it.
+- `401` for a view or join link: read the list once and try the link in use. When another link works, set
+  that role to `[at, ""]`. An owner link is never emptied.
+- A board that is created, opened by a link or removed: sync first, set the new `at`, then write. Offline:
+  keep it and send it later.
+
+### 9.6 Order of steps in the browser (added by P3-19 to P3-21)
+
+**AI connection (P3-19)**
+
+- **Connect:** keep `X` locally, create the room tokens (`POST …/tokens`, then `member.joined`), then
+  `POST /ai-connection`. When a step fails: revoke the tokens that were made, remove `X`, say what
+  happened and name a token that could not be revoked.
+- **Change the list:** one operation at a time (set or remove the entry of one room) on a fresh `GET`, then
+  `PUT`; on `409` again, at most 5 times. *Add:* the room token first; when the list cannot be written,
+  revoke it again. *Remove:* revoke the room token first, then remove the entry; when only the list fails,
+  say that access has ended and try again at the next visit. *Change rights:* only
+  `PATCH …/tokens/{tokenId}`.
+- **New token:** `POST /ai-connection/token`.
+- **Disconnect:** revoke every room token, `DELETE /ai-connection`, set `off` in the person's list. A token
+  that could not be revoked is named.
+
+**Personal code (P3-20, P3-21)**
+
+- **New code:** show it; after it was copied, downloaded or confirmed: sync, then `POST /my-boards/code`
+  with the list sealed for the new code. Then every active AI connection gets a new `X`
+  (`POST /ai-connection/secret`; the new `X` is stored locally before the request) and the list is written.
+  The AI apps go on working.
+- **Enter a code:** at most one code per browser. "This code opens N boards." with three choices, none
+  chosen in advance: **This is my code** (kept; boards added later join the list), **Only copy the boards**
+  (nothing is kept or uploaded), **Cancel**. When the code came by a link the page also says "Whoever sent
+  you this link can open every board that joins this list." When another code is there already: it is no
+  longer used here; two lists are never merged.
+- After **This is my code**, all rooms of this device that are not in the list go into `only`. A second
+  question asks whether they join the list; "no" leaves them on this device.
+- **Delete my list:** `DELETE /my-boards`; the boards stay in this browser.
+- **`404` or `410` for the code in use:** stop syncing, keep all boards, never `POST` by itself. "Your list is
+  not on this server any more. It was deleted, replaced by a new code, or not used for a year." with "Enter
+  my new code" and "Save my boards with a new code". An old code is never used again.
 
 ## 10. Error codes
 
@@ -635,31 +916,34 @@ kan_web_<b64u(JSON)>        same JSON
 |---|---|---|
 | 400 | `bad_request` | malformed JSON, missing or invalid field (message names the field) |
 | 401 | `unauthorized` | no or unknown credential |
-| 403 | `forbidden` | credential's role is not allowed |
+| 403 | `forbidden` | credential's role is not allowed; a `web` token on a room route (§6.1); a proof that fails (§6.6) |
 | 403 | `create_password_required` | room creation needs the password |
 | 403 | `room_limit_reached` | `KANISHED_MAX_ROOMS` reached |
 | 403 | `token_limit_reached` | `KANISHED_MAX_TOKENS_PER_ROOM` reached |
+| 403 | `record_limit_reached` | `KANISHED_MAX_RECORDS` sealed records of this kind exist (§6.6, P3-17) |
 | 404 | `room_not_found` | unknown, burned or expired room |
-| 404 | `not_found` | other resources (`no_snapshot` is not used: a missing snapshot is `200` with `blob: null`, §6.1) |
+| 404 | `not_found` | other resources, also a sealed record that is unknown, deleted or expired (§6.6) (`no_snapshot` is not used: a missing snapshot is `200` with `blob: null`, §6.1) |
 | 405 | `method_not_allowed` | `HEAD` on the stream (§7) |
-| 409 | `conflict` | e.g. snapshot `upToSeq` greater than `lastSeq` or below the newest stored snapshot, or a link reset whose `version` is not the stored one + 1 |
+| 409 | `conflict` | e.g. snapshot `upToSeq` greater than `lastSeq` or below the newest stored snapshot, or a link reset whose `version` is not the stored one + 1; a sealed record whose `ifVersion` is not the stored version, or a hash or connection id in use (§6.6) |
 | 409 | `outdated_client` | a snapshot from an older format version (§4.6); message "This page is out of date. Reload to continue." |
+| 410 | `gone` | a personal code that was replaced or deleted (§6.5, P3-17) |
 | 413 | `payload_too_large` | body or blob over its limit |
 | 415 | `unsupported_media_type` | `POST /oauth/consent` without `Content-Type: application/json` |
-| 429 | `rate_limited` | any rate or daily creation limit in DESIGN.md §Limits, too many open streams (§7), or an upload over 8 KiB that finds no free memory, arrives too slowly while others need it, or gives way to an older one. `Retry-After` gives the seconds to wait |
+| 429 | `rate_limited` | any rate or daily creation limit in DESIGN.md §Limits, new sealed records (§6.6), too many open streams (§7), or an upload over 8 KiB that finds no free memory, arrives too slowly while others need it, or gives way to an older one. `Retry-After` gives the seconds to wait |
 | 507 | `room_full` / `storage_full` | room size or total storage limit |
 | 500 | `internal` | anything else (message never contains details) |
 | 503 | `storage_unavailable` / `web_not_built` | |
 
 ## 11. MCP tools
 
-Same tools on both transports (bridge stdio, `/mcp` streamable HTTP). Inputs use ids or exact
+Same tools on both transports: the bridge (stdio) serves the one board of its token, `/mcp`
+(streamable HTTP, added by P3-07) the boards of an AI connection. Inputs use ids or exact
 titles where stated; outputs are short text or Markdown. Every tool that changes something posts
 events with `by = tok_<tokenId>`. Other `by` values from a token are ignored (§4.5 rule 18).
 
 | Tool | Input | Output / effect | Rights |
 |---|---|---|---|
-| `list_boards` | — | the one board: name, columns with card counts | read |
+| `list_boards` | — | bridge: the one board: name, columns with card counts. `/mcp`: every board of the connection (§11.1) | read |
 | `get_board` | `includeArchived?` | Markdown: columns → cards (id, title, priority, due, assignees, labels, blocked) | read |
 | `get_card` | `cardId` | Markdown document (FR-MCP-02) | read |
 | `next_task` | — | `get_card` of the card chosen by FR-MCP-09, or "No unblocked task for you." | read |
@@ -676,7 +960,8 @@ events with `by = tok_<tokenId>`. Other `by` values from a token are ignored (§
 | `archive_card` | `cardId, restore?` | ok | edit |
 | `delete_card` | `cardId` | archives the card (`card.archived`); restorable | edit |
 
-`me` = the calling token's member. Tool errors are plain sentences: "Card abc not found.",
+On `/mcp` every tool but `list_boards` also takes `board?` (§11.1). `me` = the calling token's member
+on the board of the call. Tool errors are plain sentences: "Card abc not found.",
 "Column limit reached (5/5) in Doing.", "This token is read-only." A tool reports success only when
 the reducer applied its events, or the board already is as wanted. When it stays open whether the
 server stored a change, the tool says so. Archived cards count towards the card limit, so
@@ -689,9 +974,58 @@ shown as it is. In a list of names a comma is escaped as well. The inputs take b
 a label name or a checklist item sent back as shown means the text without the escapes, and the
 length limits count that text.
 
+### 11.1 Which board (added by P3-18)
+
+- `board` is the id or the name of a board. An exact id is tried first, then the names of the
+  connection's list, ignoring case and spaces at the ends.
+
+| `board` | What happens |
+|---|---|
+| missing or any text, no board in the list | tool error that says no board is open to this AI app and that boards are added in Kanished |
+| missing, one board in the list | that board |
+| missing, several boards | tool error "Which board? …" with the names and ids |
+| unknown | tool error with the same names and ids |
+| a name that fits several boards | tool error that asks for the id |
+
+- The list holds the name a board had when its entry was written. When a board that was found by its
+  name has another name now, nothing is changed and the tool says "The board X is now called Y. Use its
+  id: …".
+- Every result and every error of a board starts with a line that gives its present name and its id.
+- `list_boards` on `/mcp` shows name (as in the list), id and rights of every board without decrypting
+  one, and marks the boards that are closed for this AI app.
+- **Bridge:** `board` is accepted when it is the id or the name of its one board, else "This token opens
+  only the board X." Its results stay as they are, without the board line.
+- The tools get the board from a resolver: `board` text → the room and the identity of the call, or a
+  tool error. Rights and member are those of the board that was opened for this call.
+
+### 11.2 `/mcp` (added by P3-07)
+
+1. Only `Authorization: Bearer kan_ai_…` (§9.2). No header → `401` with `WWW-Authenticate` (§12), not
+   charged. Anything else → charged to a strict budget of its own for `/mcp`, then `401`. `kan_web_…` and
+   `kan_local_…` get a sentence that says what to do.
+2. `hash(T)` finds the connection, `T` gives `W`, `W` opens `L`, `L` opens the list. A list that does not
+   open → `500 internal`, logged without content.
+3. The room is checked on **every** call: `hash(s)` of the entry must be a token of the room with the same
+   token id, of kind `web` and not revoked. The rights come from the room file, never from the list or the
+   connection. Else the tool says "The board X is not open to this AI app any more."
+4. **Budgets:** one per connection, charged once per HTTP request (`429` with `Retry-After`), and the
+   token budget of the room, charged once per tool call that opens a board (tool error "Rate limit
+   reached. Try again in N seconds."). `list_boards` has its own: 10 calls a minute per connection.
+5. **Bodies:** at most 256 KiB. A JSON array (a batch) is refused with `400 bad_request` before a tool
+   sees it.
+6. **Memory:** at most 2 boards are decrypted at once on a server, 1 per connection. Events are read in
+   pages of at most 1 MiB, a snapshot within the server's memory share for snapshots. A call holds its
+   place until the board is dropped. After 5 s of waiting: tool error "The server is busy. Try again in a
+   moment."
+7. Nothing stays in memory between two calls: no key, token, list or content. The tool schemas, which hold
+   nothing of a room, are built once per process.
+8. A tool call that opens a board is activity (§6) and use of that board only. `initialize`, `tools/list`
+   and `list_boards` are neither.
+
 ## 12. OAuth for `/mcp` (FR-MCP-10)
 
-Minimal OAuth 2.1 so claude.ai can connect without request headers. `<origin>` is
+Minimal OAuth 2.1 so claude.ai can connect without request headers. Added by P3-08a (metadata,
+registration), P3-08b (consent endpoints, codes, token) and P3-08c (consent page). `<origin>` is
 `KANISHED_PUBLIC_URL` when set, else derived from the request (scheme + host). All clients are
 public (PKCE, no client secret). OAuth endpoints answer errors in the RFC 6749 format
 `{"error":"<code>","error_description":"<sentence>"}`; the two consent endpoints (our own) use §10.
@@ -726,31 +1060,36 @@ public (PKCE, no client secret). OAuth endpoints answer errors in the RFC 6749 f
     `200 {"clientName":"<name or ''>","redirectHost":"<host of redirect_uri>"}`.
   - `POST /oauth/consent` — JSON body ≤ 16 KiB, `Content-Type: application/json` required (else
     `415 unsupported_media_type`), cross-site browser POSTs refused (`Sec-Fetch-Site`/`Origin`).
-    Body `{"query":"<location.search without ?>","decision":"allow"|"deny","token":"kan_web_…"}`.
+    Body `{"query":"<location.search without ?>","decision":"allow"|"deny","token":"kan_ai_…"}`.
     The query is validated as above (fatal → `400`; redirect error → `200 {redirectTo}`).
     `deny` → `200 {"redirectTo":"<redirect_uri>?error=access_denied&state=…&iss=…"}`. `allow`: the
-    token must parse (§9), be a `web` token, match token `t` of room `r` and not be revoked; else
-    `400 bad_request` with a plain sentence. OK → `200 {"redirectTo":"<redirect_uri>?code=<code>&state=…&iss=<origin>"}`.
+    token must be well formed (§9.2) and belong to a stored AI connection; else `400 bad_request` with a
+    plain sentence. OK → `200 {"redirectTo":"<redirect_uri>?code=<code>&state=…&iss=<origin>"}`.
     Too many pending codes (10 000) → `503 storage_unavailable`.
+  - The consent page first connects (§9.6 "Connect": a new AI connection with the boards the person
+    ticks) and then sends its token with `allow`. When the consent fails after a connection was made,
+    the browser disconnects it again.
 - **`POST /oauth/token`** (`application/x-www-form-urlencoded`, body ≤ 16 KiB):
   `grant_type=authorization_code` (else `unsupported_grant_type`), `code` (single use: removed even
   if a later check fails; unknown or expired → `invalid_grant`), `client_id` and `redirect_uri`
   equal to the code's (else `invalid_grant`), `code_verifier` 43–128 chars of `[A-Za-z0-9-._~]`
   (else `invalid_request`) with `b64u(SHA-256(verifier)) == code_challenge` (else
   `invalid_grant`), `resource` checked as above. Success `200`, headers `Cache-Control: no-store`,
-  `Pragma: no-cache`: `{"access_token":"<kan_web_…>","token_type":"Bearer"}` — the access token
-  **is the web connector token itself**; no `refresh_token`, no `expires_in`, no `scope`.
-- The authorization code (32 random bytes, `b64u`) maps to the pasted token **in memory only**,
+  `Pragma: no-cache`: `{"access_token":"<kan_ai_…>","token_type":"Bearer"}` — the access token
+  **is the token of the AI connection itself**; no `refresh_token`, no `expires_in`, no `scope`.
+- The authorization code (32 random bytes, `b64u`) maps to that token **in memory only**,
   expires after 60 s, single use; its bytes are zeroed when it is taken or expires.
 - `/mcp` without a valid credential returns `401` with
   `WWW-Authenticate: Bearer resource_metadata="<origin>/.well-known/oauth-protected-resource"`.
-- The server never stores the token or the key; revoking the web token in the room ends access.
+- The server never stores the token or a key it could read a board with. Disconnecting the AI connection
+  ends all access; revoking the `web` token of one room ends access to that room.
 
 ## 13. Test vectors (`testdata/vectors/`)
 
 | File | Contains | Used by |
 |---|---|---|
 | `crypto.json` | fixed key, nonce, AAD, plaintext → blob; hash(S); link and token encode/parse cases; derived link secrets (§2); bad blobs that must fail | Go `internal/crypto`, TS `web/src/crypto` |
+| `ai.json` | AI tokens, derived secrets, record ids, sealed records, personal codes and merges of two or three lists (§3.1, §9.2–9.4), good and bad | Go `internal/crypto`, `internal/ailist`; TS `web/src/crypto`, `web/src/device` |
 | `events/*.json` | one file per area (room, columns, cards, ordering, archive, limits, invalid, checklist, comments, assignees, labels, priority-dates, links, dependencies, actors, …), each with one or more cases (format below) | Go `internal/events`, TS `web/src/model` |
 | `format.json` | the format version and the sorted list of every event type of it (§4.6) | Go `internal/events`, TS `web/src/model` |
 | `decode.json` | raw payload **text** (not parsed JSON): case-variant keys, duplicate keys, number forms of `v` and `at`, missing fields, non-objects, a byte order mark, broken UTF-8 (an event given as `{"b64u": "…"}`), lone surrogates, nesting depth; expected results written by hand (§4.2 "Decoding the payload") | Go `internal/events`, TS `web/src/model` |
@@ -758,7 +1097,8 @@ public (PKCE, no client secret). OAuth endpoints answer errors in the RFC 6749 f
 
 **`crypto.json` layout** (camelCase; every byte value base64url unless the field is named `hex`;
 `plaintext` is a UTF-8 string; `error` is one of `bad_b64u`, `bad_key`, `bad_purpose`,
-`bad_room_id`, `bad_blob`, `unsupported_blob_version`, `decrypt`, `bad_link`, `bad_token`):
+`bad_room_id`, `bad_blob`, `unsupported_blob_version`, `decrypt`, `bad_link`, `bad_token`; `ai.json` adds
+`bad_code`):
 
 ```json
 {
@@ -781,6 +1121,30 @@ public (PKCE, no client secret). OAuth endpoints answer errors in the RFC 6749 f
 `hex(SHA-256(secret))`); `linkSecretErrors` are derivation inputs that must fail (version 0,
 version 1 000 001, role `owner`, owner secret of 31 bytes). The `note` field records the
 independent tool that cross-checked the values.
+
+**`ai.json` layout** (byte values as in `crypto.json`; `hash` is lowercase hex; `text` is the JSON
+text of a list without its spaces):
+
+| Section | One case | Checked by |
+|---|---|---|
+| `aiTokens` | `{name, input, secret, hash}`: `input` is also the formatted token | Go, TS |
+| `aiTokenErrors` | `{name, input}` → `bad_token` | Go, TS |
+| `derive` | `{name, secret, salt, info, value, hash}`: `HKDF(secret, salt, info)` and the hash of the value | Go, TS |
+| `recordIds` | `{name, auth, hash, id}` | Go, TS |
+| `keyBlobs` | `{name, key, nonce, id, purpose, plaintext, blob}`: a sealed list key | Go, TS |
+| `listBlobs` | `{name, key, nonce, id, purpose, text, length, blob}`: `length` is the plaintext with its spaces | Go, TS |
+| `openErrors` | `{name, key, id, purpose, blob, error}`: opening and reading must fail with `error` | Go (`my-boards`: without reading), TS |
+| `aiLists` | `{name, text, boards}`: `boards` is what a reader gets, `{r,t,s,k,n}` each | Go, TS |
+| `aiListErrors` | `{name, text}` → `bad_blob` | Go, TS |
+| `myBoards` | `{name, text}`: accepted; written back it has the same values, unknown fields included | TS |
+| `myBoardsErrors` | `{name, text}` → `bad_blob` | TS |
+| `codes` | `{name, input, secret, formatted}`: read `input` → `secret`; shown as `formatted` | Go, TS |
+| `codeErrors` | `{name, input}` → `bad_code` | Go, TS |
+| `codeTypos` | one object: `code`, and how many of its `wrongCharacters` (every other character in every place) and `swaps` (of two neighbours that differ) are caught | Go, TS |
+| `merges` | `{name, lists, merged}`: `lists` merged in **every** order and grouping give `merged`; compared as values, without the order of field names | TS |
+
+No value of `ai.json` comes from Kanished code; its `note` says which independent tools made them and
+which were written by hand. There is no `-update` for it.
 
 **Event vector file format** (`events/<area>.json`):
 

@@ -50,6 +50,26 @@ func TestRedact(t *testing.T) {
 			"/r/abc123%23[redacted] and /r/abc123%2523[redacted]",
 		},
 		{
+			"token of an AI connection",
+			"token kan_ai_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8 was used",
+			"token [redacted] was used",
+		},
+		{
+			"link with a personal code",
+			"see https://board.example.com/my-boards#c=208H44RM2MB1E60S38DHR78Y3WYP for details",
+			"see https://board.example.com/my-boards#[redacted] for details",
+		},
+		{
+			"personal code without a host",
+			"open /my-boards#c=208H44RM2MB1E60S38DHR78Y3WYP failed",
+			"open /my-boards#[redacted] failed",
+		},
+		{
+			"personal code with an escaped hash",
+			"/my-boards%23c=208H44RM and /my-boards%2523C%253D208H44RM",
+			"/my-boards%23[redacted] and /my-boards%2523[redacted]",
+		},
+		{
 			"nothing to redact",
 			"GET /healthz 200 3ms",
 			"GET /healthz 200 3ms",
@@ -88,6 +108,37 @@ func TestPath(t *testing.T) {
 	}
 	if got := Path("/" + strings.Repeat("\x01", 100_000)); len(got) > 210 || strings.ContainsRune(got, 1) {
 		t.Errorf("a long path of control bytes is logged with %d bytes", len(got))
+	}
+}
+
+func TestPathPersonalCode(t *testing.T) {
+	const code, shown = "208H44RM2MB1E60S38DHR78Y3WYP", "208H-44RM-2MB1-E60S-38DH-R78Y-3WYP"
+	const spaced = "208H 44RM 2MB1 E60S 38DH R78Y 3WYP"
+	for _, p := range []string{
+		"/my-boards", "/my-boards/", "/my-boards#c=" + code, "/my-boards%23c=" + code, "/my-boards%2523c%253D" + shown,
+		"/my-boards/" + shown, "/my-boards" + code, "/My-Boards/" + code, "/my-boards\x00" + code,
+	} {
+		if got := Path(p); got != "/my-boards" {
+			t.Errorf("Path(%q) = %q, want /my-boards", p, got)
+		}
+	}
+	for _, p := range []string{
+		"/x/c=" + code, "/r/abc#c=" + code, "/r/abc%23c=" + shown, "/r/abc%2523C%253D" + code, "/x?c=" + shown,
+		"/r/abc#c=" + spaced, "/r/abc%23c=" + spaced, "/x/my-boards#c= " + spaced, "/x/c=" + spaced,
+		"/mcp/kan_ai_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+	} {
+		got := Path(p)
+		for _, part := range []string{code[:8], shown[:9], "AAECAwQF", "44RM", "3WYP"} {
+			if strings.Contains(got, part) {
+				t.Errorf("Path(%q) = %q keeps a secret", p, got)
+			}
+		}
+	}
+	// The routes that serve the lists stay readable, and so does a path with c, k or t in a word.
+	for _, p := range []string{"/api/v1/my-boards", "/api/v1/my-boards/code", "/api/v1/ai-connection/token", "/mcp", "/my-board", "/abc=1"} {
+		if got := Path(p); got != p {
+			t.Errorf("Path(%q) = %q, want it unchanged", p, got)
+		}
 	}
 }
 
@@ -155,6 +206,8 @@ func TestJSONHandlerRedactsBytesAndStructs(t *testing.T) {
 		"array", [4]byte{1, 2, 3, 4},
 		"struct", holder{"x"},
 		"structPtr", &holder{"x"},
+		"structs", []holder{{"x"}},
+		"structPtrs", []*holder{{"x"}},
 		"strings", []string{"a", "b"},
 		"count", 42,
 		// A nil pointer and a nil value hold nothing, so they stay as they are.
@@ -162,8 +215,8 @@ func TestJSONHandlerRedactsBytesAndStructs(t *testing.T) {
 		"nilValue", nil,
 	)
 	out := buf.String()
-	if got := strings.Count(out, "[redacted]"); got != 4 {
-		t.Errorf("redacted attributes = %d, want 4: %s", got, out)
+	if got := strings.Count(out, "[redacted]"); got != 6 {
+		t.Errorf("redacted attributes = %d, want 6: %s", got, out)
 	}
 	// AQID is the base64 of []byte{1,2,3}; no byte value may reach the line.
 	if strings.Contains(out, "AQID") {
@@ -179,5 +232,42 @@ func TestJSONHandlerRedactsBytesAndStructs(t *testing.T) {
 	// The nil entries are still logged, as null.
 	if !strings.Contains(out, `"nilPtr":null`) || !strings.Contains(out, `"nilValue":null`) {
 		t.Errorf("log line lost or redacted the nil attributes: %s", out)
+	}
+}
+
+func TestJSONHandlerRedactsNestedBytesAndStructs(t *testing.T) {
+	type secret [4]byte
+	type board struct{ Name string }
+	type endless []endless
+	b := board{"NAME"}
+	for name, v := range map[string]any{
+		"list of byte arrays":         []secret{{1, 2, 3, 4}},
+		"list of pointers to them":    []*secret{{1, 2, 3, 4}},
+		"list of byte slices":         [][]byte{{1, 2, 3}},
+		"map of byte arrays":          map[string]secret{"a": {1, 2, 3, 4}},
+		"map of structs":              map[string]board{"a": b},
+		"map of lists of structs":     map[string][]board{"a": {b}},
+		"list of lists of structs":    [][]board{{b}},
+		"list of any":                 []any{b},
+		"map of any":                  map[string]any{"a": b},
+		"pointer to a list of arrays": &[]secret{{1, 2, 3, 4}},
+		"endless type":                endless{nil},
+	} {
+		var buf bytes.Buffer
+		New(&buf, "info").Info("value", "v", v)
+		if !strings.Contains(buf.String(), `"v":"[redacted]"`) {
+			t.Errorf("%s is logged: %s", name, buf.String())
+		}
+	}
+	for want, v := range map[string]any{
+		`"v":{"a":["b"]}`: map[string][]string{"a": {"b"}},
+		`"v":[[1],[2]]`:   [][]int{{1}, {2}},
+		`"v":7`:           uint8(7),
+	} {
+		var buf bytes.Buffer
+		New(&buf, "info").Info("value", "v", v)
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("log line does not contain %s: %s", want, buf.String())
+		}
 	}
 }

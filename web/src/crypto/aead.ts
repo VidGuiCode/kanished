@@ -4,10 +4,28 @@ import { asBuffer, b64u, fromB64u } from "./b64u";
 import { CryptoError } from "./errors";
 import { validRoomId } from "./secrets";
 
-// Purpose is one of the four encryption purposes (PROTOCOL.md §3).
-export type Purpose = "event" | "snapshot" | "token-name" | "presence";
+// Purpose is one of the eight encryption purposes: four of a room (PROTOCOL.md §3) and four of the
+// sealed records (§3.1), whose id takes the place of the room id.
+export type Purpose =
+  | "event"
+  | "snapshot"
+  | "token-name"
+  | "presence"
+  | "ai-key"
+  | "ai-owner-key"
+  | "ai-list"
+  | "my-boards";
 
-const purposes: readonly string[] = ["event", "snapshot", "token-name", "presence"];
+const purposes: readonly string[] = [
+  "event",
+  "snapshot",
+  "token-name",
+  "presence",
+  "ai-key",
+  "ai-owner-key",
+  "ai-list",
+  "my-boards",
+];
 
 // isPurpose reports whether p is a valid purpose.
 export function isPurpose(p: string): p is Purpose {

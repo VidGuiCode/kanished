@@ -14,13 +14,13 @@ stable (add, do not renumber).
    │  encrypt/decrypt locally                 │
    │                                          ├── local token → kanished mcp (bridge, stdio)
    │  HTTPS (ciphertext only)                 │       decrypts locally, talks HTTPS to the server
-   ▼                                          └── web connector token → HTTPS /mcp
+   ▼                                          └── AI connection (one token, several boards) → HTTPS /mcp
  Reverse proxy (TLS) ──► kanished serve (one Go binary, :8080)
                             ├── static web app (go:embed)
                             ├── HTTP API: rooms, events, snapshots, tokens   (ciphertext in/out)
                             ├── SSE: live events per room
-                            ├── /mcp: decrypts in memory for web connector tokens only
-                            └── store: one SQLite file per room in /data
+                            ├── /mcp: decrypts in memory for AI connections only
+                            └── store: one SQLite file per room in /data, sealed lists of boards in instance.db
 ```
 
 ## 2. Modules and packages
@@ -33,7 +33,8 @@ stable (add, do not renumber).
 | `internal/httpx` | JSON responses and errors, middleware helpers | `logging` |
 | `internal/server` | HTTP routing, middleware, static files, security headers | all `internal/*` except `bridge` |
 | `web` (Go package in `web/`) | `embed.FS` of the built web app | stdlib |
-| `internal/crypto` (Phase 1) | AES-256-GCM, key and token encoding | stdlib |
+| `internal/crypto` (Phase 1) | AES-256-GCM, key and token encoding, secrets of AI connections and personal codes (P3-16) | stdlib |
+| `internal/ailist` (P3-16) | the list of boards of an AI connection: strict reader, writer for tests | `crypto` |
 | `internal/events` (Phase 1) | event types, envelope, (de)serialisation, board state from events | `crypto` |
 | `internal/store` (Phase 1) | room files (SQLite), event log, snapshots, token hashes; `instance.db` (Phase 3) | `config`, `events`, `crypto` (types and id checks only — the store never decrypts) |
 | `internal/room` (Phase 1+) | room lifecycle: create, open, touch timer, burn | `store`, `config` |
@@ -44,8 +45,8 @@ stable (add, do not renumber).
 ## 3. Layer rules
 
 - `internal/store` never sees plaintext or room keys; it stores bytes it cannot read.
-- Only `internal/mcp` on the `/mcp` path and `internal/bridge` decrypt in Go. The HTTP API handlers
-  never decrypt.
+- Only `internal/mcp` on the `/mcp` path (with `internal/ailist` for the list of boards) and
+  `internal/bridge` decrypt in Go. The HTTP API handlers never decrypt.
 - `web/` TypeScript and `internal/crypto` + `internal/events` implement the same format; shared
   test vectors keep them equal.
 - No package imports `cmd/`. No cyclic imports. No global mutable state except the logger.
@@ -64,7 +65,7 @@ event IDs. The WAL is emptied into the room file before a write is refused becau
 `KANISHED_MAX_ROOM_SIZE` counts content and not the WAL. Reads and snapshots remain available at the limit.
 
 ```go
-// internal/crypto — PROTOCOL.md §1–3, §9
+// internal/crypto — PROTOCOL.md §1–3, §9.1–9.3
 type Key [32]byte
 func NewKey() (Key, error)
 func NewSecret() ([]byte, error)                       // 32 bytes
@@ -78,7 +79,26 @@ type Link struct{ Host, RoomID string; Key Key; Secret []byte }
 func ParseLink(s string) (Link, error); func (l Link) String() string
 type Token struct{ Kind, URL, RoomID, TokenID string; Secret []byte; Key Key } // Kind: "local" | "web"
 func ParseToken(s string) (Token, error); func (t Token) String() string
-var ErrBadBlob, ErrUnsupportedVersion, ErrDecrypt, ErrBadLink, ErrBadToken error
+var ErrBadBlob, ErrUnsupportedVersion, ErrDecrypt, ErrBadLink, ErrBadToken, ErrBadCode error
+func ValidTokenID(s string) bool
+// AI connection and personal code (P3-16). Every secret type has LogValue.
+type AIToken [32]byte                                  // T; "kan_ai_…", 50 characters
+func NewAIToken() (AIToken, error); func ParseAIToken(s string) (AIToken, error)
+func (t AIToken) String() string; func (t AIToken) Hash() string; func (t AIToken) WrapKey() (Key, error)
+type ManageSecret [32]byte                             // X, browsers only; Auth() ([]byte, error), OwnerKey() (Key, error)
+type Code [16]byte                                     // P, browsers only; ParseCode, String, Auth, ListKey
+func ValidConnectionID(s string) bool; func RecordID(auth []byte) string
+func SealListKey(k Key, connectionID, purpose string, listKey Key) (string, error) // purposes ai-key, ai-owner-key
+func OpenListKey(k Key, connectionID, purpose, blob string) (Key, error)
+func SealRecord(k Key, id, purpose string, text []byte) (string, error)            // purposes ai-list, my-boards; pads to 4096
+func OpenRecord(k Key, id, purpose, blob string) ([]byte, error)                   // checks length and padding
+
+// internal/ailist — the list of an AI connection, PROTOCOL.md §9.2 (P3-16)
+type Board struct{ RoomID, TokenID string; Secret []byte; Key crypto.Key; Name string }
+type List struct{ Boards []Board }
+func Open(listKey crypto.Key, connectionID, blob string) (List, error) // errors are those of internal/crypto
+func Parse(text []byte) (List, error); func (l List) Wipe()
+func Format(l List) ([]byte, error); func Seal(listKey crypto.Key, connectionID string, l List) (string, error) // tests
 
 // internal/events — PROTOCOL.md §4–5
 type Envelope struct{ Seq int64; ID, Actor string; TS int64; Blob string }   // JSON: seq,id,actor,ts,blob
@@ -152,7 +172,7 @@ var ErrRoomNotFound, ErrUnauthorized, ErrConflict, ErrRoomFull, ErrStorageFull, 
 // is not open is then opened with exclusive locking, which needs no -shm file (dsnFullDisk).
 // The server checks KANISHED_MAX_ROOMS and KANISHED_MAX_TOTAL_STORAGE before a creation (under one
 // mutex) and the total size before a new event or API token, through a 10 s cache of TotalSize (storagecache.go).
-// Phase 3 adds: Instance, OpenInstance, OAuthClient (P3-08).
+// Phase 3 adds: Instance, OpenInstance (P3-17), OAuthClient (P3-08a).
 // Phase 4 adds: AppendEvents (P4-09), ListRooms, SetInactivity (P4-01).
 
 // internal/limits — per-key token bucket and the client address rule (P3-12; P4-05/P4-06 add more)
@@ -252,9 +272,14 @@ func (r *Room) Identity(ctx context.Context) (mcp.Identity, error) // rights fro
 |---|---|
 | `crypto/b64u.ts` | `b64u(bytes)`, `fromB64u(s)` |
 | `crypto/aead.ts` | `importKey(raw)`, `seal(key, roomId, purpose, plaintext: Uint8Array): Promise<string>`, `open(key, roomId, purpose, blob): Promise<Uint8Array>`, `aad(roomId, purpose)` |
-| `crypto/secrets.ts` | `newKey()`, `newSecret()`, `hashSecret(secret): Promise<string>`, `deriveLinkSecret(owner, role, version): Promise<Uint8Array>` (PROTOCOL.md §2) |
+| `crypto/secrets.ts` | `newKey()`, `newSecret()`, `hashSecret(secret): Promise<string>`, `deriveLinkSecret(owner, role, version): Promise<Uint8Array>` (PROTOCOL.md §2), `hkdf32(secret, salt, info)` |
 | `crypto/link.ts` | `type Link`, `parseLink(url)`, `formatLink(link)` |
 | `crypto/token.ts` | `type ApiToken`, `parseToken(s)`, `formatToken(t)` |
+| `crypto/ai.ts` | secrets of an AI connection (PROTOCOL.md §9.2, P3-16): `newAiToken()`, `parseAiToken(s)`, `formatAiToken(token)`, `aiWrapKey(token)`, `aiAuth(manage)`, `aiOwnerKey(manage)`, `sealListKey` / `openListKey(key, connectionId, purpose, …)`, `validConnectionId(s)` |
+| `crypto/code.ts` | personal code (PROTOCOL.md §9.3, P3-16): `newCode()`, `parseCode(s)`, `formatCode(secret)`, `codeAuth(secret)`, `codeListKey(secret)`; a wrong code is `bad_code` |
+| `crypto/record.ts` | sealed records (PROTOCOL.md §3.1, P3-16): `recordId(auth)`, `padRecord`, `sealRecord`, `openRecord`, `ListFullError` (a list is over a limit, nothing was written) and the checks both lists share |
+| `crypto/ai-list.ts` | list of an AI connection: `AiList`, `AiBoard`, `parseAiList(bytes)`, `formatAiList(list)`, `sealAiList` / `openAiList(listKey, connectionId, …)`. Entries keep the short field names of the protocol, keys as base64url text, and every unknown field |
+| `crypto/my-boards.ts` | a person's list, in the same form: `MyBoards`, `MyBoard`, `GoneBoard`, `MyAi`, `parseMyBoards(bytes)`, `fitMyBoards(list)` (applies the limits: leaves out the oldest removed entries, refuses a list that is still too long), `formatMyBoards(list)`, `sealMyBoards` / `openMyBoards(key, recordId, …)` |
 | `model/types.ts` | `Envelope`, `Payload`, `BoardState`, `Card`, `Column`, … (PROTOCOL.md §5) |
 | `model/reducer.ts` | `initialState(limits)`, `apply(state, env, payload): { state, applied }` (pure, no mutation of the input); `draftOf(state)` and `applyToDraft(draft, env, payload): applied` for a replay of many events on one private copy |
 | `model/derived.ts` | `isBlocked(state, cardId)`, `isOverdue(state, cardId, today)`, `visibleCards(state, filter, sort, today?)` — the filter bar's per-column visible card ids in display order (P2-14), `checklistProgress(card)` (done/total for the badge and the section), `memberLabel(state, memberId)` ("Any agent"/member name/"Agent"/"Unknown member"), `columnCount(state, columnId)`, `isColumnFull(state, columnId)`, `archivedCards(state)` — newest archive first (P2-13) |
@@ -279,6 +304,7 @@ func (r *Room) Identity(ctx context.Context) (mcp.Identity, error) // rights fro
 | `sync/queue.ts` | `PendingQueue`: serial send, idempotent retry, `confirm(id)`, `sendAgain()` (the log was replaced by an older backup), `renew(id, newId)` (send a stored change once more, behind an earlier one), `batch(change)` (several changes of the queue, then one send), `drained()`, `QueueOutcome` |
 | `sync/presence.ts` | `encodePresence(key, roomId, p)` / `decodePresence(key, roomId, blob)` (purpose `presence`, null on any error), `OnlineList` (60 s expiry by receipt time, self never expires, self → names → viewers), `PresenceSender` (one post at start, every 20 s while visible, failed post ignored) (P2-17) |
 | `device/rooms.ts` | rooms on this device: `listRooms()`, `getRoom()`, `saveRoom()`, `updateRoom()`, `removeRoom()`, `storageAvailable()`, `roleRank()`, `newMemberId()`, `adoptLegacyMemberId()` (localStorage `kanished.rooms.v1`, every access wrapped in try/catch; the stored link holds the room key) |
+| `device/merge.ts` | `mergeMyBoards(a, b)`: the merge of two lists of a person (PROTOCOL.md §9.4), pure, without a clock; the same content always gives the same JSON text (P3-16) |
 | `ui/dom.ts` | `h(tag, attrs, ...children)` helper (textContent only), `clear(el)` |
 | `ui/media.ts` | `PHONE_QUERY` — `(max-width: 640px)`, the breakpoint app.css uses; `isPhoneLayout()` — false when the browser has no `matchMedia`; `onLayoutChange(cb)` — calls back when the layout flips, returns the unsubscribe (P2-19b); `hasTouchKeyboard()` — a field does not take the focus by itself where that opens a keyboard over the page (P2-FIX-50) |
 | `ui/avatar.ts` | `initials(name)`, `renderAvatar(label, memberId)` — initials badge, "AI" for the `ai` member, no images |
@@ -329,8 +355,10 @@ func (r *Room) Identity(ctx context.Context) (mcp.Identity, error) // rights fro
 ## 6. Storage
 
 - `/data/rooms/<roomId>.db` — one SQLite file per room, WAL mode (Phase 1).
-- `/data/instance.db` — created in Phase 3 (P3-08): OAuth client registrations only (client id,
-  name, redirect URIs, creation time), no content, no secrets.
+- `/data/instance.db` — created in Phase 3 (P3-17): the sealed records of AI connections and personal
+  lists and the hashes of retired codes (PROTOCOL.md §6.6). They hold no room id, name, address or exact
+  time, and the server has no key to them. P3-08a adds the OAuth client registrations (client id, name,
+  redirect URIs, creation time).
 - Rooms-per-IP-per-day counters and rate-limit buckets (Phase 4) stay **in memory** and reset on
   restart; client IPs are never written to disk.
 - Never destructive migrations; each room file stores its schema version.
@@ -349,8 +377,8 @@ func (r *Room) Identity(ctx context.Context) (mcp.Identity, error) // rights fro
 
 ## 8. Security and privacy
 
-- Secrets at runtime: access-secret hashes in room files; room keys never on the server (except in
-  memory during a web connector request).
+- Secrets at runtime: access-secret hashes in room files; room keys never readable on the server (except
+  in memory while it answers a call of an AI connection).
 - Security headers on every response (CSP `default-src 'self'`, no referrer, no framing).
 - Logs: CONVENTIONS.md §Logging.
 

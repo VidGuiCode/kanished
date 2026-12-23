@@ -78,10 +78,12 @@ command, fix this table.
 - Never log: room keys, access secrets, API tokens, link fragments, `Authorization` headers, query
   strings, request bodies, decrypted content, display names, `KANISHED_CREATE_PASSWORD`.
 - Log a request path only through `logging.Path`: a room link whose `#` arrives as `%23` carries its
-  secrets in the path. Log a request method only through `logging.Method`: it can be any word.
+  secrets in the path, and of a path that begins with `/my-boards` only that is logged, because a
+  personal code can follow it. Log a request method only through `logging.Method`: it can be any word.
 - Log room ids only where needed; they are not secret, but keep them out of `info` noise.
-- Byte arrays, byte slices and structs are replaced by `[redacted]`; `crypto.Key`, `Link` and
-  `Token` implement `LogValue`. Log ids and fixed texts, never values of those types (P2-FIX-07).
+- Byte arrays, byte slices, structs, and lists and maps that hold them or values of any type are
+  replaced by `[redacted]`; `crypto.Key`, `Link`, `Token`, `AIToken`, `ManageSecret` and `Code` and the
+  types of `internal/ailist` implement `LogValue`. Log ids and fixed texts, never values of those types (P2-FIX-07, P3-16).
 
 ## Testing conventions
 

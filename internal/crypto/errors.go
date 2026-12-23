@@ -13,7 +13,8 @@ var (
 	ErrBadPurpose = errors.New("invalid purpose")
 	// ErrBadRoomID is returned when a room id is not 22 base64url characters encoding 16 bytes.
 	ErrBadRoomID = errors.New("invalid room id")
-	// ErrBadBlob is returned when a blob is not well-formed base64url with version, nonce and tag.
+	// ErrBadBlob is returned when a blob is not well-formed base64url with version, nonce and tag, or
+	// when what a sealed list holds does not follow PROTOCOL.md §3.1, §9.2.
 	ErrBadBlob = errors.New("malformed blob")
 	// ErrUnsupportedVersion is returned when a blob's first byte is not the format version 0x01.
 	ErrUnsupportedVersion = errors.New("unsupported blob version")
@@ -22,6 +23,9 @@ var (
 	ErrDecrypt = errors.New("decryption failed")
 	// ErrBadLink is returned when a room link does not follow PROTOCOL.md §2.
 	ErrBadLink = errors.New("invalid link")
-	// ErrBadToken is returned when an API token string does not follow PROTOCOL.md §9.
+	// ErrBadToken is returned when an API token string does not follow PROTOCOL.md §9, or an AI
+	// token string §9.2.
 	ErrBadToken = errors.New("invalid token")
+	// ErrBadCode is returned when a personal code does not follow PROTOCOL.md §9.3.
+	ErrBadCode = errors.New("invalid code")
 )

@@ -14,13 +14,14 @@ LibreBoard (taken), OpenEmber (robotics framework), Kan.bn / Kanzo / AgentBoard 
 - **Self-hosted from day one.** Target: one VPS, one domain, one reverse proxy, one container.
 - **Lightweight.** Small image, low idle RAM, low CPU per request — many AI requests on a small box.
 - **The operator cannot read the boards.** End-to-end encryption is always on. There is no
-  plaintext mode. Only exception: a room whose members create a web connector API token (see
-  below) — the server then decrypts in memory while it answers that AI agent, and the room shows it.
+  plaintext mode. Only exception: a room that its owner opened to a web AI app (see below) — the
+  server then decrypts in memory while it answers that AI app, and the room shows it.
 - **Easy to put behind a proxy, small attack surface.**
 
 ## Core model
 
-- **Rooms are the unit.** One room = one project board. No accounts, no signup, ever.
+- **Rooms are the unit.** One room = one project board. No sign-up. No email,
+  password or personal data.
 - **Create and go (like draw.io).** Creating a room opens its board at once; the creator is the
   owner on this browser. There is no key card to read first (v0.1 had one; replaced in v0.2).
 - **Capability links instead of credentials.** Each room has three links: join link (edit), view
@@ -39,6 +40,14 @@ LibreBoard (taken), OpenEmber (robotics framework), Kan.bn / Kanzo / AgentBoard 
   means "unreachable, then deleted", never "leaked forever".
 - **This device remembers.** Browsers store created/joined rooms in localStorage ("rooms on this
   device"), so the same browser gets back in without the link.
+- **One code for all boards (optional, P3-20 and P3-21).** A person can save one personal code: 28
+  generated characters, never chosen. It opens the list of their boards on any other browser or phone,
+  and boards added or removed later follow. The browser encrypts the list; the server stores it with a
+  hash and the day of its last use, and no name, email, address or exact time. It is an optional,
+  anonymous account:
+  nobody needs it to create or join a board, nobody can restore a lost one, and whoever has the code can
+  open every board in the list. Each browser keeps its own copy, so a lost, old or deleted list never
+  takes a board away. A list that is not used for 365 days deletes itself.
 
 ## End-to-end encryption (always on, in the MVP)
 
@@ -60,13 +69,13 @@ LibreBoard (taken), OpenEmber (robotics framework), Kan.bn / Kanzo / AgentBoard 
 
 ## AI agents (MCP) — API tokens
 
-Each room has an **API tokens** page (edit or owner link). A user clicks "Create API token",
-gives it a name (for example "Claude — backend tasks"), picks read or edit rights, and picks one
-of two kinds. The token is shown once. It contains the room id, an access secret and the room key;
-the server stores only a hash of the access secret. Tokens can be revoked at any time on the same
-page.
+There are two ways to let an AI agent work on a board. Both are on the room's **API tokens** page, and
+each one can be ended there at any time.
 
-**1. Local token — fully encrypted.** Used with the Kanished binary in **bridge mode**, which runs
+**1. Local token — fully encrypted.** For one room (edit or owner link). A user clicks "Create API
+token", gives it a name (for example "Claude — backend tasks") and picks read or edit rights. The token
+is shown once. It contains the room id, an access secret and the room key; the server stores only a hash
+of the access secret. Used with the Kanished binary in **bridge mode**, which runs
 on the agent's machine and decrypts locally. The server never sees the key.
 
 ```bash
@@ -80,22 +89,31 @@ arguments of a running program. `--token` still works.
 
 Transport: stdio (Claude Code, Cursor and other MCP clients that run local commands).
 
-**2. Web connector token — no helper needed.** Pasted into any MCP connector (claude.ai
-Connectors, Cursor, ...) together with the server's MCP address:
+**2. AI connection — for claude.ai and other web AI apps, no helper needed.** One connection covers
+**several boards**. The owner of the boards ticks them, each with read or edit rights, and gives the AI
+app one address and one token:
 
 ```
 URL:    https://board.example.com/mcp
-Header: Authorization: Bearer kan_web_...
+Header: Authorization: Bearer kan_ai_...
 ```
 
-Transport: streamable HTTP. The server takes the key from the token, decrypts the room **in
-memory for that request only**, answers, and drops the key. It never writes the key or plaintext
-to disk or logs. Trade-off, accepted: while the request runs, the server could read that room.
-So a room with an active web connector token shows a visible badge **"AI connector active"**, and
-the token page states this in one line. After the last web connector token is revoked, the room
-keeps the note `AI connector was used since <date>`: a changed server could have kept the room key.
+Transport: streamable HTTP. Boards are added, changed and removed later in Kanished, without touching
+the AI app. The list of ticked boards, with their keys, is stored encrypted. Only the token and the
+browsers of the person who made the connection open it (with a personal code: every browser that has the
+code), and the server keeps no more than a hash of the token. For a call the server opens the list,
+decrypts the one board that the call names **in memory for that request only**, answers, and drops
+everything. While an AI app is being connected with OAuth the server holds the token itself in memory for
+at most 60 seconds. It never writes a readable key or plaintext to disk or logs. Trade-off, accepted:
+while the request runs, the server could read that room. So a room that is open to a web AI app shows a
+visible badge **"AI connector active"**, and the page states this in one line. After the last AI app
+lost access, the room keeps the note `AI connector was used since <date>`: a changed server could have
+kept the room key. A connection that is not used for 90 days deletes itself.
 
-**Tools (both kinds):** PROTOCOL.md §11 is the list. P3-05 narrows it to OQ-10: an agent's
+Built by P3-17 (storage), P3-18 and P3-07 (tools and `/mcp`) and P3-19 (page). It replaces the web
+connector token of one room (`kan_web_...`), which no server accepts.
+
+**Tools (both ways):** PROTOCOL.md §11 is the list. P3-05 narrows it to OQ-10: an agent's
   `delete_card` archives the card, and agents get no burn tool in v1.
 - Agents appear as board members with their own token id, name and `@ai` assignee.
 - **Audit log:** every event records the actor (token id + encrypted display name). When an AI
@@ -139,6 +157,7 @@ server. All are environment variables in `docker-compose.yml`.
 | `KANISHED_MAX_CARDS_PER_ROOM` | 1000 | Very large boards (enforced by the app) |
 | `KANISHED_MAX_COLUMNS_PER_BOARD` | 20 | Same (enforced by the app) |
 | `KANISHED_MAX_TOKENS_PER_ROOM` | 20 | API token spam |
+| `KANISHED_MAX_RECORDS` (added by P3-17) | 1000 of each kind | AI connections and personal lists filling the server. New ones are also limited to 10 a day per address and 5 a day per board |
 | `KANISHED_UNUSED_ROOM_TTL` | 24h | Rooms created and never opened again |
 | `KANISHED_RATE_LIMIT` | 60/min per address | Strict budget for room creation, OAuth and metadata requests and failed authentication (wrong links, wrong tokens) |
 | `KANISHED_RATE_LIMIT_LINK` | 600/min per link and room | Edits from people sharing a link |
@@ -204,7 +223,7 @@ and connections, and the number of room files open at once (DECISIONS.md D-030).
 ## MVP scope
 
 Rooms + capability links + Share and owner key, E2E encryption, columns/cards with drag-drop, realtime sync,
-API tokens page (local + web connector), MCP bridge and HTTP MCP endpoint with the tools above, sliding inactivity timer with extend and warning, burn with
+API tokens page (local tokens and AI connections), one optional personal code for all boards, MCP bridge and HTTP MCP endpoint with the tools above, sliding inactivity timer with extend and warning, burn with
 browser export, the limits above. One container behind a reverse proxy.
 
 ## Open questions

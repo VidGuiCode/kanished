@@ -56,13 +56,18 @@ export async function deriveLinkSecret(
   if (!Number.isInteger(version) || version < 1 || version > maxLinkVersion) {
     throw new Error("link version must be an integer in 1..1000000");
   }
-  const key = await crypto.subtle.importKey("raw", asBuffer(owner), "HKDF", false, ["deriveBits"]);
+  return hkdf32(owner, "kanished link secret v1", `${role}/${version}`);
+}
+
+// hkdf32 is HKDF-SHA256 with 32 bytes of output; salt and info are fixed texts of the protocol.
+export async function hkdf32(secret: Uint8Array, salt: string, info: string): Promise<Uint8Array> {
+  const key = await crypto.subtle.importKey("raw", asBuffer(secret), "HKDF", false, ["deriveBits"]);
   const bits = await crypto.subtle.deriveBits(
     {
       name: "HKDF",
       hash: "SHA-256",
-      salt: new TextEncoder().encode("kanished link secret v1"),
-      info: new TextEncoder().encode(`${role}/${version}`),
+      salt: new TextEncoder().encode(salt),
+      info: new TextEncoder().encode(info),
     },
     key,
     256,
