@@ -174,6 +174,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The card drawer: a checklist item is its tick box, its text and one `⋯` button; Edit, Move up, Move down and Delete are in that button's menu (Move up is off on the first item, Move down on the last), by mouse, touch and keyboard, and the focus is back on the button when the menu closes. A done item is struck through, and "Checklist" has its count and its bar on its own line. Priority, Start date and Due date share one row with the label above each field (two fields a row on a phone). Move to…, Archive and Delete card stay at the lower edge of the drawer while the card scrolls. A menu that has no room under its button opens above it (P2-FIX-40).
 
 ### Fixed
+- An open page also notices a restored backup when others have added as many changes since as were lost.
+  Before, it kept the old board and could store it as the room's snapshot for everybody (pre-v1 audit)
+- When a link reset is refused after Share was closed, the next opening of Share says so and offers Try again,
+  which also revokes the chosen API tokens (pre-v1 audit)
 - When several people's browsers saved a large board's snapshot at the same moment, the server could refuse
   all of them. Now at least one is always stored (pre-v1 audit)
 - While many slow uploads of large boards kept coming, each new one could end one that was almost done, so
