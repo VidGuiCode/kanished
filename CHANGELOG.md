@@ -174,6 +174,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The card drawer: a checklist item is its tick box, its text and one `⋯` button; Edit, Move up, Move down and Delete are in that button's menu (Move up is off on the first item, Move down on the last), by mouse, touch and keyboard, and the focus is back on the button when the menu closes. A done item is struck through, and "Checklist" has its count and its bar on its own line. Priority, Start date and Due date share one row with the label above each field (two fields a row on a phone). Move to…, Archive and Delete card stay at the lower edge of the drawer while the card scrolls. A menu that has no room under its button opens above it (P2-FIX-40).
 
 ### Fixed
+- When several people's browsers saved a large board's snapshot at the same moment, the server could refuse
+  all of them. Now at least one is always stored (pre-v1 audit)
+- While many slow uploads of large boards kept coming, each new one could end one that was almost done, so
+  hardly any was stored. Now the one that still needs the longest ends (pre-v1 audit)
+- One address with many unfinished uploads could make the server refuse slow uploads of other people. Now only
+  its own uploads end, as long as the server has memory left (pre-v1 audit)
+- On a server with more than 50 rooms in use, a change could rarely fail with an internal error when its room
+  had just been closed in the background (pre-v1 audit)
+- When the answer to a link reset got lost, Share keeps what was chosen. Reset link again, closing and
+  reopening Share, or a reset of the other link now finish a stored reset and revoke the chosen API tokens,
+  and a reset that was not stored is not shown as done (pre-v1 audit)
+- API tokens that could not be revoked after a link reset are revoked when Share is opened again on the same
+  page (pre-v1 audit)
+- In Share, Try again and Reload wait while Reset link asks its question, so an earlier answer can no longer
+  replace a newer one and leave API tokens working that were chosen to be revoked (pre-v1 audit)
+- Share shows the last known links after a quarter of a second when the server does not answer, says that it
+  is still checking them, and replaces them when a late answer names newer ones (pre-v1 audit)
+- The MCP bridge notices a restored backup also when its board ended exactly at a snapshot, or when the backup
+  is restored while the bridge loads the board for the first time, so it no longer mixes two boards or stores
+  the mix as a snapshot (pre-v1 audit)
+- Set_labels and create_card accept a label name as get_card shows it, also close to 40 characters, and store
+  a new name with a comma without the backslash (pre-v1 audit)
+- A text the server refused is no longer lost when its editor (card title, description, comment, checklist
+  item) was opened again while the change was waiting; the open editor shows it (pre-v1 audit)
+- A refused text that is saved again no longer replaces, without a question, what someone else saved in the
+  same field while it was waiting (pre-v1 audit)
+- When someone deletes a column, text typed into its name or its new-card form is shown above the columns with
+  a Copy button, and leaving the room no longer asks about text that is not on the page (pre-v1 audit)
+- The question "Leave this room?" no longer saves a half-typed card title or column name for everyone (pre-v1
+  audit)
+- A date that is typed but not saved yet asks before a reload or a step back, like any other typed text
+  (pre-v1 audit)
+- The message "Your text is back in its field" goes away once that text was discarded; when another refused
+  text is still listed above the columns, the message says that instead (pre-v1 audit)
+- After the server was restored from an older backup, a change that is missing from the backup and was still
+  being saved is sent again instead of showing "Saving…" for ever or being taken for saved. Changes made after
+  it keep their place, so an older title does not come back over its correction (pre-v1 audit)
+- An open card keeps following changes by others when the browser does not report the end of a mouse press,
+  for example after the list of a select was opened (pre-v1 audit)
 - The MCP bridge loads the board again when the server compacted events it had not seen, or was restored from
   a backup, also when the restored board has grown since, and never stores a snapshot over missing history
   (pre-v1 audit)
