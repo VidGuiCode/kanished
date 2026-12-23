@@ -16,6 +16,7 @@ import type { BoardLimits } from "../model/limits";
 import { decodeUtf8 } from "../model/json";
 import { advanceSeq, apply, applyToDraft, DEFAULT_LIMITS, draftOf, initialState } from "../model/reducer";
 import { decryptEnvelope, encryptPayload, isFutureEvent, validatePayload } from "../model/codec";
+import { wellFormed } from "../model/json";
 import { FORMAT_VERSION } from "../model/format";
 import { entryBefore, entryDetail } from "../model/activity";
 import type { EntryDetail } from "../model/activity";
@@ -1227,7 +1228,8 @@ export class RoomSession {
   // send applies one own change optimistically, then queues it for sending (serialised, so the
   // server order is the order of the calls). The result tells the caller whether the change was
   // accepted into the pending queue; server rejections arrive as a "rejected" session event.
-  send(type: string, data: Record<string, unknown>, eventId?: string): Promise<SendResult> {
+  send(type: string, raw: Record<string, unknown>, eventId?: string): Promise<SendResult> {
+    const data = wellFormed(raw); // this page shows the text that everybody else will read
     // Read now, as the person who presses Save sees it: a change by someone else can arrive while
     // this one is encrypted.
     const replaced = replacedTexts(this._displayed, { type, data });

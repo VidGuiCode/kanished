@@ -77,6 +77,19 @@ function replaceLoneSurrogates(text: string): string {
   );
 }
 
+// wellFormed returns value with U+FFFD for every surrogate that forms no pair, in all its strings.
+// An own change goes through it before it is shown, checked and encrypted, so this app never writes
+// text that a reader has to repair (PROTOCOL.md §4.2). Half an emoji can come from the clipboard or
+// from an input method.
+export function wellFormed<T>(value: T): T {
+  if (typeof value === "string") return value.replace(/\p{Surrogate}/gu, "\ufffd") as T;
+  if (Array.isArray(value)) return value.map((v: unknown) => wellFormed(v)) as T;
+  if (typeof value === "object" && value !== null) {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, wellFormed<unknown>(v)])) as T;
+  }
+  return value;
+}
+
 // tooDeep reports whether objects and arrays are nested deeper than MAX_JSON_DEPTH. It counts the
 // brackets outside strings, so a text that is not JSON at all is judged by JSON.parse afterwards.
 function tooDeep(text: string): boolean {

@@ -2,7 +2,7 @@
 // node env because the test seals real blobs with WebCrypto (the jsdom-realm Uint8Array breaks
 // Node's crypto; see docs/CONVENTIONS.md §Gotchas).
 import { describe, expect, it, vi } from "vitest";
-import { importKey, seal } from "../crypto/aead";
+import { importKey, open, seal } from "../crypto/aead";
 import type { Link } from "../crypto/link";
 import { newId, newKey, newSecret } from "../crypto/secrets";
 import { ApiClient, ApiError } from "../api/client";
@@ -255,6 +255,19 @@ describe("RoomSession.send", () => {
     const res = await s.send("not.a.type", {});
     expect(res).toEqual({ ok: false, code: "bad_request", message: "This change is not valid." });
     expect(fake.posted.length).toBe(0);
+  });
+
+  it("puts U+FFFD in place of half an emoji before the change is shown and encrypted (OQ-29)", async () => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("edit");
+    const s = await openWith(keyBytes, fake);
+    const res = await s.send("member.joined", { memberId: MEMBER, name: "Gui \ud83d", kind: "human" });
+    expect(res.ok).toBe(true);
+    expect(s.state.members[MEMBER]?.name).toBe("Gui \ufffd"); // this page, before anything came back
+    await vi.waitFor(() => expect(fake.posted.length).toBe(1));
+    const text = new TextDecoder().decode(await open(key, ROOM, "event", fake.posted[0]!.blob));
+    expect(text).toContain('"name":"Gui \ufffd"'); // not the escape \\ud83d
   });
 
   it("refuses while offline with code offline", async () => {

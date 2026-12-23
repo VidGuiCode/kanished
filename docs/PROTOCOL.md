@@ -113,6 +113,8 @@ value and must be an object; anything else makes the event invalid.
   Every byte that is not part of a valid UTF-8 sequence reads as one U+FFFD.
 - A `\u` escape of a surrogate that forms no pair reads as U+FFFD, so no stored text holds a lone
   surrogate. Limits and label names are checked on the text after this.
+- A client does not write such text: it puts U+FFFD in place of a lone surrogate or an invalid byte
+  before it checks, shows and encrypts an own change. The two rules above are for other clients.
 - Objects and arrays are nested at most 10 000 levels deep, the payload object included and also
   under unknown keys. Deeper nesting makes the event invalid.
 - `v`: a JSON number equal to 1 (`1`, `1.0`, `1e0` are the same). Anything else, also a

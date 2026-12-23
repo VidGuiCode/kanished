@@ -2,7 +2,7 @@
 // The rules themselves are proven against Go by testdata/vectors/decode.json and
 // snapshots/content.json; here are the edges of the byte decoder and the cost of hostile input.
 import { describe, expect, it } from "vitest";
-import { decodeUtf8, MAX_JSON_DEPTH, parseJson } from "./json";
+import { decodeUtf8, MAX_JSON_DEPTH, parseJson, wellFormed } from "./json";
 
 const BROKEN = "\ufffd";
 
@@ -55,6 +55,22 @@ describe("parseJson", () => {
         elapsed = Math.min(elapsed, performance.now() - start);
       }
       expect(elapsed).toBeLessThan(1000);
+    }
+  });
+});
+
+describe("wellFormed", () => {
+  it("replaces a lone surrogate in every string and keeps the rest", () => {
+    const data = { title: "Plan \ud83d draft \ud83d\ude00", n: 1, off: false, none: null, columns: [{ title: "\ude00\ud83d" }] };
+    expect(wellFormed(data)).toEqual({ title: `Plan ${BROKEN} draft \u{1f600}`, n: 1, off: false, none: null, columns: [{ title: BROKEN + BROKEN }] });
+    expect(data.title).toBe("Plan \ud83d draft \ud83d\ude00"); // the caller keeps its own object
+    expect(wellFormed(undefined)).toBeUndefined();
+    expect(wellFormed("")).toBe("");
+  });
+
+  it("gives what a reader makes of the unrepaired text", () => {
+    for (const text of ["a\ud800", "\udc00b", "\ud800\ud800\udc00", "\ud83d\ude00", "\\ud800"]) {
+      expect(parseJson(JSON.stringify(text)), JSON.stringify(text)).toBe(wellFormed(text));
     }
   });
 });
