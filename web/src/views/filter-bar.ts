@@ -311,6 +311,7 @@ export function renderFilterBar(
       { class: "menu filter-menu", role: "menu", id: `${barId}-menu-${kind}` },
     );
     const itemButtons: HTMLButtonElement[] = [];
+    let values: string[] = []; // what each of them stands for
     let placed = false;
     let built: string | null = null;
 
@@ -322,9 +323,11 @@ export function renderFilterBar(
       if (next === built) return;
       built = next;
       const focused = itemButtons.indexOf(document.activeElement as HTMLButtonElement);
+      const focusedValue = values[focused];
       const at = popup.scrollTop;
       clear(popup);
       itemButtons.length = 0;
+      values = list.map((e) => e.value);
       if (empty !== undefined && list.length === 0) {
         popup.append(h("p", { class: "menu-empty" }, empty));
         placeMenu(popup, anchor);
@@ -362,7 +365,10 @@ export function renderFilterBar(
       const box = popup.getBoundingClientRect();
       if (!placed || box.bottom > window.innerHeight - 8 || box.right > window.innerWidth - 8) placeMenu(popup, anchor);
       placed = true;
-      const restore = focused >= 0 ? itemButtons[focused] : null;
+      // The focus stays on its option, also when another one came before it. When it is gone, the one
+      // in its place takes the focus.
+      const again = focusedValue === undefined ? -1 : values.indexOf(focusedValue);
+      const restore = focused >= 0 ? itemButtons[again >= 0 ? again : Math.min(focused, itemButtons.length - 1)] : null;
       if (restore !== null && restore !== undefined && popup.isConnected) restore.focus({ preventScroll: true });
       popup.scrollTop = at;
     };

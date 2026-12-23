@@ -35,14 +35,14 @@ import { renderDependenciesSection } from "./card/dependencies";
 import { renderCommentsSection } from "./card/comments";
 import { renderHistorySection } from "./card/history";
 import { applyPendingFocus, focusAfterRender, setPanelHost } from "./card/panel-host";
-import { clearCardDrafts, clearDraft, getDraft, getDraftBase, renderDraftNote, setDraft } from "./card/drafts";
+import { clearDraft, getDraft, getDraftBase, giveUpDrafts, renderDraftNote, setDraft } from "./card/drafts";
 import { askOverwrite, followStored, inEditorNote, missesDraft, renderChangedNote, wouldOverwrite } from "./card/overwrite";
 import type { TextEdit } from "./card/overwrite";
 import { isPhoneLayout, onLayoutChange } from "../ui/media";
 import { isMenuOpenFor, openMenu } from "../ui/menu";
 import { columnChoices } from "./quick-move";
 import { openMoveDialog } from "./move-dialog";
-import { confirmColumnLimit } from "./column-limit";
+import { confirmRestore } from "./column-limit";
 import { offerArchiveUndo } from "./archive-undo";
 
 export type CardPanelOpts = {
@@ -196,7 +196,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
   const render = () => {
     const card = session.state.cards[cardId];
     if (card === undefined) {
-      clearCardDrafts(session, cardId); // nothing can take the text of a card that is gone
+      // What was typed into it is the board's to show or to forget (takeLostDrafts).
       opts.onCardGone?.();
       close();
       return;
@@ -236,10 +236,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
         restore.addEventListener("click", () => {
           void (async () => {
             // The target column may be full — confirm first, like every restore (P2-13).
-            let target = session.state.columns.find((c) => c.columnId === card.columnId)?.columnId;
-            if (target === undefined) target = session.state.columns[0]?.columnId;
-            if (target === undefined) return;
-            if (!(await confirmColumnLimit(session.state, target))) return;
+            if (!(await confirmRestore(session, card.columnId))) return;
             // The banner and its button go with the restore: Close takes the focus. A refused
             // restore leaves the button, and the focus on it.
             focusAfterRender("panel:close");
@@ -594,8 +591,10 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
           danger: true,
         }).then((ok) => {
           if (!ok) return;
+          giveUpDrafts(session, cardId, true);
           void save(T_CARD_DELETED, { cardId }).then((deleted) => {
             if (deleted) close();
+            else giveUpDrafts(session, cardId, false);
           });
         });
       });

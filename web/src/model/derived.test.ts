@@ -244,6 +244,12 @@ describe("visibleCards", () => {
     expect(ids(s, f({ text: "fix deploy" }))).toEqual({ colA: [], colB: [], colC: [] });
   });
 
+  it("a broken character in the search finds the text it was stored as (P2-FIX-58)", () => {
+    const s = fixtureBoard();
+    s.cards.cardA1!.title = "Party \ufffd";
+    expect(ids(s, f({ text: "party \ud83d" })).colA).toEqual(["cardA1"]);
+  });
+
   it("text matches in the description, checklist, comments and label names", () => {
     const s = fixtureBoard();
     expect(ids(s, f({ text: "pretty" })).colA).toEqual(["cardA2"]); // description

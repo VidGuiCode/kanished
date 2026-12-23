@@ -64,6 +64,13 @@ describe("device/rooms", () => {
     expect(JSON.parse(localStorage.getItem("kanished.rooms.v1") ?? "[]")).toHaveLength(2);
   });
 
+  it("cleans a broken character in a stored name, which is sent with the presence (P2-FIX-58)", () => {
+    saveRoom(room({ name: "Board \ud83d", memberName: "Ana \ud83d" }));
+    expect(getRoom(ROOM_A)).toMatchObject({ name: "Board \ufffd", memberName: "Ana \ufffd" });
+    updateRoom(ROOM_A, { memberName: "Bo \ud83d" });
+    expect(getRoom(ROOM_A)?.memberName).toBe("Bo \ufffd");
+  });
+
   it("updateRoom patches fields and keeps roomId; unknown room → false", () => {
     saveRoom(room());
     expect(updateRoom(ROOM_A, { name: "Renamed", lastOpenedAt: 5000, ownerKeySaved: true })).toBe(true);

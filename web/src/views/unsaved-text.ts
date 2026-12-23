@@ -20,7 +20,7 @@ import type { BoardState, Card } from "../model/types";
 import type { Change } from "../room/change";
 import type { RoomSession } from "../room/session";
 import { h } from "../ui/dom";
-import { draftFields, getDraft, setDraft } from "./card/drafts";
+import { clearCardDrafts, draftCards, draftFields, gaveUpDrafts, getDraft, setDraft, settleGivenUp } from "./card/drafts";
 
 // UnsavedText is one text with the words that say what it was meant for.
 export type UnsavedText = { label: string; text: string };
@@ -116,6 +116,22 @@ export function cardDrafts(session: RoomSession): UnsavedText[] {
       text: getDraft(session, cardId, field) ?? "",
     })),
   );
+}
+
+// takeLostDrafts returns what was typed into cards that are gone now, and forgets the drafts: no field
+// can take these texts any more.
+export function takeLostDrafts(session: RoomSession): UnsavedText[] {
+  const out: UnsavedText[] = [];
+  const on = (state: BoardState) => (cardId: string): boolean => cardOf(state, cardId) !== undefined;
+  settleGivenUp(session, on(session.state), on(session.confirmedState));
+  for (const cardId of draftCards(session)) {
+    if (cardOf(session.state, cardId) !== undefined || gaveUpDrafts(session, cardId)) continue;
+    for (const field of draftFields(session, cardId, "")) {
+      out.push({ label: `${FIELD_NAMES[field.split(":")[0] ?? ""] ?? "Text"} of a card that is gone`, text: getDraft(session, cardId, field) ?? "" });
+    }
+    clearCardDrafts(session, cardId);
+  }
+  return out;
 }
 
 // changeTexts lists the typed texts of a change that is not on the board.

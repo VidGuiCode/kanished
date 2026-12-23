@@ -6,8 +6,8 @@ import type { MenuItem } from "../ui/menu";
 import { showToast } from "../ui/toast";
 import { T_CARD_MOVED } from "../model/types";
 import type { RoomSession } from "../room/session";
-import { confirmColumnLimit } from "./column-limit";
-import { sayMoved, saysOtherColumn } from "./move-dialog";
+import { confirmColumnLimit, saysOtherColumn } from "./column-limit";
+import { sayMoved } from "./move-dialog";
 
 // columnChoices lists the columns as menu items, with the card's own one ticked.
 export function columnChoices(session: RoomSession, cardId: string): MenuItem[] {

@@ -2,6 +2,7 @@
 // blocked by (with a note when a blocker no longer blocks), an "Add blocker" picker that filters
 // by title and refuses cycle candidates, and the read-only "Blocks" list. Read-only sessions see
 // the lists without controls.
+import { wellFormed } from "../../model/json";
 import { announceAlert } from "../../ui/announce";
 import { h } from "../../ui/dom";
 import { blockers, blocking, wouldCreateCycle } from "../../model/dependencies";
@@ -274,7 +275,7 @@ function addBlocker(ctx: CardSectionContext, id: string): void {
 // matchingCards lists up to 20 candidate blockers in board order: not this card, not already a
 // blocker, not archived, and the title contains the filter (case-insensitive substring).
 function matchingCards(ctx: CardSectionContext): string[] {
-  const needle = filter.trim().toLowerCase();
+  const needle = wellFormed(filter).trim().toLowerCase();
   const out: string[] = [];
   for (const col of ctx.state.columns) {
     for (const id of col.cards) {

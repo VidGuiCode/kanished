@@ -123,6 +123,14 @@ describe("tokenName", () => {
 });
 
 describe("createTokenFlow", () => {
+  it("cleans a broken character in the name before it is sealed (P2-FIX-58)", async () => {
+    const { api, createToken } = fakeApi();
+    const res = await createTokenFlow(session(), api, { name: "Agent \ud83d", kind: "local", rights: "edit" }, ORIGIN);
+    expect(res.ok).toBe(true);
+    const [, body] = createToken.mock.calls[0] as [string, Body];
+    const plain = await open(await importKey(KEY), TEST_ROOM, "token-name", body.nameBlob);
+    expect(new TextDecoder().decode(plain)).toBe(`{"name":"Agent \ufffd"}`);
+  });
   it("posts the hash of the secret, never the secret, and the name sealed with the room key", async () => {
     const s = session();
     const { api, createToken } = fakeApi();

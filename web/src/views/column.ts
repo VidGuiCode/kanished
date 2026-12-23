@@ -28,7 +28,7 @@ import { columnChoices } from "./quick-move";
 import { isPhoneLayout } from "../ui/media";
 import { announce } from "../ui/announce";
 import { showToast } from "../ui/toast";
-import { confirmColumnLimit, promptColumnLimit } from "./column-limit";
+import { confirmColumnLimit, promptColumnLimit, saysOtherColumn } from "./column-limit";
 import { offerArchiveUndo } from "./archive-undo";
 import { askOverwrite, followStored, inEditorNote, renderChangedNote, wouldOverwrite } from "./card/overwrite";
 import type { TextEdit } from "./card/overwrite";
@@ -632,8 +632,10 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
         void (async () => {
           // A column WIP target still allows an explicit override.
           if (!(await confirmColumnLimit(ctx.state, col.columnId))) return;
+          // The title stays in the form: it was meant for the column with the name of before.
+          if (saysOtherColumn(ctx.session, col.columnId, col.title, "The card was not added.")) return;
           ta.value = "";
-          const lastCard = col.cards[col.cards.length - 1] ?? null;
+          const lastCard = ctx.state.columns.find((c) => c.columnId === col.columnId)?.cards.at(-1) ?? null;
           // Clear the submitted draft immediately. A refusal restores it unless the user
           // has already typed another card (P2-FIX-04b).
           ctx.setDraft(addKey, "");

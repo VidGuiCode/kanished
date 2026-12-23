@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import type { ApiClient } from "../api/client";
 import { renderBoard as render } from "./board";
 import type { LeaveGuard } from "./board";
-import { clearDraft, getDraft, setDraft } from "./card/drafts";
+import { clearDraft, draftCards, getDraft, giveUpDrafts, setDraft } from "./card/drafts";
 import { closeAllDialogs, confirmDialog } from "../ui/dialog";
 import { rebuilding } from "../ui/focus-keep";
 import { closeMenu } from "../ui/menu";
@@ -1061,6 +1061,20 @@ describe("renderBoard keyboard moves (P2-16)", () => {
     expect(region()).toContain("was changed by someone else. Move cancelled.");
   });
 
+  it("a pick-up ends when someone deletes the column that shows the preview (P2-FIX-58)", async () => {
+    const { root, session, btn } = mount();
+    btn("cardA2").focus();
+    key(btn("cardA2"), " ");
+    key(btn("cardA2"), "ArrowRight");
+    session.state.columns.splice(1, 1); // "Doing" goes, the card itself is still in "To do"
+    session.notify();
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+    expect(root.querySelector(".is-picked")).toBeNull();
+    expect(root.querySelector('[data-column-id="colA"] .card-open[data-card-id="cardA2"]')).not.toBeNull();
+    expect(region()).toBe("That column was deleted. Move cancelled.");
+  });
+
   it("the tile actions menu offers Open, Move to… and Archive; Escape returns the focus", () => {
     const { root } = mount();
     const actions = root.querySelector('.card-actions[data-focus-key="card-actions:cardA1"]') as HTMLButtonElement;
@@ -1288,6 +1302,62 @@ describe("a refused text whose editor was opened again meanwhile", () => {
     await flush();
     expect(document.querySelector(".dialog")?.textContent).toContain("Replace the changed name?");
     expect(session.send).not.toHaveBeenCalled();
+  });
+});
+
+describe("what was typed for a card or a column that changes meanwhile (P2-FIX-58)", () => {
+  afterEach(() => document.body.replaceChildren());
+
+  function mount() {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState());
+    renderBoard(root, session);
+    const texts = (): string[] => Array.from(root.querySelectorAll<HTMLTextAreaElement>(".unsaved-text-value")).map((t) => t.value);
+    return { root, session, texts };
+  }
+
+  it("text for a card that someone else deletes is shown above the columns, once", () => {
+    const { root, session, texts } = mount();
+    setDraft(session, "card1", "description", "My long text");
+    setDraft(session, "card2", "comment-add", "Stays in its card");
+    delete session.state.cards.card1;
+    session.state.columns[0]!.cards = ["card2"];
+    session.notify();
+    expect(texts()).toEqual(["My long text"]);
+    expect(root.textContent).toContain("Description of a card that is gone");
+    expect(root.querySelector(".msg-bar")?.textContent).toContain("The card is no longer on the board.");
+    expect(getDraft(session, "card2", "comment-add")).toBe("Stays in its card");
+    session.notify();
+    expect(texts()).toEqual(["My long text"]);
+  });
+
+  it("text for a card that the person deletes goes with the card", () => {
+    const { session, texts } = mount();
+    setDraft(session, "card1", "description", "My long text");
+    giveUpDrafts(session, "card1", true);
+    delete session.state.cards.card1;
+    session.state.columns[0]!.cards = ["card2"];
+    session.notify();
+    expect(texts()).toEqual([]);
+    expect(draftCards(session)).toEqual([]);
+  });
+
+  it("a card for a full column that gets another name during the question is not added, and its title stays", async () => {
+    const { root, session } = mount();
+    session.state.columns[0]!.limit = 2;
+    root.querySelector<HTMLElement>(".add-card")?.click();
+    const field = (): HTMLTextAreaElement => root.querySelector(".add-card-input") as HTMLTextAreaElement;
+    field().value = "My card";
+    field().dispatchEvent(new Event("input"));
+    field().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(document.querySelector(".dialog")?.textContent).toContain("Column is full"));
+    session.state.columns = session.state.columns.map((c, i) => (i === 0 ? { ...c, title: "Later" } : c));
+    session.notify();
+    (document.querySelector(".dialog-confirm") as HTMLElement).click();
+    await vi.waitFor(() => expect(document.querySelector(".toast")?.textContent).toContain("“To do” is now “Later”. The card was not added."));
+    expect(session.send).not.toHaveBeenCalled();
+    expect(field().value).toBe("My card");
   });
 });
 

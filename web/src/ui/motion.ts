@@ -83,20 +83,27 @@ function takeRunning(): Map<string, Under> {
 
 // goOn lets an animation of an old element run on in the new one. The clock says how far it is: a new
 // animation stands still until the next frame, and a quick row of rebuilds would hold it in the air.
-function goOn(el: Element, { frames, ms, easing, began, flies }: Under): void {
+// A list that has to scroll by now clips again: a flight would push what is under it off the board.
+function goOn(el: Element, { frames, ms, easing, began, flies }: Under, scrolls = false): void {
   const at = performance.now() - began;
   if (at >= ms) return;
-  const animation = flies ? fly(el, frames, began) : play(el, frames, ms, easing, began);
+  const animation = flies && !scrolls ? fly(el, frames, began) : play(el, frames, ms, easing, began);
   animation.currentTime = at;
 }
 
 // goOnAll does that for the whole board.
 function goOnAll(board: HTMLElement): void {
   const old = takeRunning();
+  // The lists are read before the first animation starts: a card under way counts as overflow.
+  const scrolling = Array.from(board.querySelectorAll(".cards")).filter(scrollsNow);
   for (const el of Array.from(board.querySelectorAll("section.column, .column-count, .card-item"))) {
     const under = old.get(nameOf(el));
-    if (under !== undefined) goOn(el, under);
+    if (under !== undefined) goOn(el, under, scrolling.some((list) => list.contains(el)));
   }
+}
+
+function scrollsNow(list: Element): boolean {
+  return list.scrollHeight > list.clientHeight + 1;
 }
 
 // Spot is where something is seen, and home the place it is on its way to: the same, unless it moves.
@@ -190,7 +197,7 @@ export function playBoard(board: HTMLElement, from: BoardSnapshot | null, droppe
     const list = column.querySelector<HTMLElement>(".cards");
     const view = list?.getBoundingClientRect();
     if (list === null || view === undefined) continue;
-    const scrolls = list.scrollHeight > list.clientHeight + 1;
+    const scrolls = scrollsNow(list);
     for (const card of cardsOf(column)) {
       const item = itemOf(card);
       const spot = card.getBoundingClientRect();
@@ -203,7 +210,7 @@ export function playBoard(board: HTMLElement, from: BoardSnapshot | null, droppe
       }
       const under = dropped?.cardId === id ? undefined : old.get(`card:${id}`);
       if (under !== undefined && seen.columnId === columnId && near(seen.home, spot)) {
-        moves.push(() => goOn(item, under));
+        moves.push(() => goOn(item, under, scrolls));
         continue;
       }
       const x = seen.left - spot.left - columnX;

@@ -50,10 +50,9 @@ import { openCardPanel } from "./card-panel";
 import { unsavedDates } from "./card/dates";
 import { draftFields } from "./card/drafts";
 import { onPanelClose } from "./card/panel-host";
-import { cardDrafts, changeTexts, placeBack, renderUnsavedTexts } from "./unsaved-text";
+import { cardDrafts, changeTexts, placeBack, renderUnsavedTexts, takeLostDrafts } from "./unsaved-text";
 import type { UnsavedText } from "./unsaved-text";
-import { confirmColumnLimit } from "./column-limit";
-import { saysOtherColumn } from "./move-dialog";
+import { confirmColumnLimit, saysOtherColumn } from "./column-limit";
 import { localToday } from "../model/dates";
 import { openOwnerKeyDialog, shouldShowOwnerKeyReminder } from "./owner-key";
 import { memoryAddress } from "./page-address";
@@ -555,6 +554,7 @@ export function renderBoard(
     columnTabs = null;
     // The row is built again on every change: the tab or the menu button keeps the focus (P2-FIX-50).
     const focus = captureFocus(tabsSlot);
+    const stripAt = tabsSlot.querySelector(".column-tabs")?.scrollLeft ?? null;
     clear(tabsSlot);
     if (!isPhoneLayout()) return;
     const counts: Record<string, number> = {};
@@ -601,6 +601,7 @@ export function renderBoard(
       tabsSlot.append(button);
     }
     tabs.setActive(active ?? session.state.columns[0]?.columnId ?? "");
+    if (stripAt !== null) tabs.el.scrollLeft = stripAt; // the strip stays where the person left it
     columnTabs = tabs;
     stopTabsWatch = tabs.watch(main);
     // The rebuild stopped the board on its way to a column: it goes there at once. A new slide would
@@ -634,13 +635,14 @@ export function renderBoard(
     el?.setAttribute("aria-describedby", "board-pickup-hint");
   };
 
-  const cancelPickup = (remote: boolean): void => {
+  const cancelPickup = (remote: boolean, columnGone = false): void => {
     const p = picked;
     if (p === null) return;
     picked = null;
     const title = session.state.cards[p.cardId]?.title ?? "This card";
     renderContent();
-    if (remote) announce(`“${title}” was changed by someone else. Move cancelled.`);
+    if (columnGone) announce("That column was deleted. Move cancelled.");
+    else if (remote) announce(`“${title}” was changed by someone else. Move cancelled.`);
     else announce("Move cancelled.");
   };
 
@@ -991,6 +993,15 @@ export function renderBoard(
       for (const k of [key, `base:${key}`, `told:${key}`, `error:${key}`]) drafts.delete(k);
     }
     if (found) showRefusal("The column was deleted.", "above", null);
+  }
+
+  // keepLostDrafts shows what was typed into a card that someone else deleted, or that is not in a
+  // restored backup, above the columns (P2-FIX-58). It runs before the panel of the card closes.
+  function keepLostDrafts(): void {
+    const lost = takeLostDrafts(session);
+    if (lost.length === 0) return;
+    refused = refused.concat(lost);
+    showRefusal("The card is no longer on the board.", "above", null);
   }
 
   // openCard opens a card that holds text given back; its editors open with that text.
@@ -1396,6 +1407,7 @@ export function renderBoard(
       if (awaitingSave && session.pendingCount === 0 && status.kind === "saving" && !e.rollback) showSaved();
       updateRefusal();
       followRefusal(e.rollback === true);
+      keepLostDrafts();
       boardHeader.update(session.state);
       // A remote change to the picked card (deleted, archived or moved) cancels the pick-up.
       if (picked !== null) {
@@ -1403,6 +1415,8 @@ export function renderBoard(
         const now = card === undefined || card.archived ? null : positionOf(session.state, picked.cardId);
         if (now === null || now.columnId !== picked.startPos.columnId || now.index !== picked.startPos.index) {
           cancelPickup(true);
+        } else if (!session.state.columns.some((c) => c.columnId === picked?.pos.columnId)) {
+          cancelPickup(true, true); // the column that shows the preview is gone, and the card with it
         }
       }
       // The stored room name follows the board's name (the start-page list shows it).
@@ -1454,9 +1468,13 @@ export function renderBoard(
   // dropCard sends a drag-and-drop card move. Going over the target column's limit needs the
   // user's confirm first (P2-13); a refused drop sends nothing, so the board re-renders back to the
   // stored positions.
+  // The board stands still during a drag, so a column can have another name by now than the one the
+  // person let the card go on.
+  let namesInDrag = new Map<string, string>();
   const dropCard = (cardId: string, columnId: string, after: string | null): void => {
     void (async () => {
-      const title = columnTitleOf(columnId);
+      const title = namesInDrag.get(columnId) ?? columnTitleOf(columnId);
+      if (saysOtherColumn(session, columnId, title)) return;
       if (!(await confirmColumnLimit(session.state, columnId, cardId))) return;
       if (saysOtherColumn(session, columnId, title)) return;
       await save(T_CARD_MOVED, { cardId, columnId, after });
@@ -1471,7 +1489,10 @@ export function renderBoard(
       list: () => Array.from(tabsSlot.querySelectorAll<HTMLElement>("button.column-tab[data-column-id]")),
       onCardDrop: (cardId, columnId) => {
         const end = endOfColumn(session.state, cardId, columnId);
-        if (end === null) return;
+        if (end === null) {
+          saysOtherColumn(session, columnId, namesInDrag.get(columnId) ?? "");
+          return;
+        }
         const from = positionOf(session.state, cardId);
         if (from !== null && from.columnId === end.columnId && from.index === end.index) return;
         dropCard(cardId, columnId, positionToAfter(session.state, cardId, end));
@@ -1482,6 +1503,7 @@ export function renderBoard(
     },
     onDragStateChange: (on, at) => {
       dragActive = on;
+      if (on) namesInDrag = new Map(session.state.columns.map((c) => [c.columnId, c.title]));
       dropped = at;
       if (!on) renderContent();
     },

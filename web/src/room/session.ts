@@ -506,9 +506,11 @@ export class RoomSession {
     // so a member that joins while the list is on its way is never taken for revoked.
     const agents = Object.keys(this._displayed.members).filter((id) => TOKEN_MEMBER_ID_RE.test(id) && !this.revoked.has(id));
     if (agents.length === 0) return Promise.resolve();
+    const log = this.restores;
     this.tokenCheck = Promise.resolve()
       .then(() => this.api.listTokens(this.roomId))
       .then((tokens) => {
+        if (log !== this.restores) return; // the answer can be of before the restored backup
         const active = new Set(tokens.map((t) => t.tokenId));
         let added = false;
         for (const id of agents) {
@@ -523,6 +525,7 @@ export class RoomSession {
       })
       .finally(() => {
         this.tokenCheck = null;
+        if (log !== this.restores) void this.checkTokens();
       });
     return this.tokenCheck;
   }
@@ -830,7 +833,10 @@ export class RoomSession {
     this.cursor = r.cursor;
     this.lastMark = r.lastMark;
     this.checkedOpen = open;
-    if (wentBack) this.restores += 1;
+    if (wentBack) {
+      this.restores += 1;
+      this.revoked.clear(); // a token that was revoked since the backup works again
+    }
     this.snapshotSeq = snapSeq;
     this._historyGapFrom = r.gapFrom;
     this._unreadable = r.unreadable; // the count of the reloaded range
@@ -838,6 +844,7 @@ export class RoomSession {
     this.fetchedTotal += r.fetched;
     this.decryptFailsTotal += r.decryptFails;
     this.settle(r.ignored, r.seen, wentBack);
+    if (wentBack) void this.checkTokens(); // a check that is on its way asks again by itself
     this.maybeWriteSnapshot();
   }
 

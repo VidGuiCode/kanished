@@ -1,5 +1,6 @@
 // Derived board flags (PROTOCOL.md §5 "Derived"), a port of Go internal/events/state.go
 // Blocked/Overdue. today is a YYYY-MM-DD string; dates compare as strings.
+import { wellFormed } from "./json";
 import type { BoardState, Card } from "./types";
 import { isCalendarDate } from "./dates";
 import { getOwn } from "./records";
@@ -102,7 +103,7 @@ export function visibleCards(
   today: string = todayLocal(),
 ): Record<string, string[]> {
   const week = weekRange(today);
-  const terms = filter.text.trim().toLowerCase().split(/\s+/).filter((t) => t !== "");
+  const terms = wellFormed(filter.text).trim().toLowerCase().split(/\s+/).filter((t) => t !== "");
   const out: Record<string, string[]> = {};
   for (const col of state.columns) {
     const ids = col.cards.filter((id) => {

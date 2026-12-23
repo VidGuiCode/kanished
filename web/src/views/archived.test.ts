@@ -101,6 +101,31 @@ describe("renderArchivedPanel", () => {
     expect(session.send).toHaveBeenCalledWith("card.restored", { cardId: "card0000000" });
   });
 
+  it("asks again when the card would go to another column by now (P2-FIX-58)", async () => {
+    const session = sessionWith([archivedCard("Alpha", 1000)]);
+    const settle = async (): Promise<void> => {
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    };
+    const [first, second] = session.state.columns;
+    for (const [i, col] of [first!, second!].entries()) {
+      col.limit = 1;
+      col.cards = [`card000000${i + 1}`];
+      session.state.cards[`card000000${i + 1}`] = makeCard({ title: "Occupant", columnId: col.columnId });
+    }
+    const root = mount(session);
+    (root.querySelector(".archived-restore") as HTMLElement).click();
+    await settle();
+    expect(document.querySelector(".dialog")?.textContent).toContain(`“${first!.title}” already has`);
+    session.state.columns = [second!]; // the card's column is deleted: it would go to the first one left
+    (document.querySelector(".dialog-confirm") as HTMLElement).click();
+    await settle();
+    expect(session.send).not.toHaveBeenCalled();
+    expect(document.querySelector(".dialog")?.textContent).toContain(`“${second!.title}” already has`);
+    (document.querySelector(".dialog-confirm") as HTMLElement).click();
+    await settle();
+    expect(session.send).toHaveBeenCalledWith("card.restored", { cardId: "card0000000" });
+  });
+
   it("Delete asks first and sends card.deleted on confirm", async () => {
     const session = sessionWith([archivedCard("Alpha", 1000)]);
     const root = mount(session);

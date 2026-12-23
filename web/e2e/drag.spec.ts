@@ -1,7 +1,7 @@
 // drag.spec.ts (P1-13): mouse drag and drop of a card to another column and of a column to the first
 // position, persisted across a reload; the click after a drag does not open the card panel.
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { addCard, boxOf, createRoom, mark, openAndJoin, openBoard, waitForStoredChanges } from "./helpers";
+import { addCard, boxOf, createRoom, mark, openAndJoin, openBoard, roomMenu, waitForStoredChanges } from "./helpers";
 
 // dragMouse performs a mouse drag from the centre of `from` to the centre of `to`. Both ends are
 // waited for first: the board redraws on every change, so a locator can point at an element that
@@ -193,6 +193,38 @@ test.describe("drag and drop", () => {
     await second.keyboard.press("Enter");
     await expect(doing.locator(".column-title")).toHaveText("Blue");
     await page.locator(".dialog-confirm").click();
+    await expect(page.locator(".toast")).toContainText("“Doing” is now “Blue”. The card was not moved.");
+    await expect(page.locator("section.column").first().locator(".card", { hasText: "Mover" })).toHaveCount(1);
+    await other.close();
+  });
+
+  test("a column that gets another name while the card is in the hand does not take it (P2-FIX-58)", async ({ page, browser }) => {
+    const { owner } = await createRoom(page);
+    await addCard(page, "To do", "Mover");
+    await waitForStoredChanges(page);
+    const other = await browser.newContext({ reducedMotion: "reduce" });
+    const second = await other.newPage();
+    await openAndJoin(second, owner, `Bo ${mark()}`);
+
+    const doing = page.locator("section.column").nth(1);
+    const from = await boxOf(page.locator(".card", { hasText: "Mover" }));
+    const to = await boxOf(doing);
+    await page.mouse.move(from.x + 40, from.y + 20);
+    await page.mouse.down();
+    await page.mouse.move(to.x + 100, to.y + 120, { steps: 10 });
+    await second.locator("section.column").nth(1).locator(".column-menu").click();
+    await second.locator(".menu-item", { hasText: "Rename" }).click();
+    await second.locator(".column-rename").fill("Blue");
+    await second.keyboard.press("Enter");
+    await expect(second.locator(".column-title", { hasText: "Blue" })).toBeVisible();
+    // The board stands still while the card is in the hand; the header does not. The new name of the
+    // room, which is sent after the one of the column, tells that both are there.
+    await roomMenu(second, "rename");
+    await second.fill("#rename-input", "Second");
+    await second.click(".dialog-confirm");
+    await expect(page.locator(".board-name")).toContainText("Second");
+    await expect(doing.locator(".column-title")).toHaveText("Doing");
+    await page.mouse.up();
     await expect(page.locator(".toast")).toContainText("“Doing” is now “Blue”. The card was not moved.");
     await expect(page.locator("section.column").first().locator(".card", { hasText: "Mover" })).toHaveCount(1);
     await other.close();

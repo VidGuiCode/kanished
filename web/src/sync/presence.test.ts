@@ -21,6 +21,12 @@ describe("encodePresence / decodePresence", () => {
     expect(await decodePresence(key, room1, blob)).toEqual(p);
   });
 
+  it("cleans a broken character in the name (P2-FIX-58)", async () => {
+    const key = await testKey();
+    const blob = await encodePresence(key, room1, { v: 1, memberId: "memberAna01", name: "Ana \ud83d", at: 1 });
+    expect(await decodePresence(key, room1, blob)).toMatchObject({ name: "Ana \ufffd" });
+  });
+
   it("another room id or another purpose decrypts to null", async () => {
     const key = await testKey();
     const blob = await encodePresence(key, room1, { v: 1, memberId: "memberAna01", name: "Ana", at: 1 });

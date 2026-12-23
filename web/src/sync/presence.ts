@@ -3,6 +3,7 @@
 // it. Names travel encrypted and are never logged or stored here either.
 import { open, seal } from "../crypto/aead";
 import { validShortId } from "../crypto/secrets";
+import { wellFormed } from "../model/json";
 import { codePoints, trimAscii } from "../model/validate";
 
 export interface PresencePayload {
@@ -16,7 +17,7 @@ const MAX_NAME = 40; // code points (PROTOCOL.md §7)
 
 // encodePresence seals a presence payload with the room key, purpose "presence".
 export async function encodePresence(key: CryptoKey, roomId: string, p: PresencePayload): Promise<string> {
-  const bytes = new TextEncoder().encode(JSON.stringify(p));
+  const bytes = new TextEncoder().encode(JSON.stringify(wellFormed(p)));
   return seal(key, roomId, "presence", bytes);
 }
 

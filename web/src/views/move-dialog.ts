@@ -12,7 +12,7 @@ import { focusKeySelector } from "../ui/focus-keep";
 import { isPhoneLayout } from "../ui/media";
 import { topPanel } from "../ui/panels";
 import { showToast } from "../ui/toast";
-import { confirmColumnLimit } from "./column-limit";
+import { confirmColumnLimit, saysOtherColumn } from "./column-limit";
 import { quotedCardTitle } from "../model/activity";
 import { positionOf } from "../model/moves";
 import { getOwn } from "../model/records";
@@ -177,15 +177,6 @@ function revealInList(tile: HTMLElement): void {
   const at = tile.getBoundingClientRect();
   if (at.bottom > box.bottom) list.scrollTop += at.bottom - box.bottom + 8;
   else if (at.top < box.top) list.scrollTop -= box.top - at.top + 8;
-}
-
-// saysOtherColumn reports whether the column a person chose by its name is gone or has another name
-// now, and says so: they did not choose that one (P2-FIX-50).
-export function saysOtherColumn(session: RoomSession, columnId: string, title: string): boolean {
-  const now = session.state.columns.find((c) => c.columnId === columnId);
-  if (now?.title === title) return false;
-  showToast({ text: now === undefined ? "That column was deleted." : `“${title}” is now “${now.title}”. The card was not moved.`, alert: true });
-  return true;
 }
 
 // goneText says that the card a position was chosen after has left the column.

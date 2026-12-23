@@ -5,6 +5,7 @@ import { messageFor } from "../api/messages";
 import { rebuilding } from "../ui/focus-keep";
 import { closeAllDialogs } from "../ui/dialog";
 import { closeMenu } from "../ui/menu";
+import { takeLostDrafts } from "./unsaved-text";
 
 async function flush(): Promise<void> {
   for (let i = 0; i < 30; i++) await Promise.resolve();
@@ -282,6 +283,27 @@ describe("openCardPanel", () => {
     state.cards.card1!.archived = false;
     session.notify({ kind: "state" });
     expect(document.querySelector(".archived-banner")).toBeNull(); // the banner is gone
+  });
+
+  it("Restore asks again when the card's column is gone by the time the question is answered (P2-FIX-58)", async () => {
+    const { session, state, returnFocus } = setup("edit", { archived: true, columnId: "colB" });
+    state.columns = [
+      { columnId: "colA", title: "To do", done: false, limit: 1, cards: ["card2"] },
+      { columnId: "colB", title: "Doing", done: false, limit: 1, cards: ["card3"] },
+    ];
+    state.cards.card3 = makeCard({ title: "Third", columnId: "colB" });
+    openCardPanel(session, "card1", { returnFocus });
+    (document.querySelector(".archived-banner-restore") as HTMLElement).click();
+    await flush();
+    expect(document.querySelector(".dialog")?.textContent).toContain("“Doing” already has 1 of 1 card");
+    state.columns = state.columns.slice(0, 1);
+    (document.querySelector(".dialog-confirm") as HTMLElement).click();
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+    expect(document.querySelector(".dialog")?.textContent).toContain("“To do” already has 1 of 1 card");
+    (document.querySelector(".dialog-confirm") as HTMLElement).click();
+    await flush();
+    expect(session.send.mock.calls[0]?.slice(0, 2)).toEqual(["card.restored", { cardId: "card1" }]);
   });
 
   it("the archived banner on a view link has no Restore, and no Archive on any card", () => {
@@ -1039,17 +1061,15 @@ describe("typed text is never lost and the focus comes back (P2-FIX-31)", () => 
     expect(maybe(".comment-edit-input")).toBeNull();
   });
 
-  it("the drafts of a card that is gone are dropped", () => {
+  it("the drafts of a card that is gone are left to the board, which shows them (P2-FIX-58)", () => {
     const { session, state, returnFocus } = setup();
     openCardPanel(session, "card1", { returnFocus });
     type(".comment-add-input", "for a card that goes away");
-    const kept = state.cards.card1;
     delete state.cards.card1;
     session.notify();
     expect(maybe(".card-panel")).toBeNull();
-    if (kept !== undefined) state.cards.card1 = kept;
-    openCardPanel(session, "card1", { returnFocus });
-    expect(q<HTMLTextAreaElement>(".comment-add-input").value).toBe("");
+    expect(takeLostDrafts(session)).toEqual([{ label: "Comment of a card that is gone", text: "for a card that goes away" }]);
+    expect(takeLostDrafts(session)).toEqual([]);
   });
 
   it("a view link never gets an editor from a draft", () => {

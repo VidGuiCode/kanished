@@ -1345,6 +1345,45 @@ describe("RoomSession live updates (P2-02)", () => {
       s.stop();
     });
 
+    it("an agent whose token works again is not shown as revoked, and an answer from before is not used (P2-FIX-58)", async () => {
+      const AGENT = "tok_BBBBBBBBBBB";
+      const { s, key, fake, open } = await connected();
+      await pushEvent(key, fake.events, payload("member.joined", MEMBER, { memberId: AGENT, name: "Codex", kind: "agent" }));
+      await s.receive(fake.events.at(-1)!);
+      let active: Array<{ tokenId: string }> = [];
+      const listTokens = vi.fn(async () => active);
+      (fake.api as unknown as { listTokens: typeof listTokens }).listTokens = listTokens;
+      await s.checkTokens();
+      expect(s.isRevoked(AGENT)).toBe(true);
+
+      // The backup is of before the token was revoked; the agent had joined by then.
+      const again = async (titles: string[]): Promise<void> => {
+        fake.events.length = 2;
+        await pushEvent(key, fake.events, payload("member.joined", MEMBER, { memberId: AGENT, name: "Codex", kind: "agent" }));
+        for (const title of titles) await pushEvent(key, fake.events, payload("card.updated", MEMBER, { cardId: CARD, title }));
+      };
+      active = [{ tokenId: "BBBBBBBBBBB" }];
+      await again(["new 4", "new 5"]);
+      await open();
+      await flushMicrotasks();
+      expect(listTokens).toHaveBeenCalledTimes(2);
+      expect(s.isRevoked(AGENT)).toBe(false);
+
+      // The next check is on its way while another backup is restored: its answer counts for nothing.
+      let answer: (tokens: Array<{ tokenId: string }>) => void = () => {};
+      listTokens.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+      const check = s.checkTokens();
+      await flushMicrotasks();
+      await again(["other 4", "other 5", "other 6"]);
+      await open();
+      answer([]);
+      await check;
+      await flushMicrotasks();
+      expect(listTokens).toHaveBeenCalledTimes(4);
+      expect(s.isRevoked(AGENT)).toBe(false);
+      s.stop();
+    });
+
     it("a reconnect costs one request for one event, a live event none", async () => {
       const { s, key, fake, open } = await connected();
       const board = s.state;

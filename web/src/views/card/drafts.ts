@@ -62,6 +62,44 @@ export function clearCardDrafts(session: object, cardId: string): void {
   }
 }
 
+// The cards that are being deleted on this page, and whether each has left the board yet. Who deletes
+// a card gives its drafts up with it, but not before the server has taken the deletion.
+const givenUp = new WeakMap<object, Map<string, boolean>>();
+
+// giveUpDrafts marks a card before its deletion is sent, and takes the mark back when it was refused.
+export function giveUpDrafts(session: object, cardId: string, on: boolean): void {
+  const cards = givenUp.get(session) ?? new Map<string, boolean>();
+  if (on) cards.set(cardId, false);
+  else cards.delete(cardId);
+  givenUp.set(session, cards);
+}
+
+export function gaveUpDrafts(session: object, cardId: string): boolean {
+  return givenUp.get(session)?.has(cardId) === true;
+}
+
+// settleGivenUp follows the marked cards. shown and stored say whether a card is on the board as it is
+// seen, and as the server has it. The drafts go with a card the server deleted. A card that comes back,
+// because its deletion was refused, keeps them and is a card like every other again.
+export function settleGivenUp(session: object, shown: (cardId: string) => boolean, stored: (cardId: string) => boolean): void {
+  const cards = givenUp.get(session);
+  for (const [cardId, left] of Array.from(cards ?? [])) {
+    if (shown(cardId)) {
+      if (left) cards?.delete(cardId);
+    } else if (stored(cardId)) {
+      cards?.set(cardId, true);
+    } else {
+      clearCardDrafts(session, cardId);
+      cards?.delete(cardId);
+    }
+  }
+}
+
+// draftCards lists the cards that hold a draft.
+export function draftCards(session: object): string[] {
+  return [...new Set(Array.from(stores.get(session)?.keys() ?? [], (key) => key.slice(0, key.indexOf("\n"))))];
+}
+
 // draftFields lists the fields of a card that hold a draft and start with prefix, in the order
 // they were typed (the checklist looks for "checklist-edit:", the comments for "comment-edit:").
 export function draftFields(session: object, cardId: string, prefix: string): string[] {

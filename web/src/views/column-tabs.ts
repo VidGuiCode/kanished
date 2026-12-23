@@ -25,6 +25,8 @@ export interface ColumnTabs {
 
 const OBSERVER_THRESHOLD = 0.6;
 const SCROLL_THROTTLE_MS = 100;
+// A part of the next tab stays in sight beside the tab the strip scrolled to.
+const REVEAL_PX = 24;
 const SLIDE_MS = 1200; // longer than any browser's smooth scroll
 
 // renderColumnTabs renders the switcher. counts holds the visible card count per column (the
@@ -82,6 +84,15 @@ export function renderColumnTabs(
     el.append(b);
   }
 
+  // reveal scrolls the strip, and nothing else, until the tab of the column in view is seen.
+  const reveal = (b: HTMLElement | undefined): void => {
+    if (b === undefined) return;
+    const strip = el.getBoundingClientRect();
+    const box = b.getBoundingClientRect();
+    if (box.right > strip.right) el.scrollLeft += Math.min(box.right - strip.right + REVEAL_PX, box.left - strip.left);
+    else if (box.left < strip.left) el.scrollLeft -= strip.left - box.left + REVEAL_PX;
+  };
+
   let activeId = "";
   const setActive = (columnId: string): void => {
     for (const [id, b] of buttons) {
@@ -90,6 +101,7 @@ export function renderColumnTabs(
     }
     if (columnId !== activeId && buttons.has(columnId)) {
       activeId = columnId;
+      reveal(buttons.get(columnId));
       o.onActive?.(columnId);
     }
   };

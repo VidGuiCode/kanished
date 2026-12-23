@@ -6,10 +6,12 @@ import { isPhoneLayout } from "../ui/media";
 import { renderSidePanel } from "../ui/side-panel";
 import { closeToast } from "../ui/toast";
 import { archivedCards } from "../model/derived";
+import { wellFormed } from "../model/json";
 import { T_CARD_DELETED, T_CARD_RESTORED } from "../model/types";
 import { canEdit } from "../room/session";
 import type { RoomSession } from "../room/session";
-import { confirmColumnLimit } from "./column-limit";
+import { giveUpDrafts } from "./card/drafts";
+import { confirmRestore } from "./column-limit";
 
 export type ArchivedPanelOpts = {
   openCard: (cardId: string) => void;
@@ -42,7 +44,7 @@ export function renderArchivedPanel(session: RoomSession, o: ArchivedPanelOpts):
         refresh();
       });
 
-      const needle = filterText.trim().toLowerCase();
+      const needle = wellFormed(filterText).trim().toLowerCase();
       const ids = archivedCards(session.state).filter((id) => {
         if (needle === "") return true;
         return session.state.cards[id]?.title.toLowerCase().includes(needle) === true;
@@ -110,7 +112,9 @@ function renderRow(
         danger: true,
       }).then((ok) => {
         if (!ok) return;
+        giveUpDrafts(session, cardId, true);
         void session.send(T_CARD_DELETED, { cardId }).then((res) => {
+          if (!res.ok) giveUpDrafts(session, cardId, false);
           report(res.ok ? "" : res.message);
         });
       });
@@ -128,10 +132,7 @@ function renderRow(
 export async function restoreCard(session: RoomSession, cardId: string, report: (message: string) => void): Promise<void> {
   const card = session.state.cards[cardId];
   if (card === undefined || !card.archived) return;
-  let target = session.state.columns.find((c) => c.columnId === card.columnId)?.columnId;
-  if (target === undefined) target = session.state.columns[0]?.columnId;
-  if (target === undefined) return;
-  if (!(await confirmColumnLimit(session.state, target))) return;
+  if (!(await confirmRestore(session, card.columnId))) return;
   const res = await session.send(T_CARD_RESTORED, { cardId });
   report(res.ok ? "" : res.message);
 }

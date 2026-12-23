@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeCard, makeFakeSession, makeState } from "../testutil/fakes";
 import type { Change } from "../room/change";
-import { getDraft, getDraftBase, setDraft } from "./card/drafts";
-import { changeTexts, placeBack, renderUnsavedTexts } from "./unsaved-text";
+import { getDraft, getDraftBase, giveUpDrafts, setDraft } from "./card/drafts";
+import { changeTexts, placeBack, renderUnsavedTexts, takeLostDrafts } from "./unsaved-text";
 
 const noForms = { open: () => false };
 
@@ -16,6 +16,43 @@ function room() {
   });
   return { state, session: makeFakeSession(state) };
 }
+
+describe("text typed into a card that the person deletes (P2-FIX-58)", () => {
+  // deleting removes the card from the board as it is seen; the server has not answered yet.
+  function deleting() {
+    const { state, session } = room();
+    setDraft(session, "c1", "comment-add", "typed");
+    giveUpDrafts(session, "c1", true);
+    expect(takeLostDrafts(session)).toEqual([]); // the deletion is not on the board yet: the mark stays
+    const without = { ...state, cards: { ...state.cards } };
+    delete without.cards.c1;
+    const now = session as unknown as { state: typeof state; confirmedState: typeof state };
+    now.state = without;
+    expect(takeLostDrafts(session)).toEqual([]);
+    return { state, without, session, now };
+  }
+
+  it("is still there when the server refuses the deletion, and is shown when someone else deletes the card later", () => {
+    const { state, without, session, now } = deleting();
+    expect(getDraft(session, "c1", "comment-add")).toBe("typed");
+    now.state = state; // refused: the card is back
+    expect(takeLostDrafts(session)).toEqual([]);
+    expect(getDraft(session, "c1", "comment-add")).toBe("typed");
+    now.state = now.confirmedState = without;
+    expect(takeLostDrafts(session)).toEqual([{ label: "Comment of a card that is gone", text: "typed" }]);
+  });
+
+  it("goes with the card once the server has deleted it, and a card that a backup brings back is like every other", () => {
+    const { state, without, session, now } = deleting();
+    now.confirmedState = without;
+    expect(takeLostDrafts(session)).toEqual([]);
+    expect(getDraft(session, "c1", "comment-add")).toBeUndefined();
+    now.state = now.confirmedState = state;
+    setDraft(session, "c1", "comment-add", "again");
+    now.state = now.confirmedState = without;
+    expect(takeLostDrafts(session).map((t) => t.text)).toEqual(["again"]);
+  });
+});
 
 describe("text of a change that is not on the board", () => {
   it.each<[string, Change, string, string]>([

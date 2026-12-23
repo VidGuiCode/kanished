@@ -107,6 +107,38 @@ describe("playBoard", () => {
     expect(list.classList.contains("has-flight")).toBe(false);
   });
 
+  it("goes on inside its list when the list has to scroll by now (P2-FIX-58)", () => {
+    const start = captureBoard(board({ a: ["one"], b: ["two"] }));
+    const first = board({ a: [], b: ["two", "one"] });
+    playBoard(first, start);
+    now += 90;
+    calls = [];
+    const from = captureBoard(first);
+    const second = board({ a: [], b: ["two", "one"] });
+    const list = second.querySelectorAll(".cards")[1] as HTMLElement;
+    Object.defineProperty(list, "scrollHeight", { value: 900 });
+    Object.defineProperty(list, "clientHeight", { value: 300 });
+    playBoard(second, from);
+    expect(moved("one")?.animation.currentTime).toBe(90);
+    expect(list.classList.contains("has-flight")).toBe(false);
+  });
+
+  it("a card under way does not make the list of the next one count as a list that scrolls (P2-FIX-58)", () => {
+    const start = captureBoard(board({ a: ["one", "two"], b: [] }));
+    const first = board({ a: [], b: ["one", "two"] });
+    playBoard(first, start);
+    now += 90;
+    calls = [];
+    const from = captureBoard(first);
+    const second = board({ a: [], b: ["one", "two"] });
+    const list = second.querySelectorAll(".cards")[1] as HTMLElement;
+    // A browser counts a card that is moved down as overflow, from the first animation on.
+    Object.defineProperty(list, "scrollHeight", { get: () => (calls.length > 0 ? 900 : 300) });
+    Object.defineProperty(list, "clientHeight", { value: 300 });
+    playBoard(second, from);
+    expect([moved("one"), moved("two")].map((c) => c?.el.classList.contains("in-flight"))).toEqual([true, true]);
+  });
+
   it("another change does not touch a card on its way to the same place (P2-FIX-50)", () => {
     const start = captureBoard(board({ a: ["one", "two"], b: ["three"] }));
     const first = board({ a: ["two"], b: ["three", "one"] });

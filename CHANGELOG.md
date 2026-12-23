@@ -355,6 +355,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the page (pre-v1 audit)
 - The browser and AI agents now read unusual event texts the same way (duplicate keys, a byte order mark,
   broken UTF-8, lone surrogates, very deep nesting), so their boards no longer differ (pre-v1 audit)
+- Text you typed into a card that someone else deletes, or that a restored backup does not have, is shown above
+  the columns, so you can copy it (P2-FIX-58)
+- On a phone the row of column names stays where you scrolled it when the board changes, and it shows the name
+  of the column in view (P2-FIX-58)
+- When someone renames or deletes a column while you drop, add or restore a card there or set its limit, nothing
+  goes into a column you did not choose, and the page says so (P2-FIX-58)
+- After a restored backup an AI agent whose token works again is no longer shown as revoked (P2-FIX-58)
 - A click on a filter option on a desktop is no longer lost when someone else changes the board at that moment
   (P2-FIX-57)
 - Half an emoji, as some keyboards and clipboards leave it, is replaced before a change is shown and sent, so

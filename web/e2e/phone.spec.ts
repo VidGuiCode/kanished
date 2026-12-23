@@ -499,6 +499,31 @@ test.describe("phone long-press drag (P2-FIX-19)", () => {
     await expect(page.locator(".card-panel")).toBeVisible();
   });
 
+  test("a card dropped on the tab of a column that someone deleted meanwhile stays, and the page says why (P2-FIX-58)", async ({ page, browser }) => {
+    const { owner } = await createRoom(page);
+    await addCard(page, "To do", "Mover");
+    await waitForStoredChanges(page);
+    const other = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce" });
+    const second = await other.newPage();
+    await openAndJoin(second, owner, `Bo ${mark()}`);
+    const tab = await boxOf(page.locator(".column-tab", { hasText: "Doing" }));
+    const onTab = { x: tab.x + tab.width / 2, y: tab.y + tab.height / 2 };
+    const cdp = await page.context().newCDPSession(page);
+    await longPressTo(page, cdp, page.locator("section.column .card", { hasText: "Mover" }), onTab);
+    await second.locator("section.column").nth(1).locator(".column-menu").click();
+    await second.locator(".menu-item", { hasText: "Delete" }).click();
+    await expect(second.locator("section.column")).toHaveCount(2);
+    // The header is not held back by the drag: the new name of the room tells that the change is there.
+    await roomMenu(second, "rename");
+    await second.fill("#rename-input", "Second");
+    await second.click(".dialog-confirm");
+    await expect(page.locator(".board-name")).toContainText("Second");
+    await touch(cdp, "touchEnd", onTab);
+    await expect(page.locator(".toast")).toContainText("That column was deleted.");
+    await expect(page.locator("section.column").first().locator(".card", { hasText: "Mover" })).toHaveCount(1);
+    await other.close();
+  });
+
   test("“Move to…” says where the card went, and “Show” goes to that column (P2-FIX-52)", async ({ page }) => {
     await createRoom(page);
     const title = `Moved ${mark()}`;
@@ -1603,6 +1628,35 @@ test.describe("a card on a phone (P2-FIX-50)", () => {
     await page.locator(".column-tabs-menu").click();
     await expect(page.locator(".menu-head-name")).toHaveText("Green");
     await expectOnTop(page.locator(".menu-item", { hasText: "Delete" }));
+    await other.close();
+  });
+
+  test("the row of tabs stays where it was scrolled when someone changes the board, and follows the column in view (P2-FIX-58)", async ({ page, browser }) => {
+    const { edit } = await createRoom(page);
+    const other = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce" });
+    const second = await other.newPage();
+    await openAndJoin(second, edit, `Bo ${mark()}`);
+    await second.locator(".add-column-button").click(); // the field stays open for the next column
+    for (const name of ["Review", "Waiting", "Released"]) {
+      await second.locator(".add-column-input").fill(name);
+      await second.keyboard.press("Enter");
+      await expect(page.locator(".column-tab", { hasText: name })).toHaveCount(1);
+    }
+    const strip = page.locator(".column-tabs");
+    const at = (): Promise<number> => strip.evaluate((el) => Math.round(el.scrollLeft));
+    await strip.evaluate((el) => (el.scrollLeft = 90));
+    expect(await at()).toBe(90);
+    await addCard(second, "To do", "From Bo");
+    await expect(page.locator(".column-tab").first()).toHaveText("To do (1)");
+    expect(await at()).toBe(90);
+
+    // The board is swiped to the last column, then back to the first: the tab comes into view each time.
+    for (const which of ["last", "first"] as const) {
+      const tab = page.locator(".column-tab")[which]();
+      await page.locator("section.column")[which]().evaluate((el) => el.scrollIntoView({ inline: "start", block: "nearest" }));
+      await expect(tab).toHaveAttribute("aria-current", "true");
+      await expect(tab).toBeInViewport({ ratio: 0.99 });
+    }
     await other.close();
   });
 

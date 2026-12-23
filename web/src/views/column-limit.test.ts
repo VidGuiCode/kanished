@@ -122,6 +122,31 @@ describe("promptColumnLimit", () => {
     }
   });
 
+  // While the question is open, someone else changes the column (P2-FIX-58).
+  it.each<[string, Partial<{ title: string; limit: number | null }> | null, string]>([
+    ["renames it", { title: "Later" }, "“To do” is now “Later”. The limit was not changed."],
+    ["deletes it", null, "That column was deleted."],
+    ["gives it another limit", { limit: 3 }, "Someone else gave “To do” a limit of 3 meanwhile. Your limit was not saved."],
+    ["takes its limit away", { limit: null }, "Someone else gave “To do” no limit meanwhile. Your limit was not saved."],
+  ])("nothing is sent when someone else %s during the question", async (_what, change, says) => {
+    const session = sessionWithLimit(5);
+    const p = promptColumnLimit(session, COLUMN);
+    session.state.columns = session.state.columns.flatMap((c) => (c.columnId !== COLUMN ? [c] : change === null ? [] : [{ ...c, ...change }]));
+    await fillPrompt("7", true);
+    await p;
+    expect(session.send).not.toHaveBeenCalled();
+    expect(document.querySelector(".toast-alert")?.textContent).toContain(says);
+  });
+
+  it("a limit that is refused says why (P2-FIX-58)", async () => {
+    const session = sessionWithLimit(5);
+    session.send.mockResolvedValueOnce({ ok: false, message: "The room is full." });
+    const p = promptColumnLimit(session, COLUMN);
+    await fillPrompt("7", true);
+    await p;
+    expect(document.querySelector(".toast-alert")?.textContent).toContain("The room is full.");
+  });
+
   it("an unchanged limit sends nothing", async () => {
     const session = sessionWithLimit(5);
     const p = promptColumnLimit(session, COLUMN);

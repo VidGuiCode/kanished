@@ -4,6 +4,7 @@
 // link possible; the list on the start page says so in one muted line. Every access is in
 // try/catch: when storage is missing or blocked (private mode, disabled), the functions report
 // "not available" / return false and never throw to the caller.
+import { wellFormed } from "../model/json";
 import { parseLink } from "../crypto/link";
 import { newId, validRoomId, validShortId } from "../crypto/secrets";
 
@@ -153,7 +154,7 @@ export function saveRoom(room: DeviceRoom): boolean {
   try {
     if (parseEntry(room) === null) return false;
     const all = readAll().filter((r) => r.roomId !== room.roomId);
-    all.push(room);
+    all.push(wellFormed(room)); // the names are sent again with the presence
     return writeRaw(JSON.stringify(all));
   } catch {
     return false;
@@ -167,7 +168,7 @@ export function updateRoom(roomId: string, patch: Partial<Omit<DeviceRoom, "room
     const all = readAll();
     const i = all.findIndex((r) => r.roomId === roomId);
     if (i < 0) return false;
-    const merged = { ...all[i], ...patch, roomId } as DeviceRoom;
+    const merged = wellFormed({ ...all[i], ...patch, roomId }) as DeviceRoom;
     if (parseEntry(merged) === null) return false;
     all[i] = merged;
     return writeRaw(JSON.stringify(all));

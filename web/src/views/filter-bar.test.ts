@@ -205,6 +205,23 @@ describe("renderFilterBar", () => {
     expect(options()[0]?.getAttribute("aria-checked")).toBe("true");
   });
 
+  it("the focus stays on its option when another one comes before it (P2-FIX-58)", () => {
+    const { bar } = mkBar();
+    button(bar.el, "Label").click();
+    const options = (): HTMLElement[] => Array.from(document.querySelectorAll(".filter-menu .menu-item"));
+    options()[1]!.focus();
+    expect(document.activeElement?.textContent).toBe("ui");
+    const next = barState();
+    next.labels = { lbl00000000: { name: "api", color: "green" }, ...next.labels };
+    bar.update(next);
+    expect(options().map((o) => o.textContent)).toEqual(["api", "bug", "ui"]);
+    expect(document.activeElement?.textContent).toBe("ui");
+    // Its option goes: the last one that is left takes the focus.
+    delete next.labels.lbl00000002;
+    bar.update({ ...next, labels: { ...next.labels } });
+    expect(document.activeElement).toBe(options().at(-1));
+  });
+
   it("an empty label list shows the empty state", () => {
     const { session, bar } = mkBar();
     session.state.labels = {};
