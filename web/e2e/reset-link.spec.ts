@@ -1,11 +1,15 @@
 // reset-link.spec.ts (P2-18): the owner resets the join or view link in Share. The new link shows at
 // once, the browser that was on the board with the reset link is told "This link was replaced", the
 // other link keeps working, and a fresh window on the old join link gets "This link is not valid".
+// A reset whose answer gets lost still ends with the new link and the chosen tokens revoked.
+import { appendFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
-import type { Page } from "@playwright/test";
+import type { Browser, Page } from "@playwright/test";
+import { b64u } from "../src/crypto/b64u";
 import { formatLink, parseLink } from "../src/crypto/link";
 import { deriveLinkSecret } from "../src/crypto/secrets";
-import { createRoom, joinRoom, linksOf, mark, recordSecrets, roomMenu } from "./helpers";
+import { parseToken } from "../src/crypto/token";
+import { baseUrl, createRoom, joinRoom, linksOf, mark, recordSecrets, roomMenu } from "./helpers";
 
 // linkAtVersion derives the join or view link at a given link version (a reset moves it to 2) and
 // records its secret for the teardown scan.
@@ -270,5 +274,135 @@ test.describe("reset the join or view link (P2-18)", () => {
       }
     }
     await ctx2.close();
+  });
+});
+
+// memberToken creates an edit token with the join link in another browser. The result asks the server
+// with that token and gives the status: 200 while it works, 401 when it was revoked.
+async function memberToken(browser: Browser, edit: string, name: string): Promise<() => Promise<number>> {
+  const ctx = await browser.newContext();
+  const member = await ctx.newPage();
+  await member.goto(edit);
+  await joinRoom(member, `Mem ${mark()}`);
+  await roomMenu(member, "tokens");
+  await member.fill(".token-name-input", name);
+  await member.locator('.token-choice-rights input[value="edit"]').check();
+  await member.click(".token-create");
+  const value = await member.locator(".token-value").inputValue();
+  await ctx.close();
+  const token = parseToken(value);
+  const secret = b64u(token.secret);
+  // The teardown looks for the token and its secret in the server's files and log.
+  const secrets = process.env.KANISHED_E2E_SECRETS ?? "";
+  if (secrets !== "") await appendFile(secrets, `${value}\n${secret}\n`);
+  return async () => {
+    const res = await fetch(`${baseUrl()}/api/v1/rooms/${token.roomId}`, { headers: { Authorization: `Bearer ${secret}` } });
+    return res.status;
+  };
+}
+
+test.describe("a reset whose answer gets lost", () => {
+  const joinRow = (page: Page) => page.locator('.share-row[data-role="edit"]');
+  const question = (page: Page, role: "join" | "view") => page.locator(".dialog", { hasText: `Reset the ${role} link?` });
+
+  // loseReset answers "Reset and revoke these" for the member's token; the connection breaks after
+  // the server stored the reset, or before it got the request.
+  async function loseReset(page: Page, browser: Browser, stored: boolean) {
+    const { owner, edit } = await createRoom(page, { roomName: `Lost ${mark()}` });
+    const name = `Agent ${mark()}`;
+    const status = await memberToken(browser, edit, name);
+    let first = true;
+    await page.route("**/links/edit", async (route) => {
+      if (!first) return route.continue();
+      first = false;
+      if (stored) await route.fetch();
+      await route.abort("connectionfailed");
+    });
+    await page.click(".share-button");
+    await joinRow(page).locator(".share-reset").click();
+    await expect(question(page, "join").locator(".share-reset-tokens")).toContainText(name);
+    await question(page, "join").locator(".dialog-confirm").click();
+    await expect(joinRow(page).locator(".retry-button")).toHaveText("Try again");
+    expect(await status()).toBe(200);
+    return { owner, edit, name, status };
+  }
+
+  const cancelViewReset = async (page: Page): Promise<void> => {
+    await page.locator('.share-row[data-role="view"] .share-reset').click();
+    await question(page, "view").locator(".dialog-cancel").click();
+  };
+  const reopen = async (page: Page): Promise<void> => {
+    await page.click(".share-close");
+    await page.click(".share-button");
+    await expect(joinRow(page).locator(".share-link")).toBeVisible();
+  };
+
+  for (const way of [
+    { name: "Try again", go: (page: Page) => joinRow(page).locator(".retry-button").click() },
+    { name: "Reset link again", go: (page: Page) => joinRow(page).locator(".share-reset").click() },
+    { name: "Share opened again", go: reopen },
+    { name: "a cancelled reset of the view link", go: cancelViewReset },
+  ]) {
+    test(`stored, then ${way.name}: the new link shows and the chosen token is revoked`, async ({ page, browser }) => {
+      const { owner, status } = await loseReset(page, browser, true);
+      await way.go(page);
+      await expect(page.locator(".share-revoke-status")).toHaveText("The API tokens of the old link were revoked.");
+      await expect(joinRow(page).locator(".share-reset-note")).toContainText("New link");
+      await expect(joinRow(page).locator(".share-link")).toHaveValue(await linkAtVersion(owner, "edit", 2));
+      await expect(joinRow(page).locator(".retry-button")).toHaveCount(0);
+      await expect(question(page, "join")).toHaveCount(0);
+      expect(await status()).toBe(401);
+    });
+  }
+
+  for (const way of [
+    { name: "Share opened again", go: reopen },
+    { name: "a cancelled reset of the view link", go: cancelViewReset },
+  ]) {
+    test(`never stored, then ${way.name}: not shown as done, and Try again finishes it`, async ({ page, browser }) => {
+      const { owner, edit, status } = await loseReset(page, browser, false);
+      await way.go(page);
+      await expect(joinRow(page).locator(".retry-button")).toHaveText("Try again");
+      await expect(joinRow(page).locator(".share-link")).toHaveValue(edit);
+      await expect(joinRow(page).locator(".share-reset-note")).toHaveCount(0);
+      expect(await status()).toBe(200);
+      await joinRow(page).locator(".retry-button").click();
+      await expect(page.locator(".share-revoke-status")).toHaveText("The API tokens of the old link were revoked.");
+      await expect(joinRow(page).locator(".share-link")).toHaveValue(await linkAtVersion(owner, "edit", 2));
+      expect(await status()).toBe(401);
+    });
+  }
+
+  test("never stored, then Reset link again: the question names the token again", async ({ page, browser }) => {
+    const { owner, name, status } = await loseReset(page, browser, false);
+    await joinRow(page).locator(".share-reset").click();
+    await expect(question(page, "join").locator(".share-reset-tokens")).toContainText(name);
+    await question(page, "join").locator(".dialog-confirm").click();
+    await expect(page.locator(".share-revoke-status")).toHaveText("The API tokens of the old link were revoked.");
+    await expect(joinRow(page).locator(".share-link")).toHaveValue(await linkAtVersion(owner, "edit", 2));
+    expect(await status()).toBe(401);
+  });
+
+  test("Try again waits while Reset link asks again, so only the new answer is sent", async ({ page, browser }) => {
+    const { owner, status } = await loseReset(page, browser, false);
+    let sent = 0;
+    page.on("request", (req) => {
+      if (req.method() === "POST" && req.url().endsWith("/links/edit")) sent += 1;
+    });
+    let answerNow = (): void => {};
+    const held = new Promise<void>((resolve) => (answerNow = resolve));
+    await page.route(/\/api\/v1\/rooms\/[^/]+$/, async (route) => {
+      await held;
+      await route.continue();
+    });
+    await joinRow(page).locator(".share-reset").click();
+    await expect(joinRow(page).locator(".retry-button")).toBeDisabled();
+    answerNow();
+    await question(page, "join").locator(".dialog-confirm").click();
+    await expect(page.locator(".share-revoke-status")).toHaveText("The API tokens of the old link were revoked.");
+    await expect(joinRow(page).locator(".share-link")).toHaveValue(await linkAtVersion(owner, "edit", 2));
+    await expect(joinRow(page).locator(".retry-button")).toHaveCount(0);
+    expect(sent).toBe(1);
+    expect(await status()).toBe(401);
   });
 });

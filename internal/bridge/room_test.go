@@ -255,8 +255,52 @@ func TestLoadFromSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Cards) != 3 || strings.Join(f.afters, ",") != "3" {
+	// From the snapshot's last event on, whose id the next load compares.
+	if len(got.Cards) != 3 || strings.Join(f.afters, ",") != "2" {
 		t.Fatalf("cards %d, afters %v", len(got.Cards), f.afters)
+	}
+}
+
+// TestRestoredDuringFirstLoad: the server restarts with a restored backup while the bridge loads the
+// board for the first time. The bridge repeats its events request by itself, so the load succeeds, but
+// its snapshot is from before the restore: the board is loaded again and holds nothing of it.
+func TestRestoredDuringFirstLoad(t *testing.T) {
+	api := newFakeAPI("edit")
+	restored := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !restored && strings.HasSuffix(r.URL.Path, "/events") {
+			restored = true
+			api.mu.Lock()
+			api.envs, api.snapSeq, api.snapBlob = api.envs[:11:11], 0, nil
+			api.mu.Unlock()
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		api.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	tok := testToken(t, srv.URL)
+	api.seed(t, tok.Key, 21)
+	blob := api.snapshot(t, tok.Key, 21)
+	api.snapSeq, api.snapBlob = 21, &blob
+	r, sl := newTestRoom(t, srv, tok, &bytes.Buffer{})
+	st, err := r.Load(context.Background())
+	if err != nil || len(st.Cards) != 10 || st.LastSeq != 11 {
+		t.Fatalf("Load during the restore: %v, state %+v", err, st)
+	}
+	if len(sl.d) != 1 {
+		t.Fatalf("the events request was repeated %d times, want 1", len(sl.d))
+	}
+	// 30 other cards; the ids from before the restore are not among them.
+	api.seed(t, tok.Key, 60)
+	api.mu.Lock()
+	api.envs = append(api.envs[:11:11], api.envs[41:71]...)
+	for i := range api.envs[11:] {
+		api.envs[11+i].Seq = int64(12 + i)
+	}
+	api.mu.Unlock()
+	if st, err = r.Load(context.Background()); err != nil || len(st.Cards) != 40 {
+		t.Fatalf("Load after the restore: %v, %d cards, want 40", err, len(st.Cards))
 	}
 }
 

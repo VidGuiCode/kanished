@@ -47,7 +47,7 @@ type Loader struct {
 
 	state     *events.State
 	cursor    int64
-	lastID    string // id of the event at the cursor; "" when that event was not read (a snapshot ends there)
+	lastID    string // id of the event at the cursor; "" when the log did not show it yet (a snapshot ends there)
 	started   bool
 	skipped   int
 	unknown   bool  // a skipped event opened but its payload is unknown: perhaps a newer format (PROTOCOL.md §4.6)
@@ -79,10 +79,15 @@ func (g *historyGap) Error() string { return fmt.Sprintf("events before %d are m
 // error is returned as it is; the next call continues from the last applied event. When nothing
 // at all opened with the key but something failed, it returns ErrWrongKey.
 //
+// A load whose snapshot was never compared with the log is not continued after an error but started
+// again: the log can be another one by the next call, and nothing would show it.
+//
 // The state is never built over a hole. When the server compacted events this Loader did not see
 // yet, or no longer holds the last applied event (a restored backup), the state is dropped and
-// loaded again from the snapshot. When no readable snapshot covers the hole, the error says from which
-// event on the history exists, and the next call starts over.
+// loaded again from the snapshot, once in a call. The first load does the same when the backup was
+// restored between two of its requests. When no readable snapshot covers the hole, the error says from
+// which event on the history exists; when the log was replaced once more, the error asks to try
+// again. The next call then starts over.
 func (l *Loader) Refresh(ctx context.Context) (*events.State, error) {
 	fresh := !l.started
 	if fresh {
@@ -92,7 +97,7 @@ func (l *Loader) Refresh(ctx context.Context) (*events.State, error) {
 	}
 	var gap *historyGap
 	err := l.catchUp(ctx, !fresh)
-	if !fresh && (errors.As(err, &gap) || errors.Is(err, errReplaced)) {
+	if errors.Is(err, errReplaced) || (!fresh && errors.As(err, &gap)) {
 		l.log.Warn("the event log does not continue the loaded board, loading it again")
 		if err := l.start(ctx); err != nil {
 			return nil, err
@@ -108,11 +113,17 @@ func (l *Loader) Refresh(ctx context.Context) (*events.State, error) {
 		l.log.Warn("history is incomplete", "first_event", gap.from)
 		return nil, errHistoryMissing(gap.from)
 	}
-	if err != nil && !errors.Is(err, errReplaced) {
-		return nil, err
+	replaced := errors.Is(err, errReplaced)
+	if err != nil && (replaced || l.lastID == "") {
+		l.started = false
 	}
-	if wrongKey {
+	switch {
+	case err != nil && !replaced:
+		return nil, err
+	case wrongKey:
 		return nil, ErrWrongKey
+	case replaced:
+		return nil, errBoardReplaced()
 	}
 	return l.state, nil
 }
@@ -159,10 +170,11 @@ func (l *Loader) start(ctx context.Context) error {
 // catchUp applies the events after the cursor. It stops with a *historyGap at the first event that
 // does not follow the cursor. With verify the first page also holds the event at the cursor, so that
 // a restored log which grew past the cursor again is noticed without an extra request; errReplaced
-// then says that the log is not the one the state was built from.
+// then says that the log is not the one the state was built from. After a snapshot the first page
+// holds that event as well: its id is not known yet, and the next call compares with it.
 func (l *Loader) catchUp(ctx context.Context, verify bool) error {
 	after := l.cursor
-	if verify && after > 0 {
+	if (verify || l.lastID == "") && after > 0 {
 		after--
 	}
 	stalled := false
@@ -204,6 +216,7 @@ func (l *Loader) catchUp(ctx context.Context, verify bool) error {
 }
 
 // sameLog reports whether the page, asked from the cursor on, holds the event the state ends with.
+// The first page after a snapshot tells the id of that event.
 func (l *Loader) sameLog(envs []events.Envelope) bool {
 	for _, env := range envs {
 		if env.Seq == l.cursor {

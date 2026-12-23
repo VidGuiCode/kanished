@@ -520,6 +520,53 @@ func TestSetLabels(t *testing.T) {
 	}
 }
 
+// TestLabelsAsShown: set_labels and create_card take the label names as get_card lists them. The 40
+// characters count for the name itself, not for the backslashes of the output.
+func TestLabelsAsShown(t *testing.T) {
+	long := "Backend, API and the database migrations"
+	for _, name := range []string{long, "Frontend, web", strings.Repeat("x", 36) + " · y", `a\*b, c`} {
+		t.Run(name, func(t *testing.T) {
+			f, tools := fixtureTools(t)
+			f.Seed(t,
+				p(t, events.TypeLabelCreated, fmt.Sprintf(`{"labelId":"l4b3l00000A","name":%q,"color":"red"}`, name)),
+				p(t, events.TypeCardLabeled, `{"cardId":"c4rd0000003","labelId":"l4b3l00000A"}`),
+			)
+			card, err := tools.GetCard(t.Context(), mcp.GetCardInput{CardID: "c4rd0000003"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, shown, _ := strings.Cut(card, "**Labels:** ")
+			shown, _, ok := strings.Cut(shown, " (red)")
+			if !ok || shown == name {
+				t.Fatalf("label shown as %q", shown)
+			}
+			if _, err := tools.SetLabels(t.Context(), mcp.SetLabelsInput{CardID: "c4rd0000003", Labels: []string{" " + shown + " ", "extra"}}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tools.CreateCard(t.Context(), mcp.CreateCardInput{Title: "New", Column: "To do", Labels: []string{shown}}); err != nil {
+				t.Fatal(err)
+			}
+			if got := types(f); slices.Compare(got, []string{"label.created", "card.labeled", "card.created", "card.labeled"}) != 0 {
+				t.Fatalf("posted %v", got)
+			}
+			// On a board without the label the shown name makes the same label, without the escapes.
+			f, tools = fixtureTools(t)
+			if _, err := tools.SetLabels(t.Context(), mcp.SetLabelsInput{CardID: "c4rd0000003", Labels: []string{shown, name}}); err != nil {
+				t.Fatal(err)
+			}
+			labels := f.State().Cards["c4rd0000003"].Labels
+			if len(labels) != 1 || f.State().Labels[labels[0]].Name != name {
+				t.Fatalf("labels %v", labels)
+			}
+		})
+	}
+	f, tools := fixtureTools(t)
+	_, err := tools.SetLabels(t.Context(), mcp.SetLabelsInput{CardID: "c4rd0000003", Labels: []string{strings.ReplaceAll(long, ",", "s\\,")}})
+	wantErr(t, f, err, "label name is longer than 40 characters.")
+	_, err = tools.SetLabels(t.Context(), mcp.SetLabelsInput{CardID: "c4rd0000003", Labels: []string{" \t"}})
+	wantErr(t, f, err, "label name must not be empty.")
+}
+
 func TestUpdateChecklist(t *testing.T) {
 	ctx := context.Background()
 	f, tools := fixtureTools(t)

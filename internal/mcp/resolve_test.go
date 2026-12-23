@@ -144,6 +144,9 @@ func TestInlineRoundTrip(t *testing.T) {
 		if forges(shown) {
 			t.Fatalf("%q is shown as %q", s, shown)
 		}
+		if got := fromListed(listed(s)); got != s {
+			t.Fatalf("%q is listed as %q, which reads as %q", s, listed(s), got)
+		}
 		if got := unescapeInline(listed(s)); s != "" && forges(s) && got != s {
 			t.Fatalf("listed %q reads as %q", s, got)
 		}

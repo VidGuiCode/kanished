@@ -35,6 +35,10 @@ type fakeSource struct {
 	// late is an event another client stores between the server's read of the events and its read of
 	// lastSeq: the next Events call counts it but does not return it.
 	late *events.Envelope
+
+	// restore, when set, is called with the number (1-based) of each Events call before it is
+	// answered: a test puts another log there, as an operator who restores a backup does.
+	restore func(call int)
 }
 
 func (f *fakeSource) Snapshot(_ context.Context, before int64) (StoredSnapshot, error) {
@@ -58,6 +62,9 @@ func (f *fakeSource) FormatVersion(_ context.Context) (int, error) {
 
 func (f *fakeSource) Events(_ context.Context, after int64, limit int) ([]events.Envelope, int64, error) {
 	f.calls = append(f.calls, after)
+	if f.restore != nil {
+		f.restore(len(f.calls))
+	}
 	if f.failAfter > 0 && len(f.calls) == f.failAfter {
 		f.failAfter = 0
 		return nil, 0, errors.New("connection reset")
@@ -262,8 +269,9 @@ func TestLoaderSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if src.calls[0] != 10 {
-		t.Fatalf("events asked after %d, want 10", src.calls[0])
+	// The first page asks for the snapshot's last event as well, so that its id is known.
+	if src.calls[0] != 9 {
+		t.Fatalf("events asked after %d, want 9", src.calls[0])
 	}
 	if canon(t, st) != canon(t, replay(t, all, k)) {
 		t.Fatal("snapshot + events differ from the full replay")

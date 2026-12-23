@@ -1,11 +1,13 @@
 // The Share dialog (P2-04, FR-LINK-07): at any time, the links this user may give out, each with
 // Copy and a QR code, and — for the owner — a way to reset them (P2-18, FR-LINK-05). The owner
 // rebuilds the join/view links from the owner secret with the derivation and the link versions,
-// which the dialog asks the server for each time it opens (PROTOCOL.md §2); a member sees only the join link, a viewer only the view link.
+// which the dialog asks the server for each time it opens (PROTOCOL.md §2); a member sees only the
+// join link, a viewer only the view link.
 // Link strings exist only in this dialog while it is open — never logged, never stored (the device
 // record keeps only the link this device opened with), never in a URL query.
 // A reset also names the API tokens that were created with the old link and offers to revoke them
-// with it (P3-02, OQ-19).
+// with it (P3-02, OQ-19). What was answered there outlives the dialog (LinkResets): a reset whose
+// answer got lost may be stored, and then its tokens are still to be revoked.
 import { ApiClient, ApiError } from "../api/client";
 import { errorCode, messageFor, rateLimitText } from "../api/messages";
 import { importKey } from "../crypto/aead";
@@ -40,6 +42,16 @@ export const TOKENS_NOT_CHECKED = "The API tokens could not be checked.";
 // are the current ones.
 export const LINKS_NOT_CHECKED = "The links could not be checked. A link that was reset on another device does not work any more.";
 
+// LINKS_CHECKING stands there while the server has not answered yet.
+export const LINKS_CHECKING = "Checking whether these links are the current ones…";
+
+// CHECK_GRACE_MS is how long the dialog waits for the server before it shows the last known links.
+// An answer within it, the normal case, shows the right links at once and moves nothing.
+const CHECK_GRACE_MS = 250;
+
+type LinkRole = "edit" | "view";
+const LINK_ROLES: readonly LinkRole[] = ["edit", "view"];
+
 // OldToken is one API token that was created with the link a reset replaces.
 type OldToken = { tokenId: string; name: string };
 
@@ -55,6 +67,10 @@ type ResetRun = {
   tokens: OldToken[]; // the tokens of that link the question named
   tokensRead: boolean; // the token list could be read for the question
   revoke: boolean; // "Reset and revoke these"
+  sending: boolean; // an attempt waits for its answer
+  error: unknown; // why the last attempt failed; null while there is nothing to show
+  conflict: boolean; // another reset came first: the row offers Reload, not Try again
+  settled: boolean; // the tokens were dealt with; the run stays only for its message
 };
 
 // notNamed keeps the tokens that the question of the run did not name.
@@ -62,6 +78,8 @@ function notNamed(run: ResetRun, tokens: OldToken[]): OldToken[] {
   const named = new Set(run.tokens.map((t) => t.tokenId));
   return tokens.filter((t) => !named.has(t.tokenId));
 }
+
+const errorText = (err: unknown): string => rateLimitText(err) ?? messageFor(errorCode(err));
 
 const isConflict = (err: unknown): boolean => err instanceof ApiError && err.status === 409;
 
@@ -72,8 +90,9 @@ export function oldTokensLine(names: string[]): string {
 }
 
 // askReset opens the reset dialog. Without tokens of the old link it is the plain question (Reset /
-// Cancel), with the TOKENS_NOT_CHECKED line when the list could not be read. With tokens it names
-// them and offers "Reset and revoke these" next to "Reset only". Escape and Cancel answer "cancel".
+// Cancel). With tokens it names them and offers "Reset and revoke these" next to "Reset only". The
+// TOKENS_NOT_CHECKED line stands there when the list could not be read. Escape and Cancel answer
+// "cancel".
 function askReset(role: "edit" | "view", old: OldToken[], checkFailed: boolean): Promise<ResetChoice> {
   return new Promise((resolve, reject) => {
     const cancel = h("button", { type: "button", class: "dialog-cancel" }, "Cancel");
@@ -89,7 +108,8 @@ function askReset(role: "edit" | "view", old: OldToken[], checkFailed: boolean):
       body.append(h("p", { class: "share-reset-tokens" }, oldTokensLine(old.map((t) => t.name))));
       only = h("button", { type: "button", class: "share-reset-only secondary-button" }, "Reset only");
       actions.append(only);
-    } else if (checkFailed) {
+    }
+    if (checkFailed) {
       body.append(h("p", { class: "share-reset-unchecked" }, TOKENS_NOT_CHECKED));
     }
     actions.append(confirm);
@@ -143,6 +163,318 @@ export async function shareLinks(o: {
   return [{ role: o.role === "view" ? "view" : "edit", link: formatLink({ host: o.host, roomId: o.roomId, key: o.key, secret: o.secret }) }];
 }
 
+// ShareView is the open dialog as LinkResets sees it.
+interface ShareView {
+  idle: () => boolean; // it is open, and no reset question is being asked in it
+  patch: () => void; // brings buttons, messages and the token line up to date, in place
+  // update does the same and rebuilds the rows when the links changed; justReset get the "New link"
+  // note.
+  update: (justReset?: readonly LinkRole[], force?: boolean) => Promise<void>;
+}
+
+// TokenNotice is the line about the tokens of a reset link: they were revoked, some still work
+// (left can be revoked), or they could not be checked.
+type TokenNotice = { kind: "revoked" | "named" | "unchecked"; text: string; left: { tokens: OldToken[]; complete: boolean } | null };
+
+// LinkResets holds the resets of one room that are not finished: the answered questions and the
+// tokens still to revoke. It lives as long as the session of the page, not only as long as a dialog,
+// so neither a rebuilt row nor a closed dialog loses what the owner chose. It is in memory only.
+class LinkResets {
+  readonly runs: Partial<Record<LinkRole, ResetRun>> = {};
+  notice: TokenNotice | null = null;
+  revokeError: string | null = null; // why the revoking stopped; the tokens left are kept
+  checked: "waiting" | "yes" | "no" = "waiting"; // did the server name the versions for this dialog
+  private toRevoke: OldToken[] = [];
+  private allListed = true; // false: the old link may have more tokens than the listed ones
+  private revoking = false;
+  private asked = 0;
+  private answered = 0;
+  private view: ShareView | null = null;
+  private api: ApiClient;
+  private readonly session: RoomSession;
+
+  constructor(session: RoomSession, api: ApiClient) {
+    this.session = session;
+    this.api = api;
+  }
+
+  // open connects a new dialog. What the last one showed and needs no answer is not shown again: the
+  // line about tokens, and a reset the server clearly refused, whose link still works.
+  open(api: ApiClient, view: ShareView): void {
+    this.api = api;
+    if (this.view !== null) this.notice = null;
+    this.view = view;
+    this.checked = "waiting";
+    for (const role of LINK_ROLES) {
+      const run = this.runs[role];
+      if (run === undefined || run.sending) continue;
+      if (run.settled || (!run.mayBeStored && !run.conflict)) delete this.runs[role];
+    }
+  }
+
+  // current is the connected dialog.
+  current(): ShareView | null {
+    return this.view;
+  }
+
+  // close disconnects a dialog; what happens from now on is kept for the next one.
+  close(view: ShareView): void {
+    if (this.view !== view) return;
+    this.view = null;
+    this.notice = null;
+  }
+
+  version(role: LinkRole): number {
+    return this.session.info.linkVersions?.[role] ?? 0;
+  }
+
+  sending(): boolean {
+    return LINK_ROLES.some((role) => this.runs[role]?.sending === true);
+  }
+
+  // refresh reads the stored link versions from the server into the session, which keeps them for the
+  // next dialog. Without them the rows would show links that were reset meanwhile, in this page or
+  // on another device. An answer that is older than one already used is dropped.
+  async refresh(): Promise<void> {
+    const n = ++this.asked;
+    const { linkVersions } = await this.api.getRoom(this.session.roomId);
+    if (linkVersions === undefined) return;
+    this.checked = "yes";
+    if (n <= this.answered) return;
+    this.answered = n;
+    this.session.setLinkVersions(linkVersions);
+  }
+
+  // tokensOfLink lists the API tokens that were created with the given version of role's link: the
+  // tokens whose createdBy names that role and version (OQ-19). A token the owner made and
+  // a token of an older or newer version are never listed. It throws when the list cannot be read.
+  async tokensOfLink(role: LinkRole, version: number): Promise<OldToken[]> {
+    const { roomId, link } = this.session;
+    const tokens = await this.api.listTokens(roomId);
+    const mine = tokens.filter((t) => t.createdBy?.role === role && t.createdBy.linkVersion === version);
+    if (mine.length === 0) return [];
+    const key = await importKey(link.key);
+    return Promise.all(mine.map(async (t) => ({ tokenId: t.tokenId, name: await tokenName(key, roomId, t.nameBlob) })));
+  }
+
+  // send resets one link: derive the next secret, send only its hash, then show the new link and deal
+  // with the tokens of the old one. After a failure the row offers "Try again", which sends the same
+  // run without asking again, or "Reload" after a 409 (another owner device was faster,
+  // PROTOCOL.md §2, §6.1).
+  async send(role: LinkRole, run: ResetRun): Promise<void> {
+    const version = run.linkVersion + 1;
+    this.runs[role] = run;
+    run.sending = true;
+    run.conflict = false;
+    run.error = null;
+    this.view?.patch();
+    let failure: { err: unknown } | null = null;
+    try {
+      const secret = await deriveLinkSecret(this.session.link.secret, role, version);
+      await this.api.replaceLink(this.session.roomId, role, await hashSecret(secret), version);
+    } catch (err) {
+      failure = await this.checkFailure(err, role, run);
+    }
+    if (failure !== null) {
+      run.sending = false;
+      run.conflict = isConflict(failure.err);
+      this.fail(run, failure.err);
+      this.view?.patch();
+    } else {
+      // The server took this version, so the links are right again, and an answer to an older
+      // question is not. A phone or a second tab may have moved them on: read them again.
+      this.answered = this.asked;
+      this.checked = "yes";
+      if (this.version(role) < version) {
+        this.session.setLinkVersions({ ...(this.session.info.linkVersions ?? { view: 0, edit: 0 }), [role]: version });
+      }
+      try {
+        await this.refresh();
+      } catch {
+        // the version just stored is known
+      }
+      run.sending = false;
+      if (this.runs[role] === run) delete this.runs[role]; // never another answer's run
+      await this.view?.update([role]);
+      await this.afterReset(role, run);
+    }
+    // Versions that became known while the reset waited are used now.
+    if (this.view?.idle() !== true || this.sending()) return;
+    await this.settle(true);
+    await this.view?.update();
+  }
+
+  // fail keeps the reason for the row and speaks it once; the row can be rebuilt with it.
+  private fail(run: ResetRun, err: unknown): void {
+    run.error = err;
+    announceAlert(errorText(err));
+  }
+
+  // checkFailure decides what a failed attempt means. A 409 after an attempt without a clear answer
+  // is most likely that attempt: null (the reset is done) when the server now has exactly the
+  // version this run sends. See isStored for when that holds.
+  private async checkFailure(err: unknown, role: LinkRole, run: ResetRun): Promise<{ err: unknown } | null> {
+    if (!isConflict(err)) {
+      if (err instanceof ApiError && (err.status === 0 || err.status >= 500 || err.code === "bad_response")) run.mayBeStored = true;
+      return { err };
+    }
+    if (!run.mayBeStored || !run.versionRead) return { err };
+    try {
+      await this.refresh();
+    } catch (readErr) {
+      return { err: readErr };
+    }
+    return this.isStored(role, run) ? null : { err };
+  }
+
+  // isStored reports whether the version the server has now is the reset of this run, whose answer
+  // got lost. That holds only when the server named the old version before the question; otherwise the
+  // stored version may be one that is older than the question, whose holders the owner wants to
+  // remove.
+  private isStored(role: LinkRole, run: ResetRun): boolean {
+    return run.mayBeStored && run.versionRead && this.version(role) === run.linkVersion + 1;
+  }
+
+  // settle finishes the runs whose link the server has replaced, whoever did it: the old link is
+  // gone, so its tokens are dealt with now as the question was answered. Only a stored reset of the
+  // run itself is shown as done; every other row says that somebody else was faster, unless it did
+  // already. keepConflicts leaves the rows that offer Reload alone. It returns the roles whose reset
+  // is done.
+  async settle(keepConflicts = false): Promise<LinkRole[]> {
+    const done: LinkRole[] = [];
+    const over: { role: LinkRole; run: ResetRun }[] = [];
+    for (const role of LINK_ROLES) {
+      const run = this.runs[role];
+      if (run === undefined || run.sending || run.settled || this.version(role) <= run.linkVersion) continue;
+      if (run.conflict && keepConflicts) continue;
+      over.push({ role, run });
+      if (this.isStored(role, run)) {
+        done.push(role);
+        delete this.runs[role];
+      } else if (run.conflict) {
+        delete this.runs[role];
+      } else {
+        run.settled = true;
+        run.conflict = true;
+        this.fail(run, new ApiError(409, "conflict", "the link was reset on another device"));
+      }
+    }
+    if (over.length === 0) return done;
+    await this.view?.update(done);
+    for (const { role, run } of over) await this.afterReset(role, run);
+    return done;
+  }
+
+  // reload answers the Reload button of a row: it reads the server's versions, so this page shows the
+  // truth, and finishes the run when its link is gone.
+  async reload(role: LinkRole, run: ResetRun): Promise<void> {
+    try {
+      await this.refresh();
+    } catch (err) {
+      this.fail(run, err);
+      this.view?.patch();
+      return;
+    }
+    if (this.runs[role] !== run || run.sending) return;
+    if (!run.settled && this.version(role) > run.linkVersion) {
+      await this.settle();
+      return;
+    }
+    delete this.runs[role];
+    await this.view?.update([], true);
+  }
+
+  // afterReset deals with the tokens of a link that no longer works. It reads the token list again:
+  // the old link could create tokens until the reset, also while the question was open, and no later
+  // reset dialog would name them. They are revoked with the others when that was chosen. Otherwise
+  // they are named with a way to revoke them; a list that could not be read before the question
+  // either is not mentioned twice.
+  private async afterReset(role: LinkRole, run: ResetRun): Promise<void> {
+    // "The API tokens … were revoked" would be wrong now for the tokens this question left alone.
+    if (this.notice?.kind === "revoked" && !run.revoke && run.tokens.length > 0) {
+      this.notice = null;
+      this.view?.patch();
+    }
+    let late: OldToken[] | null;
+    try {
+      late = notNamed(run, await this.tokensOfLink(role, run.linkVersion));
+    } catch {
+      late = null;
+    }
+    if (run.revoke) {
+      await this.revoke([...run.tokens, ...(late ?? [])], late !== null);
+      return;
+    }
+    if (late === null) {
+      if (!run.tokensRead) return;
+      this.notice = { kind: "unchecked", text: TOKENS_NOT_CHECKED, left: null };
+      this.view?.patch();
+      announceAlert(TOKENS_NOT_CHECKED);
+      return;
+    }
+    if (late.length === 0) return;
+    const text = `${oldTokensLine(late.map((t) => t.name))} ${late.length === 1 ? "It still works." : "They still work."}`;
+    // After "Reset only" the tokens the question named stay, so not all of them are gone then.
+    this.notice = { kind: "named", text, left: { tokens: late, complete: run.tokens.length === 0 } };
+    this.view?.patch();
+    announce(text);
+  }
+
+  // revoke revokes the listed tokens after their link was reset, with any that are still left from
+  // an earlier reset. complete is false when the old link may have more tokens than the list.
+  async revoke(list: OldToken[], complete: boolean): Promise<void> {
+    const known = new Set(this.toRevoke.map((t) => t.tokenId));
+    this.toRevoke.push(...list.filter((t) => !known.has(t.tokenId)));
+    this.allListed = this.allListed && complete;
+    await this.revokeRest();
+  }
+
+  // revokeRest revokes exactly the tokens that are left, one after the other. A failure stops there
+  // and offers "Try again" for the rest; the reset is never repeated. A token that is gone already
+  // counts as revoked.
+  async revokeRest(): Promise<void> {
+    if (this.revoking || this.toRevoke.length === 0) return;
+    this.revoking = true;
+    this.revokeError = null;
+    this.view?.patch();
+    for (let token = this.toRevoke[0]; token !== undefined; token = this.toRevoke[0]) {
+      try {
+        await this.api.revokeToken(this.session.roomId, token.tokenId);
+      } catch (err) {
+        if (!(err instanceof ApiError && err.status === 404 && err.code === "not_found")) {
+          this.revoking = false;
+          this.revokeError = rateLimitText(err) ?? `Could not revoke ${token.name}.`;
+          this.view?.patch();
+          announceAlert(this.revokeError);
+          return;
+        }
+      }
+      this.toRevoke.shift();
+    }
+    this.revoking = false;
+    void this.session.checkTokens(); // their agents are "(revoked)" from now on (P2-FIX-36)
+    const text = this.allListed
+      ? "The API tokens of the old link were revoked."
+      : "The listed API tokens were revoked. Look at the API tokens page for others.";
+    this.allListed = true;
+    this.notice = { kind: "revoked", text, left: null };
+    this.view?.patch();
+    announce(text);
+  }
+}
+
+// linkResets keeps the LinkResets of each session, from the first Share dialog on.
+const linkResets = new WeakMap<RoomSession, LinkResets>();
+
+function resetsOf(session: RoomSession, api: ApiClient): LinkResets {
+  let resets = linkResets.get(session);
+  if (resets === undefined) {
+    resets = new LinkResets(session, api);
+    linkResets.set(session, resets);
+  }
+  return resets;
+}
+
 // openShareDialog opens the Share dialog for the session's role. onOwnerKeySaved fires when the
 // owner saved the owner key from the "Owner key…" dialog (the caller updates the device record and
 // the reminder). api is a testing seam; the dialog builds its own client from the session's link.
@@ -151,19 +483,17 @@ export async function openShareDialog(
   o: { device: DeviceRoom | null; onOwnerKeySaved?: () => void; api?: ApiClient },
 ): Promise<void> {
   const api = o.api ?? new ApiClient({ secret: session.link.secret });
-  // refreshVersions reads the stored link versions from the server into the session, which keeps
-  // them for the next dialog. Without them the rows would show links that were reset meanwhile, in
-  // this page or on another device.
-  async function refreshVersions(): Promise<void> {
-    const { linkVersions } = await api.getRoom(session.roomId);
-    if (linkVersions === undefined) return;
-    session.setLinkVersions(linkVersions);
-    unchecked = false;
-  }
+  const resets = resetsOf(session, api);
   const body = h("div", { class: "dialog-body share-dialog" });
   const closeBtn = h("button", { type: "button", class: "dialog-cancel share-close" }, "Close");
-  // unchecked: the server did not answer yet, so the rows show the last known links.
-  let unchecked = false;
+  // The row whose Reset link was pressed, until its question is answered.
+  let asking: LinkRole | null = null;
+  // While the question is prepared and open the rows stay as they are: it is about the link they show.
+  let held = false;
+  // The link versions the rows were built from, and the rows that still get their "New link" note.
+  let shown = "";
+  const notes = new Set<LinkRole>();
+  let renders = 0;
   // What happened to the tokens of a reset link. The box outlives the rebuilt rows and is written
   // only when its state changes; the words are spoken once where they are set.
   const revokeBox = h("div", { class: "share-revoke-status" });
@@ -172,126 +502,66 @@ export async function openShareDialog(
   // The first useful control is the first Copy button. The rows are built after the links were
   // derived, and every rebuild takes the focused button out of the page: the dialog then puts the
   // focus on that Copy button again, and on Close while there is none (P2-FIX-32).
-  const dialog = openDialog(`Share “${name}”`, body, () => body.querySelector<HTMLElement>(".share-copy") ?? closeBtn, () => dialog.close());
-  closeBtn.addEventListener("click", () => dialog.close());
+  const dialog = openDialog(`Share “${name}”`, body, () => body.querySelector<HTMLElement>(".share-copy") ?? closeBtn, () => close());
+  const view: ShareView = { idle: () => body.isConnected && asking === null, patch, update };
+  const close = (): void => {
+    dialog.close();
+    resets.close(view);
+  };
+  closeBtn.addEventListener("click", close);
+  resets.open(api, view);
 
-  // tokensOfLink lists the API tokens that were created with the given version of role's link: the
-  // tokens whose createdBy names that role and version (OQ-19). A token the owner made and
-  // a token of an older or newer version are never listed. It throws when the list cannot be read.
-  async function tokensOfLink(role: "edit" | "view", version: number): Promise<OldToken[]> {
-    const tokens = await api.listTokens(session.roomId);
-    const mine = tokens.filter((t) => t.createdBy?.role === role && t.createdBy.linkVersion === version);
-    if (mine.length === 0) return [];
-    const key = await importKey(session.link.key);
-    return Promise.all(mine.map(async (t) => ({ tokenId: t.tokenId, name: await tokenName(key, session.roomId, t.nameBlob) })));
-  }
-
-  // revokeOld revokes the chosen tokens after their link was reset. It reads the token list again
-  // first: the old link could create tokens until the reset, also while the question was open, and
-  // no later reset dialog would name them.
-  async function revokeOld(role: "edit" | "view", run: ResetRun): Promise<void> {
-    let late: OldToken[];
+  // resetRow answers "Reset link": it asks, and sends the reset.
+  async function resetRow(role: LinkRole): Promise<void> {
+    if (asking !== null) return;
+    // The buttons wait until the answer is sent. A second press cannot open a second question, and
+    // Try again cannot send the earlier answer while the owner gives a new one.
+    asking = role;
+    patch();
+    let run: ResetRun | null;
     try {
-      late = notNamed(run, await tokensOfLink(role, run.linkVersion));
-    } catch {
-      await revokeListed(run.tokens, false);
+      run = await askRow(role);
+      held = false;
+      if (notes.size > 0) await update(); // the other link was reset while the question was open
+    } finally {
+      asking = null;
+      held = false;
+    }
+    if (run !== null) {
+      await resets.send(role, run);
       return;
     }
-    await revokeListed([...run.tokens, ...late]);
+    patch();
+    if (!view.idle() || resets.sending()) return;
+    await resets.settle(true);
+    await update();
   }
-
-  // revokeListed revokes exactly the listed tokens, one after the other, after their link was
-  // reset. complete is false when the old link may have more tokens than the list. A failure stops there and offers "Try again" for the tokens that are left; the reset is
-  // never repeated. A token that is gone already counts as revoked.
-  async function revokeListed(list: OldToken[], complete = true): Promise<void> {
-    clear(revokeBox);
-    for (let i = 0; i < list.length; i++) {
-      const token = list[i] as OldToken;
-      try {
-        await api.revokeToken(session.roomId, token.tokenId);
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 404 && err.code === "not_found") continue;
-        const message = rateLimitText(err) ?? `Could not revoke ${token.name}.`;
-        const retry = h("button", { type: "button", class: "retry-button" }, "Try again");
-        const rest = list.slice(i);
-        retry.addEventListener("click", () => void revokeListed(rest, complete));
-        clear(revokeBox);
-        revokeBox.append(h("span", { class: "state-error-inline" }, message), retry);
-        announceAlert(message);
-        return;
-      }
-    }
-    void session.checkTokens(); // their agents are "(revoked)" from now on (P2-FIX-36)
-    const text = complete
-      ? "The API tokens of the old link were revoked."
-      : "The listed API tokens were revoked. Look at the API tokens page for others.";
-    clear(revokeBox);
-    revokeBox.append(h("span", { class: "share-revoke-done" }, text));
-    announce(text);
-  }
-
-  // nameLeft follows a reset that revoked nothing. The question named the tokens of the old link; a
-  // token that link created while the question was open is named here, with a way to revoke it,
-  // because no later reset dialog lists it. A list that could not be read before the question either
-  // is not mentioned twice.
-  async function nameLeft(role: "edit" | "view", run: ResetRun): Promise<void> {
-    let left: OldToken[];
-    try {
-      left = notNamed(run, await tokensOfLink(role, run.linkVersion));
-    } catch {
-      if (!run.tokensRead) return;
-      clear(revokeBox);
-      revokeBox.append(h("span", { class: "state-error-inline" }, TOKENS_NOT_CHECKED));
-      announceAlert(TOKENS_NOT_CHECKED);
-      return;
-    }
-    if (left.length === 0) return;
-    const text = `${oldTokensLine(left.map((t) => t.name))} ${left.length === 1 ? "It still works." : "They still work."}`;
-    const revoke = h("button", { type: "button", class: "share-revoke-left danger-button compact-button" }, "Revoke these");
-    // After "Reset only" the tokens the question named stay, so not all of them are gone then.
-    revoke.addEventListener("click", () => void revokeListed(left, run.tokens.length === 0));
-    clear(revokeBox);
-    revokeBox.append(h("span", { class: "share-revoke-named" }, text), revoke);
-    announce(text);
-  }
-
-  // setResetButton changes the Reset button of a row. The rows may be rebuilt while a reset waits,
-  // so the row is looked up each time.
-  function setResetButton(role: "edit" | "view", disabled: boolean, text: string): void {
-    const button = body.querySelector<HTMLButtonElement>(`.share-row[data-role="${role}"] .share-reset`);
-    if (button === null) return;
-    button.disabled = disabled;
-    button.textContent = text;
-  }
-
-  // afterReset deals with the tokens of a link that no longer works.
-  const afterReset = (role: "edit" | "view", run: ResetRun): Promise<void> =>
-    run.revoke ? revokeOld(role, run) : nameLeft(role, run);
 
   // askRow reads the stored versions and the API tokens of the link, and asks. The question is about
   // the link the server has now: another page may have reset the link this dialog still shows, and a
-  // reset counted from that one would do nothing. null means Cancel.
-  async function askRow(role: "edit" | "view"): Promise<ResetRun | null> {
-    const shown = session.info.linkVersions;
-    const wasUnchecked = unchecked;
+  // reset counted from that one would do nothing. null means that there is nothing to send: Cancel,
+  // or an earlier reset of this link whose answer got lost turned out to be stored.
+  async function askRow(role: LinkRole): Promise<ResetRun | null> {
     let versionRead = true;
     try {
-      await refreshVersions();
+      await resets.refresh();
     } catch {
       versionRead = false; // the server refuses a reset from an old version with 409
     }
-    const now = session.info.linkVersions;
-    if (wasUnchecked !== unchecked || shown?.view !== now?.view || shown?.edit !== now?.edit) {
-      await renderRows();
-      setResetButton(role, true, "Reset link");
-    }
-    const linkVersion = session.info.linkVersions?.[role] ?? 0;
-    let tokens: OldToken[] = [];
+    const done = await resets.settle();
+    await update();
+    if (done.includes(role)) return null;
+    held = true;
+    const linkVersion = resets.version(role);
+    // An earlier answer about the same link, whose reset is not stored so far.
+    const before = resets.runs[role]?.linkVersion === linkVersion ? resets.runs[role] : undefined;
+    let tokens: OldToken[];
     let tokensRead = true;
     try {
-      tokens = await tokensOfLink(role, linkVersion);
+      tokens = await resets.tokensOfLink(role, linkVersion);
     } catch {
       tokensRead = false;
+      tokens = before?.tokens ?? [];
     }
     if (!body.isConnected) return null; // the dialog was closed meanwhile
     let choice: ResetChoice;
@@ -300,111 +570,112 @@ export async function openShareDialog(
     } catch {
       choice = "cancel";
     }
-    if (choice === "cancel") return null;
-    return { linkVersion, versionRead, mayBeStored: false, tokens, tokensRead, revoke: choice === "revoke" };
+    if (choice === "cancel") return null; // an earlier answer stays, with its "Try again"
+    return {
+      linkVersion,
+      versionRead,
+      mayBeStored: before?.mayBeStored === true,
+      tokens,
+      tokensRead,
+      revoke: choice === "revoke",
+      sending: false,
+      error: null,
+      conflict: false,
+      settled: false,
+    };
   }
 
-  // resetRow resets one link: ask, derive the next secret, send only its hash, then show the new
-  // link and deal with the tokens of the old one. A failure keeps the dialog usable: "Try again"
-  // repeats the same run, and a 409 (another owner device was faster) offers "Reload" instead
-  // (PROTOCOL.md §2, §6.1).
-  async function resetRow(role: "edit" | "view", asked: ResetRun | null = null): Promise<void> {
-    let run = asked;
-    if (run === null) {
-      // The button waits until the question is answered, so a second press cannot open a second one.
-      setResetButton(role, true, "Reset link");
-      run = await askRow(role);
-      setResetButton(role, false, "Reset link");
-      if (run === null) return;
-    }
-    const version = run.linkVersion + 1;
-    setResetButton(role, true, "Resetting…");
-    clearStatus(role);
-    let failure: { err: unknown } | null = null;
-    try {
-      const secret = await deriveLinkSecret(session.link.secret, role, version);
-      await api.replaceLink(session.roomId, role, await hashSecret(secret), version);
-    } catch (err) {
-      failure = await checkFailure(err, role, run);
-    }
-    if (failure !== null) {
-      setResetButton(role, false, "Reset link");
-      showResetError(failure.err, role, run);
-      return;
-    }
-    // Success: read the stored versions again (a phone or a second tab may have moved them on) and
-    // rebuild every row, so the new link shows at once.
-    try {
-      await refreshVersions();
-    } catch {
-      session.setLinkVersions({ ...(session.info.linkVersions ?? { view: 0, edit: 0 }), [role]: version });
-    }
-    unchecked = false; // the server took this version: the links are right again
-    await renderRows(role);
-    await afterReset(role, run);
+  // update brings the dialog up to date. The rows are rebuilt only when their links changed or a row
+  // gets its note, and never under a question.
+  async function update(justReset: readonly LinkRole[] = [], force = false): Promise<void> {
+    for (const role of justReset) notes.add(role);
+    if (force) shown = "";
+    if (held) return;
+    if (notes.size > 0 || shown !== versionsKey()) await renderRows();
+    patch();
   }
 
-  // checkFailure decides what a failed attempt means. A 409 after an attempt without a clear answer
-  // is most likely that attempt: null (the reset is done) when the server now has exactly the
-  // version this run sends. That holds only when the server named the old version before the
-  // question; otherwise the stored version may be one that is older than the question, whose holders
-  // the owner wants to remove.
-  async function checkFailure(err: unknown, role: "edit" | "view", run: ResetRun): Promise<{ err: unknown } | null> {
-    if (!isConflict(err)) {
-      if (err instanceof ApiError && (err.status === 0 || err.status >= 500 || err.code === "bad_response")) run.mayBeStored = true;
-      return { err };
+  const versionsKey = (): string => JSON.stringify(session.info.linkVersions ?? null);
+
+  // patch changes in place what does not need new rows: the buttons, the messages of failed resets,
+  // the line over the links and the line about the tokens. A message that stays is not written again.
+  function patch(): void {
+    for (const row of body.querySelectorAll<HTMLElement>(".share-row")) {
+      const role = row.dataset.role as LinkRole;
+      const run = resets.runs[role];
+      const button = row.querySelector<HTMLButtonElement>(".share-reset");
+      const status = row.querySelector<HTMLElement>(".share-reset-status");
+      if (button === null || status === null) continue;
+      const sending = run?.sending === true;
+      button.disabled = sending || asking !== null;
+      button.textContent = sending ? "Resetting…" : "Reset link";
+      patchStatus(status, role, run);
+      const retry = status.querySelector<HTMLButtonElement>(".retry-button");
+      if (retry !== null) retry.disabled = asking !== null;
     }
-    if (!run.mayBeStored || !run.versionRead) return { err };
-    try {
-      await refreshVersions();
-    } catch (readErr) {
-      return { err: readErr };
-    }
-    return session.info.linkVersions?.[role] === run.linkVersion + 1 ? null : { err };
+    patchCheckLine();
+    patchTokens();
   }
 
-  const statusOf = (role: "edit" | "view"): HTMLElement | null =>
-    body.querySelector<HTMLElement>(`.share-row[data-role="${role}"] .share-reset-status`);
-
-  function clearStatus(role: "edit" | "view"): void {
-    const status = statusOf(role);
-    if (status !== null) clear(status);
-  }
-
-  // showResetError shows a failed reset in the row: the plain-words message plus Try again, or
-  // Reload when another device already reset that link.
-  function showResetError(err: unknown, role: "edit" | "view", run: ResetRun): void {
-    const status = statusOf(role);
-    if (status === null) return;
-    const msg = h("span", { class: "state-error-inline", role: "alert" }, rateLimitText(err) ?? messageFor(errorCode(err)));
-    status.append(msg);
-    const conflict = isConflict(err);
-    const action = h("button", { type: "button", class: "retry-button" }, conflict ? "Reload" : "Try again");
+  // patchStatus shows a failed reset in its row: the plain-words message plus Try again, or Reload
+  // when another device already reset that link.
+  const statusShown = new WeakMap<HTMLElement, unknown>();
+  function patchStatus(status: HTMLElement, role: LinkRole, run: ResetRun | undefined): void {
+    const error = run?.error ?? null;
+    if ((statusShown.get(status) ?? null) === error) return;
+    statusShown.set(status, error);
+    clear(status);
+    if (run === undefined || error === null) return;
+    const action = h("button", { type: "button", class: "retry-button" }, run.conflict ? "Reload" : "Try again");
     action.addEventListener("click", () => {
-      if (!conflict) {
-        void resetRow(role, run); // the same version, without asking again
-        return;
-      }
-      // Reload: read the server's versions and rebuild the rows, so this page shows the truth. The
-      // old link is gone when its version moved on, whoever reset it, so its tokens are dealt with
-      // now as the question was answered.
-      void (async () => {
-        try {
-          await refreshVersions();
-          await renderRows();
-        } catch {
-          status.append(h("span", { class: "state-error-inline" }, messageFor("network")));
-          return;
-        }
-        if ((session.info.linkVersions?.[role] ?? 0) > run.linkVersion) await afterReset(role, run);
-      })();
+      if (run.sending || resets.runs[role] !== run) return;
+      void (run.conflict ? resets.reload(role, run) : resets.send(role, run));
     });
-    status.append(action);
+    status.append(h("span", { class: "state-error-inline" }, errorText(error)), action);
   }
 
-  // renderRows builds the link rows of the session's link versions. newRole marks the row just reset, which
-  // gets a short line saying the old link no longer works.
-  async function renderRows(newRole?: "edit" | "view"): Promise<void> {
+  // patchCheckLine shows over the owner's links whether they are known to be the current ones.
+  function patchCheckLine(): void {
+    const first = body.querySelector(".share-row");
+    const line = body.querySelector(".share-check");
+    const text = session.role !== "owner" || resets.checked === "yes" ? "" : resets.checked === "no" ? LINKS_NOT_CHECKED : LINKS_CHECKING;
+    if (first === null || (line?.textContent ?? "") === text) return;
+    line?.remove();
+    if (text === "") return;
+    first.before(h("p", { class: resets.checked === "no" ? "hint share-check share-unchecked" : "hint share-check" }, text));
+  }
+
+  // patchTokens writes the line about the tokens of a reset link: first the tokens that are chosen
+  // but not revoked yet, then what else there is to say.
+  let tokensShown: { error: string | null; notice: TokenNotice | null } = { error: null, notice: null };
+  function patchTokens(): void {
+    const { revokeError: error, notice } = resets;
+    if (tokensShown.error === error && tokensShown.notice === notice) return;
+    tokensShown = { error, notice };
+    clear(revokeBox);
+    if (error !== null) {
+      const retry = h("button", { type: "button", class: "retry-button" }, "Try again");
+      retry.addEventListener("click", () => void resets.revokeRest());
+      revokeBox.append(h("span", { class: "state-error-inline" }, error), retry);
+    }
+    if (notice === null) return;
+    const looks = { revoked: "share-revoke-done", named: "share-revoke-named", unchecked: "state-error-inline" };
+    revokeBox.append(h("span", { class: looks[notice.kind] }, notice.text));
+    const left = notice.left;
+    if (left === null) return;
+    const revoke = h("button", { type: "button", class: "share-revoke-left danger-button compact-button" }, "Revoke these");
+    revoke.addEventListener("click", () => {
+      resets.notice = null;
+      void resets.revoke(left.tokens, left.complete);
+    });
+    revokeBox.append(revoke);
+  }
+
+  // renderRows builds the link rows of the session's link versions. A row that was just reset gets a
+  // short line saying the old link no longer works. A newer call wins over one that still derives.
+  async function renderRows(): Promise<void> {
+    const n = ++renders;
+    const key = versionsKey();
     let links: ShareLink[];
     try {
       links = await shareLinks({
@@ -416,13 +687,14 @@ export async function openShareDialog(
         linkVersions: session.info.linkVersions,
       });
     } catch (err) {
+      if (n !== renders) return;
       clear(body);
       // Trying again needs a fresh dialog: the links are rebuilt from scratch, and closing first
       // frees this one (two dialogs never stack up by accident). Close stays next to the error
       // (P2-FIX-05).
       body.append(
         renderError(err, () => {
-          dialog.close();
+          close();
           void openShareDialog(session, o);
         }),
       );
@@ -430,10 +702,13 @@ export async function openShareDialog(
       return;
     }
 
+    if (n !== renders) return;
+    const justReset = new Set(notes);
+    notes.clear();
+    shown = key;
     clear(body);
     body.append(h("p", {}, "Anyone with a link can open this room. Send it only to people you trust."));
-    if (unchecked) body.append(h("p", { class: "hint share-unchecked" }, LINKS_NOT_CHECKED));
-    for (const l of links) body.append(shareRow(l, l.role === newRole));
+    for (const l of links) body.append(shareRow(l, justReset.has(l.role)));
     body.append(revokeBox);
     if (session.role === "edit") {
       body.append(h("p", { class: "hint" }, "Only the owner can share a view-only link."));
@@ -442,7 +717,7 @@ export async function openShareDialog(
       // It opens a dialog, so it is a secondary button (P2-FIX-28).
       const ownerKey = h("button", { type: "button", class: "owner-key-button secondary-button" }, "Owner key…");
       ownerKey.addEventListener("click", () => {
-        dialog.close(); // closing drops all link strings of this dialog
+        close(); // closing drops all link strings of this dialog
         openOwnerKeyDialog({
           roomName: name,
           ownerLink: formatLink(session.link),
@@ -456,14 +731,31 @@ export async function openShareDialog(
     body.append(h("div", { class: "dialog-actions" }, closeBtn));
   }
 
-  if (session.role === "owner") {
-    try {
-      await refreshVersions();
-    } catch {
-      unchecked = true; // offline or refused: the links of the last known versions, with a note
-    }
+  if (session.role !== "owner") {
+    await update();
+    return;
   }
-  await renderRows();
+  // The server names the current versions. When it does not answer at once, the last known links are
+  // shown until it does.
+  const unanswered = (): void => {
+    if (view === resets.current() && resets.checked === "waiting") resets.checked = "no";
+  };
+  const check = resets.refresh().then(unanswered, unanswered);
+  if (session.info.linkVersions === undefined) await check;
+  else await Promise.race([check, new Promise((resolve) => setTimeout(resolve, CHECK_GRACE_MS))]);
+  if (!body.isConnected) return;
+  const late = resets.checked === "waiting";
+  await update();
+  await check;
+  if (!body.isConnected) return;
+  patch();
+  if (late && resets.checked === "no") announce(LINKS_NOT_CHECKED);
+  // Under a question or a reset the links stay as they are; its end brings them up to date.
+  if (!view.idle() || resets.sending()) return;
+  // What an earlier dialog left behind: a reset whose answer got lost, and tokens still to revoke.
+  await resets.settle();
+  await update();
+  await resets.revokeRest();
 
   // shareRow renders one shareable link: label, read-only input (selected on focus), Copy and a QR
   // toggle — or the legacy text when the link cannot be rebuilt (Phase 1 room, link version 0, which
