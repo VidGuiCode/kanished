@@ -125,6 +125,8 @@ a dependency or changing an approach described here. Never delete an entry; mark
   `Instructions`/`Logger`/`SchemaCache`, `AddTool` + `ToolHandlerFor`, `NewInMemoryTransports`).
 - **Consequences:** the binary does not grow until a command imports `internal/mcp` (P3-06
   bridge, P3-07 `/mcp`); those tasks measure the size against the 20 MB image gate (D-008).
+  Since P3-18 `internal/mcp` has the one `SchemaCache` of the process itself and builds every schema
+  once; `mcp.Options` has no `SchemaCache` any more.
 
 ### D-018 Rooms-per-IP counters in memory
 

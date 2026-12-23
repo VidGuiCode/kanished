@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
+- The tools for AI agents can work on several boards: `list_boards` lists them, every other tool takes `board` (id or name), and every answer begins with the name and id of its board. When it is not clear which board is meant, the agent is told to ask you. The local bridge with its one board answers as before. No address serves several boards yet (P3-18).
 - The server keeps the encrypted lists of AI connections and personal codes in `instance.db` (`/api/v1/ai-connection`, `/api/v1/my-boards`), at most `KANISHED_MAX_RECORDS` (1000) of each kind. A new one needs a link of a board on the server, and what is replaced or deleted is overwritten in the file. No page uses them yet (P3-17).
 - The owner link can change the rights of a token for a web AI app: `PATCH /api/v1/rooms/{id}/tokens/{tokenId}` (P3-17).
 - Formats for connecting a web AI app to several boards and for one personal code that opens all your boards: PROTOCOL.md §3.1, §6.4–6.6, §9 and §11, the Go and web code that reads and writes them, and shared test vectors in `testdata/vectors/ai.json`. No page or route uses them yet. The log hides the new tokens and codes (P3-16).

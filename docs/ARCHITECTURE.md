@@ -273,10 +273,23 @@ var ErrSnapshotConflict error                               // a sink's 409: a n
 var ErrSnapshotLate error                                   // a sink's upload took too long: the Loader waits some events before the next try
 var ErrSnapshotTooLarge error                               // a sink's 413: the body is over the server's or a proxy's limit
 func (l *Loader) SnapshotIfDue(ctx context.Context, sink SnapshotSink) (bool, error) // edit tokens, after Append; never over missing history (PROTOCOL.md §4.6, §6.3)
-type Tools struct{ … }                                      // tool methods; one call at a time per server
+type Tools struct{ … }                                      // tool methods on one board; one call at a time per server
 func NewTools(rc RoomClient, id Identity, now func() time.Time, log *slog.Logger) *Tools
-type Options struct{ Version string; Now func() time.Time; Logger *slog.Logger; SchemaCache *mcpsdk.SchemaCache }
-func NewServer(rc RoomClient, id Identity, opts Options) *mcpsdk.Server
+type Options struct{ Version string; Now func() time.Time; Logger *slog.Logger }
+func NewServer(rc RoomClient, id Identity, opts Options) *mcpsdk.Server // one board: the bridge
+func NewBoardsServer(src BoardSource, opts Options) *mcpsdk.Server      // several boards (P3-18): list_boards lists them, every other tool takes `board`
+type BoardEntry struct{ ID, Name, Rights string; Closed bool }          // one board of a connection's list, without secret and key
+type Board struct{ Room RoomClient; Identity Identity; Listed, Asked string; Close func() } // opened for one call, closed after it (also after a panic)
+type BoardSource interface {                                // PROTOCOL.md §11.1
+    Boards(ctx context.Context) ([]BoardEntry, error)      // for list_boards, opens none
+    OpenBoard(ctx context.Context, board string) (*Board, error) // a *ToolError when the text names none or several
+}
+type BoardList struct{ Entries []BoardEntry; Status func(…) ([]BoardEntry, error); Open func(ctx context.Context, e BoardEntry) (RoomClient, Identity, func(), error) }
+                                                            // the BoardSource with the choosing rules; /mcp gives it the entries and the functions;
+                                                            // Open keeps the limits of boards open at once: a server knows only its own calls
+var ErrBoardClosed error                                    // BoardList.Open: revoked, ended or gone
+// Tools and schemas are built once per process (toolDefs in server.go) and shared by all servers, so /mcp can make one server per
+// request without keeping memory. They hold nothing of a room.
 func ListBoardsText(st *events.State, roomID string) string; func BoardMarkdown(…) string; func CardMarkdown(…) string
 // internal/mcp/mcptest — FakeRoom (in-memory RoomClient over the real reducer) and BoardFixture, for P3-04 … P3-07 tests
 // internal/server/mcp.go — RoomClient over the Store in memory (P3-07)

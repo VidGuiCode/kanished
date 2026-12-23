@@ -106,13 +106,14 @@ func forges(s string) bool {
 }
 
 // fromInline returns the text an agent means by a title, a name or a checklist item: the text without
-// its escapes when inline would have escaped it, else the text as it is. So "C:\*" stays "C:\*".
+// its escapes when inline or withoutBoardLines would have escaped it, else the text as it is. So "C:\*"
+// stays "C:\*".
 func fromInline(s string) string {
 	plain := unescapeInline(s)
-	if plain == s || forges(oneLine(s)) {
+	if plain == s || forges(oneLine(s)) || likeBoardLine(oneLine(s)) {
 		return s
 	}
-	if forges(oneLine(plain)) || fromInline(plain) != plain {
+	if forges(oneLine(plain)) || likeBoardLine(oneLine(plain)) || fromInline(plain) != plain {
 		return plain
 	}
 	return s

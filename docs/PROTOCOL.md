@@ -986,10 +986,13 @@ shown as it is. In a list of names a comma is escaped as well. The inputs take b
 a label name or a checklist item sent back as shown means the text without the escapes, and the
 length limits count that text.
 
-### 11.1 Which board (added by P3-18)
+### 11.1 Which board
 
 - `board` is the id or the name of a board. An exact id is tried first, then the names of the
-  connection's list, ignoring case and spaces at the ends.
+  connection's list, ignoring case and spaces at the ends. A name is also taken as the tools show it, with
+  its escapes; a text that is the name of one board and the shown name of another fits both. A text in the
+  form of a room id (§1) that is not in the list is unknown and never a name: its board may have left the
+  list. An empty `board` and `null` count as missing.
 
 | `board` | What happens |
 |---|---|
@@ -997,18 +1000,32 @@ length limits count that text.
 | missing, one board in the list | that board |
 | missing, several boards | tool error "Which board? …" with the names and ids |
 | unknown | tool error with the same names and ids |
-| a name that fits several boards | tool error that asks for the id |
+| a name that fits several boards | tool error that asks for the id and lists those boards |
+| a board that is closed for this AI app | tool error "The board X is not open to this AI app any more." |
 
+- Every text that leaves the choice open tells the agent to ask the person instead of guessing. So do the
+  instructions of the server and the description of the input.
 - The list holds the name a board had when its entry was written. When a board that was found by its
   name has another name now, nothing is changed and the tool says "The board X is now called Y. Use its
-  id: …".
-- Every result and every error of a board starts with a line that gives its present name and its id.
+  id: …". A name that differs only in case or in spaces at the ends is the same name.
+- Every result and every error of an opened board starts with a line that gives its present name and its
+  id, then an empty line: ``Board: **<name>** (`<roomId>`)``. When the board cannot be read, the line has
+  the name of the list. An error before a board is opened has no such line.
+- **Only the first line counts.** A line of the text below it that could pass for a board line (first word
+  "board", with a room id in backticks) is shown with a backslash before every `\`, `*`, `` ` `` and `·`,
+  also inside a description or a comment. A list number, a ticked box or characters that nobody sees do not
+  hide such a line. A title, a label name or a checklist item in this form is read back without the escapes,
+  as in §11. The name in the board line is escaped like a title (§11) and also
+  when it holds any backtick; every kind of line break in it becomes a space.
 - `list_boards` on `/mcp` shows name (as in the list), id and rights of every board without decrypting
-  one, and marks the boards that are closed for this AI app.
-- **Bridge:** `board` is accepted when it is the id or the name of its one board, else "This token opens
-  only the board X." Its results stay as they are, without the board line.
+  one, and marks the boards that are closed for this AI app. An empty list is an answer, not an error.
+- **Bridge:** `board` is not in its tool list. When an agent sends it all the same, it is accepted when it
+  is the id or the name of its one board, else "This token opens only the board X." Its results stay as they
+  are, without the board line.
 - The tools get the board from a resolver: `board` text → the room and the identity of the call, or a
-  tool error. Rights and member are those of the board that was opened for this call.
+  tool error. Rights and member are those of the board that was opened for this call. The board is closed
+  after the call, also after an error. The calls of one server run one after another; one that was cancelled
+  while it waited opens no board.
 
 ### 11.2 `/mcp` (added by P3-07)
 

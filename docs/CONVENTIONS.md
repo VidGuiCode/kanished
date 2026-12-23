@@ -173,6 +173,9 @@ adds one line here with the task ID, in the right group. Delete lines that are n
 - `encoding/json` v1 matches struct keys without case (`CARDID` fills `CardID`, the last match wins); payload text is decoded with exact keys only — `DecodePayload` (map) and `decodeData` (json/v2) (P2-FIX-01).
 - Agent-facing error sentences use `mcp.ToolError`, not `errors.New` — staticcheck ST1005 refuses capitalised error strings (P3-04).
 - The bridge's stdout is the MCP channel; log to stderr only (P3-06).
+- The schema cache of the MCP SDK (v1.9.1) keeps one entry for every schema **pointer** it ever saw. A schema that is built again for each server leaks more than 100 KB per server, and without the cache every server resolves all schemas again. So tools and schemas are built once per process (`toolDefs`), and `TestServersLeaveNoMemory` measures the heap (P3-18).
+- The SDK checks the arguments against the listed schema before a tool runs, and refuses an unknown input. An input that a server accepts but does not list has to be taken out in a receiving middleware (`Tools.boardArgument`) (P3-18).
+- `internal/mcp/testdata/one_board_*.golden` is what the bridge writes, byte for byte. A difference reaches every connected agent, so change these files only when a task changes the bridge on purpose (P3-18).
 - `encoding/json/v2` with `AllowDuplicateNames` **merges** two objects under the same key (`{"a":{"x":1},"a":{"y":2}}` → `{x,y}`), while JavaScript's `JSON.parse` keeps only the last one. `events.LoadState` therefore builds its tree from `jsontext` tokens (`decodeTree`); a `jsontext.Token` is void after the next decoder call, so read `String()` first (P3-11).
 - The vector files are indented JSON, so a payload read as `json.RawMessage` holds newlines: compact it (`json.Compact`) before joining payloads one per line. The fuzz seeds were split into fragments and held no whole event until P3-03; `TestFuzzSeedsCoverAllTypes` now guards it (P3-03).
 

@@ -126,10 +126,22 @@ func TestInline(t *testing.T) {
 	}
 }
 
+// TestBoardLikeTextAsWritten: a text with the open form of a board line was not copied from the output,
+// so its backslashes belong to it.
+func TestBoardLikeTextAsWritten(t *testing.T) {
+	const s = "Board `Tm90ZXMxMjM0NTY3ODkwMQ` uses C:\\*"
+	if got := fromInline(s); got != s {
+		t.Errorf("%q reads as %q", s, got)
+	}
+	if got := fromInline(withoutBoardLines(inline(s))); got != s {
+		t.Errorf("%q comes back as %q", s, got)
+	}
+}
+
 // TestInlineRoundTrip: what the output shows for any text gives that text back, and holds none of the
 // marks.
 func TestInlineRoundTrip(t *testing.T) {
-	parts := []string{`\`, `\`, "*", "*", "`", "·", " ", "[", "]", ",", "a", "`ai`", "`it3m0000001`", "é"}
+	parts := []string{`\`, `\`, "*", "*", "`", "·", " ", "[", "]", ",", "a", "`ai`", "`it3m0000001`", "é", "Board ", "`Tm90ZXMxMjM0NTY3ODkwMQ`"}
 	r := rand.New(rand.NewPCG(1, 2))
 	for range 200_000 {
 		var b strings.Builder
@@ -140,6 +152,9 @@ func TestInlineRoundTrip(t *testing.T) {
 		shown := inline(s)
 		if got := fromInline(shown); got != s {
 			t.Fatalf("%q is shown as %q, which reads as %q", s, shown, got)
+		}
+		if got := fromInline(withoutBoardLines(shown)); got != s { // on a server for several boards
+			t.Fatalf("%q below a board line is shown as %q, which reads as %q", s, withoutBoardLines(shown), got)
 		}
 		if forges(shown) {
 			t.Fatalf("%q is shown as %q", s, shown)
