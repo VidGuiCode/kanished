@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderLinksSection } from "./links";
+import { setDraft } from "./drafts";
 import { setPanelHost } from "./panel-host";
 import { buildSectionContext } from "./context";
 import { makeCard, makeFakeSession, makeState } from "../../testutil/fakes";
@@ -68,6 +69,13 @@ function mount(session: FakeSession): HTMLElement {
   return root;
 }
 
+// mountForm mounts the section and opens its add form (P2-FIX-50).
+function mountForm(session: FakeSession): HTMLElement {
+  const root = mount(session);
+  root.querySelector<HTMLElement>(".link-open")?.click(); // open already where a test mounts twice
+  return root;
+}
+
 const unsubs: Array<() => void> = [];
 
 async function flush(): Promise<void> {
@@ -105,9 +113,35 @@ describe("renderLinksSection", () => {
     expect(root.textContent).not.toContain("No links.");
   });
 
-  it("empty → No links.", () => {
+  it("empty: a reader sees “No links.”, an editor only the button that opens the form", () => {
+    expect(mount(sessionWith([], "view")).textContent).toContain("No links.");
     const root = mount(sessionWith([]));
-    expect(root.textContent).toContain("No links.");
+    expect(root.textContent).toBe("Links+ Add link");
+    expect(root.querySelector(".link-form")).toBeNull();
+  });
+
+  it("“Add link” opens the form with the cursor in it; Escape leaves it, keeps the text and gives the focus back (P2-FIX-50)", () => {
+    const session = sessionWith([]);
+    const root = mountForm(session);
+    const url = root.querySelector(".link-url-input") as HTMLInputElement;
+    expect(document.activeElement).toBe(url);
+    url.value = "https://example.com/half";
+    url.dispatchEvent(new Event("input", { bubbles: true }));
+    // A change by someone else keeps the form open.
+    session.notify({ kind: "state" });
+    const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    root.querySelector(".link-url-input")?.dispatchEvent(escape);
+    expect(escape.defaultPrevented).toBe(true); // the card stays open
+    expect(root.querySelector(".link-form")).toBeNull();
+    (root.querySelector(".link-open") as HTMLElement).click();
+    expect((root.querySelector(".link-url-input") as HTMLInputElement).value).toBe("https://example.com/half");
+  });
+
+  it("a card with a kept draft shows the form at once (P2-FIX-50)", () => {
+    const session = sessionWith([]);
+    setDraft(session, CARD_ID, "link-title", "Docs");
+    const root = mount(session);
+    expect((root.querySelector(".link-title-input") as HTMLInputElement).value).toBe("Docs");
   });
 
   it("add shows each refusal message and sends nothing", async () => {
@@ -120,7 +154,7 @@ describe("renderLinksSection", () => {
     ];
     for (const [url, title, message] of cases) {
       const session = sessionWith([]);
-      const root = mount(session);
+      const root = mountForm(session);
       (root.querySelector(".link-url-input") as HTMLInputElement).value = url;
       (root.querySelector(".link-title-input") as HTMLInputElement).value = title;
       (root.querySelector(".link-add-button") as HTMLElement).click();
@@ -132,7 +166,7 @@ describe("renderLinksSection", () => {
 
   it("add success sends link.added with a new 11-char id and clears both fields", async () => {
     const session = sessionWith([]);
-    const root = mount(session);
+    const root = mountForm(session);
     (root.querySelector(".link-url-input") as HTMLInputElement).value = "  https://example.com/docs  ";
     (root.querySelector(".link-title-input") as HTMLInputElement).value = "Docs";
     (root.querySelector(".link-add-button") as HTMLElement).click();
@@ -156,7 +190,7 @@ describe("renderLinksSection", () => {
     await flush();
     expect(session.send).toHaveBeenCalledWith("link.deleted", { cardId: CARD_ID, linkId: "link0000001" });
     expect(session.state.cards[CARD_ID]?.links).toEqual([]);
-    expect(root.textContent).toContain("No links.");
+    expect(root.querySelector(".link-item")).toBeNull();
   });
 
   it("an invalid stored URL renders as plain text, never as a link", () => {
@@ -175,7 +209,7 @@ describe("renderLinksSection", () => {
 
   it("a refused add keeps both drafts in the form (P2-FIX-04a)", async () => {
     const session = sessionWith([]);
-    const root = mount(session);
+    const root = mountForm(session);
     const inner = session.send;
     session.send = vi.fn(async (type: string, data: Record<string, unknown>) => {
       if (type === "link.added") return { ok: false, code: "offline", message: "Cannot reach the server." };
@@ -202,7 +236,7 @@ describe("renderLinksSection", () => {
     });
     try {
       const session = sessionWith([]);
-      const root = mount(session);
+      const root = mountForm(session);
       session.send.mockResolvedValueOnce({ ok: false, code: "offline", message: "You are offline." });
       const url = root.querySelector(".link-url-input") as HTMLInputElement;
       url.value = "https://example.com/docs";
@@ -243,7 +277,7 @@ describe("the add-link form's error message (P2-FIX-21)", () => {
   }
 
   it("the add-link form is a panel form with Add link as its last direct child (P2-FIX-28)", () => {
-    const root = mount(sessionWith([]));
+    const root = mountForm(sessionWith([]));
     const form = root.querySelector(".link-form") as HTMLElement;
     expect(form.className).toBe("link-form panel-form");
     expect(form.lastElementChild?.textContent).toBe("Add link");
@@ -258,11 +292,14 @@ describe("the add-link form's error message (P2-FIX-21)", () => {
 
   it("stays after a change by another person, with the typed link", () => {
     const session = sessionWith([]);
-    const root = mount(session);
+    const root = mountForm(session);
     refuse(root);
     const before = root.querySelector(".link-form .field-error");
+    // The line stands under the field it is about (P2-FIX-50).
+    expect(before?.previousElementSibling?.className).toBe("link-url-input");
     session.notify({ kind: "state" });
     session.notify({ kind: "state" });
+    expect(root.querySelector(".link-form .field-error")?.previousElementSibling?.className).toBe("link-url-input");
     expect(root.querySelector(".link-form .field-error")).not.toBe(before); // the form was rebuilt
     expect(shown(root)).toBe("Links must start with http:// or https://.");
     expect((root.querySelector(".link-url-input") as HTMLInputElement).value).toBe("example.com");
@@ -272,7 +309,7 @@ describe("the add-link form's error message (P2-FIX-21)", () => {
   it("leaves when the user edits the URL or the title", () => {
     for (const field of [".link-url-input", ".link-title-input"]) {
       const session = sessionWith([]);
-      const root = mount(session);
+      const root = mountForm(session);
       refuse(root);
       session.notify({ kind: "state" });
       (root.querySelector(field) as HTMLInputElement).dispatchEvent(new Event("input", { bubbles: true }));
@@ -284,7 +321,7 @@ describe("the add-link form's error message (P2-FIX-21)", () => {
 
   it("leaves when the link is added", async () => {
     const session = sessionWith([]);
-    const root = mount(session);
+    const root = mountForm(session);
     refuse(root);
     session.notify({ kind: "state" });
     // No input event: the submit itself must clear the message.
@@ -298,7 +335,7 @@ describe("the add-link form's error message (P2-FIX-21)", () => {
 
   it("closing the panel drops the message", () => {
     const session = sessionWith([]);
-    const root = mount(session);
+    const root = mountForm(session);
     refuse(root);
     setPanelHost(null);
     const ctx = buildSectionContext(session, CARD_ID);

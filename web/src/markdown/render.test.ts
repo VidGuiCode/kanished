@@ -111,6 +111,21 @@ describe("link attributes", () => {
   });
 });
 
+describe("bare addresses", () => {
+  it("keeps the punctuation after an address as text of the sentence (P2-FIX-50)", () => {
+    for (const [source, address] of [
+      ["See https://example.com/p.", "https://example.com/p"],
+      ["(https://example.com/p)", "https://example.com/p"],
+      ["https://example.com/p, then **go**", "https://example.com/p"],
+      ["Really https://example.com/p?!", "https://example.com/p"],
+    ] as const) {
+      const frag = renderMarkdown(source);
+      expect(frag.querySelector("a")?.textContent).toBe(address);
+      expect(frag.textContent?.trim()).toBe(source.replaceAll("**", ""));
+    }
+  });
+});
+
 describe("renderInline", () => {
   it("ignores block syntax", () => {
     expect(toTree(renderInline("# x"))).toEqual(["# x"]);

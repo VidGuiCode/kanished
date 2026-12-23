@@ -4,10 +4,13 @@
 // menu can have a name, a head line and, on a phone, the form of a sheet at the bottom of the
 // screen (P2-FIX-39).
 import { h } from "./dom";
-import { focusOr, refocus } from "./focus-keep";
+import { focusKeySelector, focusOr, refocus } from "./focus-keep";
 import { renderIcon } from "./icon";
 import type { IconName } from "./icon";
+import { leave } from "./motion";
+import { enableSheetDrag } from "./sheet-drag";
 import { onLayoutChange } from "./media";
+import { dialogOpen, topPanel } from "./panels";
 
 export type MenuItem = {
   label: string;
@@ -46,6 +49,7 @@ let current: {
   onKeyDown: (ev: Event) => void;
   stopLayout: () => void;
   fallbackFocus: (() => HTMLElement) | undefined;
+  owner: HTMLElement | null; // the drawer the menu was opened from, or null on the plain page
 } | null = null;
 
 function closeCurrent(): void {
@@ -53,20 +57,59 @@ function closeCurrent(): void {
   if (c === null) return;
   current = null;
   c.anchor.setAttribute("aria-expanded", "false");
-  c.menu.remove();
-  c.scrim?.remove();
+  const key = c.anchor.getAttribute("data-focus-key");
+  if (key !== null && !c.anchor.isConnected) {
+    document.querySelector(focusKeySelector(key))?.setAttribute("aria-expanded", "false");
+  }
+  // A sheet goes down the way it came (P2-FIX-50); a small menu is just gone.
+  if (c.scrim !== null) {
+    leave(c.scrim, "fade");
+    leave(c.menu, "down");
+  } else c.menu.remove();
   document.removeEventListener("pointerdown", c.onDocDown, true);
   document.removeEventListener("keydown", c.onKeyDown, true);
   c.stopLayout();
   // The anchor may have been rebuilt while the menu was open: fall back to its focus key
   // (P2-FIX-04b).
   if (c.fallbackFocus !== undefined) focusOr(c.anchor, c.fallbackFocus);
-  else refocus(c.anchor, c.anchor.getAttribute("data-focus-key"));
+  else refocus(c.anchor, key);
+}
+
+// closeMenuOf closes the menu that was opened from panel. A drawer calls it when it closes, so a
+// menu never stands alone over the board after its card is gone (P2-FIX-50).
+export function closeMenuOf(panel: HTMLElement): void {
+  if (current?.owner === panel) closeCurrent();
+}
+
+// isMenuOpenFor reports whether the open menu belongs to the control with this focus key: a view
+// that builds the control again gives it its aria-expanded.
+export function isMenuOpenFor(focusKey: string): boolean {
+  return current?.anchor.getAttribute("data-focus-key") === focusKey;
 }
 
 // closeMenu closes the open menu, if any (a view that is replaced calls it, P2-FIX-05).
 export function closeMenu(): void {
   closeCurrent();
+}
+
+// placeMenu puts a menu that is in the page under its anchor and inside the window. An anchor low in
+// the window (the last items of a checklist, P2-FIX-40) has no room under it: the menu then opens
+// above it. Where it fits neither way it moves up as far as it must, and a menu that is higher than
+// the window scrolls (a turned phone, very large text; P2-FIX-50).
+export function placeMenu(menu: HTMLElement, anchor: HTMLElement, align: MenuOptions["align"] = "start"): void {
+  menu.style.maxHeight = `${window.innerHeight - 16}px`;
+  const rect = anchor.getBoundingClientRect();
+  const mw = menu.offsetWidth;
+  const mh = menu.offsetHeight;
+  const gap = align === "end" ? 8 : 4;
+  const wanted = align === "end" ? rect.right - mw : rect.left;
+  const left = Math.max(8, Math.min(wanted, window.innerWidth - mw - 8));
+  const below = rect.bottom + gap;
+  const above = rect.top - gap - mh;
+  const lowest = window.innerHeight - mh - 8;
+  const top = below <= lowest ? below : above >= 8 ? above : Math.max(8, lowest);
+  menu.style.left = `${left + window.scrollX}px`;
+  menu.style.top = `${top + window.scrollY}px`;
 }
 
 // openMenu opens a menu under anchor. The anchor must have aria-haspopup="menu".
@@ -78,6 +121,8 @@ export function openMenu(anchor: HTMLElement, items: MenuItem[], o: MenuOptions 
   if (o.className !== undefined) classes.push(o.className);
   const menu = h("div", { class: classes.join(" "), role: "menu" });
   if (o.label !== undefined) menu.setAttribute("aria-label", o.label);
+  // The grip says "this came up from the bottom", and a finger pulls the sheet down by it.
+  if (o.sheet === true) menu.append(h("div", { class: "menu-grip", "aria-hidden": "true" }));
   if (o.head !== undefined) menu.append(o.head);
   const buttons: HTMLButtonElement[] = [];
   const select = (b: HTMLButtonElement, onSelect: () => void): void => {
@@ -140,28 +185,16 @@ export function openMenu(anchor: HTMLElement, items: MenuItem[], o: MenuOptions 
   if (o.sheet === true) {
     scrim = h("div", { class: "menu-scrim" });
     scrim.addEventListener("click", () => closeCurrent());
+    // The strip with the grip and the head line pull the sheet down; a row is a button.
+    enableSheetDrag(menu, { isHandle: (el) => el.closest(".menu-grip, .menu-head") !== null, close: () => closeCurrent() });
     document.body.append(scrim);
   }
   document.body.append(menu);
-  if (o.sheet !== true) {
-    // Position under the anchor, kept inside the viewport. An anchor low in the window (the last
-    // items of a checklist, P2-FIX-40) has no room under it: the menu then opens above it, when
-    // it fits there.
-    const rect = anchor.getBoundingClientRect();
-    const mw = menu.offsetWidth;
-    const mh = menu.offsetHeight;
-    const gap = o.align === "end" ? 8 : 4;
-    const wanted = o.align === "end" ? rect.right - mw : rect.left;
-    const left = Math.max(8, Math.min(wanted, window.innerWidth - mw - 8));
-    const below = rect.bottom + gap;
-    const above = rect.top - gap - mh;
-    const top = below + mh > window.innerHeight - 8 && above >= 8 ? above : below;
-    menu.style.left = `${left + window.scrollX}px`;
-    menu.style.top = `${top + window.scrollY}px`;
-  }
+  if (o.sheet !== true) placeMenu(menu, anchor, o.align);
 
   const enabled = () => buttons.filter((b) => !b.disabled);
   const onKeyDown = (ev: Event) => {
+    if (dialogOpen()) return; // a question that came up over the menu has the keys
     const ke = ev as KeyboardEvent;
     if (ke.key === "Escape") {
       ke.preventDefault();
@@ -199,6 +232,6 @@ export function openMenu(anchor: HTMLElement, items: MenuItem[], o: MenuOptions 
   // The place and the form of a menu belong to the layout it was opened in: a turned phone or a
   // resized window closes it (P2-FIX-53).
   const stopLayout = onLayoutChange(closeCurrent);
-  current = { menu, scrim, anchor, onDocDown, onKeyDown, stopLayout, fallbackFocus: o.fallbackFocus };
+  current = { menu, scrim, anchor, onDocDown, onKeyDown, stopLayout, fallbackFocus: o.fallbackFocus, owner: topPanel() };
   enabled()[0]?.focus();
 }

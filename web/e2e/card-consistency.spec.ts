@@ -41,6 +41,7 @@ test.describe("card panel consistency (P2-FIX-35)", () => {
       await panel.locator(".checklist-add-input").fill(`${item} item`);
       await panel.locator(".checklist-add-button").click();
     }
+    await panel.locator(".link-open").click();
     await panel.locator(".link-url-input").fill("https://example.com/a/long/address");
     await panel.locator(".link-add-button").click();
     await expect(panel.locator(".link-item")).toHaveCount(1);

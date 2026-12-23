@@ -11,7 +11,7 @@ import type { CardLink } from "../../model/types";
 import { newId } from "../../crypto/secrets";
 import type { CardSectionContext } from "./context";
 import { renderSection } from "./context";
-import { onPanelClose, rerenderPanel } from "./panel-host";
+import { focusAfterRender, onPanelClose, rerenderPanel } from "./panel-host";
 import { clearDraft, getDraft, setDraft } from "./drafts";
 
 // The panel is the only place links are edited and there is at most one panel (card-panel.ts), so
@@ -22,6 +22,9 @@ import { clearDraft, getDraft, setDraft } from "./drafts";
 const formError = { message: "" };
 let sectionError: string | null = null;
 let stateCardId = "";
+// The add form stands behind an "Add link" button (P2-FIX-50): most cards have no links, and two
+// empty fields made every card longer. A card with a kept draft opens with the form.
+let formOpen = false;
 
 const URL_FIELD = "link-url";
 const TITLE_FIELD = "link-title";
@@ -39,23 +42,41 @@ export function renderLinksSection(ctx: CardSectionContext): HTMLElement {
     stateCardId = ctx.cardId;
     formError.message = "";
     sectionError = null;
+    formOpen = hasDraft(ctx);
   }
   const body: Node[] = [];
 
   if (ctx.card.links.length === 0) {
-    body.push(h("p", { class: "hint" }, "No links."));
+    if (!ctx.editable) body.push(h("p", { class: "hint" }, "No links."));
+  } else {
+    const list = h("ul", { class: "link-list" });
+    for (const l of ctx.card.links) list.append(renderLink(ctx, l));
+    body.push(list);
   }
-  const list = h("ul", { class: "link-list" });
-  for (const l of ctx.card.links) list.append(renderLink(ctx, l));
-  body.push(list);
 
-  if (ctx.editable) body.push(renderAddForm(ctx));
+  if (ctx.editable) body.push(formOpen ? renderAddForm(ctx) : renderOpenButton(ctx));
 
   if (sectionError !== null) {
     body.push(h("p", { class: "field-error" }, sectionError));
   }
 
   return renderSection("Links", ...body);
+}
+
+function hasDraft(ctx: CardSectionContext): boolean {
+  return [URL_FIELD, TITLE_FIELD].some((field) => (getDraft(ctx.session, ctx.cardId, field) ?? "") !== "");
+}
+
+// renderOpenButton is the button that shows the add form and puts the cursor into it.
+function renderOpenButton(ctx: CardSectionContext): HTMLElement {
+  const open = h("button", { type: "button", class: "link-open muted-button", "data-focus-key": "links:open" }, "+ Add link");
+  open.addEventListener("click", () => {
+    formOpen = true;
+    const form = renderAddForm(ctx);
+    open.replaceWith(form);
+    form.querySelector<HTMLElement>(".link-url-input")?.focus();
+  });
+  return open;
 }
 
 // renderLink renders one link: the anchor (title, or the URL when the title is empty); a link with
@@ -120,6 +141,7 @@ function renderAddForm(ctx: CardSectionContext): HTMLElement {
   title.value = getDraft(ctx.session, ctx.cardId, TITLE_FIELD) ?? "";
   // Built from the kept message on every render; typing in either field clears it.
   const err = fieldError(formError, url, title);
+  const aboutUrl = (): boolean => formError.message !== "" && !formError.message.includes("for the title");
   url.addEventListener("input", () => {
     setDraft(ctx.session, ctx.cardId, URL_FIELD, url.value);
   });
@@ -130,6 +152,7 @@ function renderAddForm(ctx: CardSectionContext): HTMLElement {
   const add = h("button", { type: "button", class: "link-add-button" }, "Add link");
   const showErr = (text: string, focus: HTMLInputElement): void => {
     err.show(text);
+    focus.after(err.el);
     focus.focus();
   };
   const submit = (): void => {
@@ -158,6 +181,7 @@ function renderAddForm(ctx: CardSectionContext): HTMLElement {
     clearDraft(ctx.session, ctx.cardId, TITLE_FIELD);
     void send(ctx, T_LINK_ADDED, { cardId: ctx.cardId, linkId: newId(8), url: trimAscii(u), title: trimAscii(t) }, () => {
       // A refused save gives both drafts back to the form (P2-FIX-04a).
+      formOpen = true;
       if (getDraft(ctx.session, ctx.cardId, URL_FIELD) === undefined &&
           getDraft(ctx.session, ctx.cardId, TITLE_FIELD) === undefined) {
         setDraft(ctx.session, ctx.cardId, URL_FIELD, u0);
@@ -179,8 +203,21 @@ function renderAddForm(ctx: CardSectionContext): HTMLElement {
     if ((ev as KeyboardEvent).key === "Enter") submit();
   });
 
-  // Fields, the error line, then the button: the order of every panel form (P2-FIX-28).
+  // Escape leaves the form and not the card; what was typed stays as a draft, as in every editor of
+  // the panel (P2-FIX-31).
+  form.addEventListener("keydown", (ev) => {
+    const ke = ev as KeyboardEvent;
+    if (ke.key !== "Escape" || ke.defaultPrevented) return;
+    ke.preventDefault();
+    formOpen = false;
+    formError.message = "";
+    focusAfterRender("links:open");
+    rerenderPanel();
+  });
+
+  // The error line stands under the field it is about, then the button (P2-FIX-28, P2-FIX-50).
   form.append(url, title, err.el, add);
+  if (aboutUrl()) url.after(err.el);
   return form;
 }
 

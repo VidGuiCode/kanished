@@ -392,7 +392,7 @@ function renderInlineInto(
         if (href !== null) {
           flush();
           out.append(makeLink(href, (a) => a.append(text(raw))));
-          i += (m[1] ?? "").length;
+          i += raw.length; // the full stop after an address is text of the sentence
           continue;
         }
       }

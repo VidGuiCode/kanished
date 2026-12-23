@@ -193,6 +193,38 @@ describe("openMoveDialog while someone else changes the board", () => {
     return sessionWith(s);
   }
 
+  it("a column with another name now is not the one that was chosen: the dialog says so first (P2-FIX-50)", async () => {
+    const session = sessionWithThree();
+    const { p } = open(session, "mover");
+    choose("colB", "second");
+    session.state.columns[1]!.title = "Blue";
+    confirm();
+    expect(session.send).not.toHaveBeenCalled();
+    expect(document.querySelector(".dialog")?.textContent).toContain("“Done” is now “Blue”. Press Move to use it.");
+    expect(selects().col.selectedOptions[0]?.textContent).toBe("Blue");
+    expect(selects().pos.value).toBe("second"); // the position stays
+    confirm();
+    await p;
+    expect(session.send).toHaveBeenCalledWith("card.moved", { cardId: "mover", columnId: "colB", after: "second" });
+  });
+
+  it("a rename or a deletion while the full-column question is open moves nothing (P2-FIX-50)", async () => {
+    for (const gone of [false, true]) {
+      const session = sessionWithThree();
+      session.state.columns[1]!.limit = 1;
+      const { p } = open(session, "mover");
+      choose("colB", "bottom");
+      confirm();
+      await vi.waitFor(() => expect(document.querySelector(".dialog h2")?.textContent).toBe("Column is full"));
+      if (gone) session.state.columns = session.state.columns.slice(0, 1);
+      else session.state.columns[1]!.title = "Blue";
+      confirm();
+      await p;
+      expect(session.send).not.toHaveBeenCalled();
+      expect(document.querySelector(".toast")?.textContent).toContain(gone ? "That column was deleted." : "“Done” is now “Blue”. The card was not moved.");
+    }
+  });
+
   it("the card goes after the chosen card, wherever that card is now", async () => {
     const session = sessionWithThree();
     const { p } = open(session, "mover");

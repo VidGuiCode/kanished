@@ -168,9 +168,10 @@
   --elev-pressed: inset 0 0 0 1px var(--edge-2);
   --elev-accent: 0 1px 2px var(--sh-2);
 
-  /* Keep the floating layer tokens shared by menus, dialogs and drawers. */
-  --glass-bg: color-mix(in srgb, var(--glass) 98%, transparent);
-  --glass-bg-strong: color-mix(in srgb, var(--glass) 99%, transparent);
+  /* The ground of menus, dialogs and drawers. It is solid: without a blur, text under it would
+     shine through (P2-FIX-50). */
+  --glass-bg: color-mix(in srgb, var(--glass) 100%, transparent);
+  --glass-bg-strong: color-mix(in srgb, var(--glass) 100%, transparent);
   --glass-border: color-mix(in srgb, var(--glass-edge) 75%, transparent);
   --canvas: linear-gradient(var(--bg), var(--bg));
 

@@ -11,6 +11,13 @@ export interface ColumnTabs {
   el: HTMLElement;
   // setActive marks one column as the one in view; every other mark is cleared.
   setActive(columnId: string): void;
+  // headFor marks the column the board starts to slide to. The columns it slides past do not take
+  // the mark, until the board has arrived, a finger or the wheel stops it, or the time a slide
+  // takes is over (P2-FIX-50).
+  headFor(columnId: string): void;
+  // heading is that column while the board is on its way, or null. A board that is built again
+  // meanwhile goes there at once.
+  heading(): string | null;
   // watch follows the columns container's scroll position: an IntersectionObserver where the
   // browser has one, else a throttled scroll handler. Returns the cleanup function.
   watch(container: HTMLElement): () => void;
@@ -18,6 +25,7 @@ export interface ColumnTabs {
 
 const OBSERVER_THRESHOLD = 0.6;
 const SCROLL_THROTTLE_MS = 100;
+const SLIDE_MS = 1200; // longer than any browser's smooth scroll
 
 // renderColumnTabs renders the switcher. counts holds the visible card count per column (the
 // board's filtered set); without it the tabs count every card that is not archived. A column with
@@ -42,7 +50,7 @@ export function renderColumnTabs(
   const countOf = (columnId: string): number => o.counts?.[columnId] ?? cardsIn(columnId);
 
   for (const col of state.columns) {
-    const b = h("button", { type: "button", class: "column-tab", "data-column-id": col.columnId });
+    const b = h("button", { type: "button", class: "column-tab", "data-column-id": col.columnId, "data-focus-key": `column-tab:${col.columnId}` });
     // The name and the count are two parts (P2-FIX-33): a long name is cut with an ellipsis by
     // CSS and the count stays in view. The text of the button is still "<name> (<count>)", so the
     // whole name is its accessible name.
@@ -86,6 +94,30 @@ export function renderColumnTabs(
     }
   };
 
+  let goal: string | null = null;
+  let slide: ReturnType<typeof setTimeout> | undefined;
+  // What the scroll position says; watch() knows it.
+  let inView = (): string => "";
+  // From now on the scroll position counts again.
+  const slideOver = (): void => {
+    clearTimeout(slide);
+    if (goal === null) return;
+    goal = null;
+    seenInView(inView());
+  };
+  const headFor = (columnId: string): void => {
+    clearTimeout(slide);
+    goal = buttons.has(columnId) ? columnId : null;
+    setActive(columnId);
+    slide = setTimeout(slideOver, SLIDE_MS);
+  };
+  // seenInView takes the column the scroll position names.
+  const seenInView = (columnId: string): void => {
+    if (columnId === "" || (goal !== null && columnId !== goal)) return;
+    goal = null;
+    setActive(columnId);
+  };
+
   const watch = (container: HTMLElement): (() => void) => {
     const columnsOf = (): HTMLElement[] =>
       Array.from(container.querySelectorAll<HTMLElement>("[data-column-id]"));
@@ -105,27 +137,43 @@ export function renderColumnTabs(
       return bestId;
     };
 
+    // Someone who takes over with a finger or the wheel ends the slide.
+    inView = nearest;
+    container.addEventListener("pointerdown", slideOver, { passive: true });
+    container.addEventListener("wheel", slideOver, { passive: true });
+    const stopSlide = (): void => {
+      clearTimeout(slide);
+      container.removeEventListener("pointerdown", slideOver);
+      container.removeEventListener("wheel", slideOver);
+    };
+
     if (typeof IntersectionObserver === "function") {
       const seen = new Map<Element, number>();
+      inView = (): string => {
+        let bestId = "";
+        let best = OBSERVER_THRESHOLD;
+        for (const col of columnsOf()) {
+          const id = col.getAttribute("data-column-id");
+          const ratio = seen.get(col) ?? 0;
+          if (id !== null && ratio >= best) {
+            best = ratio;
+            bestId = id;
+          }
+        }
+        return bestId;
+      };
       const observer = new IntersectionObserver(
         (entries) => {
           for (const entry of entries) seen.set(entry.target, entry.intersectionRatio);
-          let bestId = "";
-          let best = OBSERVER_THRESHOLD;
-          for (const col of columnsOf()) {
-            const id = col.getAttribute("data-column-id");
-            const ratio = seen.get(col) ?? 0;
-            if (id !== null && ratio >= best) {
-              best = ratio;
-              bestId = id;
-            }
-          }
-          if (bestId !== "") setActive(bestId);
+          seenInView(inView());
         },
         { root: container, threshold: [OBSERVER_THRESHOLD] },
       );
       for (const col of columnsOf()) observer.observe(col);
-      return () => observer.disconnect();
+      return () => {
+        observer.disconnect();
+        stopSlide();
+      };
     }
 
     // No IntersectionObserver: a throttled scroll handler follows the scroll position.
@@ -134,17 +182,17 @@ export function renderColumnTabs(
       if (timer !== null) return;
       timer = setTimeout(() => {
         timer = null;
-        const id = nearest();
-        if (id !== "") setActive(id);
+        seenInView(nearest());
       }, SCROLL_THROTTLE_MS);
     };
     container.addEventListener("scroll", onScroll, { passive: true });
-    setActive(nearest());
+    seenInView(nearest());
     return () => {
+      stopSlide();
       container.removeEventListener("scroll", onScroll);
       if (timer !== null) clearTimeout(timer);
     };
   };
 
-  return { el, setActive, watch };
+  return { el, setActive, headFor, heading: () => goal, watch };
 }

@@ -4,6 +4,7 @@ import { makeCard, makeFakeSession, makeState } from "../testutil/fakes";
 import { messageFor } from "../api/messages";
 import { rebuilding } from "../ui/focus-keep";
 import { closeAllDialogs } from "../ui/dialog";
+import { closeMenu } from "../ui/menu";
 
 async function flush(): Promise<void> {
   for (let i = 0; i < 30; i++) await Promise.resolve();
@@ -45,6 +46,7 @@ describe("openCardPanel", () => {
   ])("duplicate clicks on %s send once and a refusal lets the user retry", async (field, button, text) => {
     const { session, returnFocus } = setup();
     openCardPanel(session, "card1", { returnFocus });
+    document.querySelector<HTMLElement>(".link-open")?.click(); // the link fields stand behind it
     refuseNext(session, "offline");
     const input = () => document.querySelector<HTMLInputElement>("." + field)!;
     const add = () => document.querySelector<HTMLButtonElement>("." + button)!;
@@ -628,11 +630,74 @@ describe("the panel editors' error messages (P2-FIX-21)", () => {
 // filled lists the buttons that still show as the filled accent button: every other button carries
 // one of the quiet styles, or is drawn as a link (a blocker's title).
 function filled(root: Element): string[] {
-  const quiet = ["secondary-button", "danger-button", "muted-button", "remove-button", "icon-button", "dep-card"];
+  const quiet = ["secondary-button", "danger-button", "muted-button", "quiet-button", "remove-button", "icon-button", "dep-card"];
   return Array.from(root.querySelectorAll("button"))
     .filter((b) => !quiet.some((c) => b.classList.contains(c)))
     .map((b) => b.classList[0] ?? "");
 }
+
+describe("the top bar of the card (P2-FIX-50)", () => {
+  afterEach(() => {
+    closeMenu();
+    document.body.replaceChildren();
+    document.body.className = "";
+    vi.unstubAllGlobals();
+  });
+
+  it("the column is a button: its menu lists the columns, ticks this one and moves the card to the end of another", async () => {
+    const { session, state, returnFocus } = setup();
+    state.columns[1]!.cards = ["card9"];
+    state.cards.card9 = makeCard({ title: "Last one", columnId: state.columns[1]!.columnId });
+    openCardPanel(session, "card1", { returnFocus });
+    const button = document.querySelector("button.card-panel-column") as HTMLElement;
+    button.click();
+    const items = Array.from(document.querySelectorAll<HTMLElement>(".menu-item"));
+    expect(items.map((i) => i.textContent)).toEqual(state.columns.map((c) => c.title));
+    expect(items.map((i) => i.getAttribute("aria-checked"))).toEqual(["true", "false"]);
+    items[1]!.click();
+    await flush();
+    expect(session.send).toHaveBeenCalledWith("card.moved", { cardId: "card1", columnId: state.columns[1]!.columnId, after: "card9" });
+    expect(document.querySelector(".toast")?.textContent).toContain(`Moved to ${state.columns[1]!.title}`);
+    expect(document.activeElement).toBe(document.querySelector(".card-panel-column"));
+  });
+
+  it("choosing the card's own column sends nothing; a reader and an archived card have no button", async () => {
+    const { session, returnFocus } = setup();
+    openCardPanel(session, "card1", { returnFocus });
+    (document.querySelector("button.card-panel-column") as HTMLElement).click();
+    (document.querySelector(".menu-item") as HTMLElement).click();
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+    const view = setup("view");
+    openCardPanel(view.session, "card1", { returnFocus });
+    expect(document.querySelector(".card-panel-column")?.tagName).toBe("P");
+    const gone = setup("edit", { archived: true });
+    openCardPanel(gone.session, "card1", { returnFocus });
+    expect(document.querySelector(".card-panel-column")?.tagName).toBe("P");
+  });
+
+  it("a phone that is turned while a card is open changes the panel between sheet and drawer", () => {
+    let flip: (ev: { matches: boolean }) => void = () => {};
+    const removed = vi.fn();
+    vi.stubGlobal("matchMedia", () => ({
+      matches: true,
+      addEventListener: (_: string, cb: typeof flip) => (flip = cb),
+      removeEventListener: removed,
+    }));
+    const { session, returnFocus } = setup();
+    openCardPanel(session, "card1", { returnFocus });
+    const panel = document.querySelector(".card-panel") as HTMLElement;
+    const seen = () => [panel.classList.contains("card-panel-sheet"), document.body.classList.contains("sheet-open")];
+    expect(seen()).toEqual([true, true]);
+    flip({ matches: false });
+    expect(seen()).toEqual([false, false]);
+    flip({ matches: true });
+    expect(seen()).toEqual([true, true]);
+    (document.querySelector(".card-panel-close") as HTMLElement).click();
+    expect(document.body.classList.contains("sheet-open")).toBe(false);
+    expect(removed).toHaveBeenCalled();
+  });
+});
 
 describe("the panel's button hierarchy (P2-FIX-23)", () => {
   afterEach(() => {
@@ -643,9 +708,12 @@ describe("the panel's button hierarchy (P2-FIX-23)", () => {
     const { session, returnFocus } = setup();
     openCardPanel(session, "card1", { returnFocus });
     const panel = document.querySelector(".card-panel") as HTMLElement;
+    expect(filled(panel)).toEqual(["checklist-add-button", "comment-add-button"]);
+    (panel.querySelector(".link-open") as HTMLElement).click();
     expect(filled(panel)).toEqual(["checklist-add-button", "link-add-button", "comment-add-button"]);
-    for (const opener of [".card-panel-edit-title", ".card-panel-edit-desc", ".assignee-assign", ".label-edit", ".dep-add"]) {
-      expect(panel.querySelector(opener)?.classList.contains("secondary-button"), opener).toBe(true);
+    // What changes a section is a quiet button beside its heading (P2-FIX-50).
+    for (const opener of [".card-panel-edit-desc", ".assignee-assign", ".label-edit", ".dep-add"]) {
+      expect(panel.querySelector(`.card-section-head > h3 + ${opener}`)?.classList.contains("quiet-button"), opener).toBe(true);
     }
   });
 
@@ -886,6 +954,7 @@ describe("typed text is never lost and the focus comes back (P2-FIX-31)", () => 
     openCardPanel(session, "card1", { returnFocus });
     type(".comment-add-input", "half a comment");
     type(".checklist-add-input", "half an item");
+    q(".link-open").click();
     type(".link-url-input", "https://example.com/half");
     type(".link-title-input", "Half a title");
     q(".drawer-backdrop").click();

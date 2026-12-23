@@ -7,7 +7,7 @@ import { memberIdsSorted } from "../members";
 import { renderAvatar } from "../../ui/avatar";
 import { h } from "../../ui/dom";
 import type { CardSectionContext } from "./context";
-import { renderSection } from "./context";
+import { renderSection, withAction } from "./context";
 import { onPanelClose, rerenderPanel } from "./panel-host";
 
 // The picker is open for at most one section (one panel), kept here between re-renders.
@@ -31,6 +31,7 @@ export function renderAssigneesSection(ctx: CardSectionContext): HTMLElement {
     pickerOpen = false;
   }
   const body: Node[] = [];
+  let action: HTMLElement | null = null;
 
   const list = h("ul", { class: "assignee-list" });
   for (const id of ctx.card.assignees) {
@@ -53,7 +54,7 @@ export function renderAssigneesSection(ctx: CardSectionContext): HTMLElement {
   if (ctx.editable) {
     const toggle = h("button", {
       type: "button",
-      class: "assignee-assign secondary-button compact-button",
+      class: "assignee-assign quiet-button",
       "aria-expanded": String(pickerOpen),
       "data-focus-key": "assignees:toggle",
     }, "Assign");
@@ -67,7 +68,7 @@ export function renderAssigneesSection(ctx: CardSectionContext): HTMLElement {
         toggleInDom()?.focus();
       }
     });
-    body.push(toggle);
+    action = toggle;
 
     if (pickerOpen) {
       const box = h("div", { class: "assignee-picker", role: "group", "aria-label": "Assign to" });
@@ -102,7 +103,7 @@ export function renderAssigneesSection(ctx: CardSectionContext): HTMLElement {
     }
   }
 
-  const section = renderSection("Assignees", ...body);
+  const section = withAction(renderSection("Assignees", ...body), action);
   syncOutsideListener();
   return section;
 }

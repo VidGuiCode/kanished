@@ -18,13 +18,16 @@ import { confirmDialog } from "../ui/dialog";
 import { h } from "../ui/dom";
 import { draftErrorSlot, fieldError } from "../ui/field-error";
 import type { FieldError } from "../ui/field-error";
-import { focusKeySelector, isRebuilding } from "../ui/focus-keep";
-import { openMenu } from "../ui/menu";
-import type { MenuItem } from "../ui/menu";
+import { focusKeySelector, isRebuilding, nothingFocused } from "../ui/focus-keep";
+import { closeMenu, isMenuOpenFor, openMenu } from "../ui/menu";
+import type { MenuItem, MenuOptions } from "../ui/menu";
 import { checkText } from "../ui/text";
 import { openCardPanel } from "./card-panel";
 import { openMoveDialog } from "./move-dialog";
+import { columnChoices } from "./quick-move";
+import { isPhoneLayout } from "../ui/media";
 import { announce } from "../ui/announce";
+import { showToast } from "../ui/toast";
 import { confirmColumnLimit, promptColumnLimit } from "./column-limit";
 import { offerArchiveUndo } from "./archive-undo";
 import { askOverwrite, followStored, inEditorNote, renderChangedNote, wouldOverwrite } from "./card/overwrite";
@@ -163,29 +166,99 @@ export function columnMenuItems(ctx: ColumnCtx, col: Column): MenuItem[] {
   return items;
 }
 
+// The open column menu: its button, its column, and what the menu says and offers of it: the name,
+// the Done mark, the place and the neighbours that Move left and Move right pass.
+let shownMenu: { focusKey: string; columnId: string; title: string; looks: string } | null = null;
+
+const looksOf = (columns: readonly Column[], columnId: string): string => {
+  const at = columns.findIndex((c) => c.columnId === columnId);
+  return JSON.stringify([columns[at]?.title, columns[at]?.done, at, columns[at - 1]?.columnId, columns[at + 1]?.columnId]);
+};
+
+// openColumnMenu opens the actions of a column under button.
+export function openColumnMenu(ctx: ColumnCtx, col: Column, button: HTMLElement, o: MenuOptions = {}): void {
+  openMenu(button, columnMenuItems(ctx, col), o);
+  const focusKey = button.getAttribute("data-focus-key") ?? "";
+  shownMenu = { focusKey, columnId: col.columnId, title: col.title, looks: looksOf(ctx.state.columns, col.columnId) };
+}
+
+// closeStaleColumnMenu closes the open column menu when its column was renamed, moved or deleted
+// meanwhile, and says why: the person chose the actions of a column under its old name, and Delete
+// must not hit another one. The board calls it after every change (P2-FIX-50).
+export function closeStaleColumnMenu(columns: readonly Column[]): void {
+  const shown = shownMenu;
+  if (shown === null) return;
+  if (!isMenuOpenFor(shown.focusKey)) {
+    shownMenu = null;
+    return;
+  }
+  if (looksOf(columns, shown.columnId) === shown.looks) return;
+  shownMenu = null;
+  closeMenu();
+  const now = columns.find((c) => c.columnId === shown.columnId);
+  const text =
+    now === undefined
+      ? `“${shown.title}” was deleted.`
+      : now.title !== shown.title
+        ? `“${shown.title}” is now “${now.title}”.`
+        : "The columns changed. Open the menu again.";
+  showToast({ text, alert: true });
+}
+
+// A board with more columns than this has too many rows for the sheet: "Move to…" lists them.
+const MAX_QUICK_COLUMNS = 5;
+
+// quickMoves lists "Move to <column>" for every column but the card's own.
+function quickMoves(ctx: ColumnCtx, cardId: string): MenuItem[] {
+  return columnChoices(ctx.session, cardId)
+    .filter((c) => c.checked !== true)
+    .map(({ label, onSelect }) => ({ label: `Move to ${label}`, icon: "move", onSelect }));
+}
+
+// The add-card form that has added a card since it was opened (its form key).
+let addedIn: string | null = null;
+
+// showTile scrolls a long column to the card that was just added at its end (P2-FIX-50).
+function showTile(cardId: string): void {
+  const tile = document.querySelector<HTMLElement>(focusKeySelector(`card:${cardId}`));
+  if (tile !== null && typeof tile.scrollIntoView === "function") tile.scrollIntoView({ block: "nearest" });
+}
+
 // deleteColumn deletes a column and asks first while it holds cards (FR-BOARD-02). It reads the
-// column as it is now: other people add cards while the menu or the question is open, and a card
-// the person was not asked about brings the question again.
+// column as it is now: other people add cards or rename it while the menu or the question is open,
+// and a card or a name the person was not asked about brings the question again.
 async function deleteColumn(ctx: ColumnCtx, columnId: string): Promise<void> {
   let agreed: readonly string[] = [];
+  let name: string | null = null;
   for (;;) {
     const col = ctx.session.state.columns.find((c) => c.columnId === columnId);
     if (col === undefined) return; // someone else deleted it
-    if (col.cards.every((id) => agreed.includes(id))) break;
+    if (col.cards.every((id) => agreed.includes(id)) && (name === null || name === col.title)) break;
     agreed = col.cards;
+    name = col.title;
     const n = agreed.length;
     const ok = await confirmDialog({
       title: `Delete column “${col.title}”?`,
       message:
-        n === 1
-          ? "Its 1 card is archived; you can restore it from Archived."
-          : `Its ${n} cards are archived; you can restore them from Archived.`,
+        n === 0
+          ? "It has no cards."
+          : n === 1
+            ? "Its 1 card is archived; you can restore it from Archived."
+            : `Its ${n} cards are archived; you can restore them from Archived.`,
       confirmLabel: "Delete column",
       danger: true,
     });
     if (!ok) return;
   }
-  await ctx.save(T_COLUMN_DELETED, { columnId }, newId(16));
+  const at = ctx.session.state.columns.findIndex((c) => c.columnId === columnId);
+  if (!(await ctx.save(T_COLUMN_DELETED, { columnId }, newId(16)))) return;
+  // The menu button that had the focus is gone with its column: go on with a neighbour.
+  const left = ctx.session.state.columns;
+  const next = left[Math.min(at, left.length - 1)];
+  if (next !== undefined && nothingFocused()) {
+    const key = isPhoneLayout() ? "column-tabs-menu" : `col-menu:${next.columnId}`;
+    document.querySelector<HTMLElement>(focusKeySelector(key))?.focus();
+  }
 }
 
 // renderColumn renders one column section. `visible` (P2-14) is the filter bar's list of visible
@@ -324,7 +397,7 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
       },
       "⋯",
     );
-    menuButton.addEventListener("click", () => openMenu(menuButton, columnMenuItems(ctx, col)));
+    menuButton.addEventListener("click", () => openColumnMenu(ctx, col, menuButton));
     header.append(menuButton);
   }
   section.append(header);
@@ -460,9 +533,11 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
         "⋯",
       );
       actions.addEventListener("click", () => {
-        openMenu(actions, [
+        const phone = isPhoneLayout();
+        const items: MenuItem[] = [
           {
             label: "Open",
+            icon: phone ? "pencil" : undefined,
             onSelect: () =>
               openCardPanel(ctx.session, cardId, {
                 // Back to the tile's actions menu, or the tile itself when the menu is gone.
@@ -473,14 +548,19 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
                 onManageLabels: ctx.onManageLabels,
               }),
           },
+          // On a phone a card cannot be dragged past the screen's edge in one move, so the sheet has
+          // a row for each other column of a small board (P2-FIX-50).
+          ...(phone && ctx.state.columns.length <= MAX_QUICK_COLUMNS ? quickMoves(ctx, cardId) : []),
           {
             label: "Move to…",
+            icon: phone ? "sort" : undefined,
             onSelect: () => {
               void openMoveDialog(ctx.session, cardId);
             },
           },
           {
             label: "Archive",
+            icon: phone ? "archive" : undefined,
             onSelect: () => {
               // The card leaves the board at once, so a line says what happened and offers the
               // way back (P2-FIX-34).
@@ -489,7 +569,14 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
               });
             },
           },
-        ]);
+        ];
+        openMenu(
+          actions,
+          items,
+          phone
+            ? { label: `Actions for ${card.title}`, sheet: true, head: h("div", { class: "menu-head" }, h("strong", { class: "menu-head-name" }, card.title)) }
+            : {},
+        );
       });
       li.append(actions);
     }
@@ -519,7 +606,10 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
       ta.value = ctx.draft(addKey);
       const err = formError(ctx, addKey, ta);
       const add = h("button", { type: "button", class: "add-card-submit" }, "Add");
-      const cancel = h("button", { type: "button", class: "add-card-cancel" }, "Cancel");
+      // After the first card there is nothing left to cancel: the button says "Done". With a title
+      // in the field it says "Cancel" again, because it throws that title away (P2-FIX-50).
+      const leaveWord = (): string => (addedIn === addKey && ta.value.trim() === "" ? "Done" : "Cancel");
+      const cancel = h("button", { type: "button", class: "add-card-cancel" }, leaveWord());
       const submit = () => {
         if (add.disabled) return;
         const raw = ta.value;
@@ -547,11 +637,14 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
           // Clear the submitted draft immediately. A refusal restores it unless the user
           // has already typed another card (P2-FIX-04b).
           ctx.setDraft(addKey, "");
+          const cardId = newId(8);
+          addedIn = addKey; // before the save: the board shows the card and the form at once
           const ok = await ctx.save(
             T_CARD_CREATED,
-            { cardId: newId(8), columnId: col.columnId, title: c.value, after: lastCard },
+            { cardId, columnId: col.columnId, title: c.value, after: lastCard },
             newId(16),
           );
+          if (ok) showTile(cardId);
           if (!ok && ctx.draft(addKey) === "") {
             ctx.setDraft(addKey, raw);
             ctx.rerender();
@@ -565,7 +658,10 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
         ctx.setDraft(addKey, "");
         ctx.rerender();
       });
-      ta.addEventListener("input", () => ctx.setDraft(addKey, ta.value));
+      ta.addEventListener("input", () => {
+        ctx.setDraft(addKey, ta.value);
+        cancel.textContent = leaveWord();
+      });
       ta.addEventListener("keydown", (ev) => {
         const ke = ev as KeyboardEvent;
         if (ke.key === "Enter" && !ke.shiftKey) {
@@ -598,6 +694,7 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
         "+ Add card",
       );
       addBtn.addEventListener("click", () => {
+        addedIn = null;
         ctx.setFormOpen(addKey, true);
         ctx.rerender();
       });

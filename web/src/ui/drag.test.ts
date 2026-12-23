@@ -364,6 +364,35 @@ describe("enableDrag on the phone layout (P2-FIX-19)", () => {
     expect(onCardDrop.mock.calls[0]?.[1]).toBe("colC");
   });
 
+  it("a list that goes on under the window scrolls the page (P2-FIX-50)", async () => {
+    const { board, colA, card1, card2 } = buildBoard();
+    // A turned phone: the window is 390 high, the list is as long as its cards.
+    const height = window.innerHeight;
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 390 });
+    let y = 0;
+    Object.defineProperty(document.documentElement, "scrollTop", { configurable: true, get: () => y, set: (v: number) => (y = Math.max(0, Math.min(500, v))) });
+    const at = (el: Element, top: number, bottom: number): void => {
+      el.getBoundingClientRect = () => new DOMRect(0, top - y, 200, bottom - top);
+    };
+    Object.defineProperty(colA.list, "scrollTop", { get: () => 0, set: () => undefined }); // the list itself does not scroll
+    at(colA.list, 90, 880);
+    at(card1, 100, 140);
+    at(card2, 700, 740);
+    try {
+      const onCardDrop = vi.fn();
+      enableDrag(board, { canEdit: () => true, onCardDrop, onColumnDrop: vi.fn() });
+      card1.dispatchEvent(pe("pointerdown", 10, 120, "touch"));
+      await wait(350);
+      board.dispatchEvent(pe("pointermove", 150, 386, "touch"));
+      await advanceUntil(() => y >= 490, "scroll to the end of the list"); // its end at 880 is in the window then
+      board.dispatchEvent(pe("pointerup", 150, 386, "touch"));
+      expect(onCardDrop).toHaveBeenCalledWith("card1", "colA", "card2");
+    } finally {
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: height });
+      delete (document.documentElement as { scrollTop?: unknown }).scrollTop;
+    }
+  });
+
   it("no scrolling away from the edges", async () => {
     const { board, card1 } = buildBoard();
     rect(board, { left: 0, right: 360, top: 0, bottom: 600 });

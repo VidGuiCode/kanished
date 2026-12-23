@@ -14,7 +14,7 @@ import { h } from "../ui/dom";
 import { fieldError } from "../ui/field-error";
 import { focusKeySelector } from "../ui/focus-keep";
 import { renderLabelChip } from "../ui/label-chip";
-import { isPhoneLayout } from "../ui/media";
+import { hasTouchKeyboard } from "../ui/media";
 import { openMenu } from "../ui/menu";
 import { renderSidePanel } from "../ui/side-panel";
 
@@ -143,7 +143,7 @@ export function renderLabelManager(session: RoomSession, o: { onClose: () => voi
     },
     // Not the name field on a phone: its focus opens the keyboard and scrolls the heading, with
     // Close and the labels, off the screen (P2-FIX-54).
-    initialFocus: (panel) => panel.querySelector<HTMLElement>(editable && !isPhoneLayout() ? ".label-name-input" : ".labels-close"),
+    initialFocus: (panel) => panel.querySelector<HTMLElement>(editable && !hasTouchKeyboard() ? ".label-name-input" : ".labels-close"),
     onClose: o.onClose,
   });
   return sp.panel;
@@ -222,7 +222,7 @@ function newLabelForm(
       draft.color = color;
     },
   });
-  const create = h("button", { type: "button", class: "label-create" }, "Create");
+  const create = h("button", { type: "button", class: "label-create", "data-focus-key": "label:create" }, "Create");
   const submit = () => {
     const name = trimAscii(input.value);
     if (name === "") {

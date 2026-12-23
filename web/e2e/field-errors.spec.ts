@@ -27,6 +27,7 @@ test.describe("inline error messages survive live updates (P2-FIX-21)", () => {
     await addCard(page, "To do", first);
     await card(b, first).click();
     const form = b.locator(".card-panel .link-form");
+    await b.locator(".card-panel .link-open").click();
     await form.locator(".link-url-input").fill("example.com");
     await form.locator(".link-add-button").click();
     const error = form.locator(".field-error");

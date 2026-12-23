@@ -161,6 +161,50 @@ describe("renderColumnTabs", () => {
     expect(activeText(tabs.el)).toBe("To do (2)");
   });
 
+  it("a column the board slides past does not take the mark from the chosen one (P2-FIX-50)", () => {
+    const seen: { cb: IntersectionObserverCallback | null } = { cb: null };
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(cb: IntersectionObserverCallback) {
+          seen.cb = cb;
+        }
+        observe(): void {}
+        disconnect(): void {}
+      },
+    );
+    const tabs = renderColumnTabs(makeState(), { scrollTo: vi.fn() });
+    const container = columnsContainer(["colA", "colB"]);
+    tabs.watch(container);
+    const show = (id: string, ratio: number): void =>
+      seen.cb?.([{ target: container.querySelector(`[data-column-id="${id}"]`), intersectionRatio: ratio } as unknown as IntersectionObserverEntry], {} as IntersectionObserver);
+
+    tabs.headFor("colB");
+    show("colA", 0.9); // on the way
+    expect(activeText(tabs.el)).toBe("Done (0)");
+    expect(tabs.heading()).toBe("colB");
+    show("colA", 0);
+    show("colB", 0.9); // there
+    expect(tabs.heading()).toBeNull();
+    show("colB", 0);
+    show("colA", 0.9); // from now on the scroll position counts again
+    expect(activeText(tabs.el)).toBe("To do (2)");
+
+    // A slide that never arrives (something else moved the board) ends by itself.
+    vi.useFakeTimers();
+    tabs.headFor("colB");
+    vi.advanceTimersByTime(1200);
+    expect(tabs.heading()).toBeNull();
+    expect(activeText(tabs.el)).toBe("To do (2)");
+    vi.useRealTimers();
+
+    // A finger stops the board on its way: the column in view is the one it stopped at.
+    tabs.headFor("colB");
+    container.dispatchEvent(new Event("pointerdown"));
+    expect(activeText(tabs.el)).toBe("To do (2)");
+    expect(tabs.heading()).toBeNull();
+  });
+
   it("uses an IntersectionObserver with the 0.6 threshold when the browser has one", () => {
     const observed: Element[] = [];
     // Held in an object: a bare `let` would stay narrowed to null for the checks below.

@@ -33,6 +33,9 @@ function mount(session: RoomSession, cardId: string, now: () => number): HTMLEle
   const root = document.createElement("div");
   root.append(renderHistorySection(ctx, now));
   document.body.append(root);
+  // The section starts closed (P2-FIX-50) and stays open for its card: open it when it is not.
+  const toggle = root.querySelector(".history-toggle") as HTMLElement;
+  if (toggle.getAttribute("aria-expanded") === "false") toggle.click();
   return root;
 }
 
@@ -41,6 +44,22 @@ afterEach(() => {
 });
 
 describe("renderHistorySection", () => {
+  it("starts closed, opens and closes with its heading, and a redraw keeps it open (P2-FIX-50)", () => {
+    const session = sessionWithHistory("card0000050", 3);
+    const ctx = buildSectionContext(session, "card0000050")!;
+    const section = renderHistorySection(ctx, () => Date.now());
+    const toggle = section.querySelector("h3 > .history-toggle") as HTMLElement;
+    const box = section.querySelector("#card-history") as HTMLElement;
+    expect([toggle.getAttribute("aria-expanded"), box.hidden, box.childElementCount]).toEqual(["false", true, 0]);
+    toggle.click();
+    expect([toggle.getAttribute("aria-expanded"), box.hidden]).toEqual(["true", false]);
+    expect(box.querySelectorAll(".history-line")).toHaveLength(3);
+    const redrawn = renderHistorySection(ctx, () => Date.now());
+    expect(redrawn.querySelectorAll(".history-line")).toHaveLength(3);
+    (redrawn.querySelector(".history-toggle") as HTMLElement).click();
+    expect((redrawn.querySelector("#card-history") as HTMLElement).hidden).toBe(true);
+  });
+
   it("a time no Date can hold does not stop the section (reducer-7)", () => {
     const session = sessionWithHistory("card0000001", 3);
     session.state.cards["card0000001"]!.history[1]!.at = 9e15;

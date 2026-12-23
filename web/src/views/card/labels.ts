@@ -6,7 +6,7 @@ import { T_CARD_LABELED, T_CARD_UNLABELED } from "../../model/types";
 import { h } from "../../ui/dom";
 import { renderLabelChip } from "../../ui/label-chip";
 import type { CardSectionContext } from "./context";
-import { renderSection } from "./context";
+import { renderSection, withAction } from "./context";
 import { onPanelClose, openLabelManager, rerenderPanel } from "./panel-host";
 
 // The picker is open for at most one section (one panel), kept here between re-renders.
@@ -30,6 +30,7 @@ export function renderLabelsSection(ctx: CardSectionContext): HTMLElement {
     pickerOpen = false;
   }
   const body: Node[] = [];
+  let action: HTMLElement | null = null;
 
   const chips = h("div", { class: "label-chips" });
   for (const id of ctx.card.labels) {
@@ -42,7 +43,7 @@ export function renderLabelsSection(ctx: CardSectionContext): HTMLElement {
   if (ctx.editable) {
     const toggle = h("button", {
       type: "button",
-      class: "label-edit secondary-button compact-button",
+      class: "label-edit quiet-button",
       "aria-expanded": String(pickerOpen),
       "data-focus-key": "labels:toggle",
     }, "Edit labels");
@@ -56,7 +57,7 @@ export function renderLabelsSection(ctx: CardSectionContext): HTMLElement {
         toggleInDom()?.focus();
       }
     });
-    body.push(toggle);
+    action = toggle;
 
     if (pickerOpen) {
       const labels = sortedLabels(ctx.state);
@@ -103,7 +104,7 @@ export function renderLabelsSection(ctx: CardSectionContext): HTMLElement {
     }
   }
 
-  const section = renderSection("Labels", ...body);
+  const section = withAction(renderSection("Labels", ...body), action);
   syncOutsideListener();
   return section;
 }

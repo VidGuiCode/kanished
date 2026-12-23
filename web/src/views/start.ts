@@ -10,7 +10,7 @@ import { clear, h } from "../ui/dom";
 import { announceAlert } from "../ui/announce";
 import { renderBrandMark } from "../ui/brand";
 import { openDialog } from "../ui/dialog";
-import { isPhoneLayout, onLayoutChange } from "../ui/media";
+import { hasTouchKeyboard, isPhoneLayout, onLayoutChange } from "../ui/media";
 import { listRooms } from "../device/rooms";
 import { renderDeviceRooms } from "./device-rooms";
 import { showCreatedRoom } from "./room";
@@ -91,7 +91,7 @@ export function renderStartView(root: HTMLElement): void {
   root.append(form);
   // The cursor starts in "Room name" (P2-FIX-37): creating a room needs no click first. Not on a
   // phone, where the focus opens the keyboard over the page (P2-FIX-54).
-  if (!isPhoneLayout()) roomName.focus();
+  if (!hasTouchKeyboard()) roomName.focus();
 
   // "Rooms on this device" below the create form (P2-03, FR-UI-01). On a phone the form fills the
   // screen, so a list with rooms stands above it: a known room opens with one tap (P2-FIX-54).

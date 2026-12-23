@@ -117,6 +117,12 @@ export function refocus(el: HTMLElement | null, key: string | null): boolean {
   return false;
 }
 
+// nothingFocused reports whether the focus has fallen to the page itself, which happens when the
+// element that had it left the page or was disabled.
+export function nothingFocused(): boolean {
+  return document.activeElement === null || document.activeElement === document.body;
+}
+
 // focusOr gives the focus to el, or to fallback() when el cannot take it: it left the page, or the
 // layout changed since and hides it (P2-FIX-53).
 export function focusOr(el: HTMLElement | null, fallback: () => HTMLElement): void {

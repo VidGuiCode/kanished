@@ -139,6 +139,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MCP bridge: kanished mcp --token runs the board tools locally over stdio; the server never sees the room key (P3-06)
 
 ### Changed
+- The card: its column is a button at the top that moves the card, and that bar stays in view while the title
+  scrolls away. Edit, Assign, Edit labels and Add blocker stand beside their headings, "Add link" opens the
+  link fields, and the history opens with its heading (P2-FIX-50)
+- On a phone a drawer or a menu sheet can be pulled down to close it, the `⋯` of a card opens a sheet with
+  "Move to" for each column, each date has a line of its own, and Move, Archive and Delete make room for the
+  keyboard while you type (P2-FIX-50)
+- On a phone Share is an icon, so the name of the room has more room, and the name no longer jumps when a
+  change is saved (P2-FIX-50)
+- The small Remove, Clear and Delete buttons have no outline until they are pointed at or focused (P2-FIX-50)
+- After a card is added, the form's second button says "Done" and the list scrolls to the new card (P2-FIX-50)
 - Cards and columns glide to their new place after a drop, a sort, a filter or a change by someone else;
   drawers, sheets, dialogs and messages slide in and out. "Reduce motion" turns all of it off (P2-FIX-49)
 - “Move to…” lists every position once, and a line says “Moved to …” after the move; on a phone its “Show” button goes to that column (P2-FIX-52)
@@ -196,10 +206,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The card drawer: a checklist item is its tick box, its text and one `⋯` button; Edit, Move up, Move down and Delete are in that button's menu (Move up is off on the first item, Move down on the last), by mouse, touch and keyboard, and the focus is back on the button when the menu closes. A done item is struck through, and "Checklist" has its count and its bar on its own line. Priority, Start date and Due date share one row with the label above each field (two fields a row on a phone). Move to…, Archive and Delete card stay at the lower edge of the drawer while the card scrolls. A menu that has no room under its button opens above it (P2-FIX-40).
 
 ### Fixed
-- An open page also notices a restored backup when others have added as many changes since as were lost.
-  Before, it kept the old board and could store it as the room's snapshot for everybody (pre-v1 audit)
-- When a link reset is refused after Share was closed, the next opening of Share says so and offers Try again,
-  which also revokes the chosen API tokens (pre-v1 audit)
+- A long card title covered half of the screen on a phone while the card scrolled (P2-FIX-50)
+- A phone that was turned with a card open kept the wrong layout and could leave the page without scrolling
+  (P2-FIX-50)
+- The full stop, comma or bracket after a web address in a description, a comment or a checklist item was not
+  shown (P2-FIX-50)
+- The keyboard focus went to the top of the page after a column was deleted, a label was created, a room was
+  removed from the device or a token could not be created (P2-FIX-50)
+- A dragged card drifted away from the pointer on its way across the board (P2-FIX-50)
+- After a card was moved from its menu on a phone, the keyboard focus stayed on the card out of sight, and
+  "Show" did not scroll to a card at the end of a long list (P2-FIX-50)
+- The menu of a card that someone else deleted stayed open over the board (P2-FIX-50)
+- The question about a changed date swallowed the click on the next button (P2-FIX-50)
+- Escape on the question about a changed date also closed the menu under it (P2-FIX-50)
+- A very long column name ran out of the menus, and a link with a very short title was hard to tap on a
+  phone (P2-FIX-50)
+- With very large text the actions at the foot of a card ran out of the drawer; they wrap now (P2-FIX-50)
+- A tapped button or card no longer stays lifted on a touch screen (P2-FIX-50)
+- A menu near the edge of the window could run out of it; it now opens where it fits and scrolls when it is long (P2-FIX-50)
+- "Add card" and the end of a list could lie under the edge of the window; the board now takes exactly the room the
+  bars leave (P2-FIX-50)
+- On a phone turned on its side the bars took most of the screen (P2-FIX-50)
+- The room name jumped when the board was scrolled on a phone (P2-FIX-50)
+- A card or a panel that was moving jumped to its end when the server's answer arrived (P2-FIX-50)
+- A closing panel showed the wrong choice in its lists for a moment (P2-FIX-50)
+- With very large text the menus and the checklist of a card cut words off (P2-FIX-50)
+- The message about a wrong link address stands under the address, not at the end of the form (P2-FIX-50)
+- The column actions on a phone could open for a column the board was only sliding past, and an open menu kept the old
+  name of a column that someone renamed or deleted; it closes now and says why (P2-FIX-50)
+- A card could move to a column that got another name while "Column is full" or "Move to…" was open (P2-FIX-50)
+- On a turned phone a dragged card could not reach the end of a long column, and the filter buttons ran into each
+  other (P2-FIX-50)
+- With very large text the room name lay over "Saved", the bar made the page wider than the window, and in a low
+  window it covered the board (P2-FIX-50)
 - A dragged card no longer jumps under the pointer when the drag starts (P2-FIX-49)
 - Leaving a date field you did not change no longer removes or resets the date someone else set meanwhile; a date you typed asks before it replaces theirs (P2-FIX-52)
 - Deleting a column always asks about the cards in it now, also when someone added them while its menu or the question was open (P2-FIX-52)
@@ -222,6 +261,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tab closes an open filter menu instead of leaving it open behind the focus (P2-FIX-53)
 - An open menu closes when the window changes between the phone and the desktop layout; after that, and after
   closing a side panel, the focus is on the menu button that is in view (P2-FIX-53)
+- An open page also notices a restored backup when others have added as many changes since as were lost.
+  Before, it kept the old board and could store it as the room's snapshot for everybody (pre-v1 audit)
+- When a link reset is refused after Share was closed, the next opening of Share says so and offers Try again,
+  which also revokes the chosen API tokens (pre-v1 audit)
 - When several people's browsers saved a large board's snapshot at the same moment, the server could refuse
   all of them. Now at least one is always stored (pre-v1 audit)
 - While many slow uploads of large boards kept coming, each new one could end one that was almost done, so

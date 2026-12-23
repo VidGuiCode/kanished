@@ -360,7 +360,8 @@ describe("theme.css", () => {
       ["--glass-bg-strong", glassShare("--glass-bg-strong")],
     ];
     expect(strengths[0]?.[1]).toBeGreaterThan(0.5);
-    expect(strengths[1]?.[1]).toBeGreaterThan(strengths[0]?.[1] ?? 1);
+    // The strong layer is never weaker; without a blur both are solid (P2-FIX-50).
+    expect(strengths[1]?.[1]).toBeGreaterThanOrEqual(strengths[0]?.[1] ?? 1);
     let cases = 0;
     for (const [theme, map] of themes) {
       const ink = map.get("--glass");
@@ -500,10 +501,13 @@ describe("theme.css", () => {
     const rule = /(?:^|\})\s*\.remove-button\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
     expect(rule).toContain("background: transparent;");
     expect(rule).toContain("color: var(--muted);");
-    expect(rule).toContain("border: 1px solid var(--border);");
-    const hot = /\.remove-button:hover:not\(:disabled\),\s*\.remove-button:focus-visible\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-    expect(hot).toContain("color: var(--danger);");
-    expect(hot).toContain("border-color: var(--danger);");
+    expect(rule).toContain("border: 1px solid transparent;"); // no outline at rest (P2-FIX-50)
+    // Under a pointer that rests and with the keyboard on it: the same look (P2-FIX-50).
+    for (const state of [/\.remove-button:hover:not\(:disabled\)\s*\{([^}]*)\}/, /\.remove-button:focus-visible\s*\{([^}]*)\}/]) {
+      const hot = state.exec(css)?.[1] ?? "";
+      expect(hot).toContain("color: var(--danger);");
+      expect(hot).toContain("border-color: var(--danger);");
+    }
     // No remove action sizes itself: the rules of the single classes keep at most a margin.
     for (const own of ["date-clear", "assignee-remove", "link-delete", "dep-remove", "comment-delete"]) {
       for (const match of css.matchAll(new RegExp(`(?:^|[},])\\s*\\.${own}\\s*\\{([^}]*)\\}`, "g"))) {

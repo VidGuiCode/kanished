@@ -195,7 +195,7 @@ export function renderBoardHeader(
   // Who is in the room and who is online (FR-LINK-06): a click opens the People panel.
   const stack = renderAvatarStack(session, o.presence, { onOpen: () => o.actions.people() });
 
-  const share = h("button", { type: "button", class: "share-button" }, headerIcon("share"), "Share");
+  const share = h("button", { type: "button", class: "share-button" }, headerIcon("share"), h("span", { class: "share-text" }, "Share"));
   share.addEventListener("click", () => {
     void openShareDialog(session, { device: o.device, onOwnerKeySaved: o.onOwnerKeySaved });
   });

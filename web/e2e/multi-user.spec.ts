@@ -128,6 +128,25 @@ test.describe("three browsers on one board (P2-20)", () => {
     test.info().annotations.push({ type: "B → A/C move", description: `${toA} ms / ${toC} ms` });
   });
 
+  test("a card deleted by someone else takes its open column menu with it (P2-FIX-50)", async ({ page }) => {
+    const title = `Short-lived ${mark()}`;
+    await addCard(page, "To do", title);
+    await expect(card(b, title)).toBeVisible({ timeout: T });
+    await card(b, title).click();
+    await b.locator("button.card-panel-column").click();
+    await expect(b.locator(".menu")).toBeVisible();
+    // Another change builds the card again: its button still says that the menu is open.
+    await card(page, title).click();
+    await page.locator(".checklist-add-input").fill("Step");
+    await page.locator(".checklist-add-input").press("Enter");
+    await expect(b.locator(".card-panel")).toContainText("Step", { timeout: T });
+    await expect(b.locator("button.card-panel-column")).toHaveAttribute("aria-expanded", "true");
+    await page.locator(".card-panel-delete").click();
+    await page.locator(".dialog-confirm").click();
+    await expect(b.locator(".card-panel")).toHaveCount(0, { timeout: T });
+    await expect(b.locator(".menu")).toHaveCount(0);
+  });
+
   test("a comment from the member and a checklist item from the owner appear live", async ({ page }) => {
     const title = `Live ${mark()}`;
     await addCard(page, "To do", title);

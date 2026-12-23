@@ -54,4 +54,15 @@ test.describe("keyboard moves (P2-16)", () => {
     await page.waitForSelector("main.board");
     await expect(page.locator('section.column', { hasText: "Doing" }).first().locator(".card-open", { hasText: cardTitle })).toBeVisible();
   });
+
+  test("after a column is deleted the focus is on the menu button of its neighbour (P2-FIX-50)", async ({ page }) => {
+    await createRoom(page);
+    const menus = page.locator("section.column .column-menu");
+    await expect(menus).toHaveCount(3);
+    await menus.nth(1).focus();
+    await page.keyboard.press("Enter");
+    await page.locator(".menu .menu-item", { hasText: "Delete" }).press("Enter");
+    await expect(menus).toHaveCount(2);
+    await expect(menus.nth(1)).toBeFocused();
+  });
 });

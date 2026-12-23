@@ -85,7 +85,13 @@ async function onRemove(
     return;
   }
   const parent = section.parentElement;
+  const at = Array.from(section.querySelectorAll(".device-rooms-item")).findIndex((li) => li.getAttribute("data-room-id") === r.roomId);
   section.remove();
-  if (parent !== null) renderDeviceRooms(parent, o);
+  if (parent !== null) {
+    renderDeviceRooms(parent, o);
+    // The row with the focus is gone: go on with the row that took its place.
+    const rows = parent.querySelectorAll<HTMLElement>(".device-rooms-open");
+    rows[Math.min(Math.max(at, 0), rows.length - 1)]?.focus();
+  }
   o.onRemoved?.();
 }

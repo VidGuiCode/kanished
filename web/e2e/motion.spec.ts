@@ -3,7 +3,7 @@
 // the page records every element.animate() call and the checks read that list and the final state.
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { addCard, createRoom } from "./helpers";
+import { addCard, createRoom, roomMenu } from "./helpers";
 
 type Played = { cls: string; from: string; opacity: string; inert: boolean };
 
@@ -85,6 +85,72 @@ test.describe("motion on (P2-FIX-49)", () => {
     await expect(page.getByRole("dialog")).toBeVisible();
     await page.keyboard.press("Escape");
     expect(await settled(page)).toBe(0);
+  });
+});
+
+test.describe("motion on, two keys at once (P2-FIX-50)", () => {
+  test.use({ contextOptions: { reducedMotion: "no-preference" } });
+
+  test("a second Escape closes the panel under a card that is still on its way out", async ({ page }) => {
+    await createRoom(page);
+    await addCard(page, "To do", "Old card");
+    await page.locator(".card", { hasText: "Old card" }).click();
+    await page.locator(".card-panel-archive").click();
+    await roomMenu(page, "archived");
+    await page.locator(".archived-card").first().click();
+    await expect(page.locator(".card-panel")).toBeVisible();
+    await settled(page);
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".archived-panel:not(.is-leaving)")).toHaveCount(0, { timeout: 1000 });
+    expect(await settled(page)).toBe(0);
+  });
+});
+
+test.describe("motion on, on a phone (P2-FIX-50)", () => {
+  test.use({ contextOptions: { reducedMotion: "no-preference" }, viewport: { width: 412, height: 830 }, hasTouch: true, isMobile: true });
+
+  test("the actions belong to the tab that was tapped, also while the board slides past another column", async ({ page }) => {
+    await createRoom(page);
+    await page.locator(".column-tab").nth(2).tap();
+    await page.waitForTimeout(140);
+    await page.locator(".column-tabs-menu").tap();
+    await expect(page.locator(".menu-head-name")).toHaveText("Done");
+    await page.waitForTimeout(800); // the board has arrived
+    await expect(page.locator(".column-tab[aria-current]")).toContainText("Done");
+    await page.locator(".menu-scrim").tap({ position: { x: 20, y: 20 } });
+
+    // A finger that swipes back is followed again.
+    await page.locator("main.board").evaluate((el) => {
+      el.dispatchEvent(new PointerEvent("pointerdown"));
+      el.scrollTo({ left: 0, behavior: "smooth" });
+    });
+    await expect(page.locator(".column-tab[aria-current]")).toContainText("To do");
+  });
+
+  test("a change that arrives while the board slides does not stop it between two columns", async ({ page }) => {
+    // The answer to a save comes late, so it builds the board again in the middle of the slide.
+    await createRoom(page);
+    await page.route("**/events", async (route) => {
+      if (route.request().method() === "POST") await new Promise((done) => setTimeout(done, 220));
+      await route.continue();
+    });
+    await page.locator("section.column").first().locator(".add-card").tap();
+    for (const title of ["One", "Two"]) {
+      await page.locator(".add-card-input").fill(title);
+      await page.locator(".add-card-submit").tap();
+      await page.waitForTimeout(60);
+      await page.locator(".column-tab").nth(2).tap();
+      await page.waitForTimeout(1400);
+      const place = await page.locator("main.board").evaluate((el) => {
+        const column = el.querySelectorAll("section.column")[2];
+        return Math.round((column?.getBoundingClientRect().left ?? 0) - el.getBoundingClientRect().left);
+      });
+      expect(Math.abs(place)).toBeLessThanOrEqual(1);
+      await expect(page.locator(".column-tab[aria-current]")).toContainText("Done");
+      await page.locator(".column-tab").first().tap();
+      await page.waitForTimeout(900);
+    }
   });
 });
 

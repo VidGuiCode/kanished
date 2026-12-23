@@ -12,6 +12,7 @@ import {
   expectOnTop,
   labelMenu,
   mark,
+  openAndJoin,
   openBoard,
   openRoomMenu,
   openViewer,
@@ -665,6 +666,7 @@ test.describe("phone layout polish (P2-FIX-24)", () => {
     await page.locator(".card", { hasText: title }).first().click();
     await expect(page.locator(".card-panel")).toBeVisible();
     await page.click(".card-panel-add-desc");
+    await page.click(".link-open");
     await page.click(".dep-add");
     await expect(page.locator(".card-panel .dep-filter")).toBeVisible();
     await expect(page.locator(".card-panel .card-panel-desc-input")).toBeVisible();
@@ -899,6 +901,7 @@ test.describe("the same rules everywhere (P2-FIX-28)", () => {
     // the monospace font on purpose and is not open here.
     await page.click(".card-panel .dep-add");
     await expect(page.locator(".card-panel .dep-filter")).toBeVisible();
+    await page.click(".card-panel .link-open");
     await expect(page.locator(".card-panel .link-url-input")).toBeVisible();
     expect(await otherFonts(page, ".card-panel")).toEqual([]);
     await page.click(".card-panel-edit-title");
@@ -1188,6 +1191,7 @@ test.describe("phone card sheet and fields fit (P2-FIX-33)", () => {
       await panel.locator(".checklist-add-input").press("Enter");
       await expect(panel.locator(".checklist-text", { hasText: text })).toBeVisible();
     }
+    await panel.locator(".link-open").click();
     await panel.locator(".link-url-input").fill("https://example.org/brief");
     await panel.locator(".link-title-input").fill("Design brief");
     await panel.locator(".link-add-button").click();
@@ -1280,12 +1284,16 @@ test.describe("phone card sheet and fields fit (P2-FIX-33)", () => {
     const close = await boxOf(panel.locator(".card-panel-close"));
     expect(close.width).toBeGreaterThanOrEqual(44);
     expect(close.height).toBeGreaterThanOrEqual(44);
-    // Priority and Start date share a row; Due date starts the next one. Move to…, Archive and
-    // Delete card stay at the lower edge of the screen, in one row, inside it.
+    // Priority, Start date and Due date have a line each, their fields start at the same place
+    // (P2-FIX-50). Move to…, Archive and Delete card stay at the lower edge of the screen, in one
+    // row, inside it.
     const [prio, start, due] = await Promise.all(["#card-priority", "#card-start-date", "#card-due-date"].map((sel) => boxOf(panel.locator(sel))));
-    expect(Math.abs((prio?.y ?? 0) - (start?.y ?? -9))).toBeLessThan(2);
+    expect(start?.y ?? 0).toBeGreaterThan((prio?.y ?? 0) + (prio?.height ?? 0));
+    expect([start?.x, due?.x].map((x) => Math.round(x ?? -1))).toEqual([Math.round(prio?.x ?? 0), Math.round(prio?.x ?? 0)]);
     expect(due?.y ?? 0).toBeGreaterThan((start?.y ?? 0) + (start?.height ?? 0));
     expect(Math.round(prio?.width ?? 0)).toBe(Math.round(start?.width ?? -1));
+    // The cursor is still in "Add an item": the row comes back when nobody types (P2-FIX-50).
+    await panel.locator(".checklist-add-input").blur();
     const foot = await boxOf(panel.locator(".card-panel-footer"));
     expect(Math.round(foot.y + foot.height)).toBe(740);
     const tops = await panel.locator(".card-panel-footer button").evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top)));
@@ -1443,6 +1451,271 @@ test.describe("phone card sheet and fields fit (P2-FIX-33)", () => {
     expect(short).toBe(false);
     // The page itself has no horizontal scroll.
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await waitForStoredChanges(page);
+  });
+});
+
+test.describe("a card on a phone (P2-FIX-50)", () => {
+  // pull moves a finger down from the middle of the sheet's top bar.
+  const pull = async (page: Page, cdp: CDPSession, bar: string, by: number): Promise<void> => {
+    const b = await boxOf(page.locator(bar));
+    const x = b.x + b.width / 2;
+    const y = b.y + b.height / 2;
+    await touch(cdp, "touchStart", { x, y });
+    for (let i = 1; i <= 5; i++) await touch(cdp, "touchMove", { x, y: y + (by * i) / 5 });
+    await page.waitForTimeout(150); // the finger rests: a pull, not a flick
+    await touch(cdp, "touchEnd", { x, y: y + by });
+  };
+
+  test("the top bar moves the card to another column and pulls the sheet down; so does the head of a panel", async ({ page }) => {
+    await createRoom(page);
+    const title = `Pull ${mark()}`;
+    await addCard(page, "To do", title);
+    await page.locator(".card", { hasText: title }).click();
+    const panel = page.locator(".card-panel");
+    await panel.locator("button.card-panel-column").click();
+    await page.locator('.menu-sheet [role="menuitemradio"]', { hasText: "Doing" }).click();
+    await expect(panel.locator(".card-panel-column")).toHaveText("In Doing");
+    await expect(page.locator(".toast")).toContainText("Moved to Doing");
+
+    const cdp = await page.context().newCDPSession(page);
+    // A short pull puts the sheet back, a long one closes it.
+    await pull(page, cdp, ".card-panel-top", 60);
+    await expect(panel).toBeVisible();
+    await expect.poll(async () => (await boxOf(panel)).y).toBe(0);
+    await pull(page, cdp, ".card-panel-top", 300);
+    await expect(panel).toHaveCount(0);
+
+    await roomMenu(page, "archived");
+    await expect(page.locator(".archived-panel")).toBeVisible();
+    await pull(page, cdp, ".archived-head", 300);
+    await expect(page.locator(".archived-panel")).toHaveCount(0);
+    await waitForStoredChanges(page);
+  });
+
+  test("a long title scrolls away under the bar, and the row of actions leaves while someone types", async ({ page }) => {
+    await createRoom(page);
+    const title = `Long ${"title of a card ".repeat(11)}${mark()}`;
+    await addCard(page, "To do", title);
+    await page.locator(".card-open").first().click();
+    const panel = page.locator(".card-panel");
+    expect((await boxOf(panel.locator(".card-panel-top"))).height).toBeLessThanOrEqual(64);
+    const footer = panel.locator(".card-panel-footer");
+    await expect(footer).toBeInViewport();
+    await panel.locator(".checklist-add-input").tap();
+    await expect(footer).not.toBeInViewport();
+    await panel.evaluate((el) => el.scrollTo(0, el.scrollHeight));
+    await expect(panel.locator(".card-panel-title")).not.toBeInViewport();
+    await expect(panel.locator(".card-panel-close")).toBeInViewport();
+    await waitForStoredChanges(page);
+  });
+
+  test("a quick move keeps the focus in view, and Show brings the card into view at the end of a long list", async ({ page }) => {
+    await createRoom(page);
+    for (let i = 1; i <= 9; i++) await addCard(page, "Doing", `Doing ${String(i)}`);
+    const doing = page.locator("section.column").nth(1);
+    await doing.locator(".cards").evaluate((el) => el.scrollTo(0, 0));
+    await page.locator("button.column-tab").first().click();
+    const title = `Quick ${mark()}`;
+    await addCard(page, "To do", title);
+    await page.locator(".card-item", { hasText: title }).locator(".card-actions").click();
+    // The grip above the rows pulls the sheet down.
+    const cdp = await page.context().newCDPSession(page);
+    await pull(page, cdp, ".menu-grip", 200);
+    await expect(page.locator(".menu")).toHaveCount(0);
+
+    await page.locator(".card-item", { hasText: title }).locator(".card-actions").click();
+    await page.locator(".menu-sheet .menu-item", { hasText: "Move to Doing" }).click();
+    await expect(page.locator(".toast")).toContainText("Moved to Doing");
+    await expect(page.locator("button.column-tab").first()).toBeFocused();
+    await waitForStoredChanges(page); // the row of tabs is built again and keeps the focus
+    await expect(page.locator("button.column-tab").first()).toBeFocused();
+    await page.locator(".toast-action").click();
+    const tile = doing.locator(".card-item", { hasText: title });
+    await expect(tile).toBeInViewport({ ratio: 0.9 });
+    const list = await boxOf(doing.locator(".cards"));
+    const at = await boxOf(tile);
+    expect(at.y + at.height).toBeLessThanOrEqual(list.y + list.height + 1);
+  });
+
+  test("the bars above the board never push Add card out of the window, and the room name stands still", async ({ page }) => {
+    await createRoom(page);
+    const name = page.locator(".board-name");
+    const y = (await boxOf(name)).y;
+    for (let i = 1; i <= 9; i++) {
+      await addCard(page, "To do", `Card ${String(i)}`);
+      expect((await boxOf(name)).y).toBe(y); // also while "Saved" is under it
+    }
+    await page.locator(".add-card-cancel").click();
+    const add = page.locator("section.column").first().locator(".add-card");
+    await expect(add).toBeInViewport({ ratio: 1 });
+    await openRoomMenu(page);
+    await page.locator(".menu-item", { hasText: "Sort" }).click();
+    await page.locator(".menu-item", { hasText: "Priority" }).click();
+    await expect(page.locator(".sort-bar")).toBeVisible();
+    await expect(add).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight)).toBe(true);
+  });
+
+  test("a turned phone: every menu stays in the window, no field takes the focus, the column menu keeps its line", async ({ page }) => {
+    await createRoom(page);
+    await addCard(page, "To do", "Low");
+    await page.setViewportSize({ width: 844, height: 390 });
+    const inWindow = async (): Promise<void> => {
+      const menu = page.locator(".menu");
+      const box = await boxOf(menu);
+      expect(box.y).toBeGreaterThanOrEqual(0);
+      expect(box.y + box.height).toBeLessThanOrEqual(390);
+      await menu.locator(".menu-item").last().scrollIntoViewIfNeeded();
+      await expect(menu.locator(".menu-item").last()).toBeInViewport({ ratio: 0.99 });
+      await page.keyboard.press("Escape");
+    };
+    const done = page.locator("section.column").nth(2);
+    const title = await boxOf(done.locator(".column-title"));
+    const button = await boxOf(done.locator(".column-menu"));
+    expect(Math.abs(button.y + button.height / 2 - (title.y + title.height / 2))).toBeLessThan(6);
+    await done.locator(".column-menu").click();
+    await inWindow();
+    await page.locator(".room-menu-button").click();
+    await inWindow();
+    await page.locator(".room-menu-button").click();
+    await page.locator(".menu-item", { hasText: "Labels" }).click();
+    await expect(page.locator(".labels-close")).toBeFocused();
+  });
+
+  test("another person renames the column while its actions are open: the sheet closes and nothing is deleted", async ({ page, browser }) => {
+    const { edit } = await createRoom(page);
+    const other = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce" });
+    const second = await other.newPage();
+    await openAndJoin(second, edit, `Bo ${mark()}`);
+    await page.locator(".column-tab").nth(2).click();
+    await page.locator(".column-tabs-menu").click();
+    await expect(page.locator(".menu-head-name")).toHaveText("Done");
+    await second.locator("section.column").nth(2).locator(".column-menu").click();
+    await second.locator(".menu-item", { hasText: "Rename" }).click();
+    await second.locator(".column-rename").fill("Green");
+    await second.keyboard.press("Enter");
+    await expect(page.locator(".toast")).toContainText("“Done” is now “Green”.");
+    await expect(page.locator(".menu")).toHaveCount(0);
+    await expect(page.locator(".column-tab")).toHaveCount(3);
+    await expect(page.locator(".column-tabs-menu")).toBeFocused();
+    // The message does not lie over the rows of the next sheet.
+    await page.locator(".column-tabs-menu").click();
+    await expect(page.locator(".menu-head-name")).toHaveText("Green");
+    await expectOnTop(page.locator(".menu-item", { hasText: "Delete" }));
+    await other.close();
+  });
+
+  test("a turned phone: the filter line, a filter menu and a drag to the end of a long column", async ({ page }) => {
+    await createRoom(page);
+    for (let i = 1; i <= 9; i++) await addCard(page, "To do", `Row ${String(i)}`);
+    await page.locator(".add-card-cancel").click();
+    await page.locator(".column-tab").nth(1).click();
+    await addCard(page, "Doing", "Traveller");
+    await page.locator(".add-card-cancel").click();
+    await waitForStoredChanges(page);
+    await page.setViewportSize({ width: 667, height: 320 });
+
+    // No word of the filter line runs out of its button or into the next one.
+    const line = await page.locator(".filter-menu-button").evaluateAll((els) =>
+      els.map((el) => ({ fits: el.scrollWidth <= el.clientWidth, left: el.getBoundingClientRect().left, right: el.getBoundingClientRect().right })),
+    );
+    expect(line.length).toBe(5);
+    expect(line.every((b, i) => b.fits && (i === 0 || b.left >= (line[i - 1]?.right ?? 0)))).toBe(true);
+    await page.locator(".filter-menu-button", { hasText: "Priority" }).click();
+    const menu = await boxOf(page.locator(".filter-menu"));
+    expect(menu.y).toBeGreaterThanOrEqual(0);
+    expect(menu.y + menu.height).toBeLessThanOrEqual(320);
+    await page.keyboard.press("Escape");
+
+    // Holding a card at the lower edge scrolls the page down to the end of the column.
+    const cdp = await page.context().newCDPSession(page);
+    const todo = page.locator("section.column").first();
+    const card = page.locator("section.column .card", { hasText: "Traveller" });
+    await card.scrollIntoViewIfNeeded();
+    const x = (await boxOf(todo)).x + 60;
+    await longPressTo(page, cdp, card, { x, y: 316 });
+    await expect(todo.locator(".card", { hasText: "Row 9" })).toBeInViewport();
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(200);
+    await page.waitForTimeout(400);
+    await touch(cdp, "touchEnd", { x, y: 316 });
+    await expect(todo.locator(".card", { hasText: "Traveller" })).toHaveCount(1);
+    const titles = await todo.locator(".card-title").allTextContents();
+    expect(titles.indexOf("Traveller")).toBeGreaterThan(6);
+    await waitForStoredChanges(page);
+  });
+
+  test("text at 200 %: the name and the line under it do not meet, the page is never wider than the window, and Add card can be reached", async ({ page }) => {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Page.setFontSizes", { fontSizes: { standard: 32 } });
+    const { view } = await createRoom(page);
+    await addCard(page, "To do", "A card");
+    await page.locator(".add-card-cancel").click();
+    const apart = async (under: string): Promise<void> => {
+      const name = await boxOf(page.locator(".board-name"));
+      const line = await boxOf(page.locator(under));
+      expect(name.y + name.height).toBeLessThanOrEqual(line.y + 1);
+      expect(name.y).toBeGreaterThanOrEqual((await boxOf(page.locator(".board-header"))).y);
+    };
+    await expect(page.locator(".save-status")).toContainText("Saved");
+    await apart(".save-status");
+    await waitForStoredChanges(page);
+    for (const [width, height] of [[660, 320], [768, 280], [844, 390]] as const) {
+      await page.setViewportSize({ width, height });
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+      await page.locator("section.column").first().locator(".add-card").click();
+      await expect(page.locator(".add-card-input")).toBeVisible();
+      await page.locator(".add-card-cancel").click();
+    }
+    await page.setViewportSize({ width: 360, height: 740 });
+    await openViewer(page, view);
+    await apart(".role-badge.role-view");
+  });
+
+  test("deleting a column leaves the focus on the menu of the tab row", async ({ page }) => {
+    await createRoom(page);
+    await addCard(page, "To do", `Gone ${mark()}`);
+    await page.locator(".add-card-cancel").click();
+    await page.locator(".column-tabs-menu").click();
+    await page.locator(".menu .menu-item", { hasText: "Delete" }).click();
+    await page.locator(".dialog-confirm").click();
+    await expect(page.locator("section.column")).toHaveCount(2);
+    await waitForStoredChanges(page);
+    await expect(page.locator(".column-tabs-menu")).toBeFocused();
+  });
+
+  test("a very long column name wraps in the menus, and a link with a short title is a 44 px target", async ({ page }) => {
+    await createRoom(page);
+    await page.locator(".column-tabs-menu").click();
+    await page.locator(".menu .menu-item", { hasText: "Rename" }).first().click();
+    await page.locator(".column-rename").fill("W".repeat(60));
+    await page.locator(".column-rename").press("Enter");
+    await page.locator("button.column-tab").nth(1).click();
+    const title = `Wide ${mark()}`;
+    await addCard(page, "Doing", title);
+    const inside = (): Promise<boolean> => page.locator(".menu").evaluate((el) => el.scrollWidth <= el.clientWidth);
+    await page.locator(".card-item", { hasText: title }).locator(".card-actions").click();
+    expect(await inside()).toBe(true);
+    await page.keyboard.press("Escape");
+    await page.locator(".card", { hasText: title }).click();
+    await page.locator("button.card-panel-column").click();
+    expect(await inside()).toBe(true);
+    await page.keyboard.press("Escape");
+
+    await page.locator(".link-open").click();
+    await page.locator(".link-url-input").fill("https://example.com/");
+    await page.locator(".link-title-input").fill("X");
+    // Offline the form goes and Close has the focus; back online the field has it again.
+    await page.context().setOffline(true);
+    await expect(page.locator(".link-title-input")).toHaveCount(0);
+    await expect(page.locator(".card-panel-close")).toBeFocused();
+    await page.context().setOffline(false);
+    await expect(page.locator(".link-title-input")).toBeFocused({ timeout: 20_000 });
+    await expect(page.locator(".link-title-input")).toHaveValue("X");
+    await page.locator(".link-title-input").press("Enter");
+    const link = await boxOf(page.locator(".link-anchor"));
+    expect(link.width).toBeGreaterThanOrEqual(44);
+    expect(link.height).toBeGreaterThanOrEqual(44);
     await waitForStoredChanges(page);
   });
 });

@@ -1,7 +1,7 @@
 // drag.spec.ts (P1-13): mouse drag and drop of a card to another column and of a column to the first
 // position, persisted across a reload; the click after a drag does not open the card panel.
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { addCard, boxOf, createRoom, mark, openBoard, waitForStoredChanges } from "./helpers";
+import { addCard, boxOf, createRoom, mark, openAndJoin, openBoard, waitForStoredChanges } from "./helpers";
 
 // dragMouse performs a mouse drag from the centre of `from` to the centre of `to`. Both ends are
 // waited for first: the board redraws on every change, so a locator can point at an element that
@@ -125,6 +125,30 @@ test.describe("drag and drop", () => {
     expect(titles.findIndex((t) => t.includes(mover))).toBeGreaterThan(5);
   });
 
+  test("the grabbed point of a card stays under the pointer across the board", async ({ page }) => {
+    await createRoom(page);
+    const title = `Held ${mark()}`;
+    await addCard(page, "To do", title);
+    const at = await boxOf(page.locator(".card", { hasText: title }));
+    const start = { x: at.x + 40, y: at.y + 20 };
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    // held is where the ghost lies from the pointer.
+    const held = async (x: number, y: number): Promise<{ x: number; y: number }> => {
+      await page.mouse.move(x, y, { steps: 5 });
+      const g = await boxOf(page.locator(".drag-ghost"));
+      return { x: g.x - x, y: g.y - y };
+    };
+    const near = await held(start.x + 20, start.y + 10);
+    const far = await held(start.x + 700, start.y + 400);
+    expect(Math.abs(far.x - near.x)).toBeLessThan(1);
+    expect(Math.abs(far.y - near.y)).toBeLessThan(1);
+    expect(near.y).toBeLessThan(0); // the pointer is on the card
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    await waitForStoredChanges(page);
+  });
+
   test("a press released on the header leaves nothing on the pointer", async ({ page }) => {
     await createRoom(page);
     await openBoard(page);
@@ -145,5 +169,32 @@ test.describe("drag and drop", () => {
     await page.mouse.down();
     await page.mouse.up();
     await expect(page.locator("section.column", { has: page.locator(".column-title", { hasText: "To do" }) }).locator(".card", { hasText: title })).toBeVisible();
+  });
+
+  test("a full column that gets another name while the question is open takes no dragged card (P2-FIX-50)", async ({ page, browser }) => {
+    const { edit } = await createRoom(page);
+    await addCard(page, "To do", "Mover");
+    await addCard(page, "Doing", "Resident");
+    const doing = page.locator("section.column").nth(1);
+    await doing.locator(".column-menu").click();
+    await page.locator(".menu-item", { hasText: "Set card limit" }).click();
+    await page.locator(".dialog input").fill("1");
+    await page.locator(".dialog-confirm").click();
+    await waitForStoredChanges(page);
+    const other = await browser.newContext({ reducedMotion: "reduce" });
+    const second = await other.newPage();
+    await openAndJoin(second, edit, `Bo ${mark()}`);
+
+    await dragMouse(page, page.locator(".card", { hasText: "Mover" }), doing.locator(".cards"));
+    await expect(page.locator(".dialog")).toContainText("Column is full");
+    await second.locator("section.column").nth(1).locator(".column-menu").click();
+    await second.locator(".menu-item", { hasText: "Rename" }).click();
+    await second.locator(".column-rename").fill("Blue");
+    await second.keyboard.press("Enter");
+    await expect(doing.locator(".column-title")).toHaveText("Blue");
+    await page.locator(".dialog-confirm").click();
+    await expect(page.locator(".toast")).toContainText("“Doing” is now “Blue”. The card was not moved.");
+    await expect(page.locator("section.column").first().locator(".card", { hasText: "Mover" })).toHaveCount(1);
+    await other.close();
   });
 });

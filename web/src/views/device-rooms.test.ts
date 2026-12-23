@@ -129,6 +129,19 @@ describe("renderDeviceRooms", () => {
     expect(container.querySelector(".state-empty")?.textContent).toContain("No rooms on this device yet");
   });
 
+  it("gives the focus to the room that took the place of the removed one (P2-FIX-50)", async () => {
+    saveRoom(rec(ROOM_A, SEC_A, { name: "Alpha", lastOpenedAt: NOW - 60_000 }));
+    saveRoom(rec(ROOM_B, SEC_B, { name: "Beta", lastOpenedAt: NOW - 5_000 }));
+    const { container } = mount();
+    document.body.append(container);
+    (container.querySelector(".device-rooms-remove") as HTMLElement).click();
+    await flush();
+    (document.querySelector(".dialog-confirm") as HTMLElement).click();
+    await flush();
+    expect(document.activeElement?.textContent).toBe("Alpha");
+    container.remove();
+  });
+
   it("owner with ownerKeySaved=true: the confirm has no owner-key sentence", async () => {
     saveRoom(rec(ROOM_A, SEC_A, { ownerKeySaved: true }));
     const { container } = mount();

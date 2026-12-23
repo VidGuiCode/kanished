@@ -1,4 +1,4 @@
-// The card panel (a modal drawer on desktop, full screen on phones): title, column, the Markdown
+// The card panel (a modal drawer on desktop, full screen on phones): column, title, the Markdown
 // description (rendered safely with renderMarkdown), the composed card/* sections (checklist
 // since P2-06) and delete. Edits are one encrypted event each through the session. A rebuild on a
 // remote change keeps the focus, the caret and the scroll of the field being edited, and a refused
@@ -12,6 +12,7 @@ import { MAX_CARD_TITLE, MAX_DESCRIPTION, T_CARD_ARCHIVED, T_CARD_DELETED, T_CAR
 import { newId } from "../crypto/secrets";
 import { canEdit } from "../room/session";
 import type { RoomSession } from "../room/session";
+import type { Card } from "../model/types";
 import { announceAlert } from "../ui/announce";
 import { confirmDialog } from "../ui/dialog";
 import { h, clear } from "../ui/dom";
@@ -19,7 +20,7 @@ import { fieldError } from "../ui/field-error";
 import { openDrawer } from "../ui/drawer";
 import { renderIcon } from "../ui/icon";
 import { isTopPanel } from "../ui/panels";
-import { captureFocus, captureScroll, focusKeySelector, isRebuilding, rebuilding, refocus, restoreFocus } from "../ui/focus-keep";
+import { captureFocus, captureScroll, focusKeySelector, isRebuilding, nothingFocused, rebuilding, refocus, restoreFocus } from "../ui/focus-keep";
 import { renderHold } from "../ui/render-hold";
 import { renderOfflineBanner } from "../ui/states";
 import { checkText } from "../ui/text";
@@ -37,7 +38,9 @@ import { applyPendingFocus, focusAfterRender, setPanelHost } from "./card/panel-
 import { clearCardDrafts, clearDraft, getDraft, getDraftBase, renderDraftNote, setDraft } from "./card/drafts";
 import { askOverwrite, followStored, inEditorNote, missesDraft, renderChangedNote, wouldOverwrite } from "./card/overwrite";
 import type { TextEdit } from "./card/overwrite";
-import { isPhoneLayout } from "../ui/media";
+import { isPhoneLayout, onLayoutChange } from "../ui/media";
+import { isMenuOpenFor, openMenu } from "../ui/menu";
+import { columnChoices } from "./quick-move";
 import { openMoveDialog } from "./move-dialog";
 import { confirmColumnLimit } from "./column-limit";
 import { offerArchiveUndo } from "./archive-undo";
@@ -74,12 +77,14 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
     // The fallback name while the title is being edited and the h2 is not rendered (P2-REVIEW).
     "aria-label": session.state.cards[cardId]?.title ?? "Card",
   });
-  // On a phone the panel is a full-screen sheet (P2-19b): its own top bar stays in view while the
-  // sheet scrolls, and the board behind it must not scroll at all.
-  if (isPhoneLayout()) {
-    panel.classList.add("card-panel-sheet");
-    document.body.classList.add("sheet-open");
-  }
+  // On a phone the panel is a full-screen sheet (P2-19b), and the board behind it must not scroll
+  // at all. A phone that is turned with a card open changes the layout under it (P2-FIX-50).
+  const applyLayout = (phone: boolean): void => {
+    panel.classList.toggle("card-panel-sheet", phone);
+    document.body.classList.toggle("sheet-open", phone);
+  };
+  applyLayout(isPhoneLayout());
+  const stopLayout = onLayoutChange(applyLayout);
 
   // Unsaved edit state survives re-renders (the session notifies on every load), and so does the
   // editor's error message (P2-FIX-21).
@@ -112,6 +117,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
     closed = true;
     clearInterval(refresh); // the 60 s refresh of the relative times stops with the panel
     hold.destroy();
+    stopLayout();
     setPanelHost(null); // every section resets its unsaved state and its pickers
     unsub();
     // The drawer takes the panel out of the document and gives the page back, before the focus
@@ -143,6 +149,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
   document.addEventListener("keydown", onKeyDown);
 
   let sendErrorCode: string | null = null;
+  let parked: ReturnType<typeof captureFocus> = null;
   // save sends one event; false means the session refused it locally (offline, ignored, bad
   // request, no member) and the caller keeps the text in the editor.
   const save = async (type: string, data: Record<string, unknown>, eventId?: string): Promise<boolean> => {
@@ -159,6 +166,33 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
     return true;
   };
 
+  // renderWhere says where the card is. Who may edit gets a button that moves the card to another
+  // column (P2-FIX-50). An archived card is in no column: the line says where it was (P2-FIX-35).
+  const renderWhere = (card: Card, editable: boolean): HTMLElement => {
+    const column = columnTitle(session, cardId);
+    if (card.archived) {
+      return h("p", { class: "card-panel-column" }, column !== "" ? `Was in ${column}` : "Was in a deleted column");
+    }
+    if (!editable) return h("p", { class: "card-panel-column" }, `In ${column}`);
+    const button = h(
+      "button",
+      {
+        type: "button",
+        class: "card-panel-column quiet-button",
+        "aria-haspopup": "menu",
+        "aria-expanded": String(isMenuOpenFor("panel:column")),
+        title: "Move to another column",
+        "data-focus-key": "panel:column",
+      },
+      h("span", { class: "card-panel-column-name" }, `In ${column}`),
+      renderIcon("chevron-down"),
+    );
+    button.addEventListener("click", () => {
+      openMenu(button, columnChoices(session, cardId), { label: "Column", className: "menu-solid", sheet: isPhoneLayout() });
+    });
+    return button;
+  };
+
   const render = () => {
     const card = session.state.cards[cardId];
     if (card === undefined) {
@@ -172,7 +206,11 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
     // The rebuild happens on every remote change, so the field being edited keeps its focus, its
     // caret and its scroll (P2-FIX-04a) and its blur handler ignores the blur of the rebuild.
     // The panel keeps its own scroll position too (P2-FIX-35).
-    const snap = captureFocus(panel);
+    let snap = captureFocus(panel);
+    // Offline the edit controls go, and the focus waits on Close. Back online it returns to the
+    // field it was in, unless the person went somewhere else meanwhile (P2-FIX-50).
+    if (parked !== null && snap?.key === "panel:close") snap = parked;
+    parked = null;
     const scrollBack = captureScroll(panel);
     rebuilding(() => clear(panel));
     if (sendErrorCode !== null) {
@@ -220,10 +258,10 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
       "×",
     );
     closeBtn.addEventListener("click", close);
-    // The sticky top bar of the phone sheet: on the desktop it is a plain wrapper and changes
-    // nothing (P2-19b).
-    const top = h("div", { class: "card-panel-top" });
-    top.append(closeBtn);
+    // The top bar stays in view while the card scrolls: where the card is, and Close. The title is
+    // under it and scrolls away: a long title used to cover half a phone (P2-FIX-50).
+    panel.append(h("div", { class: "card-panel-top" }, renderWhere(card, editable), closeBtn));
+    const heading = h("div", { class: "card-panel-heading" });
 
     // A refused text came back into the field of the open editor.
     if (editing !== null && missesDraft(editing, getDraft(session, cardId, editing.field))) editing = openEditor(editing.field);
@@ -312,7 +350,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
       };
       if (changed) titleRow.append(renderChangedNote("title", "title", card.title, takeStored));
       else if (mine.restored) titleRow.append(renderDraftNote("title", takeStored));
-      top.append(titleRow);
+      heading.append(titleRow);
       if (focusRequest === "title") {
         focusRequest = null;
         queueMicrotask(() => {
@@ -322,7 +360,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
       }
     } else {
       const title = h("h2", { id: titleId, class: "card-panel-title" }, card.title);
-      top.append(title);
+      heading.append(title);
       if (editable) {
         const startEdit = () => {
           editing = openEditor("title");
@@ -339,22 +377,24 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
         });
         const editTitle = h(
           "button",
-          { type: "button", class: "card-panel-edit-title secondary-button compact-button", "data-focus-key": "panel:edit-title" },
-          "Edit title",
+          {
+            type: "button",
+            class: "card-panel-edit-title icon-button",
+            "aria-label": "Edit title",
+            title: "Edit title",
+            "data-focus-key": "panel:edit-title",
+          },
+          renderIcon("pencil"),
         );
         editTitle.addEventListener("click", startEdit);
-        top.append(editTitle);
+        heading.append(editTitle);
       }
     }
-    panel.append(top);
+    panel.append(heading);
 
-    // Where the card is. An archived card is in no column: the line says where it was (P2-FIX-35).
-    const inColumn = columnTitle(session, cardId);
-    const where = !card.archived ? `In ${inColumn}` : inColumn !== "" ? `Was in ${inColumn}` : "Was in a deleted column";
-    panel.append(h("p", { class: "card-panel-column" }, where));
-
-    // Description: rendered Markdown, or the edit form.
-    panel.append(h("h3", {}, "Description"));
+    // Description: rendered Markdown, or the edit form. "Edit" stands beside the heading.
+    const descHead = h("div", { class: "card-section-head" }, h("h3", {}, "Description"));
+    panel.append(descHead);
     if (editing?.field === "description") {
       const mine = editing;
       const changed = followStored(mine, card.description, "description");
@@ -460,13 +500,17 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
         md.append(renderMarkdown(card.description));
         panel.append(md);
         if (editable) {
-          const edit = h("button", { type: "button", class: "card-panel-edit-desc secondary-button compact-button", "data-focus-key": "panel:edit-desc" }, "Edit");
+          const edit = h(
+            "button",
+            { type: "button", class: "card-panel-edit-desc quiet-button", "aria-label": "Edit description", "data-focus-key": "panel:edit-desc" },
+            "Edit",
+          );
           edit.addEventListener("click", () => {
             editing = openEditor("description");
             focusRequest = "description";
             render();
           });
-          panel.append(edit);
+          descHead.append(edit);
         }
       }
     }
@@ -565,6 +609,11 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
     restoreFocus(panel, snap);
     // An editor that just closed hands the focus to the button that opened it (P2-FIX-31).
     applyPendingFocus(panel);
+    // The control that had the focus is gone: the focus stays in the panel.
+    if (snap !== null && nothingFocused()) {
+      closeBtn.focus({ preventScroll: true });
+      if (session.status === "offline") parked = snap;
+    }
   };
 
   const hold = renderHold(panel, () => render(), { press: true });

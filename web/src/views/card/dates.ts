@@ -13,6 +13,7 @@ import type { CardSectionContext } from "./context";
 import { renderSection } from "./context";
 import { isRebuilding } from "../../ui/focus-keep";
 import { inEditorNote } from "./overwrite";
+import { afterPress } from "../../ui/press";
 import { holdPanel, onPanelClose, releasePanel, rerenderPanel } from "./panel-host";
 import type { UnsavedText } from "../unsaved-text";
 
@@ -197,9 +198,9 @@ function dateInput(ctx: CardSectionContext, label: string, field: DateField, tod
     if (saved(field) === base) return true;
     asking = true;
     try {
-      // One task later: this can run in the blur of the field, before the focus has reached the
-      // next control, and the dialog gives the focus back to the one it finds.
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      // This can run in the blur of the field, before the focus has reached the next control, and
+      // the dialog gives the focus back to the one it finds. A press on a button gets its click.
+      await afterPress();
       while (saved(field) !== base && saved(field) !== value) {
         // The browser's Back button took the board away: there is no page to ask on.
         if (!input.isConnected && document.querySelector("main.board") === null) return false;

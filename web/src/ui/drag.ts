@@ -200,6 +200,8 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
     ghost.style.width = `${box.width}px`;
     grabX = startX - box.left;
     grabY = startY - box.top + (touch ? TOUCH_LIFT_PX : 0);
+    // The small turn (app.css) goes round the point that was grabbed, which stays at the pointer.
+    ghost.style.transformOrigin = `${grabX}px ${startY - box.top}px`;
     // The paper of a note comes from its column (app.css), which the ghost leaves.
     const look = getComputedStyle(src.el);
     for (const name of ["--paper", "--paper-edge"]) ghost.style.setProperty(name, look.getPropertyValue(name));
@@ -236,7 +238,7 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
   };
 
   const moveGhost = (x: number, y: number) => {
-    if (ghost !== null) ghost.style.transform = `translate(${x - grabX}px, ${y - grabY}px)`;
+    if (ghost !== null) ghost.style.transform = `translate(${x - grabX}px, ${y - grabY}px) rotate(var(--ghost-turn))`;
   };
 
   const midpointsOf = (columnId: string, excludeCardId: string | null): number[] => {
@@ -336,6 +338,20 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
     return dx;
   };
 
+  // scrollPageBy scrolls the page: on a turned phone a column is as long as its cards, and the page
+  // scrolls instead of the list (P2-FIX-50). The scroll event that follows reads every place again;
+  // until then the cached ones move along.
+  const scrollPageBy = (delta: number): boolean => {
+    const page = document.scrollingElement ?? document.documentElement;
+    const before = page.scrollTop;
+    page.scrollTop = before + delta;
+    const dy = page.scrollTop - before;
+    if (dy === 0) return false;
+    cardRects = cardRects.map((c) => ({ ...c, top: c.top - dy, bottom: c.bottom - dy }));
+    tabRects = tabRects.map((t) => ({ ...t, top: t.top - dy, bottom: t.bottom - dy }));
+    return true;
+  };
+
   // pageScroll moves a paged board towards the next column in direction dir until that column
   // starts at alignX, then waits PAGE_DWELL_MS before the column after it.
   const pageScroll = (dir: number): ScrollResult => {
@@ -371,8 +387,11 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
     if (source?.kind === "card" && columnId !== null) {
       const list = board.querySelector(`section.column[data-column-id="${columnId}"] ol.cards`);
       if (list !== null) {
+        // The edge is that of the part of the list that is in the window.
         const r = list.getBoundingClientRect();
-        const dirY = y < r.top + AUTO_SCROLL_PX ? -1 : y > r.bottom - AUTO_SCROLL_PX ? 1 : 0;
+        const top = Math.max(r.top, 0);
+        const bottom = Math.min(r.bottom, window.innerHeight);
+        const dirY = y < top + AUTO_SCROLL_PX ? -1 : y > bottom - AUTO_SCROLL_PX ? 1 : 0;
         if (dirY !== 0) {
           const before = list.scrollTop;
           list.scrollTop = before + dirY * AUTO_SCROLL_STEP;
@@ -381,6 +400,8 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
             cardRects = cardRects.map((c) =>
               c.columnId === columnId ? { ...c, top: c.top - dy, bottom: c.bottom - dy } : c,
             );
+            result = "moved";
+          } else if ((dirY < 0 ? r.top < 0 : r.bottom > window.innerHeight) && scrollPageBy(dirY * AUTO_SCROLL_STEP)) {
             result = "moved";
           }
         }

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { closeAllPanels, isTopPanel, registerPanel } from "./panels";
+import { h } from "./dom";
+import { closeAllPanels, isTopPanel, layerAbove, registerPanel } from "./panels";
 
 // The registry is module state: every test unregisters what it added.
 const unregisters: Array<() => void> = [];
@@ -12,6 +13,24 @@ function register(close: () => void): () => void {
 afterEach(() => {
   for (const off of unregisters.splice(0)) off();
   closeAllPanels(); // nothing left over from an earlier test
+});
+
+describe("layerAbove (P2-FIX-50)", () => {
+  it("sees an open dialog or menu, and not the copy of one that is leaving", () => {
+    expect(layerAbove()).toBe(false);
+    const menu = h("div", { class: "menu" });
+    document.body.append(menu);
+    expect(layerAbove()).toBe(true);
+    menu.classList.add("is-leaving");
+    expect(layerAbove()).toBe(false);
+    const backdrop = h("div", { class: "dialog-backdrop is-leaving" }, h("div", { class: "dialog" }));
+    document.body.append(backdrop);
+    expect(layerAbove()).toBe(false);
+    backdrop.classList.remove("is-leaving");
+    expect(layerAbove()).toBe(true);
+    menu.remove();
+    backdrop.remove();
+  });
 });
 
 describe("panels registry (P2-FIX-05)", () => {

@@ -181,6 +181,20 @@ test.describe("a date typed on the keyboard", () => {
     await expect(page.locator(".comment-add-input")).toBeFocused();
     expect(posts()).toBe(0);
 
+    // The question over a menu has the keys: Escape answers it and leaves the menu (P2-FIX-50).
+    await due.focus();
+    await page.keyboard.type("01022029", { delay: 30 });
+    await theirs("2028-11-29", "29 Nov 2028");
+    await page.locator("button.card-panel-column").click();
+    await expect(question).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(question).toHaveCount(0);
+    await expect(page.locator(".menu .menu-item").first()).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("button.card-panel-column")).toBeFocused();
+    await expect(due).toHaveValue("2028-11-29");
+    expect(posts()).toBe(0);
+
     await due.focus();
     await page.keyboard.type("01022029", { delay: 30 });
     await theirs("2028-10-29", "29 Oct 2028");

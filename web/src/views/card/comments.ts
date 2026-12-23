@@ -257,7 +257,7 @@ function renderComment(ctx: CardSectionContext, c: Comment, now: number): HTMLEl
 
   const own = c.by === ctx.memberId;
   const author = memberLabel(ctx.state, c.by, ctx.session.isRevoked);
-  const meta = h("p", { class: "comment-meta" }, own ? `${author} (you)` : author);
+  const meta = h("p", { class: "comment-meta" }, h("strong", { class: "comment-author" }, own ? `${author} (you)` : author));
   const time = h("time", { class: "comment-time", datetime: isoDateTime(c.at), title: formatDateTime(c.at) }, formatRelative(c.at, now));
   meta.append(" ", time);
   if (c.edited) meta.append(" ", h("span", { class: "comment-edited" }, "(edited)"));
@@ -272,7 +272,7 @@ function renderComment(ctx: CardSectionContext, c: Comment, now: number): HTMLEl
     if (own) {
       const editBtn = h(
         "button",
-        { type: "button", class: "comment-edit secondary-button compact-button", "data-focus-key": editButtonKey(c.commentId) },
+        { type: "button", class: "comment-edit quiet-button", "data-focus-key": editButtonKey(c.commentId) },
         "Edit",
       );
       editBtn.addEventListener("click", () => {

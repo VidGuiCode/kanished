@@ -15,7 +15,8 @@ import { announce } from "../ui/announce";
 import { clear, h } from "../ui/dom";
 import { openDrawer } from "../ui/drawer";
 import { captureFocus, focusOr, restoreFocus } from "../ui/focus-keep";
-import { registerPanel } from "../ui/panels";
+import { placeMenu } from "../ui/menu";
+import { layerAbove, registerPanel } from "../ui/panels";
 import { renderLabelChip } from "../ui/label-chip";
 import { isPhoneLayout, onLayoutChange } from "../ui/media";
 
@@ -305,14 +306,17 @@ export function renderFilterBar(
       { class: "menu filter-menu", role: "menu", id: `${barId}-menu-${kind}` },
     );
     const itemButtons: HTMLButtonElement[] = [];
+    let placed = false;
 
     const fill = (): void => {
       const focused = itemButtons.indexOf(document.activeElement as HTMLButtonElement);
+      const at = popup.scrollTop;
       clear(popup);
       itemButtons.length = 0;
       const { multi, list, empty } = entries(kind);
       if (empty !== undefined && list.length === 0) {
         popup.append(h("p", { class: "menu-empty" }, empty));
+        placeMenu(popup, anchor);
         return;
       }
       for (const e of list) {
@@ -342,15 +346,17 @@ export function renderFilterBar(
         itemButtons.push(b);
         popup.append(b);
       }
+      // Its rows make its size. A menu that is open stays where the person points at it, unless its
+      // new rows run out of the window (P2-FIX-50).
+      const box = popup.getBoundingClientRect();
+      if (!placed || box.bottom > window.innerHeight - 8 || box.right > window.innerWidth - 8) placeMenu(popup, anchor);
+      placed = true;
       const restore = focused >= 0 ? itemButtons[focused] : null;
-      if (restore !== null && restore !== undefined && popup.isConnected) restore.focus();
+      if (restore !== null && restore !== undefined && popup.isConnected) restore.focus({ preventScroll: true });
+      popup.scrollTop = at;
     };
 
     document.body.append(popup);
-    const rect = anchor.getBoundingClientRect();
-    const left = Math.max(8, Math.min(rect.left, window.innerWidth - popup.offsetWidth - 8));
-    popup.style.left = `${left + window.scrollX}px`;
-    popup.style.top = `${rect.bottom + window.scrollY + 4}px`;
 
     const onDocDown = (ev: Event): void => {
       const t = ev.target as Node | null;
@@ -490,7 +496,7 @@ export function renderFilterBar(
 
     const onKeyDown = (ev: KeyboardEvent): void => {
       // A question over the sheet ("Leave this room?") answers Escape itself.
-      if (ev.key !== "Escape" || document.querySelector(".dialog") !== null) return;
+      if (ev.key !== "Escape" || layerAbove()) return;
       ev.preventDefault();
       close();
     };

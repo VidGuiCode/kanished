@@ -49,6 +49,7 @@ test.describe("unsaved text in a card (P2-FIX-31)", () => {
     // 2. The always-open fields, then the Close button.
     await page.locator(".comment-add-input").fill(comment);
     await page.locator(".checklist-add-input").fill(item);
+    await page.locator(".link-open").click();
     await page.locator(".link-url-input").fill(url);
     await page.locator(".link-title-input").fill(linkTitle);
     await page.locator(".card-panel-close").click();
@@ -107,6 +108,7 @@ test.describe("unsaved text in a card (P2-FIX-31)", () => {
     await page.waitForSelector("main.board");
     await openCard(page, title);
     await expect(page.locator(".checklist-add-input")).toHaveValue("");
+    await page.locator(".link-open").click(); // no draft is left that would open the form by itself
     await expect(page.locator(".link-url-input")).toHaveValue("");
     await expect(page.locator(".link-title-input")).toHaveValue("");
   });

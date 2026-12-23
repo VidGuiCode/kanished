@@ -298,11 +298,16 @@ describe("openMenu", () => {
       at(600);
       openMenu(anchor, [{ label: "A", onSelect }]);
       expect(top()).toBe("416px"); // 600 - 4 - 180
-      // No room above either (a menu taller than the space on both sides): it stays under.
+      // No room above either (a menu taller than the space on both sides): it moves up until it
+      // ends 8 px over the window's lower edge, and one higher than the window scrolls (P2-FIX-50).
       height.mockReturnValue(600);
       at(300);
       openMenu(anchor, [{ label: "A", onSelect }], { align: "end" });
-      expect(top()).toBe("332px");
+      expect(top()).toBe("112px"); // 720 - 8 - 600
+      height.mockReturnValue(704);
+      openMenu(anchor, [{ label: "A", onSelect }], { align: "end" });
+      expect(top()).toBe("8px");
+      expect((document.querySelector('[role="menu"]') as HTMLElement).style.maxHeight).toBe("704px");
     } finally {
       height.mockRestore();
       windowHeight.mockRestore();

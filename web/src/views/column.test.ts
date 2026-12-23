@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderColumn } from "./column";
 import type { ColumnCtx } from "./column";
-import { makeFakeSession, makeState } from "../testutil/fakes";
+import { makeFakeSession, makeState, stubMediaQuery } from "../testutil/fakes";
 import { closeToast } from "../ui/toast";
 import { closeAllDialogs } from "../ui/dialog";
 
@@ -142,6 +142,59 @@ describe("renderColumn", () => {
     await flush();
     expect(session.send).not.toHaveBeenCalled();
     expect(root.querySelector(".field-error")?.textContent).toBe("Enter a card title.");
+  });
+
+  it("after a card was added the form's second button says Done; a form opened again says Cancel (P2-FIX-50)", async () => {
+    const { ctx } = makeCtx();
+    const col = ctx.state.columns[0]!;
+    const root = document.createElement("div");
+    root.append(renderColumn(ctx, col));
+    const second = (): string | null | undefined => root.querySelector(".add-card-cancel")?.textContent;
+    (root.querySelector(".add-card") as HTMLElement).click();
+    rerenderInto(root, ctx, col);
+    expect(second()).toBe("Cancel");
+    (root.querySelector(".add-card-input") as HTMLTextAreaElement).value = "One";
+    (root.querySelector(".add-card-submit") as HTMLElement).click();
+    await flush();
+    rerenderInto(root, ctx, col);
+    expect(second()).toBe("Done");
+    // With the next title in the field the button throws it away, and says so.
+    const field = root.querySelector(".add-card-input") as HTMLTextAreaElement;
+    field.value = "Two";
+    field.dispatchEvent(new Event("input"));
+    expect(second()).toBe("Cancel");
+    field.value = "";
+    field.dispatchEvent(new Event("input"));
+    expect(second()).toBe("Done");
+    (root.querySelector(".add-card-cancel") as HTMLElement).click();
+    rerenderInto(root, ctx, col);
+    (root.querySelector(".add-card") as HTMLElement).click();
+    rerenderInto(root, ctx, col);
+    expect(second()).toBe("Cancel");
+  });
+
+  it("on a phone the card's menu is a sheet with its title and a row for each other column (P2-FIX-50)", async () => {
+    stubMediaQuery(true);
+    try {
+      const { ctx, session } = makeCtx();
+      const col = ctx.state.columns[0]!;
+      const root = document.createElement("div");
+      document.body.append(root);
+      root.append(renderColumn(ctx, col));
+      const title = ctx.state.cards[col.cards[0]!]!.title;
+      (root.querySelector(".card-actions") as HTMLElement).click();
+      const menu = document.querySelector(".menu.menu-sheet") as HTMLElement;
+      expect(menu.querySelector(".menu-head-name")?.textContent).toBe(title);
+      const others = ctx.state.columns.slice(1);
+      const labels = Array.from(menu.querySelectorAll(".menu-label")).map((l) => l.textContent);
+      expect(labels).toEqual(["Open", ...others.map((c) => `Move to ${c.title}`), "Move to…", "Archive"]);
+      (menu.querySelectorAll(".menu-item")[1] as HTMLElement).click();
+      await flush();
+      expect(session.send).toHaveBeenCalledWith("card.moved", expect.objectContaining({ cardId: col.cards[0], columnId: others[0]!.columnId }));
+    } finally {
+      vi.unstubAllGlobals();
+      document.body.replaceChildren();
+    }
   });
 
   it("Escape cancels the add-card form", () => {

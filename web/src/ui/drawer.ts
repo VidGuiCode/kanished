@@ -16,8 +16,10 @@ import { closeDialogsOf } from "./dialog";
 import { h } from "./dom";
 import { focusKeySelector } from "./focus-keep";
 import { isPhoneLayout } from "./media";
+import { closeMenuOf } from "./menu";
 import { leave } from "./motion";
 import { registerPanel } from "./panels";
+import { enableSheetDrag } from "./sheet-drag";
 
 type Drawer = { panel: HTMLElement; backdrop: HTMLElement };
 
@@ -36,6 +38,11 @@ const NEVER_INERT = '.drawer-backdrop, .dialog-backdrop, .menu, .toast, [aria-li
 
 // A dialog or a menu above the drawer has its own keyboard rules; the drawer leaves Tab to it.
 const ABOVE_A_DRAWER = ".dialog-backdrop, .menu";
+
+// The bar of a drawer that a finger can pull: the card's top bar, or the head of a side panel. A
+// press on a control in it belongs to the control.
+const SHEET_HANDLE = ".card-panel-top, .side-panel > :first-child";
+const CONTROL = "button, input, select, textarea, a";
 
 const TABBABLE = "button, input, select, textarea, a[href], [tabindex]";
 
@@ -185,6 +192,13 @@ export function openDrawer(panel: HTMLElement, close: () => void): () => void {
 
   panel.setAttribute("aria-modal", "true");
   document.body.append(backdrop, panel);
+  // On a phone a drawer is a sheet: its top bar pulls it down (P2-FIX-50).
+  enableSheetDrag(panel, {
+    isHandle: (el) => isPhoneLayout() && el.closest(SHEET_HANDLE) !== null && el.closest(CONTROL) === null,
+    close: () => {
+      if (topDrawer() === drawer) close();
+    },
+  });
   const unregister = registerPanel(close);
   stack.push(drawer);
   sync();
@@ -197,6 +211,7 @@ export function openDrawer(panel: HTMLElement, close: () => void): () => void {
     // A question that was asked from this drawer goes with it (P2-FIX-32): "Delete card?" must
     // never stand alone over the board after its card closed.
     closeDialogsOf(panel);
+    closeMenuOf(panel);
     const at = stack.indexOf(drawer);
     if (at >= 0) stack.splice(at, 1);
     // The dim of a drawer that lies on another one was the only dim: it goes at once, because the

@@ -165,8 +165,8 @@ test.describe("error pages, the start page and the Share dialog (P2-FIX-37)", ()
         const s = getComputedStyle(el);
         return { text: s.color, border: s.borderTopColor };
       });
-      // The look of every small remove action (P2-FIX-54): grey, and red under the pointer.
-      expect(look, role).toEqual({ text: await tokenColour(page, "--muted"), border: await tokenColour(page, "--border") });
+      // The look of every small remove action (P2-FIX-54): grey without an outline, and red under the pointer.
+      expect(look, role).toEqual({ text: await tokenColour(page, "--muted"), border: "rgba(0, 0, 0, 0)" });
       await reset.hover();
       await expect.poll(() => reset.evaluate((el) => getComputedStyle(el).color), role).toBe(danger);
       // A clear gap under Copy, so one is not pressed for the other.

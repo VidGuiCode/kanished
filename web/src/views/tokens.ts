@@ -26,7 +26,7 @@ import { announce, announceAlert } from "../ui/announce";
 import { confirmDialog } from "../ui/dialog";
 import { clear, h } from "../ui/dom";
 import { fieldError } from "../ui/field-error";
-import { focusOr } from "../ui/focus-keep";
+import { focusOr, nothingFocused } from "../ui/focus-keep";
 import { renderEmpty, renderError, renderLoading } from "../ui/states";
 import { formatDateTime } from "../ui/time";
 import { snippetsFor } from "./snippets";
@@ -280,6 +280,7 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
       } else {
         formErr.show(result.message);
         if (result.retry) create.textContent = "Try again";
+        if (nothingFocused()) create.focus(); // the button lost the focus while it was disabled
       }
       return;
     }

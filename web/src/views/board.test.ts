@@ -1013,6 +1013,20 @@ describe("renderBoard keyboard moves (P2-16)", () => {
     expect(region()).toBe("Move cancelled.");
   });
 
+  it("a drop into a full column that gets another name during the question moves nothing (P2-FIX-50)", async () => {
+    const { btn, session } = mount();
+    session.state.columns[1]!.limit = 0;
+    key(btn("cardA2"), " ");
+    key(btn("cardA2"), "ArrowRight");
+    key(btn("cardA2"), " ");
+    await vi.waitFor(() => expect(document.querySelector(".dialog")?.textContent).toContain("Column is full"));
+    const old = session.state.columns[1]!.title;
+    session.state.columns = session.state.columns.map((c, i) => (i === 1 ? { ...c, title: "Blue" } : c));
+    (document.querySelector(".dialog-confirm") as HTMLElement).click();
+    await vi.waitFor(() => expect(document.querySelector(".toast")?.textContent).toContain(`“${old}” is now “Blue”. The card was not moved.`));
+    expect(session.send).not.toHaveBeenCalled();
+  });
+
   it("with a sort active Space announces instead of picking up", () => {
     const { root, btn } = mount();
     const select = root.querySelector(".filter-sort-select") as HTMLSelectElement;
@@ -1589,6 +1603,44 @@ describe("renderBoard edit-safe re-render (P2-FIX-04b)", () => {
     expect(again.value).toBe("Backlog");
     expect(document.activeElement).toBe(again);
     expect(again.selectionStart).toBe(3);
+    expect(session.send).not.toHaveBeenCalled();
+  });
+
+  it("an open column menu closes and says why when its column gets another name or is deleted (P2-FIX-50)", async () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState());
+    renderBoard(root, session);
+    const open = (): void => root.querySelector<HTMLElement>('[data-column-id="colB"] .column-menu')?.click();
+
+    open();
+    session.notify({ kind: "state" });
+    expect(document.querySelector(".menu")).not.toBeNull(); // nothing changed about this column
+    session.state.columns = session.state.columns.map((c) => (c.columnId === "colB" ? { ...c, title: "Green" } : c));
+    session.notify({ kind: "state" });
+    expect(document.querySelector(".menu")).toBeNull();
+    expect(document.querySelector(".toast")?.textContent).toContain("“Done” is now “Green”.");
+    expect((document.activeElement as HTMLElement).dataset.focusKey).toBe("col-menu:colB");
+
+    // A new column at the far end changes nothing the menu of "To do" offers.
+    root.querySelector<HTMLElement>('[data-column-id="colA"] .column-menu')?.click();
+    session.state.columns = [...session.state.columns, { ...session.state.columns[1]!, columnId: "colC", title: "Far", cards: [] }];
+    session.notify({ kind: "state" });
+    expect(document.querySelector(".menu")).not.toBeNull();
+
+    // It does for its neighbour, which can move right now.
+    open();
+    session.state.columns = session.state.columns.slice(0, 2);
+    session.notify({ kind: "state" });
+    expect(document.querySelector(".menu")).toBeNull();
+    expect(document.querySelector(".toast")?.textContent).toContain("The columns changed. Open the menu again.");
+
+    open();
+    session.state.columns = session.state.columns.filter((c) => c.columnId !== "colB");
+    session.notify({ kind: "state" });
+    expect(document.querySelector(".menu")).toBeNull();
+    expect(document.querySelector(".toast")?.textContent).toContain("“Green” was deleted.");
+    expect(document.activeElement).not.toBe(document.body);
     expect(session.send).not.toHaveBeenCalled();
   });
 

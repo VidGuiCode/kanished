@@ -3,6 +3,7 @@
 // the panel's own 60 s re-render (P2-FIX-04a); the "Show all" depth survives those re-renders
 // (it is kept per open card).
 import { h, clear } from "../../ui/dom";
+import { renderIcon } from "../../ui/icon";
 import { formatDateTime, formatRelative, isoDateTime } from "../../ui/time";
 import { cardHistory } from "../../model/activity";
 import type { ActivityLine } from "../../model/activity";
@@ -15,16 +16,35 @@ const MAX_SHOWN = 20;
 // survives. A different card in the panel starts collapsed.
 let expandedCard: string | null = null;
 
+// The card whose history is open (P2-FIX-50). The section starts closed: the history is there to
+// look something up, and it was the longest part of every card.
+let openCard: string | null = null;
+
 // renderHistorySection renders the History section of the card panel. now is the clock of the
 // relative times; the panel passes its own and refreshes it every 60 s.
 export function renderHistorySection(ctx: CardSectionContext, now: () => number): HTMLElement {
-  const box = h("div", { class: "history-box" }); // refilled without touching the heading
+  const box = h("div", { class: "history-box", id: "card-history" }); // refilled without touching the heading
+  const toggle = h(
+    "button",
+    { type: "button", class: "history-toggle quiet-button", "aria-controls": "card-history", "data-focus-key": "history:toggle" },
+    "History",
+    renderIcon("chevron-down"),
+  );
   const render = (): void => {
+    const open = openCard === ctx.cardId;
+    toggle.setAttribute("aria-expanded", String(open));
+    box.hidden = !open;
     clear(box);
-    box.append(...buildContent(ctx, now, render));
+    if (open) box.append(...buildContent(ctx, now, render));
   };
+  toggle.addEventListener("click", () => {
+    openCard = openCard === ctx.cardId ? null : ctx.cardId;
+    render();
+  });
   render();
-  return renderSection("History", box);
+  const section = renderSection("History", box);
+  section.querySelector("h3")?.replaceChildren(toggle);
+  return section;
 }
 
 // buildContent returns the list, the Show-all button and the muted note; render is re-run by the

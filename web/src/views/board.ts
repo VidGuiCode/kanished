@@ -14,9 +14,9 @@ import { canEdit, RoomSession } from "../room/session";
 import { MAX_COLUMN_TITLE, T_COLUMN_CREATED } from "../model/types";
 import { clear, h } from "../ui/dom";
 import { draftErrorSlot, fieldError } from "../ui/field-error";
-import { captureFocus, focusKeySelector, focusOr, rebuilding, restoreFocus } from "../ui/focus-keep";
+import { captureFocus, focusKeySelector, focusOr, nothingFocused, rebuilding, restoreFocus } from "../ui/focus-keep";
 import { closeAllDialogs, confirmDialog, promptDialog } from "../ui/dialog";
-import { closeMenu, openMenu } from "../ui/menu";
+import { closeMenu } from "../ui/menu";
 import { closeToast, showToast } from "../ui/toast";
 import { raiseDrawer } from "../ui/drawer";
 import { closeAllPanels, topPanel } from "../ui/panels";
@@ -24,10 +24,10 @@ import { renderHold } from "../ui/render-hold";
 import { offlineBannerLines, renderOfflineBanner, renderSyncBanner, SYNC_BANNER_TEXT } from "../ui/states";
 import { renderRoomClosed } from "./room-closed";
 import { checkText } from "../ui/text";
-import { columnMenuItems, renderColumn } from "./column";
+import { closeStaleColumnMenu, openColumnMenu, renderColumn } from "./column";
 import type { ColumnCtx } from "./column";
 import { enableDrag } from "../ui/drag";
-import { captureBoard, celebrate, playBoard } from "../ui/motion";
+import { captureBoard, celebrate, playBoard, prefersReducedMotion } from "../ui/motion";
 import type { DroppedCard } from "../ui/motion";
 import { T_CARD_MOVED, T_COLUMN_MOVED } from "../model/types";
 import { visibleCards } from "../model/derived";
@@ -38,6 +38,7 @@ import type { MovePosition } from "../model/moves";
 import { announce, announceAlert } from "../ui/announce";
 import { renderFilterBar } from "./filter-bar";
 import { renderColumnTabs } from "./column-tabs";
+import type { ColumnTabs } from "./column-tabs";
 import { isPhoneLayout, onLayoutChange } from "../ui/media";
 import { renderBoardHeader } from "./header";
 import { watchPresence } from "./online";
@@ -52,6 +53,7 @@ import { onPanelClose } from "./card/panel-host";
 import { cardDrafts, changeTexts, placeBack, renderUnsavedTexts } from "./unsaved-text";
 import type { UnsavedText } from "./unsaved-text";
 import { confirmColumnLimit } from "./column-limit";
+import { saysOtherColumn } from "./move-dialog";
 import { localToday } from "../model/dates";
 import { openOwnerKeyDialog, shouldShowOwnerKeyReminder } from "./owner-key";
 import { memoryAddress } from "./page-address";
@@ -510,11 +512,37 @@ export function renderBoard(
   // with the tabs above it. The tabs are rebuilt with the board (counts follow the filter) and the
   // active one follows the scroll position; both only exist in the phone layout.
   let stopTabsWatch: (() => void) | null = null;
+  let columnTabs: ColumnTabs | null = null;
 
-  const scrollToColumn = (columnId: string): void => {
+  const scrollToColumn = (columnId: string, slide = true): void => {
     const col = main.querySelector<HTMLElement>(`[data-column-id="${columnId}"]`);
-    col?.scrollIntoView({ behavior: "smooth", inline: "start", block: "nearest" });
+    col?.scrollIntoView({ behavior: slide && !prefersReducedMotion() ? "smooth" : "auto", inline: "start", block: "nearest" });
   };
+
+  // landOn puts the board on a column at once, after a rebuild stopped the slide to it. A browser that
+  // slides on its own thread can still move the board by a last step of the old slide, so the place
+  // is checked twice more, unless someone takes the board meanwhile (P2-FIX-50).
+  let landing: { columnId: string; timers: Array<ReturnType<typeof setTimeout>> } | null = null;
+  const stopLanding = (): void => {
+    landing?.timers.forEach(clearTimeout);
+    landing = null;
+  };
+  const landOn = (columnId: string): void => {
+    stopLanding();
+    scrollToColumn(columnId, false);
+    landing = {
+      columnId,
+      timers: [
+        setTimeout(() => scrollToColumn(columnId, false), 60),
+        setTimeout(() => {
+          scrollToColumn(columnId, false);
+          landing = null;
+        }, 180),
+      ],
+    };
+  };
+  main.addEventListener("pointerdown", stopLanding, { passive: true });
+  main.addEventListener("wheel", stopLanding, { passive: true });
 
   const renderTabs = (visible: Record<string, string[]>): void => {
     stopTabsWatch?.();
@@ -523,6 +551,10 @@ export function renderBoard(
     const active =
       tabsSlot.querySelector<HTMLElement>("[data-column-id][aria-current='true']")?.dataset.columnId ??
       null;
+    const heading = columnTabs?.heading() ?? landing?.columnId ?? null;
+    columnTabs = null;
+    // The row is built again on every change: the tab or the menu button keeps the focus (P2-FIX-50).
+    const focus = captureFocus(tabsSlot);
     clear(tabsSlot);
     if (!isPhoneLayout()) return;
     const counts: Record<string, number> = {};
@@ -532,7 +564,13 @@ export function renderBoard(
     let menuButton: HTMLButtonElement | null = null;
     let menuColumn = "";
     const tabs = renderColumnTabs(session.state, {
-      scrollTo: scrollToColumn,
+      // The tab that was tapped is the column in view from now on: its menu does not wait for the
+      // end of the scroll, and the columns on the way there do not get in between.
+      scrollTo: (columnId) => {
+        stopLanding();
+        tabs.headFor(columnId);
+        scrollToColumn(columnId);
+      },
       counts,
       onActive: (columnId) => {
         menuColumn = columnId;
@@ -556,12 +594,22 @@ export function renderBoard(
       const button = menuButton;
       button.addEventListener("click", () => {
         const col = session.state.columns.find((c) => c.columnId === menuColumn);
-        if (col !== undefined) openMenu(button, columnMenuItems(ctx, col));
+        if (col === undefined) return;
+        const head = h("div", { class: "menu-head" }, h("strong", { class: "menu-head-name" }, col.title));
+        openColumnMenu(ctx, col, button, { sheet: true, head, label: `Column actions for ${col.title}` });
       });
       tabsSlot.append(button);
     }
     tabs.setActive(active ?? session.state.columns[0]?.columnId ?? "");
+    columnTabs = tabs;
     stopTabsWatch = tabs.watch(main);
+    // The rebuild stopped the board on its way to a column: it goes there at once. A new slide would
+    // be dropped by the browser together with the old one.
+    if (heading !== null && session.state.columns.some((c) => c.columnId === heading)) {
+      tabs.setActive(heading);
+      landOn(heading);
+    }
+    restoreFocus(tabsSlot, focus);
   };
 
   // The keyboard pick-up mode (P2-16, FR-BOARD-05): Space picks the focused card up, the arrow keys
@@ -613,10 +661,12 @@ export function renderBoard(
     void (async () => {
       if (p.pos.columnId !== p.startPos.columnId) {
         // FR-BOARD-08: crossing into a possibly full column needs the user's confirm first.
+        const target = columnTitleOf(p.pos.columnId);
         if (!(await confirmColumnLimit(session.state, p.pos.columnId, p.cardId))) {
           announce("Move cancelled.");
           return;
         }
+        if (saysOtherColumn(session, p.pos.columnId, target)) return;
       }
       await save(T_CARD_MOVED, {
         cardId: p.cardId,
@@ -1080,6 +1130,7 @@ export function renderBoard(
     updateRefusal();
     // Remember the focused field (key, caret, scroll) and the scroll positions, restore them after
     // the re-render so remote changes never move the user's place (D-027).
+    const menuWasOpen = document.activeElement?.closest(".menu") != null;
     const before = captureBoard(main);
     const snap = captureFocus(main);
     const colScroll = new Map<string, number>();
@@ -1122,6 +1173,8 @@ export function renderBoard(
     renderFilterNotes();
     playBoard(main, before, dropped);
     dropped = null;
+    closeStaleColumnMenu(session.state.columns);
+    if (menuWasOpen && nothingFocused()) boardHeader.menuButton().focus(); // its column is gone
   }
 
   // The line that says the cards are sorted, with the way back to manual order (P2-FIX-53). It is
@@ -1403,7 +1456,9 @@ export function renderBoard(
   // stored positions.
   const dropCard = (cardId: string, columnId: string, after: string | null): void => {
     void (async () => {
+      const title = columnTitleOf(columnId);
       if (!(await confirmColumnLimit(session.state, columnId, cardId))) return;
+      if (saysOtherColumn(session, columnId, title)) return;
       await save(T_CARD_MOVED, { cardId, columnId, after });
     })();
   };
@@ -1435,7 +1490,6 @@ export function renderBoard(
   // columns) are what the new layout needs.
   // An open menu closes first, and when the control that opened it is not in the new layout (the menu
   // of a column), the focus goes to the menu button in view (P2-FIX-53).
-  const nothingFocused = (): boolean => document.activeElement === null || document.activeElement === document.body;
   const stopLayout = onLayoutChange(() => {
     const had = !nothingFocused();
     closeMenu();
@@ -1458,6 +1512,7 @@ export function renderBoard(
     stopHeaderLayout();
     stopLayout();
     stopTabsWatch?.();
+    stopLanding();
     filterBar.destroy();
     // Whatever the board opened over itself goes with it: the panels live on document.body and a
     // dialog or a menu would otherwise survive the view (P2-FIX-05).

@@ -9,7 +9,7 @@ import { announceAlert } from "./announce";
 import { clear, h } from "./dom";
 import { captureFocus, captureScroll, rebuilding, restoreFocus } from "./focus-keep";
 import { openDrawer } from "./drawer";
-import { isTopPanel } from "./panels";
+import { isTopPanel, layerAbove } from "./panels";
 import { renderHold } from "./render-hold";
 
 // SidePanelOpts are everything the frame needs. `name` builds the classes (members → .members-panel,
@@ -81,7 +81,7 @@ export function renderSidePanel(o: SidePanelOpts): SidePanel {
     const ke = ev as KeyboardEvent;
     // Only the panel on top closes: a card panel opened above this one answers Escape instead, and
     // so does a dialog or the menu of a row (P2-FIX-54).
-    if (ke.key === "Escape" && document.querySelector(".dialog, .menu") === null && isTopPanel(panel)) {
+    if (ke.key === "Escape" && !layerAbove() && isTopPanel(panel)) {
       ke.preventDefault();
       close();
     }

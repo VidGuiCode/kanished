@@ -6,6 +6,7 @@ import { canAnimate, captureBoard, finishBoardMotion, leave, playBoard } from ".
 
 type Call = { el: Element; frames: Keyframe[]; animation: FakeAnimation };
 class FakeAnimation extends EventTarget {
+  currentTime: number | null = 0;
   cancel(): void {
     this.dispatchEvent(new Event("cancel"));
   }
@@ -17,6 +18,7 @@ class FakeAnimation extends EventTarget {
 let calls: Call[] = [];
 let boxes = new Map<Element, { left: number; top: number }>();
 let reduce = false;
+let now = 0;
 
 // A board of columns with cards, each at a place of its own: columns are 300 px apart, cards 100.
 function board(columns: Record<string, string[]>): HTMLElement {
@@ -46,6 +48,8 @@ beforeEach(() => {
   calls = [];
   boxes = new Map();
   reduce = false;
+  now = 1000;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
   vi.stubGlobal("matchMedia", (query: string) => ({ matches: reduce && query.includes("reduced-motion") }));
   Element.prototype.animate = function (this: Element, frames: Keyframe[]) {
     const animation = new FakeAnimation();
@@ -81,6 +85,84 @@ describe("playBoard", () => {
     expect(list.classList.contains("has-flight")).toBe(true);
     moved("one")?.animation.finish();
     expect(list.classList.contains("has-flight")).toBe(false);
+  });
+
+  it("goes on where it is when the board is built again with every card in its place (P2-FIX-50)", () => {
+    const start = captureBoard(board({ a: ["one"], b: ["two"] }));
+    const first = board({ a: [], b: ["two", "one", "new"] });
+    playBoard(first, start);
+    const played = calls.map((c) => [c.el.className.replace(" in-flight", ""), c.frames]);
+    now += 90;
+    calls = [];
+
+    // The server's answer: the same board, built from new elements.
+    const from = captureBoard(first);
+    const second = board({ a: [], b: ["two", "one", "new"] });
+    playBoard(second, from);
+    expect(calls.map((c) => [c.el.className.replace(" in-flight", ""), c.frames])).toEqual(played);
+    expect(calls.every((c) => second.contains(c.el) && c.animation.currentTime === 90)).toBe(true);
+    const list = second.querySelectorAll(".cards")[1] as HTMLElement;
+    expect(list.classList.contains("has-flight")).toBe(true);
+    moved("one")?.animation.finish();
+    expect(list.classList.contains("has-flight")).toBe(false);
+  });
+
+  it("another change does not touch a card on its way to the same place (P2-FIX-50)", () => {
+    const start = captureBoard(board({ a: ["one", "two"], b: ["three"] }));
+    const first = board({ a: ["two"], b: ["three", "one"] });
+    playBoard(first, start);
+    const flight = moved("one");
+    if (flight === undefined) throw new Error("no flight");
+    // Half way: 150 px left of its place and 50 px above it.
+    now += 130;
+    boxes.set(first.querySelector('[data-card-id="one"]') as Element, { left: 150, top: 50 });
+    (flight.el as HTMLElement).style.transform = "matrix(1, 0, 0, 1, -150, -50)";
+    calls = [];
+
+    const from = captureBoard(first);
+    playBoard(board({ a: ["two", "new"], b: ["three", "one"] }), from);
+    expect(moved("one")?.frames).toEqual(flight.frames);
+    expect(moved("one")?.animation.currentTime).toBe(130);
+    expect(moved("one")?.el.classList.contains("in-flight")).toBe(true);
+    expect(moved("new")?.frames[0]?.opacity).toBe(0);
+    expect(calls.filter((c) => c.el === moved("one")?.el)).toHaveLength(1);
+  });
+
+  it("the list of a flight clips again only when no other card is on its way to it, and a finished move does not start again (P2-FIX-50)", () => {
+    const start = captureBoard(board({ a: ["one", "two"], b: [] }));
+    const first = board({ a: ["two"], b: ["one"] });
+    playBoard(first, start);
+    now += 200;
+    const from = captureBoard(first);
+    const second = board({ a: [], b: ["one", "two"] });
+    calls = [];
+    playBoard(second, from);
+    const list = second.querySelectorAll(".cards")[1] as HTMLElement;
+    moved("one")?.animation.finish();
+    expect(list.classList.contains("has-flight")).toBe(true); // "two" still flies
+    moved("two")?.animation.finish();
+    expect(list.classList.contains("has-flight")).toBe(false);
+
+    playBoard(first, start);
+    now += 300; // longer than the move takes
+    calls = [];
+    const again = captureBoard(second);
+    playBoard(board({ a: [], b: ["one", "two"] }), again);
+    expect(calls).toEqual([]);
+  });
+
+  it("a card on its way across the board whose place changes flies on from where it is seen (P2-FIX-50)", () => {
+    const start = captureBoard(board({ a: ["one"], b: ["three"] }));
+    const first = board({ a: [], b: ["three", "one"] });
+    playBoard(first, start);
+    const flight = moved("one") as Call;
+    boxes.set(first.querySelector('[data-card-id="one"]') as Element, { left: 150, top: 50 });
+    (flight.el as HTMLElement).style.transform = "matrix(1, 0, 0, 1, -150, -50)";
+    calls = [];
+    const from = captureBoard(first);
+    playBoard(board({ a: [], b: ["new", "three", "one"] }), from);
+    expect(moved("one")?.frames[0]?.transform).toBe("translate(-150px, -150px)");
+    expect(moved("one")?.el.classList.contains("in-flight")).toBe(true);
   });
 
   it("shows a new card and nods with the count that changed", () => {
@@ -123,6 +205,15 @@ describe("leave", () => {
     expect(document.querySelector("#p, #b, [role], [data-focus-key]")).toBeNull();
     calls[0]?.animation.finish();
     expect(document.querySelector(".is-leaving")).toBeNull();
+  });
+
+  it("the copy shows the same choices as the original (P2-FIX-50)", () => {
+    const select = h("select", {}, h("option", {}, "None"), h("option", {}, "High")) as HTMLSelectElement;
+    const panel = h("aside", {}, select);
+    document.body.append(panel);
+    select.selectedIndex = 1;
+    leave(panel, "right");
+    expect(document.querySelector<HTMLSelectElement>(".is-leaving select")?.value).toBe("High");
   });
 
   it("only removes it with reduced motion", () => {

@@ -77,6 +77,7 @@ test.describe("panels and lists (P2-FIX-36)", () => {
     await panel.locator(".assignee-assign").click();
     await expect(panel.locator(".assignee-option").first()).toBeVisible();
     await expect(panel.locator(".assignee-option", { hasText: agent })).toHaveCount(0);
+    await panel.locator(".history-toggle").click();
     await expect(panel.locator(".history-line", { hasText: `assigned ${agent} (revoked)` })).toHaveCount(1);
     // It can still be taken off the card.
     await panel.locator(".assignee-remove").click();
@@ -214,6 +215,7 @@ test.describe("panels and lists (P2-FIX-36)", () => {
     await panel.locator(".label-option", { hasText: label }).locator("input").check();
     await waitForStoredChanges(page);
 
+    await panel.locator(".history-toggle").click();
     const history = panel.locator(".history-line");
     await expect(history.filter({ hasText: `added the label “${label}”` })).toHaveCount(1);
     await expect(history.filter({ hasText: `marked the checklist item “${item}” as done` })).toHaveCount(1);

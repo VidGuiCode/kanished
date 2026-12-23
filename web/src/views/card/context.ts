@@ -40,3 +40,14 @@ export function renderSection(title: string, ...children: Node[]): HTMLElement {
   section.append(...children);
   return section;
 }
+
+// withAction puts the button that changes a section at the end of its heading's line (P2-FIX-50):
+// Assign, Edit labels, Add blocker. Without a button the section stays as it is.
+export function withAction(section: HTMLElement, action: HTMLElement | null): HTMLElement {
+  const heading = section.querySelector("h3");
+  if (action === null || heading === null) return section;
+  const head = h("div", { class: "card-section-head" });
+  heading.replaceWith(head);
+  head.append(heading, action);
+  return section;
+}

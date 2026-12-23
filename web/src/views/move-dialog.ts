@@ -116,6 +116,14 @@ export function openMoveDialog(session: RoomSession, cardId: string): Promise<vo
         colSelect.focus();
         return;
       }
+      const title = colSelect.selectedOptions[0]?.textContent ?? "";
+      const now = columnOf(columnId)?.title ?? "";
+      if (from !== null && now !== title) {
+        fillColumns(columnId);
+        err.show(`“${title}” is now “${now}”. Press Move to use it.`);
+        colSelect.focus();
+        return;
+      }
       if (from !== null && afterOf(columnId, position) === undefined) {
         const lost = goneText(session, position);
         fillPositions(TOP);
@@ -141,6 +149,10 @@ export function openMoveDialog(session: RoomSession, cardId: string): Promise<vo
           finish();
           return;
         }
+        if (saysOtherColumn(session, columnId, title)) {
+          finish();
+          return;
+        }
         const after = afterOf(columnId, position); // again: the question can have been open for long
         if (after === undefined) {
           showToast({ text: `${goneText(session, position)} The card was not moved.`, alert: true });
@@ -156,6 +168,26 @@ export function openMoveDialog(session: RoomSession, cardId: string): Promise<vo
   });
 }
 
+// revealInList scrolls the list of a column to the tile, and nothing else: scrollIntoView would also
+// stop the board on its way to the column.
+function revealInList(tile: HTMLElement): void {
+  const list = tile.closest<HTMLElement>(".cards");
+  if (list === null) return;
+  const box = list.getBoundingClientRect();
+  const at = tile.getBoundingClientRect();
+  if (at.bottom > box.bottom) list.scrollTop += at.bottom - box.bottom + 8;
+  else if (at.top < box.top) list.scrollTop -= box.top - at.top + 8;
+}
+
+// saysOtherColumn reports whether the column a person chose by its name is gone or has another name
+// now, and says so: they did not choose that one (P2-FIX-50).
+export function saysOtherColumn(session: RoomSession, columnId: string, title: string): boolean {
+  const now = session.state.columns.find((c) => c.columnId === columnId);
+  if (now?.title === title) return false;
+  showToast({ text: now === undefined ? "That column was deleted." : `“${title}” is now “${now.title}”. The card was not moved.`, alert: true });
+  return true;
+}
+
 // goneText says that the card a position was chosen after has left the column.
 function goneText(session: RoomSession, cardId: string): string {
   const card = getOwn(session.state.cards, cardId);
@@ -165,7 +197,7 @@ function goneText(session: RoomSession, cardId: string): string {
 // sayMoved shows "Moved to <column>" and speaks the exact position. A phone shows one column at a
 // time, so the toast offers the way to the other one, through its tab; not under an open card,
 // which covers the board.
-function sayMoved(session: RoomSession, cardId: string, columnId: string, otherColumn: boolean): void {
+export function sayMoved(session: RoomSession, cardId: string, columnId: string, otherColumn: boolean): void {
   const col = session.state.columns.find((c) => c.columnId === columnId);
   const title = col?.title ?? "";
   const show = otherColumn && isPhoneLayout() && topPanel() === null;
@@ -182,12 +214,16 @@ function sayMoved(session: RoomSession, cardId: string, columnId: string, otherC
               tab?.click();
               // The button that had the focus is gone with the toast.
               const tile = document.querySelector<HTMLElement>(focusKeySelector(`card:${cardId}`));
+              if (tile !== null) revealInList(tile);
               (tile ?? tab)?.focus({ preventScroll: true });
             },
           },
         }
       : {}),
   });
+  // The control that had the focus went to the other column with the card, out of sight. The tab of
+  // the column in view takes it.
+  if (show) document.querySelector<HTMLElement>('button.column-tab[aria-current="true"]')?.focus({ preventScroll: true });
   const place = (positionOf(session.state, cardId)?.index ?? 0) + 1;
   announce(
     `Moved “${getOwn(session.state.cards, cardId)?.title ?? ""}” to “${title}”, position ${place} of ${col?.cards.length ?? place}.${show ? " Show is available." : ""}`,

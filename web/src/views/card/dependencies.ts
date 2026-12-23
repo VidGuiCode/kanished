@@ -9,7 +9,7 @@ import { T_DEPENDENCY_ADDED, T_DEPENDENCY_REMOVED } from "../../model/types";
 import type { BoardState } from "../../model/types";
 import { openRelatedCard } from "../card-panel";
 import type { CardSectionContext } from "./context";
-import { renderSection } from "./context";
+import { renderSection, withAction } from "./context";
 import { onPanelClose, rerenderPanel } from "./panel-host";
 
 // The panel is the only place dependencies are edited and there is at most one panel
@@ -47,6 +47,7 @@ export function renderDependenciesSection(ctx: CardSectionContext): HTMLElement 
     sectionError = null;
   }
   const body: Node[] = [];
+  let action: HTMLElement | null = null;
 
   if (ctx.card.blockedBy.length === 0) {
     body.push(h("p", { class: "hint" }, "Not blocked by any card."));
@@ -60,7 +61,7 @@ export function renderDependenciesSection(ctx: CardSectionContext): HTMLElement 
   if (ctx.editable) {
     const toggle = h("button", {
       type: "button",
-      class: "dep-add secondary-button compact-button",
+      class: "dep-add quiet-button",
       "aria-expanded": String(pickerOpen),
       "data-focus-key": "deps:toggle",
     }, "Add blocker");
@@ -76,7 +77,7 @@ export function renderDependenciesSection(ctx: CardSectionContext): HTMLElement 
         toggleInDom()?.focus();
       }
     });
-    body.push(toggle);
+    action = toggle;
 
     if (pickerOpen) body.push(renderPicker(ctx));
   }
@@ -87,7 +88,7 @@ export function renderDependenciesSection(ctx: CardSectionContext): HTMLElement 
     body.push(h("h4", { class: "dep-blocks-heading" }, "Blocks"));
     const blocksList = h("ul", { class: "dep-list" });
     for (const id of blocks) {
-      blocksList.append(cardButton(ctx, id, "dep-blocked-by"));
+      blocksList.append(h("li", { class: "dep-item" }, cardButton(ctx, id, "dep-blocked-by")));
     }
     body.push(blocksList);
   }
@@ -95,7 +96,7 @@ export function renderDependenciesSection(ctx: CardSectionContext): HTMLElement 
   if (sectionError !== null) {
     body.push(h("p", { class: "field-error" }, sectionError));
   }
-  return renderSection("Blocked by", ...body);
+  return withAction(renderSection("Blocked by", ...body), action);
 }
 
 // renderBlockerRow renders one blocker: a button with its title (opens that card's panel), its

@@ -48,7 +48,27 @@ a {
    columns begin sooner. */
 #app:has(main.board) {
   max-width: 100rem;
-  margin: 1.25rem auto;
+  margin: 0 auto;
+  padding-block: 1.75rem 0.75rem;
+  box-sizing: border-box;
+  /* The page is as high as the window, and the board takes what the bars above it leave: a banner
+     or a filter line never pushes "Add card" out of the window (P2-FIX-50). */
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+}
+
+/* The view between the page and the board. */
+#app > :has(> main.board) {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+:has(> main.board) > * {
+  flex: none;
 }
 
 /* Shared button states. Reserve the forest fill for the primary action. */
@@ -87,12 +107,17 @@ button {
     opacity var(--dur-1) var(--ease-out);
 }
 
-/* Under the pointer a button lifts by one pixel and its shadow grows by one level. */
-button:hover:not(:disabled) {
-  background-color: var(--b-fill-hover);
-  color: var(--b-ink-hover);
-  box-shadow: var(--b-shadow-hover);
-  translate: 0 var(--b-lift);
+/* Under the pointer a button lifts by one pixel and its shadow grows by one level. A finger is no
+   pointer that rests: a browser keeps ":hover" on the last thing that was tapped, so on a touch
+   screen a tapped button or card would stay lifted. Every hover look that changes a surface is in
+   a "hover: hover" block (P2-FIX-50). */
+@media (hover: hover) {
+  button:hover:not(:disabled) {
+    background-color: var(--b-fill-hover);
+    color: var(--b-ink-hover);
+    box-shadow: var(--b-shadow-hover);
+    translate: 0 var(--b-lift);
+  }
 }
 
 /* Pressed, a button comes back down and sinks. A button whose menu or picker is open keeps this
@@ -246,8 +271,9 @@ input[type="radio"]:disabled {
 }
 
 /* A ghost button has no fill until the pointer is on it: icon buttons and the quiet actions of
-   the header and of a row. */
+   the header, of a section heading and of a row. */
 .icon-button,
+.quiet-button,
 .card-actions,
 .all-rooms-button,
 .header-menu-button,
@@ -332,10 +358,12 @@ input[type="radio"]:disabled {
   border: 1px dashed var(--border-strong);
 }
 
-.add-card:hover:not(:disabled),
-.add-column-button:hover:not(:disabled),
-.muted-button:hover:not(:disabled) {
-  border-color: transparent;
+@media (hover: hover) {
+  .add-card:hover:not(:disabled),
+  .add-column-button:hover:not(:disabled),
+  .muted-button:hover:not(:disabled) {
+    border-color: transparent;
+  }
 }
 
 /* compact-button is the small size for buttons inside a section or a list row. */
@@ -1216,6 +1244,12 @@ form button[type="submit"] {
   padding-bottom: var(--space);
 }
 
+/* In a window that is too low for that the page scrolls. */
+#app main.board {
+  flex: 1 1 0;
+  min-height: 16rem;
+}
+
 /* Column proportions (P2-FIX-16, P2-FIX-17): the three default columns share the width and grow
    up to a readable maximum, so they are fully visible at 1280px without page scroll. Additional
    columns hold a readable 14rem minimum, which makes the board scroll inside itself. A
@@ -1228,7 +1262,8 @@ form button[type="submit"] {
   --paper: var(--note-yellow);
   --paper-edge: var(--note-yellow-edge);
   padding: 0.5rem;
-  max-height: calc(100vh - 9rem);
+  max-height: 100%;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
 }
@@ -1251,9 +1286,7 @@ form button[type="submit"] {
   border-radius: 4px;
   background: var(--paper);
 }
-/* The title takes the width its text needs and no more, so the count stands right after it. The
-   header may wrap (the error line of a rename), so the title's greatest width leaves the room
-   the count, the Done tag and the menu button need on the same line. */
+/* The title takes the width its text needs and no more, so the count stands right after it. */
 .column-title {
   margin: 0;
   font-size: var(--text-lg);
@@ -1262,15 +1295,11 @@ form button[type="submit"] {
   line-height: 1.5;
   flex: 0 1 auto;
   min-width: 0;
-  max-width: calc(100% - 6rem);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.column-header:has(.column-done-tag) .column-title {
-  max-width: calc(100% - 10rem);
-}
 
 /* The count stands right after the title, in quiet ink. The title takes the width it needs, so
    the count and the Done tag follow it and the column menu is pushed to the end of the row. */
@@ -1467,8 +1496,10 @@ form button[type="submit"] {
   to { transform: translateY(3rem) scale(1.05) rotate(14deg); opacity: 0; }
 }
 
-.card-item:hover > .card:not(:disabled) {
-  translate: 0 -2px;
+@media (hover: hover) {
+  .card-item:hover > .card:not(:disabled) {
+    translate: 0 -2px;
+  }
 }
 
 .card-item:hover > .card-actions {
@@ -1586,6 +1617,7 @@ form button[type="submit"] {
    of paper under the pointer (the slot rule near the top of this file). */
 .add-card,
 .add-column-button {
+  flex: none;
   width: 100%;
   border-radius: var(--radius);
 }
@@ -1595,11 +1627,24 @@ form button[type="submit"] {
   border-radius: var(--radius-lg);
 }
 
+.column > .add-card {
+  margin-top: 0.25rem;
+}
+
 .add-card-input,
 .add-column-input {
   width: 100%;
   font: inherit;
   font-size: var(--text-md);
+}
+
+/* The open form is a piece of paper like the card it makes (P2-FIX-50). */
+.add-card-form {
+  padding: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-raised);
+  box-shadow: var(--elev-1);
 }
 
 .add-card-form textarea {
@@ -1633,6 +1678,10 @@ form button[type="submit"] {
   flex-direction: column;
   gap: 2px;
   min-width: 12rem;
+  max-width: min(24rem, calc(100vw - 1rem));
+  box-sizing: border-box;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   transform-origin: top;
   animation: pop-in var(--dur-1) var(--ease-out);
 }
@@ -1662,7 +1711,8 @@ form button[type="submit"] {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  min-width: 0;
+  min-width: min(6rem, 55%); /* with very large text the state beside it wraps first */
+  overflow-wrap: anywhere;
 }
 
 /* The option the arrow keys are on has the ground of the option under the pointer. */
@@ -1715,12 +1765,76 @@ form button[type="submit"] {
   width: 29.25rem;
 }
 
+/* The top bar of the card stays in view: the column the card is in, and Close (P2-FIX-50). It
+   reaches to the drawer's edges, so the text that scrolls behind it does not show beside it. */
+.card-panel-top {
+  position: sticky;
+  top: -1rem;
+  z-index: calc(var(--layer-tile) + 1);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: -1rem -1.25rem 0;
+  padding: 0.75rem 0.75rem 0.5rem 1.25rem;
+  background: var(--glass-solid);
+}
+
 .card-panel-close {
-  float: right;
+  flex: none;
+  margin-left: auto;
+}
+
+/* The title and its pencil. */
+.card-panel-heading {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin-top: 0.125rem;
+}
+
+.card-panel-heading > .card-panel-title {
+  flex: 1;
+  min-width: 0;
+  padding: 0.125rem 0;
+}
+
+.card-panel-title-row {
+  flex: 1;
+  min-width: 0;
+}
+
+/* A small quiet button beside a heading. */
+.quiet-button {
+  --b-height: 1.75rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  border-radius: var(--radius-sm);
+  padding: 0 0.5rem;
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+/* A heading of the card with its action at the end of the line. */
+.card-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 1.75rem;
+  margin: var(--space-4) -0.5rem calc(var(--space) / 4) 0;
+}
+
+.card-section-head > h3 {
+  margin: 0;
+}
+
+.card-section > .card-section-head {
+  margin-top: 0;
 }
 
 .card-panel-title {
-  margin: 0 2rem 0 0;
+  margin: 0;
   font-family: var(--font-display);
   font-size: var(--text-xl);
   font-weight: var(--weight-strong);
@@ -1736,10 +1850,54 @@ form button[type="submit"] {
 }
 
 .card-panel-column {
+  min-width: 0;
+  margin: 0;
   color: var(--muted);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
 }
 
+button.card-panel-column {
+  --b-height: 2rem;
+  max-width: 100%;
+  margin-left: -0.5rem;
+}
+
+.card-panel-column-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The arrow of a button that opens something points up while it is open. */
+.quiet-button > svg {
+  flex: none;
+  transition: rotate var(--dur-2) var(--ease-out);
+}
+
+.quiet-button[aria-expanded="true"] > svg {
+  rotate: 180deg;
+}
+
+/* The history is a heading that opens (P2-FIX-50). */
+.history-toggle {
+  --b-ink: var(--text);
+  margin-left: -0.5rem;
+  font-size: 1rem;
+  font-weight: inherit;
+}
+
+.card-section > h3:has(> .history-toggle) {
+  margin-bottom: 0;
+}
+
+/* The text box grows with the text up to a part of the screen. A browser that cannot do that
+   shows the ten rows of its attribute and scrolls. */
 .card-panel-desc-input {
+  field-sizing: content;
+  min-height: 10rem;
+  max-height: min(60vh, 32rem);
   width: 100%;
   padding: var(--space);
   font-family: var(--font-mono);
@@ -1847,8 +2005,7 @@ form button[type="submit"] {
 /* Phone layout (P1-10, P2-19b, P2-FIX-17). The breakpoint matches ui/media.ts PHONE_QUERY. */
 @media (max-width: 640px) {
   #app,
-  #app:has(.start-form),
-  #app:has(main.board) {
+  #app:has(.start-form) {
     margin: 0.5rem auto;
   }
 
@@ -2088,34 +2245,56 @@ form button[type="submit"] {
     padding: 0 var(--space) calc(var(--space) + env(safe-area-inset-bottom));
   }
 
+  /* While a sheet comes, goes or is pulled, the page shows above it: then it has corners. */
+  .is-pulled,
+  .card-panel-sheet.is-leaving,
+  .side-panel.is-leaving {
+    border-radius: var(--radius-2xl) var(--radius-2xl) 0 0;
+    box-shadow: var(--elev-4);
+  }
+
   .card-panel-sheet .card-panel-top {
-    position: sticky;
     top: 0;
-    z-index: var(--layer-tile);
-    display: flex;
-    align-items: center;
-    gap: var(--space);
+    min-height: 44px;
     margin: 0 calc(-1 * var(--space));
-    padding: var(--space);
-    background: var(--glass-solid);
-    border-bottom: 1px solid var(--border);
+    padding: 0.25rem 0.5rem 0.25rem var(--space);
+    padding-top: calc(0.25rem + env(safe-area-inset-top));
+    border-bottom: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
   }
 
-  .card-panel-sheet .card-panel-title,
-  .card-panel-sheet .card-panel-title-row {
-    order: 1;
-    flex: 1;
-    margin: 0;
+  /* The bar a finger pulls down to close the sheet (ui/sheet-drag.ts), with a grip that says so. */
+  .card-panel-top,
+  .side-panel > :first-child {
+    touch-action: none;
   }
 
-  .card-panel-sheet .card-panel-edit-title {
-    order: 2;
+  .card-panel-top::before,
+  .side-panel > :first-child::before {
+    content: "";
+    position: absolute;
+    top: 0.375rem;
+    left: 50%;
+    width: 2.25rem;
+    height: 4px;
+    margin-left: -1.125rem;
+    border-radius: var(--radius-pill);
+    background: color-mix(in srgb, var(--text) 22%, transparent);
+    pointer-events: none;
   }
 
-  .card-panel-sheet .card-panel-close {
-    order: 3;
-    float: none;
-    margin-left: auto;
+  .card-panel-sheet .card-panel-heading {
+    align-items: center;
+    margin-top: var(--space-2);
+  }
+
+  /* While someone types, the keyboard takes half of the screen: the row with Move, Archive and
+     Delete goes back to the end of the card, so the field keeps what is left. */
+  .card-panel-sheet:has(textarea:focus, input:is([type="text"], [type="url"], [type="search"], :not([type])):focus) .card-panel-footer {
+    position: static;
+  }
+
+  .card-panel-desc-input {
+    max-height: 40dvh;
   }
 
   /* A sheet over the board: the page behind it does not scroll. */
@@ -2207,8 +2386,9 @@ form button[type="submit"] {
   opacity: 0.4;
 }
 
-/* What is dragged floats over the board: the shadow of a floating layer and a small turn. The
-   turn is its own property, because ui/drag.ts moves the ghost with transform. */
+/* What is dragged floats over the board: the shadow of a floating layer and a small turn. ui/drag.ts
+   moves and turns the ghost in one transform: the "rotate" property would also bend the way of the
+   ghost, and it would drift away from the pointer (P2-FIX-50). */
 .drag-ghost {
   position: fixed;
   left: 0;
@@ -2218,8 +2398,9 @@ form button[type="submit"] {
   background-color: var(--bg-raised);
   border-radius: var(--radius-lg);
   box-shadow: var(--elev-3);
-  rotate: 2deg;
+  --ghost-turn: 2deg;
   opacity: 0.97;
+  transition: none; /* a tile glides when it is pointed at; the ghost is always at the pointer */
 }
 
 /* The dragged note keeps its paper (ui/drag.ts hands it over) and lies flat: no folded corner,
@@ -2252,10 +2433,7 @@ form button[type="submit"] {
 }
 
 /* The button that opens a section's picker keeps a small distance from the list above it. */
-.assignee-assign,
-.label-edit,
-.label-manage,
-.dep-add {
+.label-manage {
   margin-top: calc(var(--space) / 2);
 }
 
@@ -2317,10 +2495,15 @@ form button[type="submit"] {
   transition: background-color var(--dur-1);
 }
 
-.checklist-item:hover,
 .checklist-item:focus-within,
 .checklist-item:has(.checklist-item-menu[aria-expanded="true"]) {
   background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+@media (hover: hover) {
+  .checklist-item:hover {
+    background: color-mix(in srgb, var(--text) 6%, transparent);
+  }
 }
 
 /* A done item steps back. */
@@ -2380,6 +2563,7 @@ form button[type="submit"] {
 
 .checklist-add-row {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space);
   margin-top: var(--space);
 }
@@ -2398,7 +2582,7 @@ form button[type="submit"] {
 }
 
 .checklist-add-row .checklist-add-input {
-  flex: 1;
+  flex: 1 1 8rem;
 }
 
 /* The counts on a card tile (P2-06, P2-07, P2-11) and its due date (P2-10): an icon or a word and
@@ -2598,7 +2782,7 @@ form button[type="submit"] {
 
 .dep-card {
   overflow-wrap: anywhere;
-  max-width: 24ch;
+  text-align: left;
 }
 
 .dep-column {
@@ -2796,8 +2980,31 @@ form button[type="submit"] {
   padding: 0.625rem 0.75rem;
 }
 
+/* Who and when, with Edit and Delete at the end of the same line (P2-FIX-50), then the text. The
+   buttons are after the text in the document, so a screen reader hears the comment first. */
+.comment:has(> .comment-meta) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: var(--space-2);
+}
+
+.comment > .comment-text {
+  grid-column: 1 / -1;
+}
+
+.comment > .comment-meta ~ .comment-actions {
+  grid-area: 1 / 2;
+  margin: -0.25rem -0.375rem 0 0;
+  gap: 0;
+}
+
+.comment-author {
+  color: var(--text);
+}
+
 .comment-meta {
-  margin: 0 0 calc(var(--space) / 4) 0;
+  margin: 0;
   font-size: 0.85rem;
   color: var(--muted);
 }
@@ -2861,7 +3068,7 @@ form button[type="submit"] {
   color: var(--label-blue-fg);
 }
 
-/* On a tile the avatars overlap a little; the ring in the tile's colour keeps them apart. */
+/* On a tile the avatars stand side by side: an overlap cut the second letter of the initials. */
 .card-assignees {
   display: inline-flex;
   align-items: center;
@@ -2869,13 +3076,12 @@ form button[type="submit"] {
 }
 
 .card-assignees .avatar {
-  width: 1.375rem;
-  height: 1.375rem;
-  outline: 2px solid var(--note, var(--bg-raised));
+  width: 1.5rem;
+  height: 1.5rem;
 }
 
 .card-assignees .avatar + .avatar {
-  margin-left: -4px;
+  margin-left: 2px;
 }
 
 .avatar-more {
@@ -2912,8 +3118,9 @@ form button[type="submit"] {
    Every row has the same height, with or without a button; a long name wraps inside itself. */
 .member-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-2) var(--space-3);
   min-height: 2.75rem;
 }
 
@@ -2923,7 +3130,7 @@ form button[type="submit"] {
 }
 
 .member-words {
-  flex: 1 1 0;
+  flex: 1 1 7rem;
   min-width: 0;
 }
 
@@ -3154,20 +3361,11 @@ form button[type="submit"] {
   }
 }
 
-/* On a phone the heading of Labels, with Close, stays at the top while the panel scrolls. It is
-   solid and reaches to the edges of the screen, over the panel's padding. */
+/* The heading of Labels stays in view on a phone (the side-panel head rule): a field that takes the
+   focus stops under it. */
 @media (max-width: 640px) {
   .labels-panel {
     scroll-padding-top: 4.5rem;
-  }
-
-  .labels-head {
-    position: sticky;
-    top: calc(-1 * var(--space));
-    z-index: var(--layer-tile);
-    margin: calc(-1 * var(--space)) calc(-1 * var(--space)) 0;
-    padding: var(--space-2) var(--space);
-    background: var(--glass-solid);
   }
 }
 
@@ -3483,6 +3681,17 @@ form button[type="submit"] {
     padding: var(--space);
     background: var(--glass-solid);
   }
+
+  /* The head of a side panel, with Close, stays in view while the panel scrolls, and a finger
+     pulls the panel down by it (P2-FIX-50). It is solid and reaches to the edges of the screen. */
+  .side-panel > :first-child {
+    position: sticky;
+    top: calc(-1 * var(--space));
+    z-index: var(--layer-tile);
+    margin: calc(-1 * var(--space)) calc(-1 * var(--space)) 0;
+    padding: calc(var(--space-2) + env(safe-area-inset-top)) var(--space) var(--space-2);
+    background: var(--glass-solid);
+  }
 }
 
 /* Modal drawers (P2-FIX-30, ui/drawer.ts): every side panel and the card panel. The backdrop is
@@ -3526,6 +3735,11 @@ form button[type="submit"] {
 }
 
 @keyframes sheet-in {
+  from,
+  90% {
+    border-radius: var(--radius-2xl) var(--radius-2xl) 0 0;
+  }
+
   from {
     transform: translateY(100%);
   }
@@ -4112,6 +4326,7 @@ form button[type="submit"] {
   .link-anchor {
     display: inline-flex;
     align-items: center;
+    min-width: 44px;
     min-height: 44px;
   }
 }
@@ -4133,6 +4348,15 @@ form button[type="submit"] {
 
 .menu-item[aria-checked] > * {
   grid-column: 2;
+}
+
+/* The other options of such a menu start where its texts do. */
+.menu:has(.menu-item[aria-checked]) > .menu-item:not([aria-checked]):not(:has(> .menu-icon)) {
+  padding-left: 2.125rem;
+}
+
+.menu-sheet:has(.menu-item[aria-checked]) > .menu-item:not([aria-checked]):not(:has(> .menu-icon)) {
+  padding-left: 2.25rem;
 }
 
 .menu-item[aria-checked]::before {
@@ -4203,6 +4427,11 @@ form button[type="submit"] {
   }
 }
 
+/* A sheet that opens lies over the message, whose place is where the sheet has its rows. */
+body:has(> .menu-scrim:not(.is-leaving)) .toast {
+  z-index: calc(var(--layer-menu) - 1);
+}
+
 .toast-alert {
   border-left: 3px solid var(--danger);
 }
@@ -4252,7 +4481,9 @@ form button[type="submit"] {
   display: flex;
   align-items: center;
   gap: 0.625rem;
+  flex-wrap: wrap;
   min-height: 3.5rem;
+  box-sizing: border-box;
   padding: 0.5rem 0.625rem 0.5rem 0.5rem;
   margin-bottom: 0.875rem;
   border: 1px solid var(--glass-border);
@@ -4279,18 +4510,24 @@ form button[type="submit"] {
   display: none;
 }
 
+/* With very large text the name keeps its room, and the rest of the bar goes to a second line. */
 .board-header-left {
-  flex: 0 1 auto;
+  flex: 1 1 14rem;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.625rem;
   min-width: 0;
 }
 
-/* The right group keeps its width; a long room name is cut, never the controls. */
+/* The right group keeps its width; a long room name is cut, never the controls. Only where it is
+   wider than the bar (very large text) it wraps. */
 .board-header-right {
-  flex: none;
+  flex: 0 1 auto;
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  min-width: 0;
   align-items: center;
   gap: 0.625rem;
   margin-left: auto;
@@ -4324,7 +4561,9 @@ form button[type="submit"] {
 }
 
 .board-name {
+  flex: 1 1 8rem;
   min-width: 0;
+  max-width: max-content;
   margin: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4663,12 +4902,13 @@ form button[type="submit"] {
 }
 
 .menu-meta {
-  flex: none;
+  flex: 0 1 auto;
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
   margin-left: auto;
   padding-left: 0.5rem;
+  text-align: right;
   color: var(--muted);
   font-size: var(--text-sm);
   font-weight: 500;
@@ -4723,6 +4963,8 @@ form button[type="submit"] {
   right: 0.5rem;
   bottom: calc(0.5rem + env(safe-area-inset-bottom));
   width: auto;
+  min-width: 0;
+  max-width: none;
   max-height: calc(100vh - 4.5rem);
   overflow-y: auto;
   padding: 0.5rem 0.5rem 0.625rem;
@@ -4733,14 +4975,22 @@ form button[type="submit"] {
 }
 
 
-/* The small bar at the top of a sheet: it says "this came up from the bottom". */
-.menu-sheet::before {
-  content: "";
+/* The small bar at the top of a sheet: it says "this came up from the bottom". The strip around it
+   is as wide as the sheet, for a finger that pulls it down (ui/sheet-drag.ts); without
+   "touch-action: none" the browser takes the pull for a scroll. */
+.menu-grip {
   flex: none;
-  align-self: center;
+  display: grid;
+  place-items: center;
+  height: 1.75rem;
+  margin: -0.5rem -0.5rem 0;
+  touch-action: none;
+}
+
+.menu-grip::before {
+  content: "";
   width: 2.25rem;
   height: 4px;
-  margin: 0.125rem 0 0.375rem;
   border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--text) 22%, transparent);
 }
@@ -4753,13 +5003,32 @@ form button[type="submit"] {
   font-size: var(--text-lg);
 }
 
-/* Beside a second action the item gives way: its label wraps before the action leaves the screen. */
+/* With very large text the state of an item stands under its words, not cut off beside them. */
+.menu-sheet .menu-item:has(> .menu-meta) {
+  flex-wrap: wrap;
+}
+
+.menu-sheet .menu-item:has(> .menu-meta) > .menu-words {
+  flex: 1 1 4rem;
+  min-width: 0;
+}
+
+/* Beside a second action the item gives way. With very large text the action goes under it. */
+.menu-sheet .menu-row {
+  flex-wrap: wrap;
+}
+
 .menu-sheet .menu-row > .menu-item {
-  flex: 1 1 auto;
+  flex: 1 1 12rem;
+}
+
+.menu-sheet .menu-side {
+  margin-left: auto;
 }
 
 .menu-sheet .menu-head {
   padding: 0.375rem 0.75rem 0.625rem;
+  touch-action: none; /* it pulls the sheet down (ui/sheet-drag.ts) */
 }
 
 .menu-sheet .menu-side {
@@ -4806,6 +5075,7 @@ form button[type="submit"] {
       "note note note note"
       "usage usage usage usage"
       "tabs tabs tabs tabs";
+    grid-template-rows: auto 0.9rem;
     align-items: center;
     column-gap: 0.375rem;
     row-gap: 0;
@@ -4844,6 +5114,8 @@ form button[type="submit"] {
     white-space: nowrap;
   }
 
+  /* The line under the name keeps its height while it is empty: "Saved" comes and goes, and the
+     name never moves (P2-FIX-50). */
   .board-name {
     grid-area: name;
     font-size: 1.125rem;
@@ -4851,17 +5123,16 @@ form button[type="submit"] {
     line-height: 1.2;
   }
 
-  /* Alone in its column the name stands in the middle of the row. */
-  .board-header:not(:has(.save-line:not(:empty))):not(:has(.role-view)) .board-name {
-    grid-row: 1 / 3;
-    align-self: center;
+  /* The badge is taller than a line of text. */
+  .board-header:has(.role-view) {
+    grid-template-rows: auto 1.375rem;
   }
 
   /* The line under the name: "Saved", or the badge of a view-only link, which a reader must see
      without opening the menu. */
   .header-save {
     grid-area: sub;
-    align-self: start;
+    align-self: end;
     justify-content: flex-start;
     min-width: 0;
     line-height: 1.2;
@@ -4901,6 +5172,26 @@ form button[type="submit"] {
   .board-header .share-button {
     grid-area: share;
     padding: 0 0.75rem;
+  }
+
+  /* On a narrow phone the name of the room needs the width more than the word "Share" does; the
+     word stays the button's name (P2-FIX-50). */
+  @media (max-width: 480px) {
+    .board-header .share-button {
+      width: 44px;
+      padding: 0;
+      justify-content: center;
+    }
+
+    .share-text {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+      white-space: nowrap;
+    }
   }
 
   .header-menu-button {
@@ -4977,18 +5268,25 @@ form button[type="submit"] {
   --b-height: 1.75rem;
   background: transparent;
   color: var(--muted);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--radius-sm);
   padding: 0 0.55rem;
   font-size: 0.8rem;
   font-weight: 600;
 }
 
-.remove-button:hover:not(:disabled),
 .remove-button:focus-visible {
   background: var(--danger-soft);
   color: var(--danger);
   border-color: var(--danger);
+}
+
+@media (hover: hover) {
+  .remove-button:hover:not(:disabled) {
+    background: var(--danger-soft);
+    color: var(--danger);
+    border-color: var(--danger);
+  }
 }
 
 /* Every section heading of the card has one size, "Description" included (it is no .card-section).
@@ -5054,15 +5352,24 @@ form button[type="submit"] {
   border-radius: var(--radius-sm);
 }
 
-.card-panel-title.is-editable:hover,
-.column-title.is-editable:hover {
-  background: color-mix(in srgb, var(--text) 7%, transparent);
+@media (hover: hover) {
+  .card-panel-title.is-editable:hover,
+  .column-title.is-editable:hover {
+    background: color-mix(in srgb, var(--text) 7%, transparent);
+  }
 }
 
 /* The error of a column rename has its own line under the field; in the row it took the field's
    width. */
-.column-header {
+.column-header:has(> .field-error, > .changed-note) {
   flex-wrap: wrap;
+}
+
+/* The title gives way to what stands beside it. */
+.column-header > .column-menu,
+.column-header > .column-done-tag,
+.column-header > .column-count {
+  flex: none;
 }
 
 .column-header > .field-error,
@@ -5148,7 +5455,6 @@ form button[type="submit"] {
      drawer's own edge. */
   bottom: -1.25rem;
   z-index: var(--layer-tile);
-  flex-wrap: nowrap;
   align-items: center;
   margin: var(--space-4) -1.25rem -1.25rem;
   padding: 0.75rem 1.25rem;
@@ -5165,20 +5471,21 @@ form button[type="submit"] {
 }
 
 @media (max-width: 640px) {
-  /* Two fields in a row on a phone; Due date starts the second row. */
+  /* One line per field on a phone (P2-FIX-50): the label, the field and "Clear". The three fields
+     start at the same place, and a date that is set moves nothing. */
   .date-fields {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.5rem;
   }
 
-  /* "Clear" has a finger's height, so the label's line has it too, with or without a "Clear":
-     the fields of a row stay on one line, and a date that is set moves nothing. The label
-     stands at the foot of its line, just above its field. */
   .date-row {
-    grid-template-rows: minmax(44px, auto) auto;
+    grid-template-columns: 5.5rem minmax(0, 1fr) auto;
+    grid-template-areas: "label field clear";
+    column-gap: 0.5rem;
   }
 
-  .date-label {
-    align-self: end;
+  .date-row + .field-error {
+    margin-left: 6rem;
   }
 
   .date-row > .date-clear {
@@ -5217,5 +5524,99 @@ form button[type="submit"] {
     animation: none !important;
     scroll-behavior: auto !important;
     translate: none !important;
+  }
+}
+
+/* A turned phone: wide enough for the columns side by side, and very low (P2-FIX-50). The bars
+   scroll away with the page, the columns are as long as their cards, and a field that is being
+   typed in has the whole drawer. */
+@media (min-width: 641px) and (max-height: 500px) and (pointer: coarse) {
+  #app:has(main.board) {
+    height: auto;
+    padding-block: 0.5rem;
+  }
+
+  #app main.board {
+    flex: none;
+    min-height: 0;
+  }
+
+  .column {
+    max-height: none;
+  }
+
+  .board-header {
+    position: static;
+    min-height: 0;
+    padding-block: 0.25rem;
+    margin-bottom: 0.375rem;
+  }
+
+  /* The reminder about the owner key is in the Room menu too. */
+  .key-chip {
+    display: none;
+  }
+
+  /* The filters take one line, which scrolls sideways when it must. */
+  .filter-bar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding-bottom: 0.25rem;
+  }
+
+  .filter-bar > *,
+  .filter-groups > * {
+    flex: none;
+  }
+
+  .filter-menu-button {
+    white-space: nowrap;
+  }
+
+  .filter-groups > .filter-search {
+    flex: 1 1 7rem;
+    min-width: 7rem;
+  }
+
+  /* The Done tag is its tick: the word would leave no room for the title beside a 44 px button.
+     The gap pushes it out of the tag, and it stays there for a screen reader. */
+  .column-header > .column-done-tag {
+    width: 1.375rem;
+    gap: 2rem;
+    overflow: hidden;
+  }
+
+  .side-panel,
+  .card-panel {
+    top: 0.25rem;
+    right: 0.25rem;
+    bottom: 0.25rem;
+  }
+
+  .card-panel:has(textarea:focus, input:is([type="text"], [type="url"], [type="search"], :not([type])):focus) .card-panel-footer {
+    position: static;
+  }
+}
+
+/* On a tablet "Clear" is 44 px high, and so is the line of every label beside it. */
+@media (min-width: 641px) and (pointer: coarse) {
+  .date-label {
+    min-height: 44px;
+  }
+}
+
+/* In a very low window, or with very large text in a low one, the bar scrolls away with the page: it
+   would cover the board (P2-FIX-50). "rem" is the text size of the browser here. */
+@media (max-height: 19rem) {
+  .board-header {
+    position: static;
+  }
+}
+
+/* With the largest text sizes of a phone the row of actions would take a quarter of the card. */
+@media (max-width: 15rem) {
+  .card-panel-sheet .card-panel-footer {
+    position: static;
   }
 }

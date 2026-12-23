@@ -365,6 +365,7 @@ test.describe("dialog fields fit (P2-FIX-33)", () => {
     const first = `${long} ${mark()}`;
     await addCard(page, "To do", first);
     await addCard(page, "To do", `${long} second ${mark()}`);
+    await addCard(page, "To do", `${long} third ${mark()}`);
     await page.locator(".card", { hasText: first }).first().click();
     await page.locator(".card-panel .card-panel-move").click();
     await expect(page.locator(".dialog")).toBeVisible();
@@ -383,6 +384,7 @@ test.describe("dialog fields fit (P2-FIX-33)", () => {
       });
     expect(await outside()).toEqual([]);
     // A long title is cut in its option, so the open list is not wider than the screen either.
+    // The options are Top, after the second card, and Bottom (after the third one).
     const options = await page.locator(".dialog select").nth(1).locator("option").allTextContents();
     expect(options).toHaveLength(3);
     expect(options[1]).toMatch(/^After “.{60}…”$/u);
