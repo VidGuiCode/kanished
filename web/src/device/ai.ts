@@ -12,10 +12,13 @@
 //    a closed tab left, or takes it back.
 //  - What cannot be closed is named: left in every result.
 //
+// With a personal code the connections are in the person's list too, so that every browser of the person
+// can manage them (§9.3). One whose secret does not work here may have a newer one there.
+//
 // No operation throws. Room keys, secrets and board names never get into an error or a URL.
 import { ApiClient, ApiError } from "../api/client";
 import type { AiConnectionInfo } from "../api/client";
-import { errorCode, messageFor, rateLimitText } from "../api/messages";
+import { rateLimitText } from "../api/messages";
 import { importKey, seal } from "../crypto/aead";
 import { aiAuth, aiOwnerKey, aiWrapKey, formatAiToken, newAiToken, openListKey, sealListKey } from "../crypto/ai";
 import type { AiBoard, AiList } from "../crypto/ai-list";
@@ -30,20 +33,22 @@ import { hashSecret, newId, newKey, newSecret } from "../crypto/secrets";
 import { encryptPayload } from "../model/codec";
 import { wellFormed } from "../model/json";
 import { MAX_MEMBER_NAME, MAX_ROOM_NAME, T_MEMBER_JOINED } from "../model/types";
-import { codePoints, trimAscii } from "../model/validate";
-import { AiError, changeAiStore, dropStep, readAiStore, saveStep } from "./ai-store";
-import type { AiStep } from "./ai-store";
+import { codePoints, cut } from "../model/validate";
+import { changeAiStore, dropStep, nextAt, readAiStore, saveStep, stepsForList, takeSecret } from "./ai-store";
+import type { AiStep, AiStore, KnownBoard } from "./ai-store";
+import { changeCode, noteChange, readCode, staysHere, useOf } from "./code";
+import { hasApp, syncList } from "./code-sync";
+import { DeviceError } from "./errors";
 import { getRoom } from "./rooms";
 import type { DeviceRoom } from "./rooms";
+import { Again, codeOf, failure, isConflict, isOffline, oneAtATime, quietly, refused, retry } from "./run";
+import type { Failure } from "./run";
 
 export { watchAiStore as watchAiApps } from "./ai-store";
 
-// MAX_RETRIES is how often a change is made again after another device changed the list.
-const MAX_RETRIES = 5;
 // LANDED_MS: a request without an answer can still arrive at the server for a moment. After this time
 // the server has given up reading it (its limit is 30 s), so what is not there now never comes.
 export const LANDED_MS = 2 * 60_000;
-const LOCK_WAIT_MS = 30_000;
 const DEFAULT_NAME = "AI app";
 
 type StepOf<K extends AiStep["do"]> = Extract<AiStep, { do: K }>;
@@ -59,7 +64,7 @@ export interface AiLeft {
 
 // AiFailure says why something did not work. unsure: what the app may do on the board could have changed
 // all the same, because the server's answer is missing. Reading the app again shows it.
-export type AiFailure = { ok: false; code: string; message: string; roomId?: string; unsure?: true };
+export type AiFailure = Failure;
 
 // AiResult is the outcome of an operation. A failure has a text for the person and, when it happened on
 // one board, its room id. left names every board that could not be closed, also after a success.
@@ -129,9 +134,10 @@ export async function readAiApp(id: string, api = new ApiClient()): Promise<{ ok
     const base = { id, name: entry.n };
     let opened: Opened;
     try {
-      opened = await openConnection(api, entry);
+      opened = await openConnection(api, id);
     } catch (err) {
       if (codeOf(err) !== "ai_gone") throw err;
+      connection(id); // it can be disconnected in the person's list by now: then it is no app any more
       const boards = (readAiStore().known[id] ?? []).map((b): AiAppBoard => boardOf(b, "unknown"));
       return { ok: true, app: { ...base, gone: true, lastUsedDay: null, tokenUnseen: false, boards } };
     }
@@ -155,7 +161,7 @@ function boardOf(b: { r: string; n: string }, status: AiAppBoard["status"]): AiA
   return { roomId: b.r, name, status, access: null, lastUsedAt: null, mayChange: room !== null && mayAllow(room) };
 }
 
-async function checkBoard(api: ApiClient, b: AiBoard): Promise<AiAppBoard> {
+async function checkBoard(api: ApiClient, b: KnownBoard): Promise<AiAppBoard> {
   const link = linkOf(b.r, "edit");
   if (link === null) return boardOf(b, "unknown");
   try {
@@ -185,17 +191,17 @@ export function connectAiApp(
 ): Promise<AiResult<{ id: string; token: string }>> {
   return run(async () => {
     const boards = [...new Map(input.boards.map((b) => [b.roomId, b])).values()];
-    if (boards.length === 0) throw new AiError("ai_no_board");
-    if (boards.length > MAX_AI_BOARDS) throw new AiError("ai_boards_full");
+    if (boards.length === 0) throw new DeviceError("ai_no_board");
+    if (boards.length > MAX_AI_BOARDS) throw new DeviceError("ai_boards_full");
     const address = wellFormed(input.address ?? "");
-    if (codePoints(address) > MAX_ADDRESS) throw new AiError("bad_request");
+    if (codePoints(address) > MAX_ADDRESS) throw new DeviceError("bad_request");
     const proof = boards.map((b) => ownBoard(b.roomId))[0] as OwnBoard; // checks all before the first request
 
     const c = newId(16);
     const x = newSecret();
     const step: StepOf<"connect"> = { id: newId(8), do: "connect", c, at: Date.now(), x: b64u(x) };
     changeAiStore((store) => {
-      if (store.ai.filter((a) => a.off !== true).length >= MAX_AI) throw new AiError("ai_full");
+      if (store.ai.filter((a) => a.off !== true).length >= MAX_AI) throw new DeviceError("ai_full");
       store.steps.push(step);
     });
     const made: StepOf<"token">[] = [];
@@ -219,6 +225,8 @@ export function connectAiApp(
         else if (await client.getAiConnection().then(() => true, () => false)) return; // only the answer got lost
         throw err;
       });
+      // One that opens a board which stays on this device stays here too, before any sync can see it.
+      if (boards.some((b) => staysHere(b.roomId))) changeCode((s) => void s.only.push(c));
       changeAiStore((store) => {
         const at = Date.now();
         store.ai.push({ c, x: [at, b64u(x)], n: cut(input.name, MAX_ROOM_NAME), u: address, at });
@@ -226,6 +234,7 @@ export function connectAiApp(
         store.steps = store.steps.filter((s) => s.c !== c);
         store.steps.push({ id: newId(8), do: "new-token", c, at, m: body.mine }); // nobody has seen it yet
       });
+      noteChange();
       return { id: c, token };
     } catch (err) {
       await settle([...made, step], (s) => takeBack(api, s));
@@ -240,10 +249,13 @@ export function setAiBoard(id: string, roomId: string, access: AiAccess, api = n
   return run(async () => {
     const entry = connection(id);
     const own = ownBoard(roomId);
+    // The secret in the list would open a board that stays on this device to everybody who has the code.
+    // Another device can have put the app into the list since the last sync.
+    if (staysHere(roomId) && (!staysHere(id) || (await hasApp(api, id)))) throw new DeviceError("ai_only_here", { roomId });
     const made: StepOf<"token">[] = [];
     const add: { board: AiBoard | null; sent: boolean } = { board: null, sent: false };
     try {
-      await changeList(api, entry, roomId, async (boards) => {
+      await changeList(api, id, roomId, async (boards) => {
         const now = boards.find((b) => b.r === roomId);
         if (now !== undefined) {
           if (now.t === add.board?.t) return null; // written, only the answer got lost
@@ -256,7 +268,7 @@ export function setAiBoard(id: string, roomId: string, access: AiAccess, api = n
             return null;
           }
         } else if (boards.length >= MAX_AI_BOARDS) {
-          throw new AiError("ai_boards_full");
+          throw new DeviceError("ai_boards_full");
         }
         const board = (add.board ??= await openBoard(api, id, own, access, entry.n, made));
         add.sent = true;
@@ -278,9 +290,9 @@ export function setAiBoard(id: string, roomId: string, access: AiAccess, api = n
 export function setAiRights(id: string, roomId: string, access: AiAccess, api = new ApiClient()): Promise<AiResult> {
   return run(async () => {
     const own = ownBoard(roomId);
-    const { list } = await openForChange(api, connection(id));
+    const { list } = await openForChange(api, id);
     const board = list.boards.find((b) => b.r === roomId);
-    if (board === undefined || !(await setRights(api, own, board.t, access))) throw new AiError("ai_board_closed", { roomId });
+    if (board === undefined || !(await setRights(api, own, board.t, access))) throw new DeviceError("ai_board_closed", { roomId });
     keepToken(id, board);
     return {};
   });
@@ -290,13 +302,12 @@ export function setAiRights(id: string, roomId: string, access: AiAccess, api = 
 // could not be changed yet: the next visit does it.
 export function removeAiBoard(id: string, roomId: string, api = new ApiClient()): Promise<AiResult<{ later: boolean }>> {
   return run(async () => {
-    const entry = connection(id);
-    const { list } = await openForChange(api, entry);
+    const { list } = await openForChange(api, id);
     const found = { board: list.boards.find((b) => b.r === roomId) };
     if (found.board === undefined) {
       // An addition whose answer got lost, here or in another browser, can still be on its way. The list is
       // written once more as it is: a write for the older version is refused then.
-      await changeList(api, entry, roomId, async (boards) => {
+      await changeList(api, id, roomId, async (boards) => {
         found.board = boards.find((b) => b.r === roomId);
         return found.board === undefined ? boards : null;
       });
@@ -326,7 +337,7 @@ export function removeAiBoard(id: string, roomId: string, api = new ApiClient())
       quietly(() => endRemoval(step, false));
       throw unsure(err, roomId);
     }
-    if (reopened) throw unsure(new AiError("conflict"), roomId); // it is open again with another token
+    if (reopened) throw unsure(new DeviceError("conflict"), roomId); // it is open again with another token
     return { later: false };
   });
 }
@@ -335,19 +346,21 @@ export function removeAiBoard(id: string, roomId: string, api = new ApiClient())
 // is on screen. The old one stops at once; the boards stay as they are.
 export function newAiAppToken(id: string, api = new ApiClient()): Promise<AiResult<{ token: string }>> {
   return run(async () => {
-    const entry = connection(id);
-    const x = fromB64u(entry.x[1]);
-    const { token, keys, sealList } = await newKeys(id, x);
-    const client = api.withSecret(await aiAuth(x));
     // The person can leave before the token is on screen. The next visit then knows it by "mine".
-    const step: AiStep = { id: newId(8), do: "new-token", c: id, at: Date.now(), m: keys.mine };
-    saveStep(step);
+    const step: StepOf<"new-token"> = { id: newId(8), do: "new-token", c: id, at: Date.now(), m: "" };
+    const made: { now?: NewKeys } = {};
     let sure = true; // the server took no request whose answer got lost
     try {
       await retry(async () => {
-        const { info, list } = await openForChange(api, entry);
-        if (info.mine === keys.mine) return; // done, only the answer got lost
-        const body = { ...keys, ifVersion: info.version, list: await sealList(list) };
+        const { info, list, client, x } = await openForChange(api, id);
+        if (info.mine === step.m) return; // done, only the answer got lost
+        let { now } = made;
+        if (now?.x !== b64u(x)) {
+          now = made.now = await newKeys(id, x); // again when another browser replaced the secret meanwhile
+          step.m = now.keys.mine;
+          saveStep(step);
+        }
+        const body = { ...now.keys, ifVersion: info.version, list: await now.sealList(list) };
         await write(client.replaceAiToken(body).catch((err: unknown) => {
           if (!refused(err) && !isConflict(err)) sure = false;
           throw err;
@@ -362,7 +375,7 @@ export function newAiAppToken(id: string, api = new ApiClient()): Promise<AiResu
         store.steps = store.steps.filter((s) => s.do !== "new-token" || s.c !== id || s.id === step.id);
       });
     });
-    return { token };
+    return { token: made.now?.token ?? "" };
   });
 }
 
@@ -386,9 +399,13 @@ export function aiTokenShown(id: string): void {
 // this browser knows of are closed, and the result says gone.
 export function disconnectAiApp(id: string, api = new ApiClient(), remove = false): Promise<AiResult<{ later: boolean; gone?: true }>> {
   return run(async () => {
-    const step: StepOf<"disconnect"> = { id: newId(8), do: "disconnect", c: id, at: Date.now() };
-    const how = await disconnect(api, connection(id), step, remove);
-    if (how === "gone" && !remove) throw new AiError("ai_gone");
+    connection(id);
+    // An earlier try can have got further than this browser heard: its step knows that.
+    const isEarlier = (s: AiStep): s is StepOf<"disconnect"> => s.do === "disconnect" && s.c === id;
+    const step = readAiStore().steps.find(isEarlier) ?? { id: newId(8), do: "disconnect", c: id, at: Date.now() };
+    const how = await disconnect(api, step, remove);
+    if (how === "gone" && !remove) throw new DeviceError("ai_gone");
+    noteChange(); // also when it is not finished: the next sync goes on with it
     return { later: how === "later", ...(how === "gone" ? { gone: true as const } : {}) };
   });
 }
@@ -418,9 +435,38 @@ export function finishAiSteps(api = new ApiClient(), end = false): Promise<AiRes
       quietly(() => changeAiStore((store) => void (store.steps = store.steps.map((s) => tokens.find((t) => t.id === s.id) ?? s))));
     }
     steps.sort((a, b) => order.indexOf(a.do) - order.indexOf(b.do));
-    await settle(steps, (s) => finishStep(api, s));
+    if (await finishSteps(api, steps)) noteChange();
     return {};
   });
+}
+
+// finishSteps finishes steps and returns whether the connections of this browser are others after it.
+async function finishSteps(api: ApiClient, steps: AiStep[]): Promise<boolean> {
+  const before = JSON.stringify(readAiStore().ai);
+  await settle(steps, (s) => finishStep(api, s));
+  return JSON.stringify(readAiStore().ai) !== before;
+}
+
+// finishForList finishes what other browsers wait to see in the person's list: the new secrets that
+// planNewSecrets noted, once the list is under the new personal code, and an app that is being
+// disconnected. It runs after a sync and returns whether the list has to be written again. It never
+// throws: what fails is tried again after the next sync.
+export async function finishForList(api: ApiClient): Promise<boolean> {
+  const open = (): AiStep[] => {
+    const s = readCode();
+    if (s === null || useOf(s) !== "on") return [];
+    // While a new code waits, the list is under the old one: a new secret in it would be no secret.
+    return stepsForList(s.only).filter((x) => x.do === "disconnect" || s.next === undefined);
+  };
+  let changed = false;
+  let idle = true; // nothing to do, or it cannot be read
+  quietly(() => (idle = open().length === 0));
+  if (idle) return false;
+  await run(async () => {
+    changed = await finishSteps(api, open());
+    return {};
+  });
+  return changed;
 }
 
 // forgetAiLeft stops naming a board that this browser cannot close, when the person says so.
@@ -434,38 +480,110 @@ export function forgetAiLeft(left: AiLeft): void {
 
 // ---- The list of a connection ------------------------------------------------------------------
 
-type Opened = { info: AiConnectionInfo; list: AiList; listKey: CryptoKey; client: ApiClient };
+type Found = { info: AiConnectionInfo; client: ApiClient; x: Uint8Array }; // x: the secret that works
+type Opened = Found & { list: AiList; listKey: CryptoKey; raw: Uint8Array }; // raw: the bytes of listKey
 
 // connection returns the stored entry of a connected AI app.
 function connection(id: string): MyAi {
   const entry = readAiStore().ai.find((a) => a.c === id && a.off !== true);
-  if (entry === undefined) throw new AiError("ai_gone");
+  if (entry === undefined) throw new DeviceError("ai_gone");
   return entry;
 }
 
-// openConnection reads a connection and opens its list. It throws ai_gone when the server does not have
-// it any more and ai_unreadable when the list does not open.
-async function openConnection(api: ApiClient, entry: MyAi): Promise<Opened> {
-  const x = fromB64u(entry.x[1]);
+// isListed reports whether other browsers of the person can know a connection by the personal code. Nobody
+// has seen a first code that is not confirmed.
+function isListed(id: string): boolean {
+  const use = useOf(readCode());
+  return (use === "on" || use === "ended") && !staysHere(id);
+}
+
+// findConnection reads a connection from the server. When the stored secret is not known there, another
+// one can have taken its place: the one this browser planned, whose answer got lost, or the one another
+// browser put into the person's list. ai_gone is thrown only when neither works; a list that cannot be read
+// is an error of its own, because it says nothing about the app.
+async function findConnection(api: ApiClient, id: string): Promise<Found> {
+  const [, stored] = connection(id).x;
+  let found = await findWith(api, stored);
+  if (found !== null) return found;
+  const planned = readAiStore().steps.find((s) => s.do === "new-secret" && s.c === id);
+  if (planned?.do === "new-secret" && (found = await findWith(api, planned.x)) !== null) {
+    const { mine } = found.info;
+    quietly(() => takeSecret(id, planned.x, mine));
+    noteChange();
+    return found;
+  }
+  if (isListed(id)) {
+    await syncList(api);
+    const [, newest] = connection(id).x; // throws ai_gone when another browser disconnected it
+    if (newest !== stored) found = await findWith(api, newest);
+  }
+  if (found === null) throw new DeviceError("ai_gone");
+  return found;
+}
+
+// findWith reads a connection with one secret. null: the server does not know that secret.
+async function findWith(api: ApiClient, secret: string): Promise<Found | null> {
+  const x = fromB64u(secret);
   const client = api.withSecret(await aiAuth(x));
-  const info = await inRecord(client.getAiConnection());
   try {
-    const listKey = await importKey(await openListKey(await importKey(await aiOwnerKey(x)), entry.c, "ai-owner-key", info.mine));
-    return { info, listKey, client, list: await openAiList(listKey, entry.c, info.list) };
+    return { info: await inRecord(client.getAiConnection()), client, x };
+  } catch (err) {
+    if (codeOf(err) === "ai_gone") return null;
+    throw err;
+  }
+}
+
+// openToApps returns the boards that the connected AI apps of a person's list open. It reads them with the
+// secrets in that list, because another browser can have changed them; for an app that cannot be read, the
+// boards that this browser saw last count. here are the boards it is about: one of them is left out when
+// its token is surely closed. read are the apps whose secret works. Nothing is changed.
+export async function openToApps(api: ApiClient, ai: readonly MyAi[], here: readonly string[]): Promise<{ rooms: Set<string>; read: MyAi[] }> {
+  const rooms = new Set<string>();
+  const read: MyAi[] = [];
+  if (here.length === 0) return { rooms, read };
+  const { known } = readAiStore();
+  const look = async (a: MyAi): Promise<void> => {
+    let boards: KnownBoard[] = known[a.c] ?? [];
+    try {
+      const found = await findWith(api, a.x[1]);
+      if (found !== null) {
+        boards = (await openList(a.c, found)).list.boards;
+        read.push(a);
+      }
+    } catch {
+      // no answer, or a list that does not open
+    }
+    for (const b of boards) if (!here.includes(b.r) || !isOver(await checkBoard(api, b))) rooms.add(b.r);
+  };
+  await Promise.all(ai.filter((a) => a.off !== true).map(look));
+  return { rooms, read };
+}
+
+// openConnection reads a connection and opens its list. It throws ai_unreadable when the list does not
+// open.
+async function openConnection(api: ApiClient, id: string): Promise<Opened> {
+  return openList(id, await findConnection(api, id));
+}
+
+async function openList(id: string, found: Found): Promise<Opened> {
+  try {
+    const raw = await openListKey(await importKey(await aiOwnerKey(found.x)), id, "ai-owner-key", found.info.mine);
+    const listKey = await importKey(raw);
+    return { ...found, raw, listKey, list: await openAiList(listKey, id, found.info.list) };
   } catch {
-    throw new AiError("ai_unreadable");
+    throw new DeviceError("ai_unreadable");
   }
 }
 
 // openForChange is openConnection for an operation: it also remembers which boards the list holds. That
 // is a help for later: no operation, least of all one that ends access, fails because it cannot be saved.
-async function openForChange(api: ApiClient, entry: MyAi): Promise<Opened> {
-  const opened = await openConnection(api, entry);
-  quietly(() => saveKnown(entry.c, opened.list.boards));
+async function openForChange(api: ApiClient, id: string): Promise<Opened> {
+  const opened = await openConnection(api, id);
+  quietly(() => saveKnown(id, opened.list.boards));
   return opened;
 }
 
-function saveKnown(c: string, boards: AiBoard[]): void {
+function saveKnown(c: string, boards: KnownBoard[]): void {
   changeAiStore((store) => {
     store.known[c] = boards.map(({ r, t, n }) => ({ r, t, n }));
   });
@@ -477,61 +595,41 @@ function saveKnown(c: string, boards: AiBoard[]): void {
 // the place of a board. One that cannot be checked stays.
 async function changeList(
   api: ApiClient,
-  entry: MyAi,
+  id: string,
   roomId: string,
   change: (boards: AiBoard[]) => Promise<AiBoard[] | null>,
 ): Promise<void> {
   await retry(async () => {
-    const { info, list, listKey, client } = await openForChange(api, entry);
+    const { info, list, listKey, client } = await openForChange(api, id);
     const over = await Promise.all(list.boards.map(async (b) => b.r !== roomId && isOver(await checkBoard(api, b))));
     const boards = await change(list.boards.filter((_, i) => !over[i]));
     if (boards === null) return;
-    const blob = await sealAiList(listKey, entry.c, { ...list, boards });
+    const blob = await sealList(listKey, id, { ...list, boards });
     await write(client.replaceAiList({ ifVersion: info.version, list: blob }));
-    quietly(() => saveKnown(entry.c, boards));
+    quietly(() => saveKnown(id, boards));
   });
 }
 
-// Again says that a write did not happen because another device was faster, or that its answer got
-// lost: reading the list again shows which.
-class Again extends Error {
-  readonly why: unknown;
-
-  constructor(why: unknown) {
-    super("again");
-    this.why = why;
-  }
-}
-
-// write waits for a write to a connection and throws Again when it may be made once more.
+// write waits for a write to a connection and throws Again when it may be made once more, also when
+// another browser replaced the secret just before it.
 async function write(answer: Promise<unknown>): Promise<void> {
   try {
     await inRecord(answer);
   } catch (err) {
-    throw refused(err) ? err : new Again(err);
+    throw refused(err) && codeOf(err) !== "ai_gone" ? err : new Again(err);
   }
 }
 
-// retry runs attempt until its write is done, at most MAX_RETRIES times again. attempt reads the
-// list first, so it sees what is really stored.
-async function retry(attempt: () => Promise<void>): Promise<void> {
-  for (let again = 0; ; again++) {
-    try {
-      return await attempt();
-    } catch (err) {
-      if (!(err instanceof Again)) throw err;
-      if (again === MAX_RETRIES) throw err.why;
-    }
-  }
+interface NewKeys {
+  x: string; // the secret of the connection that keys.mine is sealed for
+  token: string;
+  keys: { tokenHash: string; wrapped: string; mine: string };
+  sealList: (list: AiList) => Promise<string>;
 }
 
 // newKeys makes a token with a new list key: the sealed copies of the key for both sides and the
 // function that seals a list with it.
-async function newKeys(c: string, x: Uint8Array): Promise<{
-  token: string;
-  keys: { tokenHash: string; wrapped: string; mine: string };
-  sealList: (list: AiList) => Promise<string>;
-}> {
+async function newKeys(c: string, x: Uint8Array): Promise<NewKeys> {
   const token = newAiToken();
   const raw = newKey();
   const keys = {
@@ -540,7 +638,16 @@ async function newKeys(c: string, x: Uint8Array): Promise<{
     mine: await sealListKey(await importKey(await aiOwnerKey(x)), c, "ai-owner-key", raw),
   };
   const listKey = await importKey(raw);
-  return { token: formatAiToken(token), keys, sealList: (list) => sealAiList(listKey, c, list) };
+  return { x: b64u(x), token: formatAiToken(token), keys, sealList: (list) => sealList(listKey, c, list) };
+}
+
+// sealList seals the list of a connection. One that is too long throws ai_boards_full.
+async function sealList(listKey: CryptoKey, c: string, list: AiList): Promise<string> {
+  try {
+    return await sealAiList(listKey, c, list);
+  } catch (err) {
+    throw err instanceof ListFullError ? new DeviceError("ai_boards_full") : err;
+  }
 }
 
 // inRecord turns the server's "not here" for a connection into ai_gone.
@@ -548,7 +655,7 @@ async function inRecord<T>(answer: Promise<T>): Promise<T> {
   try {
     return await answer;
   } catch (err) {
-    throw err instanceof ApiError && err.status === 404 && err.code === "not_found" ? new AiError("ai_gone") : err;
+    throw err instanceof ApiError && err.status === 404 && err.code === "not_found" ? new DeviceError("ai_gone") : err;
   }
 }
 
@@ -568,7 +675,7 @@ function linkOf(roomId: string, role: "edit" | "owner"): Link | null {
 function ownBoard(roomId: string): OwnBoard {
   const room = getRoom(roomId);
   const link = linkOf(roomId, "owner");
-  if (room === null || link === null) throw new AiError("ai_not_owner", { roomId });
+  if (room === null || link === null) throw new DeviceError("ai_not_owner", { roomId });
   return { link, room };
 }
 
@@ -578,15 +685,15 @@ async function onBoard<T>(roomId: string, answer: Promise<T>, changes = false): 
   try {
     return await answer;
   } catch (err) {
-    if (err instanceof AiError) throw err;
+    if (err instanceof DeviceError) throw err;
     if (changes && !refused(err)) throw unsure(err, roomId);
-    throw new AiError(codeOf(err), { roomId, text: rateLimitText(err) ?? undefined });
+    throw new DeviceError(codeOf(err), { roomId, text: rateLimitText(err) ?? undefined });
   }
 }
 
 // unsure is the error of a change that may have happened all the same (AiFailure).
-function unsure(err: unknown, roomId: string): AiError {
-  return new AiError(codeOf(err), { roomId, text: failure(err).message, unsure: true });
+function unsure(err: unknown, roomId: string): DeviceError {
+  return new DeviceError(codeOf(err), { roomId, text: failure(err).message, unsure: true });
 }
 
 // openBoard makes the token of a board for a connection and announces it as a member. It returns the
@@ -695,25 +802,28 @@ function isStepOf(step: AiStep, c: string, { r, t }: { r: string; t: string }): 
 async function finishStep(api: ApiClient, step: AiStep): Promise<boolean> {
   switch (step.do) {
     case "disconnect":
-      return (await disconnect(api, connection(step.c), step)) !== "later";
+      return (await disconnect(api, step)) !== "later";
     case "remove":
       await takeFromList(api, step, await closeToken(api, step.r, step.t));
       return true;
     case "token":
-      return (step.end !== true && (await isListed(api, step))) || takeBack(api, step);
+      return (step.end !== true && (await hasToken(api, step))) || takeBack(api, step);
+    case "new-secret":
+      await renewSecret(api, step);
+      return true;
     default:
       return takeBack(api, step);
   }
 }
 
-// isListed reports whether the token of a step is in the list of its connection after all: only the last
+// hasToken reports whether the token of a step is in the list of its connection after all: only the last
 // answer got lost, or the tab closed when everything was done. It throws when nobody can say, also when
 // the server does not know this browser's secret: the app may work on.
-async function isListed(api: ApiClient, step: StepOf<"token">): Promise<boolean> {
+async function hasToken(api: ApiClient, step: StepOf<"token">): Promise<boolean> {
   const entry = readAiStore().ai.find((a) => a.c === step.c && a.off !== true);
   // Its id was never known, or this browser never finished the connection or ended it: no list has it.
   if (step.t === "" || entry === undefined) return false;
-  const { list } = await openForChange(api, entry);
+  const { list } = await openForChange(api, step.c);
   return list.boards.some((b) => b.r === step.r && b.t === step.t);
 }
 
@@ -767,7 +877,7 @@ async function takeFromList(api: ApiClient, step: StepOf<"remove">, closed: bool
   const is = (b: AiBoard): boolean => b.r === step.r && b.t === step.t;
   let reopened = false;
   try {
-    await changeList(api, connection(step.c), step.r, async (boards) => {
+    await changeList(api, step.c, step.r, async (boards) => {
       reopened = boards.some((b) => b.r === step.r && !is(b));
       return boards.some(is) ? boards.filter((b) => !is(b)) : null;
     });
@@ -792,33 +902,69 @@ function openToken(c: string, { r, t, n }: { r: string; t: string; n: string }):
   return { id: newId(8), do: "token", c, at: Date.now(), r, n, t, b: "", end: true };
 }
 
+// addOpen adds the steps of tokens that could not be closed, but none that an earlier try left already.
+function addOpen(store: AiStore, open: StepOf<"token">[]): void {
+  const isNew = (s: StepOf<"token">): boolean => !store.steps.some((x) => x.do === "token" && x.end === true && isStepOf(x, s.c, s));
+  store.steps.push(...open.filter(isNew));
+}
+
+// renewSecret gives a connection the secret of a step. The AI app's token and the boards stay. When the
+// server does not know the connection any more, the step is done too.
+async function renewSecret(api: ApiClient, step: StepOf<"new-secret">): Promise<void> {
+  const { c, x: secret } = step;
+  const x = fromB64u(secret);
+  try {
+    await retry(async () => {
+      const { info, client, raw, x: present } = await openConnection(api, c);
+      if (b64u(present) === secret) return; // done, only the answer got lost
+      const mine = await sealListKey(await importKey(await aiOwnerKey(x)), c, "ai-owner-key", raw);
+      step.m = info.mine;
+      saveStep(step);
+      await write(client.replaceAiSecret({ ifVersion: info.version, newAuthHash: await hashSecret(await aiAuth(x)), mine }));
+      takeSecret(c, secret, mine);
+    });
+  } catch (err) {
+    if (codeOf(err) !== "ai_gone") throw err;
+  }
+}
+
 // disconnect closes every board of a connection, deletes it and marks it as disconnected ("done").
 // "later": every board is closed but the server could not delete the connection. "gone": the server does
 // not know this browser's secret, and another browser may still manage the connection. With remove the
 // boards this browser knows of are closed then, and it forgets the connection without a mark; else the
 // connection stays and the step ends, so that the page can say it and ask. Only the version that was read
 // is deleted: a board that another browser opens meanwhile is closed in the next round.
-async function disconnect(api: ApiClient, entry: MyAi, step: StepOf<"disconnect">, remove = false): Promise<"done" | "later" | "gone"> {
-  const { c } = entry;
-  const client = api.withSecret(await aiAuth(fromB64u(entry.x[1])));
+//
+// step.x tells "done" from "gone" on a later visit: the server was asked to delete the connection with this
+// secret, it does not know the secret any more, and the person's list has no newer one.
+async function disconnect(api: ApiClient, step: StepOf<"disconnect">, remove = false): Promise<"done" | "later" | "gone"> {
+  const { c } = step;
+  const isActive = (): boolean => readAiStore().ai.some((a) => a.c === c && a.off !== true);
   const tried = new Set<string>();
-  const open: AiStep[] = [];
+  const open: StepOf<"token">[] = [];
   let offline = false;
   let gone = false;
   let allTried = false;
   try {
     await retry(async () => {
-      allTried = false;
-      let boards: { r: string; t: string; n: string }[];
-      let version: number | undefined;
+      gone = allTried = false;
+      let found: Found | null = null;
       try {
-        const { info, list } = await openForChange(api, entry);
-        [boards, version] = [list.boards, info.version];
+        found = await findConnection(api, c);
       } catch (err) {
-        gone = codeOf(err) === "ai_gone";
+        if (codeOf(err) !== "ai_gone") throw err;
+        if (!isActive()) return; // another browser disconnected it
+        gone = !isListed(c) || connection(c).x[1] !== step.x;
         if (gone && !remove) return;
-        if (!gone && codeOf(err) !== "ai_unreadable") throw err;
-        boards = readAiStore().known[c] ?? [];
+      }
+      let boards: KnownBoard[] = readAiStore().known[c] ?? [];
+      if (found !== null) {
+        try {
+          boards = (await openList(c, found)).list.boards;
+          quietly(() => saveKnown(c, boards));
+        } catch {
+          // a list that does not open: the boards that this browser saw last are closed
+        }
       }
       quietly(() => saveStep(step)); // a browser that cannot save can still end access
       for (const b of boards.filter(({ t }) => !tried.has(t))) {
@@ -830,22 +976,34 @@ async function disconnect(api: ApiClient, entry: MyAi, step: StepOf<"disconnect"
         if (!closed) open.push(openToken(c, b));
       }
       allTried = true;
-      if (gone) return;
-      await inRecord(client.deleteAiConnection(version)).catch((err: unknown) => {
+      if (found === null) return;
+      step.x = b64u(found.x);
+      quietly(() => saveStep(step));
+      await inRecord(found.client.deleteAiConnection(found.info.version)).catch((err: unknown) => {
+        if (refused(err) || isConflict(err)) {
+          delete step.x;
+          quietly(() => saveStep(step));
+        }
         // Another browser can have replaced the secret just now: reading again decides that too.
         throw isConflict(err) || codeOf(err) === "ai_gone" ? new Again(err) : err;
       });
     });
   } catch (err) {
     if (allTried && open.length === 0 && !isConflict(err)) return "later";
-    if (open.length > 0) quietly(() => changeAiStore((store) => void store.steps.push(...open)));
+    if (open.length > 0) quietly(() => changeAiStore((store) => addOpen(store, open)));
     throw err;
   }
+  // The list has the app as before, also one whose answer is still missing: it must not bring it back here.
+  if (gone && remove) {
+    quietly(() => {
+      if (useOf(readCode()) !== "off" && !staysHere(c)) changeCode((s) => void s.only.push(c));
+    });
+  }
   changeAiStore((store) => {
-    if (!gone) store.ai = store.ai.map((a) => (a.c === c ? { ...a, off: true, at: Math.max(Date.now(), a.at + 1) } : a));
+    if (!gone) store.ai = store.ai.map((a) => (a.c === c && a.off !== true ? { ...a, off: true, at: nextAt(a) } : a));
     else if (remove) store.ai = store.ai.filter((a) => a.c !== c);
     else store.steps = store.steps.filter((s) => s.do !== "disconnect" || s.c !== c);
-    store.steps.push(...open);
+    addOpen(store, open);
   });
   return gone ? "gone" : "done";
 }
@@ -868,89 +1026,11 @@ function leftOpen(): AiLeft[] {
 // run makes an operation the only one of this browser and turns every failure into a result.
 async function run<T extends object>(operation: () => Promise<T>): Promise<AiResult<T>> {
   try {
-    return await oneAtATime(async () => {
+    return await oneAtATime("kanished.ai", "ai_busy", async () => {
       const outcome = await operation().then((value) => ({ ok: true as const, ...value }), failure);
       return { ...outcome, left: leftOpen() };
     });
   } catch (err) {
     return { ...failure(err), left: [] };
-  }
-}
-
-let queue: Promise<unknown> = Promise.resolve();
-
-// oneAtATime waits until no other operation runs in any tab of this browser. The browser gives the lock
-// back when a tab closes, so a step that is stored while nobody has the lock was left behind. Every
-// browser that can open a board has these locks; without them only this page is in line.
-async function oneAtATime<T>(work: () => Promise<T>): Promise<T> {
-  const locks = (navigator as Partial<Navigator>).locks;
-  if (locks === undefined) {
-    const next = queue.then(work);
-    queue = next.catch(() => undefined);
-    return next;
-  }
-  const wait = new AbortController();
-  const timer = setTimeout(() => wait.abort(), LOCK_WAIT_MS);
-  try {
-    return await locks.request("kanished.ai", { signal: wait.signal }, () => {
-      clearTimeout(timer);
-      return work();
-    });
-  } catch (err) {
-    throw wait.signal.aborted ? new AiError("ai_busy") : err;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-function codeOf(err: unknown): string {
-  if (err instanceof AiError) return err.code;
-  if (err instanceof ListFullError) return "ai_boards_full";
-  return errorCode(err);
-}
-
-function failure(err: unknown): AiFailure {
-  const code = codeOf(err);
-  const known = err instanceof AiError ? err : undefined;
-  const message = known?.text ?? rateLimitText(err) ?? messageFor(code);
-  return {
-    ok: false,
-    code,
-    message,
-    ...(known?.roomId !== undefined ? { roomId: known.roomId } : {}),
-    ...(known?.unsure === true ? { unsure: true } : {}),
-  };
-}
-
-function isConflict(err: unknown): boolean {
-  return err instanceof ApiError && err.status === 409 && err.code === "conflict";
-}
-
-// refused reports whether a write surely did not happen: the server itself said no, or the request was
-// never sent. Without an answer, or with one that is not the server's, nobody knows. A conflict counts
-// as "not sure" too: it is also the answer to a request that a browser sent twice.
-function refused(err: unknown): boolean {
-  if (!(err instanceof ApiError)) return true;
-  if (err.status === 0) return err.code === "bad_request";
-  if (err.code === "bad_response" || isConflict(err)) return false;
-  return err.status < 500 || err.status === 507;
-}
-
-function isOffline(err: unknown): boolean {
-  const code = codeOf(err);
-  return code === "network" || code === "timeout";
-}
-
-// cut makes a name of at most max code points that is valid text without spaces at its ends.
-function cut(name: string, max: number): string {
-  return trimAscii([...trimAscii(wellFormed(name))].slice(0, max).join(""));
-}
-
-// quietly runs a write to this browser's storage whose failure changes nothing for the person.
-function quietly(work: () => void): void {
-  try {
-    work();
-  } catch {
-    // the next visit finds the step again
   }
 }

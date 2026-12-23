@@ -482,6 +482,13 @@ export function renderAiAccess(
       const result = await readAiApp(appId, api);
       if (closed || run !== runs) return;
       reading = stale = false;
+      if (!result.ok && result.code === "ai_gone") {
+        // Another browser disconnected it: the card goes.
+        const focused = card.contains(document.activeElement);
+        renderList();
+        if (focused && nothingFocused()) title.focus();
+        return;
+      }
       gone = result.ok && result.app.gone;
       loadError = gone ? messageFor("ai_gone") : result.ok ? "" : result.message;
       if (problem.textContent === loadError) clear(problem); // the body says it now

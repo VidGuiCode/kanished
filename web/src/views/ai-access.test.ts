@@ -8,7 +8,7 @@ import { b64u, fromB64u } from "../crypto/b64u";
 import { formatLink, parseLink } from "../crypto/link";
 import { hashSecret, newSecret } from "../crypto/secrets";
 import { aiTokenShown, connectAiApp, LANDED_MS, listAiApps } from "../device/ai";
-import { readAiStore } from "../device/ai-store";
+import { changeAiStore, readAiStore } from "../device/ai-store";
 import { getRoom, saveRoom } from "../device/rooms";
 import type { RoomSession } from "../room/session";
 import { FakeServer } from "../testutil/ai-server";
@@ -923,6 +923,17 @@ describe("a connected app", () => {
     await confirm();
     await waitUntil(() => q(".ai-app") === null, "no app");
     expect([tokens(A), tokens(B)]).toEqual([[], []]);
+  });
+
+  it("an app that another browser disconnected leaves the page", async () => {
+    await connected();
+    // A sync brings it from the person's list.
+    changeAiStore((store) => (store.ai = store.ai.map((app) => ({ ...app, off: true as const }))));
+    select(A).focus();
+    pick(A, "read");
+    await waitUntil(() => q(".ai-app") === null, "no app");
+    expect(need(".state-empty").textContent).toBe(AI_NONE);
+    expect(document.activeElement).toBe(need(".ai-title"));
   });
 
   it("without the server the app says why, and reads its boards when the connection is back", async () => {

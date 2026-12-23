@@ -3,10 +3,13 @@
 // array. The stored link holds the room key and secret — that is what makes opening without a
 // link possible; the list on the start page says so in one muted line. Every access is in
 // try/catch: when storage is missing or blocked (private mode, disabled), the functions report
-// "not available" / return false and never throw to the caller.
+// "not available" / return false and never throw to the caller. saveRoom, updateRoom and removeRoom are
+// what the person does: with a personal code they note the change for the list of their boards first
+// (device/code.ts noteRoom). changeRooms is what the list does here, and notes nothing.
 import { wellFormed } from "../model/json";
 import { parseLink } from "../crypto/link";
 import { newId, validRoomId, validShortId } from "../crypto/secrets";
+import { noteRoom } from "./code";
 
 export type DeviceRole = "view" | "edit" | "owner";
 
@@ -25,7 +28,7 @@ export interface DeviceRoom {
   lastOpenedAt: number; // ms
 }
 
-const KEY = "kanished.rooms.v1";
+export const ROOMS_KEY = "kanished.rooms.v1";
 const LEGACY_PREFIX = "kanished.member."; // Phase 1 per-room member id, adopted once (P2-03)
 
 // ls returns localStorage when the global exists and accessing it does not throw, else null.
@@ -54,7 +57,7 @@ function readRaw(): string | null {
   const s = ls();
   if (s === null) return null;
   try {
-    return s.getItem(KEY);
+    return s.getItem(ROOMS_KEY);
   } catch {
     return null;
   }
@@ -64,7 +67,7 @@ function writeRaw(v: string): boolean {
   const s = ls();
   if (s === null) return false;
   try {
-    s.setItem(KEY, v);
+    s.setItem(ROOMS_KEY, v);
     return true;
   } catch {
     return false;
@@ -148,30 +151,56 @@ export function getRoom(roomId: string): DeviceRoom | null {
   }
 }
 
-// saveRoom inserts or replaces the record by roomId. Returns false when the entry is invalid or
-// storage fails.
-export function saveRoom(room: DeviceRoom): boolean {
+// replaceRoom writes all rooms after the person changed one of them from before to after (null: it is
+// not there). byLink: the person opened it by a link.
+function replaceRoom(all: DeviceRoom[], before: DeviceRoom | null, after: DeviceRoom | null, byLink: boolean): boolean {
+  const undo = noteRoom(before, after, byLink);
+  if (undo === null) return false;
+  if (writeRaw(JSON.stringify(all))) return true;
+  undo();
+  return false;
+}
+
+// changeRooms changes the rooms as the person's list says: in one write, which is left out when nothing
+// changes. Returns false when storage fails, also when the rooms cannot be read: change is not called
+// then, because "no rooms" would be a wrong answer.
+export function changeRooms(change: (rooms: DeviceRoom[]) => DeviceRoom[]): boolean {
   try {
-    if (parseEntry(room) === null) return false;
-    const all = readAll().filter((r) => r.roomId !== room.roomId);
-    all.push(wellFormed(room)); // the names are sent again with the presence
-    return writeRaw(JSON.stringify(all));
+    const s = ls();
+    if (s === null) return false;
+    s.getItem(ROOMS_KEY); // throws when storage is blocked
+    const all = readAll();
+    const text = JSON.stringify(change(all).filter((r) => parseEntry(r) !== null));
+    return text === JSON.stringify(all) || writeRaw(text);
   } catch {
     return false;
   }
 }
 
-// updateRoom patches the stored record of roomId (roomId itself cannot change). Returns false
-// when there is no record or storage fails.
-export function updateRoom(roomId: string, patch: Partial<Omit<DeviceRoom, "roomId">>): boolean {
+// saveRoom inserts or replaces the record by roomId. Returns false when the entry is invalid or
+// storage fails.
+export function saveRoom(room: DeviceRoom): boolean {
+  try {
+    if (parseEntry(room) === null) return false;
+    const all = readAll();
+    const before = all.find((r) => r.roomId === room.roomId) ?? null;
+    const after = wellFormed(room); // the names are sent again with the presence
+    return replaceRoom([...all.filter((r) => r.roomId !== room.roomId), after], before, after, false);
+  } catch {
+    return false;
+  }
+}
+
+// updateRoom patches the stored record of roomId (roomId itself cannot change). byLink: the person has
+// just opened the room by a link. Returns false when there is no record or storage fails.
+export function updateRoom(roomId: string, patch: Partial<Omit<DeviceRoom, "roomId">>, byLink = false): boolean {
   try {
     const all = readAll();
-    const i = all.findIndex((r) => r.roomId === roomId);
-    if (i < 0) return false;
-    const merged = wellFormed({ ...all[i], ...patch, roomId }) as DeviceRoom;
-    if (parseEntry(merged) === null) return false;
-    all[i] = merged;
-    return writeRaw(JSON.stringify(all));
+    const before = all.find((r) => r.roomId === roomId);
+    if (before === undefined) return false;
+    const after = wellFormed({ ...before, ...patch, roomId });
+    if (parseEntry(after) === null) return false;
+    return replaceRoom(all.map((r) => (r === before ? after : r)), before, after, byLink);
   } catch {
     return false;
   }
@@ -180,8 +209,9 @@ export function updateRoom(roomId: string, patch: Partial<Omit<DeviceRoom, "room
 // removeRoom deletes the record of roomId. Returns false when storage fails.
 export function removeRoom(roomId: string): boolean {
   try {
-    const all = readAll().filter((r) => r.roomId !== roomId);
-    return writeRaw(JSON.stringify(all));
+    const all = readAll();
+    const before = all.find((r) => r.roomId === roomId) ?? null;
+    return replaceRoom(all.filter((r) => r.roomId !== roomId), before, null, false);
   } catch {
     return false;
   }

@@ -392,10 +392,11 @@ describe("ApiClient API tokens (P3-02)", () => {
   });
 });
 
-describe("ApiClient AI connection", () => {
+describe("ApiClient AI connection and list of boards", () => {
   const HASH = "a".repeat(64);
   const sealed = { wrapped: "AQw", mine: "AQm", list: "AQl" };
   const create = { room: ROOM, roomSecret: SECRET, connectionId: ROOM, tokenHash: HASH, ...sealed };
+  const list = { room: ROOM, roomSecret: SECRET, list: "AQl" };
   const info = { connectionId: ROOM, version: 3, mine: "AQm", list: "AQl", lastUsedDay: "2026-12-23" };
   const TOKEN = "AAAAAAAAAAA";
   type Run = (api: ApiClient) => Promise<unknown>;
@@ -410,6 +411,12 @@ describe("ApiClient AI connection", () => {
     ["replaceAiSecret", (a) => a.replaceAiSecret({ ifVersion: 1, newAuthHash: HASH, mine: "AQm", ...extra }), 200, { version: 2 }, "POST", "/ai-connection/secret", { ifVersion: 1, newAuthHash: HASH, mine: "AQm" }],
     ["deleteAiConnection", (a) => a.deleteAiConnection(), 204, undefined, "DELETE", "/ai-connection", undefined],
     ["deleteAiConnection of one version", (a) => a.deleteAiConnection(3), 204, undefined, "DELETE", "/ai-connection?ifVersion=3", undefined],
+    ["createMyBoards", (a) => a.createMyBoards({ ...list, ...extra }), 201, { version: 1 }, "POST", "/my-boards", { ...list, roomSecret: b64u(SECRET) }],
+    ["getMyBoards", (a) => a.getMyBoards(), 200, { version: 3, list: "AQl" }, "GET", "/my-boards", undefined],
+    ["replaceMyBoards", (a) => a.replaceMyBoards({ ifVersion: 1, list: "AQl", ...extra }), 200, { version: 2 }, "PUT", "/my-boards", { ifVersion: 1, list: "AQl" }],
+    ["replaceMyCode", (a) => a.replaceMyCode({ ifVersion: 1, newAuthHash: HASH, list: "AQl", ...extra }), 200, { version: 2 }, "POST", "/my-boards/code", { ifVersion: 1, newAuthHash: HASH, list: "AQl" }],
+    ["deleteMyBoards", (a) => a.deleteMyBoards(), 204, undefined, "DELETE", "/my-boards", undefined],
+    ["deleteMyBoards of one version", (a) => a.deleteMyBoards(3), 204, undefined, "DELETE", "/my-boards?ifVersion=3", undefined],
     ["setTokenRights", (a) => a.setTokenRights(ROOM, TOKEN, "read"), 204, undefined, "PATCH", `/rooms/${ROOM}/tokens/${TOKEN}`, { rights: "read" }],
   ];
 
@@ -443,6 +450,13 @@ describe("ApiClient AI connection", () => {
     }
   });
 
+  it("checks every field of a list of boards", async () => {
+    for (const bad of [{ version: "3" }, { version: undefined }, { list: "" }, { list: "a b" }, { list: null }]) {
+      const { fetchFn } = fakeFetch(() => jsonResponse(200, { version: 3, list: "AQl", ...bad }));
+      await expect(new ApiClient({ secret: SECRET, fetchFn }).getMyBoards()).rejects.toMatchObject({ code: "bad_response" });
+    }
+  });
+
   it("refuses a bad value before any request", async () => {
     const { calls, fetchFn } = fakeFetch(() => jsonResponse(200, info));
     const api = new ApiClient({ secret: SECRET, fetchFn });
@@ -458,6 +472,15 @@ describe("ApiClient AI connection", () => {
       api.replaceAiToken({ ...token, mine: "=" }),
       api.replaceAiSecret({ ifVersion: 1, newAuthHash: "x", mine: "AQm" }),
       api.deleteAiConnection(0),
+      api.createMyBoards({ ...list, room: "x" }),
+      api.createMyBoards({ ...list, roomSecret: new Uint8Array(16) }),
+      api.createMyBoards({ ...list, list: "" }),
+      api.replaceMyBoards({ ifVersion: 0, list: "AQl" }),
+      api.replaceMyBoards({ ifVersion: 1, list: "a b" }),
+      api.replaceMyCode({ ifVersion: 1, newAuthHash: "x", list: "AQl" }),
+      api.replaceMyCode({ ifVersion: 1.5, newAuthHash: HASH, list: "AQl" }),
+      api.replaceMyCode({ ifVersion: 1, newAuthHash: HASH, list: "" }),
+      api.deleteMyBoards(0),
       api.setTokenRights(ROOM, "../x", "read"),
       api.setTokenRights(ROOM, TOKEN, "burn" as "read"),
     ];
@@ -601,18 +624,21 @@ describe("ApiClient timeouts and keepalive (P2-FIX-03b)", () => {
     }
   });
 
-  it("a snapshot upload has two minutes, other requests keep 15 s", async () => {
+  it("a snapshot or list upload has two minutes, other requests keep 15 s", async () => {
     vi.useFakeTimers();
     try {
       const { calls, fetchFn } = fakeFetch(() => new Promise<Response>(() => {}));
       const api = new ApiClient({ secret: SECRET, fetchFn });
       void api.putSnapshot(ROOM, { upToSeq: 1, blob: "AQxx", formatVersion: 1 }).catch(() => {});
+      void api.createMyBoards({ room: ROOM, roomSecret: SECRET, list: "AQl" }).catch(() => {});
+      void api.replaceMyBoards({ ifVersion: 1, list: "AQl" }).catch(() => {});
+      void api.replaceMyCode({ ifVersion: 1, newAuthHash: "a".repeat(64), list: "AQl" }).catch(() => {});
       void api.getRoom(ROOM).catch(() => {});
-      const aborted = (i: number): boolean => (calls[i]?.init.signal as AbortSignal).aborted;
+      const aborted = (): boolean[] => calls.map((c) => (c.init.signal as AbortSignal).aborted);
       await vi.advanceTimersByTimeAsync(16_000);
-      expect([aborted(0), aborted(1)]).toEqual([false, true]);
+      expect(aborted()).toEqual([false, false, false, false, true]);
       await vi.advanceTimersByTimeAsync(105_000);
-      expect(aborted(0)).toBe(true);
+      expect(aborted()).toEqual([true, true, true, true, true]);
     } finally {
       vi.useRealTimers();
     }

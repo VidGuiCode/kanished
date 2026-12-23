@@ -3,6 +3,7 @@ import { formatLink } from "../crypto/link";
 import { b64u } from "../crypto/b64u";
 import {
   adoptLegacyMemberId,
+  changeRooms,
   getRoom,
   listRooms,
   newMemberId,
@@ -164,6 +165,32 @@ describe("device/rooms", () => {
     expect(storageAvailable()).toBe(false);
     expect(listRooms()).toEqual([]);
     expect(saveRoom(room())).toBe(false);
+  });
+
+  it("changeRooms writes once, only when something changed, and only valid entries", () => {
+    saveRoom(room());
+    const set = vi.spyOn(Storage.prototype, "setItem");
+    try {
+      expect(changeRooms((rooms) => rooms.map((r) => ({ ...r })))).toBe(true);
+      expect(set).not.toHaveBeenCalled();
+      const beta = room({ roomId: ROOM_B, link: linkOf(ROOM_B), name: "Beta", lastOpenedAt: 1 });
+      expect(changeRooms((rooms) => [...rooms, beta, { ...beta, role: "admin" as never }])).toBe(true);
+      expect(set).toHaveBeenCalledTimes(1);
+      expect(listRooms().map((r) => r.name)).toEqual(["Alpha", "Beta"]);
+      expect(changeRooms(() => { throw new Error("x"); })).toBe(false);
+      set.mockImplementation(() => { throw new Error("full"); });
+      expect(changeRooms(() => [])).toBe(false);
+      expect(listRooms()).toHaveLength(2);
+    } finally {
+      set.mockRestore();
+    }
+    // Rooms that cannot be read are not "no rooms".
+    vi.stubGlobal("localStorage", { getItem: () => { throw new Error("denied"); } });
+    const change = vi.fn(() => []);
+    expect(changeRooms(change)).toBe(false);
+    expect(change).not.toHaveBeenCalled();
+    vi.stubGlobal("localStorage", undefined);
+    expect(changeRooms(change)).toBe(false);
   });
 
   it("roleRank orders view < edit < owner", () => {

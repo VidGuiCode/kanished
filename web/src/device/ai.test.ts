@@ -4,7 +4,7 @@ import { aiAuth, aiOwnerKey, aiWrapKey, openListKey, parseAiToken, sealListKey }
 import { openAiList, sealAiList } from "../crypto/ai-list";
 import type { AiBoard, AiList } from "../crypto/ai-list";
 import { b64u, fromB64u } from "../crypto/b64u";
-import { formatLink } from "../crypto/link";
+import { formatLink, parseLink } from "../crypto/link";
 import { hashSecret, newId, newSecret } from "../crypto/secrets";
 import { decryptEnvelope } from "../model/codec";
 import { apply, initialState } from "../model/reducer";
@@ -252,6 +252,14 @@ describe("connectAiApp", () => {
     vi.restoreAllMocks();
     expect(result).toMatchObject({ ok: false, code: "browser_storage" });
     expect(server.requests).toEqual([]);
+  });
+
+  it("the server takes a connection id only once", async () => {
+    const { id } = await connect();
+    const body = { room: A, roomSecret: parseLink(getRoom(A)?.link ?? "").secret, connectionId: id, tokenHash: "0".repeat(64), wrapped: "x", mine: "x", list: "x" };
+    const client = server.client().withSecret(newSecret());
+    await expect(client.createAiConnection(body)).rejects.toMatchObject({ status: 409, code: "conflict" });
+    await client.createAiConnection({ ...body, connectionId: newId(16) });
   });
 
   it("allows 20 connected apps; a disconnected one makes room", async () => {
@@ -823,7 +831,7 @@ describe("two devices and two tabs", () => {
   it("says so when the other tab does not finish", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const { id } = await connect();
-    void locks.request("x", { signal: new AbortController().signal }, () => new Promise(() => {}));
+    void locks.request("kanished.ai", { signal: new AbortController().signal }, () => new Promise(() => {}));
     const waiting = removeAiBoard(id, A, server.client());
     await vi.advanceTimersByTimeAsync(30_000);
     expect(await waiting).toMatchObject({ ok: false, code: "ai_busy", left: [] });
@@ -980,6 +988,21 @@ describe("disconnectAiApp", () => {
     expect(listAiApps()).toMatchObject({ apps: [{ id, ending: true }] });
     await finishAiSteps(server.client());
     expect(await openAsApp(token)).toBeNull();
+    await expectClean();
+  });
+
+  it("trying again and again keeps one step for a board that cannot be closed", async () => {
+    const { id } = await connect();
+    server.fault = (r) => {
+      if (r.startsWith(`DELETE /rooms/${A}`)) return { status: 403, code: "forbidden" };
+      return /DELETE .ai-connection/.test(r) ? { status: 503, code: "storage_unavailable" } : undefined;
+    };
+    await disconnectAiApp(id, server.client());
+    for (let i = 0; i < 5; i++) await finishAiSteps(server.client());
+    expect(readAiStore().steps.map((s) => s.do).sort()).toEqual(["disconnect", "token"]);
+    heal();
+    await finishAiSteps(server.client());
+    await finishAiSteps(server.client());
     await expectClean();
   });
 

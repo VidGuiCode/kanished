@@ -52,6 +52,22 @@ const texts: Record<string, string> = {
   ai_unreadable: "The boards of this AI app could not be read. Reload the page, or disconnect the AI app and connect it again.",
   browser_storage: "This browser cannot save your AI apps. Allow this site to save data and try again.",
   list_newer: "Your list was saved by a newer version of Kanished. Reload this page.",
+  // The list of the person's boards behind a personal code (device/my-boards.ts).
+  bad_code: "This is not a complete code. Check it for typing mistakes.",
+  code_unknown: "This code opens no list on this server. It was replaced or deleted, not used for a year, or belongs to another server.",
+  code_ended: "Your list is not on this server any more. It was deleted, replaced by a new code, or not used for a year.",
+  code_no_board: "Create or open a board first.",
+  code_only_here: "Your boards here are only on this device. Add them to your list first.",
+  code_off: "This browser does not use a code any more. Reload this page.",
+  code_changed: "This browser uses another code now. Look at this page again.",
+  code_pending: "Your last code is still being saved. Try again in a moment.",
+  code_not_saved: "Your new code could not be saved. Make a new one.",
+  code_unsent: "Some changes are not in your list yet.",
+  code_busy: "Another tab is updating your boards right now. Try again in a moment.",
+  code_storage: "This browser cannot save your boards. Allow this site to save data and try again.",
+  list_full: "Your list is full. Remove a board from it to save again.",
+  ai_only_here: "This board is only on this device, but this AI app is in your list. Add the board to your list first.",
+  ai_board_here: "An AI app in this list can open a board that is only on this device. Close the board for the AI app first, then enter the code again.",
 };
 
 // messageFor returns the plain-words text of an error code; unknown codes get the fallback.
@@ -70,7 +86,7 @@ export function errorCode(err: unknown): string {
   if (err instanceof ApiError) return err.code;
   if (err instanceof CryptoError) {
     if (err.code === "decrypt") return "key_mismatch";
-    if (err.code === "bad_link") return "bad_link";
+    if (err.code === "bad_link" || err.code === "bad_code") return err.code;
     return "unreadable_data";
   }
   if (err instanceof SessionError) return err.code;

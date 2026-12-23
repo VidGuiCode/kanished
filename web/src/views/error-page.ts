@@ -21,6 +21,8 @@ export type ErrorPageOpts = {
   // className is added to the box; backClassName to "Back to start".
   className?: string;
   backClassName?: string;
+  // keepFocus leaves the focus where it is: for a page that takes the place of another one by itself.
+  keepFocus?: boolean;
 };
 
 // renderErrorPage builds the page and returns its box; the caller puts it into the page. The
@@ -53,7 +55,7 @@ export function renderErrorPage(o: ErrorPageOpts): HTMLElement {
   if (actions.childElementCount > 0) box.append(actions);
   const first = actions.querySelector("button");
   queueMicrotask(() => {
-    if (first !== null && first.isConnected) first.focus();
+    if (o.keepFocus !== true && first !== null && first.isConnected) first.focus();
   });
   return box;
 }

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { b64u } from "../crypto/b64u";
 import { formatLink } from "../crypto/link";
+import type { Link } from "../crypto/link";
 
 // Mock the session module: openRoom must not do real crypto/network.
 const { openMock, MockSessionError } = vi.hoisted(() => {
@@ -22,7 +23,10 @@ vi.mock("../room/session", () => ({
 import { holdRoom, leaveRoom, openRoom, renderRoomView, showCreatedRoom } from "./room";
 import { SessionError } from "../room/session";
 import { ApiError } from "../api/client";
-import { getRoom, saveRoom } from "../device/rooms";
+import { formatCode, newCode } from "../crypto/code";
+import { changeCode, readCode } from "../device/code";
+import { EMPTY } from "../device/code-rules";
+import { changeRooms, getRoom, saveRoom, updateRoom } from "../device/rooms";
 import type { DeviceRoom } from "../device/rooms";
 import { makeFakeSession, makeState, TEST_ROOM } from "../testutil/fakes";
 import type { CreatedRoom } from "../room/create";
@@ -902,5 +906,214 @@ describe("renderRoomView: the page inside the room (P3-FIX-03)", () => {
     renderRoomView(root, location.href); // the router's render keeps the created room
     expect(openMock).not.toHaveBeenCalled();
     expect(session.stop).not.toHaveBeenCalled();
+  });
+});
+
+describe("a room with a personal code in this browser", () => {
+  const VIEW_LINK = formatLink({ host: HOST, roomId: TEST_ROOM, key: new Uint8Array(32).fill(1), secret: new Uint8Array(32).fill(3) });
+  const refusal = new ApiError(401, "unauthorized", "x");
+
+  // useList stores a code whose list has the join link of the record and a view link.
+  async function useList(): Promise<void> {
+    const code = await formatCode(newCode());
+    changeCode((s) => {
+      s.code = code;
+      s.list = { ...EMPTY, boards: [{ r: TEST_ROOM, k: KEY, l: { edit: [5, SECRET], view: [5, VIEW_SECRET] } }] };
+    });
+  }
+  // answerRoom stubs the server: the list cannot be read, and the view link works.
+  function answerRoom(): void {
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (url, init) => {
+      const works = String(url).includes("/rooms/") && JSON.stringify(init?.headers).includes(VIEW_SECRET);
+      const info = { roomId: TEST_ROOM, role: "view", createdAt: 1, lastActivityAt: 1, expiresAt: 2, inactivityDays: 30, webConnectorActive: false, sizeBytes: 1 };
+      return new Response(JSON.stringify(works ? info : { error: { code: "storage_unavailable", message: "x" } }), { status: works ? 200 : 503 });
+    }));
+  }
+
+  afterEach(() => {
+    openMock.mockReset();
+    vi.unstubAllGlobals();
+    localStorage.clear();
+    document.body.replaceChildren();
+    history.replaceState(null, "", "/");
+  });
+
+  it("a refused link: the room opens with the one of the list that works", async () => {
+    saveRoom(record({ role: "edit" }));
+    await useList();
+    answerRoom();
+    const root = document.createElement("div");
+    openMock.mockRejectedValueOnce(refusal).mockResolvedValueOnce(makeFakeSession(makeState(), "view"));
+    openRoom(root, TEST_ROOM, "");
+    await waitUntil(() => root.querySelector(".board") !== null, "the board");
+    expect(getRoom(TEST_ROOM)).toMatchObject({ role: "view", link: VIEW_LINK });
+    expect(root.querySelector(".problem-page")).toBeNull();
+  });
+
+  it("a link of the list that is refused too shows the page, and is not looked for again", async () => {
+    saveRoom(record({ role: "edit" }));
+    await useList();
+    answerRoom();
+    const root = document.createElement("div");
+    openMock.mockRejectedValue(refusal);
+    openRoom(root, TEST_ROOM, "");
+    await waitUntil(() => root.querySelector(".link-replaced") !== null, "the page");
+    expect(openMock).toHaveBeenCalledTimes(2);
+  });
+
+  // closedPage opens the room in the page and lets its link be reset. text is not saved yet.
+  async function closedPage(joined: boolean, text = ""): Promise<HTMLElement> {
+    saveRoom(record({ role: "edit", joined }));
+    await useList();
+    answerRoom();
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState(), "edit");
+    if (joined) session.state.members["BBBBBBBBBBB"] = { name: "Ana", kind: "human" };
+    const link = { host: HOST, roomId: TEST_ROOM, key: new Uint8Array(32).fill(1), secret: new Uint8Array(32).fill(2) };
+    Object.assign(session, { link, unsentChanges: text === "" ? [] : [{ type: "card.updated", data: { cardId: "card1", description: text } }] });
+    openMock.mockResolvedValueOnce(session);
+    openRoom(root, TEST_ROOM, "");
+    await waitUntil(() => root.querySelector(joined ? ".board" : "#join-name") !== null, "the room");
+    session.notify({ kind: "fatal", code: "unauthorized" });
+    expect(root.querySelector(".link-replaced h2")?.textContent).toBe("This link was replaced");
+    return root;
+  }
+  const offered = (root: HTMLElement): HTMLElement | null => root.querySelector(".problem-open-saved");
+
+  it.each([["the board", true], ["the name prompt", false]])("a link that is reset over %s: the page offers the one of the list that works", async (_, joined) => {
+    const root = await closedPage(joined, joined ? "typed" : "");
+    await flush();
+    expect(document.activeElement).toBe(root.querySelector(".link-replaced-remove"));
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    await waitUntil(() => offered(root) !== null, "the offer");
+    expect(root.querySelector(".link-replaced")).toBeNull();
+    expect(root.querySelectorAll('.problem-page[role="alert"]')).toHaveLength(1); // a new alert is read aloud
+    expect(Array.from(root.querySelectorAll<HTMLTextAreaElement>(".unsaved-text-value")).map((t) => t.value)).toEqual(joined ? ["typed"] : []);
+    await flush();
+    expect(document.activeElement).toBe(offered(root));
+    // The person can be reading the texts below.
+    const calls = focus.mock.calls.filter((_, i) => focus.mock.contexts[i] === offered(root));
+    expect(calls).toEqual([[{ preventScroll: true }]]);
+
+    openMock.mockResolvedValueOnce(makeFakeSession(makeState(), "view"));
+    offered(root)?.click();
+    expect(location.pathname).toBe(`/r/${TEST_ROOM}`);
+    openRoom(root, TEST_ROOM, ""); // what the router does then
+    await waitUntil(() => root.querySelector(".board") !== null, "the board");
+    expect(formatLink(openMock.mock.calls.at(-1)?.[0] as Link)).toBe(VIEW_LINK);
+    leaveRoom(root);
+  });
+
+  it("the offer does not take the focus from a text that was not saved", async () => {
+    const root = await closedPage(true, "typed");
+    await flush();
+    const text = root.querySelector<HTMLElement>(".unsaved-text-value");
+    text?.focus();
+    await waitUntil(() => offered(root) !== null, "the offer");
+    await flush();
+    expect([document.activeElement === text, text?.isConnected]).toEqual([true, true]);
+  });
+
+  it("no offer comes into a view that was opened since", async () => {
+    const root = await closedPage(true);
+    await flush();
+    leaveRoom(root);
+    const field = document.createElement("input");
+    root.replaceChildren(field);
+    field.focus();
+    await waitUntil(() => getRoom(TEST_ROOM)?.role === "view", "the other link");
+    await flush();
+    expect([root.childElementCount, document.activeElement === field]).toEqual([1, true]);
+  });
+
+  it("leaving while the list is read shows nothing", async () => {
+    saveRoom(record({ role: "edit" }));
+    await useList();
+    let release = (): void => {};
+    const fetchMock = vi.fn<typeof fetch>(() => new Promise((_, reject) => (release = () => reject(new TypeError("x")))));
+    vi.stubGlobal("fetch", fetchMock);
+    const root = document.createElement("div");
+    openMock.mockRejectedValue(refusal);
+    openRoom(root, TEST_ROOM, "");
+    await waitUntil(() => fetchMock.mock.calls.length === 1, "the first request");
+    leaveRoom(root);
+    root.replaceChildren();
+    release();
+    await waitUntil(() => fetchMock.mock.calls.length === 2, "the second request");
+    release();
+    await waitUntil(() => fetchMock.mock.calls.length === 3, "the check of the other link");
+    release();
+    await new Promise((r) => setTimeout(r, 20));
+    expect([root.childElementCount, openMock.mock.calls.length]).toEqual([0, 1]);
+  });
+
+  it("a room that another device removes while it opens here stays open, and does not come back", async () => {
+    saveRoom(record());
+    await useList();
+    changeCode((s) => (s.todo = EMPTY));
+    const session = makeFakeSession(makeState(), "owner");
+    session.state.members["BBBBBBBBBBB"] = { name: "Ana", kind: "human" };
+    let done = (): void => {};
+    openMock.mockReturnValueOnce(new Promise((resolve) => (done = () => resolve(session))));
+    const root = document.createElement("div");
+    openRoom(root, TEST_ROOM, "");
+    changeRooms(() => []); // what a sync does
+    done();
+    await flush();
+    expect(session.setMemberId).toHaveBeenCalledWith("BBBBBBBBBBB");
+    expect([root.querySelector(".board") !== null, root.querySelector("#join-name")]).toEqual([true, null]);
+    expect([getRoom(TEST_ROOM), readCode()?.todo]).toEqual([null, EMPTY]);
+    leaveRoom(root);
+  });
+
+  it("a sync that replaces a dead link while the room opens with it: the new one is used", async () => {
+    saveRoom(record({ role: "edit" }));
+    await useList();
+    let fail = (): void => {};
+    openMock.mockReturnValueOnce(new Promise((_, reject) => (fail = () => reject(refusal))));
+    openMock.mockResolvedValueOnce(makeFakeSession(makeState(), "view"));
+    const root = document.createElement("div");
+    openRoom(root, TEST_ROOM, "");
+    changeRooms(() => [record({ role: "view", link: VIEW_LINK })]);
+    fail();
+    await waitUntil(() => root.querySelector(".board") !== null, "the board");
+    expect(openMock.mock.calls.map(([link]) => formatLink(link as Link))).toEqual([record().link, VIEW_LINK]);
+    leaveRoom(root);
+  });
+
+  it("a room opened by a link is noted for the list, and one opened from this device is not", async () => {
+    saveRoom(record());
+    await useList();
+    changeCode((s) => (s.todo = EMPTY));
+    const session = (): ReturnType<typeof makeFakeSession> => {
+      const one = makeFakeSession(makeState(), "owner");
+      one.state.members["BBBBBBBBBBB"] = { name: "Ana", kind: "human" };
+      return one;
+    };
+    const root = document.createElement("div");
+    openMock.mockResolvedValueOnce(session());
+    openRoom(root, TEST_ROOM, "");
+    await flush();
+    expect(readCode()?.todo).toEqual(EMPTY);
+    openMock.mockResolvedValueOnce(session());
+    openRoom(root, TEST_ROOM, FRAG);
+    await flush();
+    expect(readCode()?.todo.boards).toEqual([{ r: TEST_ROOM, k: KEY, l: { owner: [0, SECRET] }, m: [0, "BBBBBBBBBBB", "Ana"], n: [0, "Uni project"] }]);
+    leaveRoom(root);
+  });
+
+  it("joining stores the member that joined, also when a sync changed the stored one meanwhile", async () => {
+    saveRoom(record({ role: "edit", joined: false, memberName: "" }));
+    const root = document.createElement("div");
+    openMock.mockResolvedValueOnce(makeFakeSession(makeState(), "edit"));
+    openRoom(root, TEST_ROOM, "");
+    await flush();
+    updateRoom(TEST_ROOM, { memberId: "DDDDDDDDDDD", memberName: "Ana", joined: true });
+    root.querySelector<HTMLInputElement>("#join-name")!.value = "Bo";
+    root.querySelector("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await flush();
+    expect(getRoom(TEST_ROOM)).toMatchObject({ memberId: "BBBBBBBBBBB", memberName: "Bo", joined: true });
+    leaveRoom(root);
   });
 });

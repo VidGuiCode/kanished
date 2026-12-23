@@ -1,6 +1,7 @@
 // Payload validation (PROTOCOL.md §4.3), a port of Go internal/events/validate.go. Never throws;
 // the reason is a fixed short text and never contains user text.
 import { isCalendarDate } from "./dates";
+import { wellFormed } from "./json";
 import { isLinkUrl } from "./links";
 import {
   LABEL_COLORS,
@@ -48,6 +49,11 @@ function isAsciiSpace(unit: number): boolean {
 // codePoints is the length limit unit: Unicode code points (PROTOCOL.md §4.3).
 export function codePoints(s: string): number {
   return [...s].length;
+}
+
+// cut makes a name of at most max code points that is valid text without spaces at its ends.
+export function cut(name: string, max: number): string {
+  return trimAscii([...trimAscii(wellFormed(name))].slice(0, max).join(""));
 }
 
 // validMemberId reports whether s is a member id: 11 base64url characters, or "tok_" + 11 for an

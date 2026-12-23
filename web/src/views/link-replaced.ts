@@ -11,22 +11,22 @@ export type LinkReplacedOpts = {
   remove(): void; // drops the device record of this room
 };
 
-// renderLinkReplaced renders the replaced-link state into root.
-export function renderLinkReplaced(root: HTMLElement, o: LinkReplacedOpts): void {
+// renderLinkReplaced renders the replaced-link state into root and returns its box.
+export function renderLinkReplaced(root: HTMLElement, o: LinkReplacedOpts): HTMLElement {
   const name = o.roomName === "" ? "this room" : `“${o.roomName}”`;
   const remove = h("button", { type: "button", class: "link-replaced-remove secondary-button" }, "Remove from this device");
   remove.addEventListener("click", () => {
     o.remove();
     o.navigate("/");
   });
-  root.append(
-    renderErrorPage({
-      title: "This link was replaced",
-      text: `The owner of ${name} reset this link, so it no longer opens the room. Ask the owner for the new link.`,
-      actions: [remove],
-      onBack: () => o.navigate("/"),
-      className: "link-replaced",
-      backClassName: "link-replaced-back",
-    }),
-  );
+  const box = renderErrorPage({
+    title: "This link was replaced",
+    text: `The owner of ${name} reset this link, so it no longer opens the room. Ask the owner for the new link.`,
+    actions: [remove],
+    onBack: () => o.navigate("/"),
+    className: "link-replaced",
+    backClassName: "link-replaced-back",
+  });
+  root.append(box);
+  return box;
 }

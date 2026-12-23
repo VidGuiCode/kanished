@@ -101,7 +101,7 @@ function board(
 
 // latest returns the largest time in the links, the member and the name of a board, or -1 when
 // nothing is left in it.
-function latest(x: MyBoard): number {
+export function latest(x: MyBoard): number {
   return Math.max(-1, ...[x.l.view, x.l.edit, x.l.owner, x.m, x.n].map((v) => v?.[0] ?? -1));
 }
 

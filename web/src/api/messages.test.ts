@@ -44,6 +44,21 @@ const table: Record<string, string> = {
   ai_unreadable: "The boards of this AI app could not be read. Reload the page, or disconnect the AI app and connect it again.",
   browser_storage: "This browser cannot save your AI apps. Allow this site to save data and try again.",
   list_newer: "Your list was saved by a newer version of Kanished. Reload this page.",
+  bad_code: "This is not a complete code. Check it for typing mistakes.",
+  code_unknown: "This code opens no list on this server. It was replaced or deleted, not used for a year, or belongs to another server.",
+  code_ended: "Your list is not on this server any more. It was deleted, replaced by a new code, or not used for a year.",
+  code_no_board: "Create or open a board first.",
+  code_only_here: "Your boards here are only on this device. Add them to your list first.",
+  code_off: "This browser does not use a code any more. Reload this page.",
+  code_changed: "This browser uses another code now. Look at this page again.",
+  code_pending: "Your last code is still being saved. Try again in a moment.",
+  code_not_saved: "Your new code could not be saved. Make a new one.",
+  code_unsent: "Some changes are not in your list yet.",
+  code_busy: "Another tab is updating your boards right now. Try again in a moment.",
+  code_storage: "This browser cannot save your boards. Allow this site to save data and try again.",
+  list_full: "Your list is full. Remove a board from it to save again.",
+  ai_only_here: "This board is only on this device, but this AI app is in your list. Add the board to your list first.",
+  ai_board_here: "An AI app in this list can open a board that is only on this device. Close the board for the AI app first, then enter the code again.",
 };
 
 describe("messageFor", () => {
@@ -74,9 +89,10 @@ describe("errorCode", () => {
     expect(errorCode(new ApiError(404, "room_not_found", "x"))).toBe("room_not_found");
   });
 
-  it("maps CryptoError: decrypt → key_mismatch, bad_link → bad_link, others → unreadable_data", () => {
+  it("maps CryptoError: decrypt → key_mismatch, bad_link and bad_code to themselves, others → unreadable_data", () => {
     expect(errorCode(new CryptoError("decrypt"))).toBe("key_mismatch");
     expect(errorCode(new CryptoError("bad_link"))).toBe("bad_link");
+    expect(errorCode(new CryptoError("bad_code"))).toBe("bad_code");
     expect(errorCode(new CryptoError("bad_blob"))).toBe("unreadable_data");
     expect(errorCode(new CryptoError("bad_key"))).toBe("unreadable_data");
   });

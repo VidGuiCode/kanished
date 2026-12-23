@@ -826,8 +826,8 @@ code since P3-16; the browser keeps the list in step from P3-20 on, the screens 
 
 - **The link in use** is the one of the highest role (owner, edit, view) whose secret is not empty. A
   board without one opens nothing, and a browser does not add it to its rooms.
-- **A new `at`** is `max(own clock, 1 + the largest at known for this room or connection, gone included)`.
-  Opening a board changes no `at`.
+- **A new `at`** is `max(own clock, 1 + the largest at known for this room or connection, gone included)`,
+  at most 2^53 − 1. Opening a board changes no `at`; only opening it by a link does (§9.5).
 - **Reading:** a `v` other than 1, a missing field, another shape, an invalid entry, or a room twice in
   `boards`, twice in `gone` or a connection twice: the whole list is refused and nothing is written ("Your
   list was saved by a newer version of Kanished. Reload this page."). Unknown fields of the list and of an
@@ -866,27 +866,103 @@ idempotent: browsers that merge the same lists in any order end with the same on
 
 ### 9.5 What a browser does with the person's list (added by P3-20)
 
-- Under `kanished.code.v1` it stores the code, its own copy of the list, and `only`: the rooms that stay on
-  this device. Only that copy is merged with the server's list, never `kanished.rooms.v1`.
-- **Every write is `GET`, merge, `PUT` with the version of that `GET`.** On `409` again from the `GET`, at
-  most 5 times, then at the next sync. The limits of §9.3 are applied to the merge first: that reduced
-  list is compared with the server's list, written, and kept as the browser's own copy. Nothing is written
-  when it equals the server's list.
+- **What the browser keeps:** `kanished.code.v1` in localStorage holds the code in use; `next`, a new code that
+  the server has not confirmed; `nextAt`, when the last `POST` for a first code was sent (while it is missing
+  the server cannot have the list, so no `GET` is sent before the `POST`); `saved`, whether the person has the
+  code; `ended`, the server does not have the list any more; `refused`, the error code when the server refused
+  the last new code; `list`, its own copy of the list as it was at the last sync; `todo`, the changes that are
+  not in the list yet; `sending`, what of `todo` went out with the last write, with the times it got, until the
+  answer is here; `only`, the ids of the rooms and AI connections that stay on this device; and `id`, a
+  random name for the list, which never leaves the browser: it stays when the same list gets a new code, and
+  another list gets another one. Only `list` is merged with the server's list, never `kanished.rooms.v1`. What a
+  newer version stored is never written over.
+- **When it syncs:** when the page opens, when it comes back into view or the connection comes back, a
+  second after a change on this device, and every 5 minutes while the page is in view. It never waits for
+  a sync before it opens a board, and a sync that fails takes nothing away. One sync runs at a time in a
+  browser, across its tabs (Web Locks, `kanished.code`).
+- **Every write is `GET`, merge, `PUT` with the version of that `GET`.** On `409`, or when the answer got
+  lost, again from the `GET`, at most 5 times, then at the next sync. The limits of §9.3 are applied to the
+  merge first: that reduced list is compared with the server's list, written, and kept as the browser's own
+  copy. Nothing is written when it equals the server's list.
+- **A change on this device** (a board is created, opened by a link, renamed, joined or removed) is noted in
+  `todo` before the room is written. When the note cannot be saved, the room is not written either, except a
+  new board and a link of a higher role that the next sync finds without a note. When the list has a link of
+  a lower role for the board, the sync asks `GET /rooms/{id}` with such a link before it goes into the list. It is
+  refused: this device takes the link of the list. No answer: it waits. A board that is opened
+  from this device, not by a link, and was removed while it was loading is not saved again. A noted value
+  carries no `at` of its own but the largest `at` that this browser knew for that value. The sync adds it to
+  the merged list with a new `at` (§9.3). When the list has a later value that this browser did not know, the
+  change gives way:
+  - A removal gives way to a link that is later than all this browser knew: the board stays.
+  - A link is not decided by time: the browser asks `GET /rooms/{id}` with its own link. It works: it goes into
+    the list. It is refused: the link of the list stays. No answer: the whole board waits for the next sync.
+  - A name and a member name give way. A new name never brings back a removed board: when the list says that
+    the board was removed, the change is dropped, also one that was noted while the list was on its way.
+
+  A later change of the same value on this device knows the time of the earlier one, so it does not give way to
+  it. When the answer to the write got lost, the next `GET` shows it: a value that is in the list with just the
+  time in `sending` is from this browser, and its copy of the list gets that value. One case is not decided: a
+  board that is new to the list, whose write arrived without an answer, and that another device removed before the
+  next `GET`. It comes back into the list, because the note of a person who opened it by its link again after
+  that looks the same. The person can remove it once more. And a write that reaches the server only
+  after that next `GET` can bring back a board that was removed in between, or an older name, once.
+
+  Opening a listed board by its link gives that link a new `at` too, so that an older removal on another
+  device, which did not know that, does not win. A noted link brings the name and the member of the room with
+  the time 0: they count only in a list that has none, because a removal took them out with the board.
 - A board that comes from the list becomes a room of this device: `host` = this origin; link and role = the
-  link in use; `name` = `n`; member = `m`, else a new member id, an empty name and `joined: false`;
-  `addedAt` and `lastOpenedAt` = the `at` of the link in use; `ownerKeySaved: false`,
-  `ownerKeyReminderOff: true`.
-- A room the device already has: the room key never changes, so an entry with another `k` is ignored on
-  this device. Link and role are replaced only after `GET /rooms/{id}` with the new secret worked and named
-  a role that is not lower, unless the present link was refused. The name follows. A device that joined
-  keeps its own member id and name; an open board never changes them.
-- A room in `only` is never uploaded, changed or removed by a merge, and removing it writes no `gone`. A
-  `gone` that arrives removes the room from this device, unless it is in `only` or the list has a link in
-  use for it.
-- `401` for a view or join link: read the list once and try the link in use. When another link works, set
-  that role to `[at, ""]`. An owner link is never emptied.
-- A board that is created, opened by a link or removed: sync first, set the new `at`, then write. Offline:
-  keep it and send it later.
+  link in use; `name` = `n`; member = `m`, else a new member id, an empty name and `joined: false` (with a view
+  link only the id is taken); `addedAt` and `lastOpenedAt` = the `at` of the link in use;
+  `ownerKeySaved: false`, `ownerKeyReminderOff: true`.
+- A room the device already has: the room key never changes, so an entry with another `k` is ignored on this
+  device. Link and role are replaced only by a link of the list with a role that is not lower, after
+  `GET /rooms/{id}` with its secret worked and named just that role, unless the present link was refused. An owner
+  link is never replaced. That request counts as a use of the board, so it is sent only for a link that differs,
+  and once per page for one that was refused. A device that knows from the same sync that its present link is
+  refused, and the list has another one with a role that is not higher, takes the link in use of the list at once,
+  also a view link: its own one must not get into the list as the link of a higher role. When the join link of
+  the list was refused and the view link of this device works, the list gets that one and `[at, ""]` for the
+  refused one, like a change on this device; an owner link in the list is never emptied. The name follows. A device that
+  joined keeps its own member id and name; an open board never changes them.
+- A room in `only` is never uploaded, changed or removed by a merge, and removing it writes no `gone`. It leaves
+  `only` when the arriving list opens the same room at least as well, because another device added it: nothing
+  of this device was uploaded for that, and from then on it is a board of the list like every other. A `gone`
+  that arrives removes the room from this device, unless the list has a link in use for it, or the list never
+  had a link as good as the one of this device: then the room stays and goes into `only`. When the list has, or
+  had before the `gone`, another link in use of the same or a lower role, the browser asks `GET /rooms/{id}` with
+  its own link, unless that is an owner link: a refused one is no better than that of the list. No answer: the room
+  stays in `only`. One that works is asked for once per page and link of the list.
+- **AI connections** go both ways by §9.4, with one exception. A disconnected one leaves a list only when that
+  has 20 `ai` entries, and a connected one never does (§9.3). So one that the browser's own copy has and the
+  server's list with 20 entries does not have was disconnected, unless `GET /ai-connection` with its `X` still
+  finds it (then that list is an older one, and the connection counts as a new one of this browser): it is not
+  added again, and it ends in this browser too. When the server's list has fewer entries, the server was set back:
+  the connection is added again, while there are fewer than 20 active ones. An `off` that arrives counts in this
+  browser before the limits of §9.3 are applied, and one that is not in the list yet stays in `kanished.ai.v1` in
+  addition to the 20 entries. When this browser cannot save the end of a connection that the full list does not
+  have, the connection goes into `only`, so that it does not get into the list again.
+- A connection in `only` is never uploaded or taken from the list. It leaves `only` when the arriving list has
+  it, because another device added it, except one that the person removed here (§9.6). The boards that it opens by
+  then stay open to it, also one in `only`: whoever has the code can open them. A new one that opens a board in
+  `only` goes into `only` before it is stored itself, and such a board is not opened to a connection of the list,
+  because the `X` in the list opens every board of the connection. Before a board in `only` is opened to a
+  connection in `only`, the browser reads the list, to see whether that has the connection by now; when it cannot be
+  read, the board is not opened. One case is left: "Only copy the boards" (§9.6) can put a board into `only` that
+  a connection of the list still opens, because the board was removed from the list and not closed for the app;
+  whoever has the code can then open it through that connection. With more than 20 active
+  ones together the newest stay on their device and the boards go on.
+- `401` for a view or join link: read the list once and try its other links, the highest role first. One
+  counts as working only when the server names the role it has in the list. When a link of a lower role
+  works, set the refused one to `[at, ""]`. An owner link is never emptied. For a room in `only` this holds
+  when the sync just before took it out of there. A link that this sync gave to the room is asked for too, and
+  when it is refused the others follow. When the board was open, or the page asked for the name, the page of the
+  refused link comes at once, the browser looks in the background, and the page then offers to open the board.
+- **"Remove from this device" on the page of a refused link** is about that link. When this device has got another
+  one since, nothing is removed and the board opens. When the list has any other link of the board, also one of a
+  lower role, only the record on this device goes, without a `gone`; a link that the server refused in this page
+  too does not count. The board leaves `only`, the list gets `[at, ""]`
+  for the refused link when that is of the higher role, and the next sync brings the board back with the other link.
+  Otherwise, and when the refused link is the owner link of the list, it is a removal like any other.
 
 ### 9.6 Order of steps in the browser (added by P3-19 to P3-21)
 
@@ -909,11 +985,22 @@ idempotent: browsers that merge the same lists in any order end with the same on
 - **Disconnect:** revoke every room token, `DELETE /ai-connection` with the version that was read, set `off`
   in the person's list. On `409` read again, at most 5 times, and revoke what is new. A token that could not
   be revoked is named.
-- **`404` for the browser's own secret** says only that this browser cannot manage the connection: it was
-  deleted, or another browser replaced `X` and the app works on. The page says both, nothing is revoked
-  without a click, and a token that the list may have is named. A disconnect that meets this `404`, also as
+- **`404` for the browser's own secret:** the browser first looks for a newer `X`: the one of its own
+  `new-secret` step (below), then, with a personal code that the server confirmed, the one in the person's list
+  after a sync. When that sync fails, or the code has ended, that is the error, and nothing is said about the app. When the list
+  says `off`, the app is disconnected here too. Otherwise the `404` says only that this browser cannot
+  manage the connection: it was deleted, or another browser replaced `X` and the app works on. The page says
+  both, nothing is revoked without a click, and a token that the list may have is named. A disconnect that meets this `404`, also as
   the answer to its `DELETE`, is no success: the app stays on the page. When the person removes it there, the
-  tokens in `known` are revoked and the browser forgets the connection; it does not set `off`.
+  tokens in `known` are revoked and the browser forgets the connection; it does not set `off`, and with a
+  personal code the connection goes into `only`, so that the list does not bring it back here.
+- **A disconnect whose last answer got lost:** the step keeps the `X` with which the `DELETE` was sent. The
+  disconnect is done, and `off` is set, when the server does not know that `X` any more and the person's
+  list, read just before, has no other one. With a personal code every sync goes on with an unfinished
+  disconnect, also while a new code waits, and so does disconnecting again. Until then other browsers get the `404`
+  above and do not show the app as working.
+  Without a code that the server confirmed there is no such list to ask: then the
+  browser says that it cannot manage the app, and the person removes it from the page.
 - **What the browser keeps:** `kanished.ai.v1` in localStorage holds `ai`, the connections in the form of
   the `ai` entries of §9.3, so that the person's list takes them over as they are; `known`, the rooms and
   token ids each list had when it was last read, used only when the server does not have the list any more;
@@ -937,21 +1024,82 @@ idempotent: browsers that merge the same lists in any order end with the same on
 
 **Personal code (P3-20, P3-21)**
 
-- **New code:** show it; after it was copied, downloaded or confirmed: sync, then `POST /my-boards/code`
-  with the list sealed for the new code. Then every active AI connection gets a new `X`
-  (`POST /ai-connection/secret`; the new `X` is stored locally before the request) and the list is written.
-  The AI apps go on working.
+- **A page acts only on the list it shows.** Another tab can have entered another code since. Saying that the
+  code was saved, adding the boards of this device, deleting the list and stopping compare the `id` that the page
+  showed, the last three while they hold the lock, and a new code that is shown but not sent belongs to one `id`.
+  Another `id` changes nothing: "This browser uses another code now. Look at this page again."
+- **First code:** the browser stores the code as `next`, makes the list with `POST /my-boards`, and only then
+  shows the code, so that a second device finds the boards at once. The proof is a link of one of its boards in
+  the list, the person's own boards first, at most 5. After a lost answer, a `409` or a closed tab a `GET` with
+  the same code shows whether the list is there. A clear refusal drops the code: nobody has seen it. When that
+  happens in a later sync, the page says why; when it was the sync of another tab, it says only that the code was
+  not saved. Until the person copied, downloaded or confirmed the code, the app
+  reminds them. A first code that is given up before that, for example in another tab, can leave a list on the
+  server whose code nobody has; it expires after 365 days.
+- **New code in place of one in use:** show it; after it was copied, downloaded or confirmed: store it as
+  `next`, sync, then `POST /my-boards/code` with the list sealed for the new code (its key and its record
+  id). Until the server confirmed it the old code is the one in use. No answer or `429`: every later sync tries
+  again. After a `429`, which can last a day, the same sync writes the list under the old code, so the other
+  devices go on. Another refusal: the new code is dropped, and the app says that it does not work. Trying again
+  goes on with the same code; when a sync has put it into use meanwhile, that is a success.
+- **New `X` after a new code:** before that request the browser stores a step `new-secret` with a new `X`
+  for every active AI connection of the list, except one that the person removed here (it is in `only`); when it
+  cannot, the code is not changed. Once the new code is
+  in use, each step seals the same list key for the new `X`, sends `POST /ai-connection/secret`, stores `X`
+  with a new `at`, and the list is written once more. The AI apps go on working. A step that fails is tried
+  after every sync under the new code, and until it is done the app counts as a change that is not in the list.
+  From its request on the step also holds the `mine` that is replaced, because a token that nobody has seen yet is
+  known by it. When the server refuses the new code, or the list ends or the browser leaves it while the new code
+  still waits, the steps without a request go. The others stay, because the server may have that `X`, and so do
+  those of an earlier new code that is in use (`due`): whoever has the replaced one can know the `X` before.
 - **Enter a code:** at most one code per browser. "This code opens N boards." with three choices, none
   chosen in advance: **This is my code** (kept; boards added later join the list), **Only copy the boards**
   (nothing is kept or uploaded), **Cancel**. When the code came by a link the page also says "Whoever sent
   you this link can open every board that joins this list." When another code is there already: it is no
   longer used here; two lists are never merged.
-- After **This is my code**, all rooms of this device that are not in the list go into `only`. A second
-  question asks whether they join the list; "no" leaves them on this device.
+- The choice goes by the list as it is at that moment, not as the page showed it: the browser reads it again while
+  it holds both locks (below). When it cannot, nothing changes. The same when another tab took a third code into
+  use after the changes of the old list were sent.
+- After **This is my code**, all rooms and AI connections of this device that are not in the list go into
+  `only`, also a room for which this device has a higher role than the list. When the list has another link in use
+  of the same or a lower role, the browser asks whether its own still works, unless that is an owner link; if not,
+  the room follows the list. A `gone` in
+  that list removes nothing here. Nor does a removal that another device made before and sends later: for each
+  room of this device that the list opens, the first sync gives the list's link in use a new `at`. An AI
+  connection of the list that opens a room which would go into `only`, and which the list does not open, is a
+  reason to refuse the code (`ai_board_here`): the person closes the room for the AI app first, on a browser
+  that manages the app or on the board itself. For this the browser reads the lists of these connections with
+  the `X` in the person's list; for one that it cannot read, `known` counts. An entry whose token is surely
+  closed is no reason. All this waits for an AI operation that runs in another tab (`kanished.ai`, then
+  `kanished.code`), because that one can open a room for such a connection. A refused code changes nothing,
+  except that a connection this browser has too takes over a newer `X` that worked, so that the room can be
+  closed here. A second question asks whether they join the list; "no" leaves them on this device, "yes" also
+  wins over a `gone` and over a removal of this browser that is not sent yet. After "yes" the browser syncs and then
+  looks whether the boards and the AI connections have a place in the list together; when one of both fails,
+  nothing changes. After that they are changes like any other: an upload that fails is tried again by every sync.
+  When the list has 20 `ai` entries, the end of a connection can be missing in it (§9.5), so the browser asks
+  `GET /ai-connection` for each that the list does not have, and one that the server does not know stays in `only`.
+- Once the new code is stored, it is the one in use, also when the browser cannot save the rooms or the sync after
+  it fails: every later sync tries again, and the page says why.
+- **Entering the code that is in use** is only a sync, also when another tab entered it after this page asked.
+- **Leaving a code** (another code, or stop using it here): what is not in the list yet is sent first. When
+  that fails, the browser asks before it goes on, also when another tab changed something at the last moment. The
+  boards stay in this browser. What is true for the AI connections of the old list after that:
+  - After a change to a second code they are in `only` here, but the first list still has them: whoever has the
+    first code can open a room that is opened to one of them later.
+  - One that is disconnected just while the code is left may not be marked `off` in the old list: other browsers
+    with that code say that they cannot manage it, although it has ended.
+  - When the person goes on while a new code of the old list is not finished, one can keep an `X` that the
+    replaced code knew, until it is disconnected.
 - **Delete my list:** `DELETE /my-boards`; the boards stay in this browser.
 - **`404` or `410` for the code in use:** stop syncing, keep all boards, never `POST` by itself. "Your list is
-  not on this server any more. It was deleted, replaced by a new code, or not used for a year." with "Enter
-  my new code" and "Save my boards with a new code". An old code is never used again.
+  not on this server any more. It was deleted, replaced by a new code, or not used for a year." with "Enter my
+  new code" and "Save my boards with a new code". An old code is never used again. What is in `only` does not go
+  into that new list. When nothing else is left, the browser says so ("Add them to your list first."); adding
+  them sends nothing then, and the next new code takes them along. The new list starts from what is on this
+  device: nothing that only the old list had goes into it. A removal or a new name that was not sent before the
+  code ended is given up without a question when the person enters the new code: a board removed here comes back,
+  and can be removed once more.
 
 ## 10. Error codes
 

@@ -120,8 +120,8 @@ export type AiConnectionInfo = {
 // idempotent retry of the same event id.
 export type PostEventResult = { seq: number; ts: number; existed: boolean };
 
-// uploadTimeoutMs is the limit for a snapshot upload: up to 8 MiB, and the browser tells nothing
-// about its progress. At 1 Mbit/s 8 MiB take 67 s.
+// uploadTimeoutMs is the limit for a large upload, a snapshot (up to 8 MiB) or a person's list: the
+// browser tells nothing about its progress. At 1 Mbit/s 8 MiB take 67 s.
 const uploadTimeoutMs = 120_000;
 
 export type ApiClientOpts = {
@@ -342,9 +342,7 @@ export class ApiClient {
     if (!isRecord(body) || !isNum(body?.upToSeq) || !isStr(body?.blob) || !isNum(body?.formatVersion)) {
       throw new ApiError(0, "bad_request", "snapshot needs upToSeq, blob and formatVersion");
     }
-    await this.request("PUT", `/rooms/${roomId}/snapshot`, body, (s) => s === 204, () => undefined, {
-      timeoutMs: Math.max(this.timeoutMs, uploadTimeoutMs),
-    });
+    await this.request("PUT", `/rooms/${roomId}/snapshot`, body, (s) => s === 204, () => undefined, this.upload());
   }
 
   // replaceLink resets the join (edit) or view link: it sends the hash of the next derived secret
@@ -480,8 +478,53 @@ export class ApiClient {
   // deleteAiConnection deletes the connection: its token stops at once. With ifVersion only when that
   // is the stored version (else 409 conflict). Answers 204.
   async deleteAiConnection(ifVersion?: number): Promise<void> {
-    if (ifVersion !== undefined) this.checkVersion(ifVersion);
-    await this.request("DELETE", `/ai-connection${ifVersion === undefined ? "" : `?ifVersion=${ifVersion}`}`, undefined, (s) => s === 204, () => undefined);
+    await this.deleteRecord("/ai-connection", ifVersion);
+  }
+
+  // The calls below are for the sealed list of a person's boards (PROTOCOL.md §6.5). The secret of the
+  // client comes from the personal code (crypto/code.ts codeAuth); no path names the list.
+
+  // createMyBoards stores a new list. room and roomSecret are any link of a board on this server; the
+  // server only checks them.
+  async createMyBoards(body: { room: string; roomSecret: Uint8Array; list: string }): Promise<{ version: number }> {
+    this.checkRoomId(body.room);
+    if (body.roomSecret.length !== 32) throw new ApiError(0, "bad_request", "roomSecret must be 32 bytes");
+    this.checkSealed(body, "list");
+    const payload = { room: body.room, roomSecret: b64u(body.roomSecret), list: body.list };
+    return this.request("POST", "/my-boards", payload, (s) => s === 201, readVersion, this.upload());
+  }
+
+  // getMyBoards reads the list.
+  async getMyBoards(): Promise<{ version: number; list: string }> {
+    return this.request("GET", "/my-boards", undefined, (s) => s === 200, (raw) => {
+      if (!isRecord(raw) || !isVersion(raw.version) || !isBlob(raw.list)) throw new Error("bad list");
+      return { version: raw.version, list: raw.list };
+    });
+  }
+
+  // replaceMyBoards stores a new list; ifVersion is the version it was made from (409 conflict when the
+  // stored one is another).
+  async replaceMyBoards(body: { ifVersion: number; list: string }): Promise<{ version: number }> {
+    this.checkVersion(body.ifVersion);
+    this.checkSealed(body, "list");
+    const { ifVersion, list } = body;
+    return this.request("PUT", "/my-boards", { ifVersion, list }, (s) => s === 200, readVersion, this.upload());
+  }
+
+  // replaceMyCode puts the list under a new personal code: list is sealed for the new one, and the code
+  // of this client is refused from then on.
+  async replaceMyCode(body: { ifVersion: number; newAuthHash: string; list: string }): Promise<{ version: number }> {
+    this.checkVersion(body.ifVersion);
+    this.checkHash(body.newAuthHash);
+    this.checkSealed(body, "list");
+    const { ifVersion, newAuthHash, list } = body;
+    return this.request("POST", "/my-boards/code", { ifVersion, newAuthHash, list }, (s) => s === 200, readVersion, this.upload());
+  }
+
+  // deleteMyBoards deletes the list; its code is refused from then on. With ifVersion only when that is
+  // the stored version (else 409 conflict). Answers 204.
+  async deleteMyBoards(ifVersion?: number): Promise<void> {
+    await this.deleteRecord("/my-boards", ifVersion);
   }
 
   // openStream opens the Server-Sent Events stream of roomId (PROTOCOL.md §7) and resolves with
@@ -543,6 +586,18 @@ export class ApiClient {
       fetchFn: this.fetchFn,
       timeoutMs: this.timeoutMs,
     });
+  }
+
+  // deleteRecord deletes the sealed record of this client.
+  private async deleteRecord(path: string, ifVersion?: number): Promise<void> {
+    if (ifVersion !== undefined) this.checkVersion(ifVersion);
+    const query = ifVersion === undefined ? "" : `?ifVersion=${ifVersion}`;
+    await this.request("DELETE", path + query, undefined, (s) => s === 204, () => undefined);
+  }
+
+  // upload are the options of a request with a large body.
+  private upload(): { timeoutMs: number } {
+    return { timeoutMs: Math.max(this.timeoutMs, uploadTimeoutMs) };
   }
 
   private checkRoomId(roomId: string): void {

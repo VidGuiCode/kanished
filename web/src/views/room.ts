@@ -11,6 +11,7 @@ import { T_MEMBER_JOINED } from "../model/types";
 import { canEdit, RoomSession } from "../room/session";
 import type { SendResult } from "../room/session";
 import type { CreatedRoom } from "../room/create";
+import { linkFromList } from "../device/code-sync";
 import { adoptLegacyMemberId, getRoom, newMemberId, roleRank, saveRoom, updateRoom } from "../device/rooms";
 import type { DeviceRoom } from "../device/rooms";
 import { clear, h } from "../ui/dom";
@@ -135,6 +136,7 @@ export function openRoom(root: HTMLElement, roomId: string, fragment: string): v
   const token = openTokens.get(root) ?? 0;
   clear(root);
   let link: Link;
+  let rec: DeviceRoom | null = null;
   if (fragment !== "") {
     try {
       link = parseLink(`${location.origin}/r/${roomId}#${fragment}`);
@@ -145,7 +147,7 @@ export function openRoom(root: HTMLElement, roomId: string, fragment: string): v
   } else {
     // An address without the part after #, on a device that does not know the room (or whose
     // record of it cannot be read): the key is missing, and no retry brings it.
-    const rec = getRoom(roomId);
+    rec = getRoom(roomId);
     if (rec === null) {
       root.append(renderRoomProblem("no_key", { onBack: backToStart }));
       return;
@@ -160,22 +162,25 @@ export function openRoom(root: HTMLElement, roomId: string, fragment: string): v
   const content = h("div", {});
   root.append(content);
   content.append(renderLoading("Opening the room…"));
-  void openAndRender(root, content, link, fragment !== "", token);
+  void openAndRender(root, content, link, rec, token);
 }
 
 // retryOpen is "Try again" of the error page: the loading state, then the same open once more.
-function retryOpen(root: HTMLElement, content: HTMLElement, link: Link, hadFragment: boolean, token: number): void {
+function retryOpen(root: HTMLElement, content: HTMLElement, link: Link, opened: DeviceRoom | null, token: number): void {
   clear(content);
   content.append(renderLoading("Opening the room…"));
-  void openAndRender(root, content, link, hadFragment, token);
+  void openAndRender(root, content, link, opened, token);
 }
 
+// openAndRender opens a room. opened is the record of this device that the page was opened from; null: the
+// person opened the room by a link, which was in the address.
 async function openAndRender(
   root: HTMLElement,
   content: HTMLElement,
   link: Link,
-  hadFragment: boolean,
+  opened: DeviceRoom | null,
   token: number,
+  secondLink = false, // link is another one than the page began with, which was refused
 ): Promise<void> {
   // cancelled is true once the user left this room (or opened another) while it was loading.
   const cancelled = (): boolean => (openTokens.get(root) ?? 0) !== token;
@@ -184,6 +189,13 @@ async function openAndRender(
     session = await RoomSession.open(link);
   } catch (err) {
     if (cancelled()) return; // the view is gone: no error box, no retry, no address change
+    if (!secondLink && errorCode(err) === "unauthorized") {
+      // A sync can have given this device a link that works while the room was loading.
+      const now = opened === null ? null : getRoom(link.roomId);
+      const other = now !== null && now.link !== formatLink(link) ? parseLink(now.link) : await linkFromList(link);
+      if (cancelled()) return;
+      if (other !== null) return openAndRender(root, content, other, opened, token, true);
+    }
     // One page for every failure (views/room-closed.ts): "Try again" only where it can help — a
     // wrong key, a room that does not exist and a link that is not valid stay as they are — and
     // always "Back to start". A link the owner reset is told as that (P2-18).
@@ -192,7 +204,7 @@ async function openAndRender(
       code: errorCode(err),
       link,
       navigate: navigateWithoutReload,
-      onRetry: () => retryOpen(root, content, link, hadFragment, token),
+      onRetry: () => retryOpen(root, content, link, opened, token),
     });
     return;
   }
@@ -208,7 +220,7 @@ async function openAndRender(
     if (cancelled()) return;
     clear(content);
     content.append(
-      renderRoomProblem(errorCode(err), { onRetry: () => retryOpen(root, content, link, hadFragment, token), onBack: backToStart }),
+      renderRoomProblem(errorCode(err), { onRetry: () => retryOpen(root, content, link, opened, token), onBack: backToStart }),
     );
     return;
   }
@@ -216,7 +228,7 @@ async function openAndRender(
     session.stop(); // no stream request outlives a room the user left
     return;
   }
-  const record = rememberRoom(root, link, session, hadFragment);
+  const record = rememberRoom(root, link, session, opened);
   // P2-05 join gate (FR-LINK-04): a view link goes straight to the read-only board; an edit/owner
   // link asks once for a display name — until the record is joined and the member is in the state.
   if (canEdit(session) && !(record.joined && session.state.members[record.memberId] !== undefined)) {
@@ -229,7 +241,7 @@ async function openAndRender(
         link,
         roomName: session.state.name,
         navigate: navigateWithoutReload,
-        onRetry: () => retryOpen(root, content, link, hadFragment, token),
+        onRetry: () => retryOpen(root, content, link, opened, token),
       });
     };
     const unsubscribe = session.subscribe((e) => {
@@ -245,7 +257,8 @@ async function openAndRender(
       record.joined = true;
       record.memberName = name;
       // Storage optional: when it fails the in-memory record still carries this page view.
-      updateRoom(session.roomId, { joined: true, memberName: name });
+      // The id too: a sync can have changed the stored one meanwhile.
+      updateRoom(session.roomId, { joined: true, memberId: record.memberId, memberName: name });
       if (cancelled()) {
         session.stop(); // the user left while the join was on its way
         return res;
@@ -265,7 +278,7 @@ async function openAndRender(
     return;
   }
   showBoard(root, content, session);
-  checkStoredLink(root, link, session, hadFragment, cancelled);
+  checkStoredLink(root, link, session, opened === null, cancelled);
 }
 
 // stripFragment takes the key and the secret out of the address bar; the page inside the room
@@ -315,10 +328,17 @@ function mayBeDead(record: DeviceRoom, openedAs: RoomSession["role"]): boolean {
 // the opened link/role replace the stored ones only when their role is not lower; the fragment is
 // stripped from the address bar only when the record was saved and holds a link of this role or
 // higher that opens the room (checkStoredLink asks where that is not sure). When storage fails,
-// the new record still lives in memory for this page view (P2-05).
-function rememberRoom(root: HTMLElement, link: Link, session: RoomSession, hadFragment: boolean): DeviceRoom {
+// the new record still lives in memory for this page view (P2-05). A room that was opened from its record
+// (opened) and has none any more was removed meanwhile, here or on another device: it stays open for this
+// page view and does not come back.
+function rememberRoom(root: HTMLElement, link: Link, session: RoomSession, opened: DeviceRoom | null): DeviceRoom {
   const roomId = link.roomId;
+  const hadFragment = opened === null;
   const existing = getRoom(roomId);
+  if (existing === null && opened !== null) {
+    session.setMemberId(opened.memberId);
+    return opened;
+  }
   const legacy = existing === null ? adoptLegacyMemberId(roomId) : null;
   const memberId = existing?.memberId ?? legacy ?? newMemberId();
   session.setMemberId(memberId);
@@ -354,7 +374,7 @@ function rememberRoom(root: HTMLElement, link: Link, session: RoomSession, hadFr
       patch.role = role;
     }
     if (memberName !== "") patch.memberName = memberName;
-    saved = updateRoom(roomId, patch);
+    saved = updateRoom(roomId, patch, hadFragment);
     if (saved) Object.assign(existing, patch);
   }
   if (hadFragment && saved) {

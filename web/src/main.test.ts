@@ -8,12 +8,18 @@ import "./router";
 describe("main boot", () => {
   it("starts the router into #app", async () => {
     vi.resetModules();
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", fetchMock);
     const app = document.createElement("div");
     app.id = "app";
     document.body.append(app);
     await import("./main");
     // location is "/" in jsdom, so the start view renders.
     expect(app.querySelector("h1")?.textContent).toBe("Kanished");
+    // Without a personal code the start of the page asks the server for nothing.
+    await new Promise((r) => setTimeout(r, 20));
+    expect(fetchMock).not.toHaveBeenCalled();
     app.remove();
+    vi.unstubAllGlobals();
   });
 });

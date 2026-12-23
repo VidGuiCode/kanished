@@ -1,0 +1,630 @@
+// The person's list of boards and the personal code that opens it (PROTOCOL.md §9.3, §9.5 and §9.6,
+// FR-CODE). The views call these functions and nothing below them:
+//  - A first code: createCode makes the list on the server, only then shownCode has the code to show.
+//    markCodeSaved when the person copied, downloaded or confirmed it.
+//  - A new code in place of it: prepareNewCode, show it, and when the person saved it useNewCode, else
+//    cancelNewCode. Until useNewCode worked, the old code is the one that opens the list.
+//  - A code from another browser: lookUpCode, then useCode or copyBoards, and after useCode
+//    joinDeviceBoards when the person says that the boards of this device join the list too.
+//  - stopCode and deleteList. The boards stay in this browser.
+// markCodeSaved, joinDeviceBoards, stopCode and deleteList take the id that codeState gave to the page. Another
+// tab can have entered another code since; then they change nothing (code_changed), because the person never
+// meant that list.
+// startMyBoards keeps the list in step while the page is open.
+//
+// No function throws. No code, key, link or name gets into an error.
+import { ApiClient, ApiError } from "../api/client";
+import { messageFor } from "../api/messages";
+import { b64u } from "../crypto/b64u";
+import { formatCode, newCode, parseCode } from "../crypto/code";
+import { parseLink } from "../crypto/link";
+import { formatMyBoards } from "../crypto/my-boards";
+import type { MyAi, MyBoard, MyBoards } from "../crypto/my-boards";
+import { newId } from "../crypto/secrets";
+import { finishForList, openToApps } from "./ai";
+import { changeAiStore, dropNewSecrets } from "./ai-store";
+import { CHANGED, changeCode, CODE_KEY, forgetCode, readCode, staysHere, useOf } from "./code";
+import type { CodeStore, CodeUse } from "./code";
+import { applyTodo, compareForCode, EMPTY, isShared, joinAi, linkInUse, missing, pendingOf, settleRooms } from "./code-rules";
+import { activeApps, aliveApps, askLinks, countUnsent, isGone, keysOf, readList, settle, syncList, withCode } from "./code-sync";
+import type { FoundOnServer } from "./code-sync";
+import { DeviceError } from "./errors";
+import { changeRooms, getRoom, listRooms, roleRank, ROOMS_KEY } from "./rooms";
+import type { DeviceRoom } from "./rooms";
+import { failure, oneAtATime, quietly, refused } from "./run";
+
+// CodeResult is the outcome of an operation. A failure has a text for the person. retryAfter: the server
+// wants that many seconds of quiet. waiting: how many changes are not in the list (code_unsent). roomId:
+// the board it is about (ai_board_here).
+export type CodeResult<T = object> =
+  | ({ ok: true } & T)
+  | { ok: false; code: string; message: string; retryAfter?: number; waiting?: number; roomId?: string };
+
+// Names are the boards and the AI apps of a list by name; "" when a name is not known.
+export interface Names {
+  boards: string[];
+  apps: string[];
+}
+
+// OnlyHere is what stays on this device: the boards, so that a page with many of them needs no more than
+// one codeState, and the names of the AI apps.
+export interface OnlyHere {
+  boards: { id: string; name: string }[];
+  apps: string[];
+}
+
+// CodeState says how this browser uses a code.
+export interface CodeState {
+  id: string; // names the list this page shows, also after it got a new code; "" without one
+  // "pending": the server has not confirmed the first code yet, and it is not shown; the page goes on
+  // trying. "ended": the server does not have the list any more; the boards are still here.
+  state: CodeUse;
+  saved: boolean; // the person has the code; else remind them
+  changing: boolean; // a new code was sent but not confirmed: the old one still works, the new one may not
+  refused: string | null; // why the last new code does not work
+  boards: number; // boards in the list
+  // Changes that are not in the list yet; a new code that is not confirmed is one. After "ended" there is no
+  // list: nothing waits, no boards are in it, and no code is saved.
+  waiting: number;
+  onlyHere: OnlyHere; // what stays on this device
+  // What the last sync of this page ran into. "off": why the first code came to nothing, when a sync found it
+  // out. A sync that waited while createCode was refused has only the general reason, code_not_saved.
+  problem: { code: string; message: string } | null;
+}
+
+// FoundList is a list that a code opened. Nothing is kept of it until the person chooses.
+export interface FoundList {
+  code: string;
+  list: MyBoards; // as the page shows it; useCode reads it again
+  names: Names;
+}
+
+let problem: CodeState["problem"] = null;
+let givenUp: CodeState["problem"] = null; // why a first code was given up by a sync that nobody waited for
+type NewCode = { id: string; code: string }; // for the list with this id; only in memory
+let prepared: NewCode | null = null; // one that is shown and not sent
+let handed: NewCode | null = null; // the last one that went from prepared into the store
+const watchers = new Set<() => void>();
+
+// ---- Reading -----------------------------------------------------------------------------------
+
+export function codeState(): CodeState {
+  const nothing = { id: "", saved: false, changing: false, refused: null, boards: 0, waiting: 0, onlyHere: { boards: [], apps: [] } };
+  try {
+    const s = readCode();
+    const state = useOf(s);
+    if (s === null || state === "off") return { ...nothing, state, problem: givenUp };
+    const isEnded = state === "ended";
+    return {
+      id: s.id,
+      state,
+      saved: s.saved && !isEnded,
+      changing: s.code !== undefined && s.next !== undefined,
+      refused: s.refused === undefined ? null : messageFor(s.refused),
+      boards: isEnded ? 0 : s.list.boards.filter((b) => linkInUse(b) !== null).length,
+      waiting: isEnded ? 0 : countUnsent(s),
+      onlyHere: onlyHereOf(s),
+      problem,
+    };
+  } catch (err) {
+    return { ...nothing, state: "off", problem: problemOf(err) };
+  }
+}
+
+function onlyHereOf(s: CodeStore): OnlyHere {
+  let apps: string[] = [];
+  try {
+    apps = activeApps().filter((a) => s.only.includes(a.c)).map((a) => a.n);
+  } catch {
+    // their page says that they cannot be read
+  }
+  return { boards: listRooms().filter((r) => s.only.includes(r.roomId)).map((r) => ({ id: r.roomId, name: r.name })), apps };
+}
+
+function problemOf(err: unknown): { code: string; message: string } {
+  const { code, message } = failure(err);
+  return { code, message };
+}
+
+// shownCode returns the code that opens the list now, as it is shown to the person, or null.
+export function shownCode(): string | null {
+  try {
+    return readCode()?.code ?? null;
+  } catch {
+    return null;
+  }
+}
+
+// boardKept reports whether the code opens a board of this device as well as this device does. "soon": such
+// a link of it waits, and nothing speaks against the next sync. "no": also as long as the person has not
+// saved the code.
+export function boardKept(roomId: string): "yes" | "soon" | "no" {
+  try {
+    const s = readCode();
+    const room = getRoom(roomId);
+    if (s?.code === undefined || !s.saved || room === null || room.host !== location.origin || s.only.includes(roomId)) return "no";
+    if (compareForCode(s.list, room) === "shared") return "yes";
+    const noted = linkInUse(s.todo.boards.find((b) => b.r === roomId));
+    const waits = (noted !== null && roleRank(noted.role) >= roleRank(room.role)) || missing(s.list, [room], s).length > 0;
+    return waits && problem === null ? "soon" : "no";
+  } catch {
+    return "no";
+  }
+}
+
+// isOnlyHere reports whether a board stays on this device while a code is in use. For a page with many
+// boards codeState().onlyHere has them all at once.
+export function isOnlyHere(roomId: string): boolean {
+  try {
+    return staysHere(roomId);
+  } catch {
+    return false;
+  }
+}
+
+// watchMyBoards calls changed when something of codeState or the rooms of this device may have changed,
+// in this tab or in another one. It returns the function that ends it.
+export function watchMyBoards(changed: () => void): () => void {
+  const listen = (ev: Event): void => {
+    if (!(ev instanceof StorageEvent) || ev.key === null || ev.key === CODE_KEY || ev.key === ROOMS_KEY) changed();
+  };
+  watchers.add(changed);
+  window.addEventListener("storage", listen);
+  window.addEventListener(CHANGED, listen);
+  return () => {
+    watchers.delete(changed);
+    window.removeEventListener("storage", listen);
+    window.removeEventListener(CHANGED, listen);
+  };
+}
+
+// ---- A code for this browser's boards ----------------------------------------------------------
+
+// syncMyBoards brings this browser and the list in step now. A new code that has to wait is no failure:
+// codeState has changing and the reason.
+export function syncMyBoards(api = new ApiClient()): Promise<CodeResult> {
+  return run(async () => {
+    const use = useOf(readCode());
+    if (use !== "pending") await sync(api);
+    else {
+      await syncFirst(api).catch((err: unknown) => {
+        if (useOf(readCode()) === "off") givenUp = problemOf(err);
+        throw err;
+      });
+    }
+    return {};
+  });
+}
+
+// createCode makes a code and the list of the boards of this browser. The code is stored before the
+// request: when the answer gets lost or the tab closes, calling it again or the next visit goes on with
+// the same code. With a code in use it does nothing. After "ended" the new list has just what is on this
+// device, and nothing of the old one. What stayed on this device still does: when no other board is left,
+// this is code_only_here, and joinDeviceBoards helps.
+export function createCode(api = new ApiClient()): Promise<CodeResult> {
+  return run(async () => {
+    const fresh = await formatCode(newCode());
+    givenUp = null;
+    await withCode(async () => {
+      const use = useOf(readCode());
+      if (use !== "off" && use !== "ended") return;
+      changeCode((s) => void Object.assign(s, { id: newId(8), next: fresh, saved: false, list: EMPTY, todo: EMPTY }));
+    });
+    if (useOf(readCode()) !== "on") await syncFirst(api);
+    return {};
+  });
+}
+
+// syncFirst syncs for a first code that the server has not confirmed. When it is gone after that, another tab
+// got the server's refusal, and only that one knows more.
+async function syncFirst(api: ApiClient): Promise<void> {
+  await sync(api);
+  if (useOf(readCode()) === "off") throw new DeviceError("code_not_saved");
+}
+
+// markCodeSaved says that the person copied, downloaded or confirmed the code of the list with this id.
+export function markCodeSaved(id: string): CodeResult {
+  try {
+    if (mustUse(id).code !== undefined) changeCode((s) => (s.saved = true));
+    return { ok: true };
+  } catch (err) {
+    return result(err);
+  } finally {
+    tell();
+  }
+}
+
+// prepareNewCode makes a code that can take the place of the one in use. Nothing is stored or sent.
+export function prepareNewCode(): Promise<CodeResult<{ code: string }>> {
+  return run(async () => {
+    const fresh = await formatCode(newCode());
+    const { id, next } = mustBeOn();
+    if (next !== undefined) throw new DeviceError("code_pending");
+    if (prepared?.id !== id) prepared = { id, code: fresh };
+    return { code: prepared.code };
+  });
+}
+
+// useNewCode puts the list under the prepared code, which the person has saved. It fails while the server
+// has not confirmed it (CodeState.changing); calling it again goes on, and so does every sync. When a sync has
+// put it into use meanwhile, that is all. A code that the server refused is prepared again, because the person
+// has saved it. code_pending: another tab sent another new code that is not confirmed. code_changed: this
+// browser uses another list than the one that the code was prepared for, or nothing is prepared and another
+// code is in use.
+export function useNewCode(api = new ApiClient()): Promise<CodeResult> {
+  return run(async () => {
+    const before = readCode(); // its next is the one that the page shows as not confirmed
+    const wanted = await withCode(async () => {
+      const { id, code: inUse, next: sent, refused: wasRefused } = mustBeOn();
+      const shown = prepared;
+      if (shown !== null && shown.id !== id) {
+        prepared = null;
+        throw new DeviceError("code_changed");
+      }
+      if (sent !== undefined && shown !== null && shown.code !== sent) throw new DeviceError("code_pending");
+      const last = (before?.id === id ? before.next : undefined) ?? (handed?.id === id ? handed.code : undefined);
+      if (sent === undefined && shown === null && wasRefused === undefined && last !== undefined && last === inUse) return { id, code: last };
+      // Refused was a code after last when that one is in use: another tab made it, and only that tab has it.
+      const code = sent ?? shown?.code ?? (wasRefused === undefined || last === inUse ? undefined : last);
+      if (code === undefined) throw new DeviceError("code_changed");
+      changeCode((s) => {
+        s.next = code;
+        delete s.refused;
+      });
+      prepared = null;
+      return (handed = { id, code });
+    });
+    if (readCode()?.code === wanted.code) return {};
+    const why = await sync(api).catch((err: unknown) => err);
+    // The list can be under the new code although something after it failed.
+    if (readCode()?.code === wanted.code) return {};
+    const s = mustUse(wanted.id);
+    if (s.refused !== undefined && s.next === undefined) prepared = wanted;
+    throw why ?? new DeviceError("code_pending");
+  });
+}
+
+// cancelNewCode forgets a prepared code that was not sent.
+export function cancelNewCode(): void {
+  prepared = handed = null;
+}
+
+// mustBeOn returns the store of a code in use, and throws why there is none.
+function mustBeOn(): CodeStore {
+  const s = readCode();
+  const use = useOf(s);
+  if (s === null || use === "off") throw new DeviceError("code_off");
+  if (use !== "on") throw new DeviceError(use === "ended" ? "code_ended" : "code_pending");
+  return s;
+}
+
+// mustUse returns the store when its list is still the one with this id, the one that the person saw. It
+// holds only as long as nothing waits after it, or inside withCode.
+function mustUse(id: string): CodeStore {
+  const s = readCode();
+  if (s === null || useOf(s) === "off") throw new DeviceError("code_off");
+  if (s.id !== id) throw new DeviceError("code_changed");
+  return s;
+}
+
+// ---- A code from another browser ---------------------------------------------------------------
+
+// lookUpCode opens the list of a code that the person typed or scanned, and changes nothing here. same: it
+// is the code of this browser, which was synced.
+export function lookUpCode(typed: string, api = new ApiClient()): Promise<CodeResult<{ same: true } | { same: false; found: FoundList }>> {
+  return run(async () => {
+    const code = await formatCode(await parseCode(typed));
+    const s = readCode();
+    if (code === s?.code || code === s?.next) {
+      await sync(api);
+      return { same: true as const };
+    }
+    const { list } = await openCode(api, code);
+    const boards = list.boards.filter((b) => linkInUse(b) !== null).map((b) => b.n?.[1] ?? "");
+    const apps = list.ai.filter((a) => a.off !== true).map((a) => a.n);
+    return { same: false as const, found: { code, list, names: { boards, apps } } };
+  });
+}
+
+// openCode reads the list of a code that this browser does not use.
+function openCode(api: ApiClient, code: string): Promise<FoundOnServer> {
+  return readList(api, code).catch((err: unknown) => {
+    throw isGone(err) ? new DeviceError("code_unknown") : err;
+  });
+}
+
+// useCode makes a found list the one of this browser. What this device has and the list does not stays on
+// this device (codeState().onlyHere) until joinDeviceBoards. Another code is not used here any more; when
+// changes are not in its list yet, this is code_unsent unless evenUnsent. ai_board_here: an AI app of the
+// list opens a board that would stay here, so it would not be only here. The person closes it for the app
+// first; when this browser has the app too, it can be done here. The list is read again for all this, because
+// it can have changed while the page showed it; without an answer nothing changes. The code in use again is
+// only a sync: another tab can have entered it since, and the boards that joined its list must not leave it.
+// code_changed: another tab entered a third code, whose changes were not sent.
+export function useCode(found: FoundList, { evenUnsent }: { evenUnsent: boolean }, api = new ApiClient()): Promise<CodeResult> {
+  return run(async () => {
+    const { code } = found;
+    const s = readCode();
+    if (s?.code !== code) await beforeLeaving(evenUnsent, api);
+    // An AI operation that runs can open a board for an app of this list: it ends first.
+    await oneAtATime("kanished.ai", "ai_busy", () => withCode(async () => {
+      const now = readCode();
+      if (now?.code === code) return;
+      if (now !== null && now.id !== s?.id) throw new DeviceError("code_changed");
+      const { list } = await openCode(api, code);
+      const works = await askLinks(api, ownRooms().filter((r) => compareForCode(list, r) === "ask").map(ownLink));
+      const inList = (roomId: string): MyBoard | undefined => list.boards.find((b) => b.r === roomId);
+      const staying = (): string[] => ownRooms().filter((r) => !isShared(list, r, works)).map((r) => r.roomId);
+      const unlisted = (): string[] => staying().filter((r) => linkInUse(inList(r)) === null);
+      const open = await openToApps(api, list.ai, unlisted());
+      // From here on nothing waits: a board that was added meanwhile stays on this device too.
+      const notOnlyHere = unlisted().find((r) => open.rooms.has(r));
+      if (notOnlyHere !== undefined) {
+        // An app that this browser has too can have got a new secret since. Only with that one can the
+        // person close the board for it here.
+        quietly(() => {
+          const mine = new Set(activeApps().map((a) => a.c));
+          const newer = open.read.filter((a) => mine.has(a.c));
+          if (newer.length > 0) changeAiStore((s) => void (s.ai = joinAi(s.ai, newer).ai));
+        });
+        throw new DeviceError("ai_board_here", { roomId: notOnlyHere });
+      }
+      const listed = new Set(list.ai.map((a) => a.c));
+      const only = [...staying(), ...activeApps().map((a) => a.c).filter((c) => !listed.has(c))];
+      // A board that is here now was not removed: its link in the list gets a new time, so that a removal
+      // which another device made before and has not sent yet gives way.
+      const kept = ownRooms().filter((r) => isShared(list, r, works)).flatMap((room): MyBoard[] => {
+        const link = linkInUse(inList(room.roomId));
+        return link === null ? [] : [{ ...pendingOf(room), l: { [link.role]: [link.at, link.secret] } }];
+      });
+      mustBeSent(evenUnsent); // another tab can have changed something meanwhile
+      forgetNewCode();
+      changeCode((x) => {
+        for (const key of ["next", "nextAt", "ended", "refused", "sending"] as const) delete x[key];
+        Object.assign(x, { id: newId(8), code, saved: true, list, todo: { ...EMPTY, boards: kept }, only });
+      });
+      quietly(() => void settle(code, list, EMPTY, [], [], works)); // else the sync does it, or says why it cannot
+    }));
+    await sync(api).catch(() => undefined); // the code is in use; codeState().problem has the reason
+    return {};
+  });
+}
+
+function ownRooms(): DeviceRoom[] {
+  return listRooms().filter((r) => r.host === location.origin);
+}
+
+function ownLink(room: DeviceRoom): { roomId: string; secret: string } {
+  return { roomId: room.roomId, secret: b64u(parseLink(room.link).secret) };
+}
+
+// copyBoards takes the boards of a found list that are not on this device, and nothing else: no code, no
+// AI apps. With a code in use they stay on this device.
+export function copyBoards(found: FoundList): Promise<CodeResult> {
+  return run(() =>
+    withCode(async () => {
+      const none: CodeStore = { v: 1, id: "", saved: false, list: EMPTY, todo: EMPTY, only: [] };
+      const theirs = settleRooms(none, [], found.list, EMPTY, [], []).rooms;
+      const isNew = (rooms: DeviceRoom[]) => (r: DeviceRoom): boolean => !rooms.some((x) => x.roomId === r.roomId);
+      const s = readCode();
+      if (s !== null) {
+        const ids = theirs.filter(isNew(listRooms())).map((r) => r.roomId);
+        changeCode((x) => (x.only = [...new Set([...x.only, ...ids])]));
+      }
+      if (!changeRooms((rooms) => [...rooms, ...theirs.filter(isNew(rooms))])) {
+        if (s !== null) quietly(() => changeCode((x) => (x.only = s.only)));
+        throw new DeviceError("code_storage");
+      }
+      return {};
+    }),
+  );
+}
+
+// joinDeviceBoards puts the boards and AI apps that stay on this device into the list, after the person
+// said so for the list with this id. When it cannot be read now or has no place for all of them, nothing
+// changes. What fails after that is no failure: they wait like any other change, and codeState().problem has
+// the reason. An app that was disconnected stays here, also when its end had no place in the list. After
+// "ended" there is no list to sync with: they go into the next one that createCode makes.
+export function joinDeviceBoards(id: string, api = new ApiClient()): Promise<CodeResult> {
+  return run(async () => {
+    const isEnded = (): boolean => useOf(mustUse(id)) === "ended";
+    if (!isEnded()) await sync(api);
+    await withCode(async () => {
+      const { list: copy } = mustUse(id);
+      const onlyHere = (): MyAi[] => activeApps().filter((a) => staysHere(a.c));
+      const alive = await aliveApps(api, isEnded() ? EMPTY : copy, onlyHere());
+      const s = mustUse(id);
+      const apps = onlyHere().filter((a) => alive.has(a.c));
+      const rooms = ownRooms().filter((r) => s.only.includes(r.roomId));
+      const joining = new Set([...rooms.map((r) => r.roomId), ...apps.map((a) => a.c)]);
+      const others = <T extends { r: string }>(changes: T[]): T[] => changes.filter((x) => !joining.has(x.r));
+      const todo = { ...s.todo, boards: [...others(s.todo.boards), ...rooms.map(pendingOf)], gone: others(s.todo.gone) };
+      if (!isEnded()) {
+        const { list } = applyTodo(s.list, todo, () => true, Date.now());
+        const { ai, full } = joinAi(list.ai, apps);
+        if (full) throw new DeviceError("ai_full");
+        formatMyBoards({ ...list, ai }); // throws list_full
+      }
+      changeCode((x) => void Object.assign(x, { todo, only: s.only.filter((r) => !joining.has(r)) }));
+    });
+    if (useOf(readCode()) === "on") await sync(api).catch(() => undefined);
+    return {};
+  });
+}
+
+// ---- Leaving -----------------------------------------------------------------------------------
+
+// stopCode stops using the code in this browser. The boards stay here, and so does the list on the server.
+// When changes are not in the list yet, this is code_unsent unless evenUnsent. id is the list the page showed.
+export function stopCode(id: string, { evenUnsent }: { evenUnsent: boolean }, api = new ApiClient()): Promise<CodeResult> {
+  return run(async () => {
+    mustUse(id);
+    await beforeLeaving(evenUnsent, api);
+    await withCode(async () => {
+      mustUse(id);
+      mustBeSent(evenUnsent);
+      forgetNewCode();
+      forgetCode();
+    });
+    problem = givenUp = null;
+    return {};
+  });
+}
+
+// beforeLeaving sends what waits for the list of the code in use. A first code that was never confirmed
+// was never shown either, so nobody misses it.
+async function beforeLeaving(evenUnsent: boolean, api: ApiClient): Promise<void> {
+  if (useOf(readCode()) !== "on") return;
+  await sync(api).catch(() => undefined);
+  mustBeSent(evenUnsent);
+}
+
+// mustBeSent throws code_unsent when something is not in the list of the code in use, unless evenUnsent.
+function mustBeSent(evenUnsent: boolean): void {
+  const s = readCode();
+  if (!evenUnsent && s !== null && useOf(s) === "on" && countUnsent(s) > 0) throw new DeviceError("code_unsent");
+}
+
+// forgetNewCode forgets what a new code that still waits would do to the AI apps, before its list is left.
+function forgetNewCode(): void {
+  const s = readCode();
+  if (s?.code !== undefined && s.next !== undefined) quietly(dropNewSecrets);
+}
+
+// deleteList deletes the list with this id on the server for every device, and stops using the code here.
+export function deleteList(id: string, api = new ApiClient()): Promise<CodeResult> {
+  return run(() =>
+    withCode(async () => {
+      const s = mustUse(id);
+      if (useOf(s) === "pending") throw new DeviceError("code_pending"); // its request can still arrive
+      for (const code of [s.code, s.next]) if (code !== undefined && (await deleteOnServer(api, code))) break;
+      forgetNewCode();
+      forgetCode();
+      problem = givenUp = null;
+      return {};
+    }),
+  );
+}
+
+// deleteOnServer deletes the list of a code. false: the server has none for it.
+async function deleteOnServer(api: ApiClient, code: string): Promise<boolean> {
+  const { client } = await keysOf(api, code);
+  const attempt = (): Promise<boolean> =>
+    client.deleteMyBoards().then(
+      () => true,
+      (err: unknown) => {
+        if (isGone(err)) return false;
+        throw err;
+      },
+    );
+  return attempt().catch((err: unknown) => {
+    if (refused(err)) throw err;
+    return attempt(); // nobody knows whether it was done
+  });
+}
+
+// ---- Running -----------------------------------------------------------------------------------
+
+// sync returns why a new code has to wait (Synced.waits), or undefined.
+async function sync(api: ApiClient): Promise<unknown> {
+  try {
+    let { aiFull, waits } = await syncList(api);
+    if (await finishForList(api)) ({ aiFull, waits } = await syncList(api));
+    const why = waits ?? (aiFull ? new DeviceError("ai_full") : undefined);
+    problem = why === undefined ? null : problemOf(why);
+    givenUp = null;
+    return waits;
+  } catch (err) {
+    problem = problemOf(err);
+    throw err;
+  }
+}
+
+function result(err: unknown): CodeResult & { ok: false } {
+  const { code, message, roomId } = failure(err);
+  const retryAfter = err instanceof ApiError ? err.retryAfter : undefined;
+  return {
+    ok: false,
+    code,
+    message,
+    ...(retryAfter !== undefined ? { retryAfter } : {}),
+    ...(roomId !== undefined ? { roomId } : {}),
+    ...(code === "code_unsent" ? { waiting: codeState().waiting } : {}),
+  };
+}
+
+async function run<T extends object>(operation: () => Promise<T>): Promise<CodeResult<T>> {
+  try {
+    return { ok: true, ...(await operation()) };
+  } catch (err) {
+    return result(err);
+  } finally {
+    tell();
+  }
+}
+
+function tell(): void {
+  for (const changed of [...watchers]) changed();
+}
+
+const AFTER_CHANGE_MS = 1000;
+const AFTER_SUCCESS_MS = 5 * 60_000;
+const AFTER_FAILURE_MS = 60_000;
+const MIN_PAUSE_MS = 10_000; // between two syncs when the page only comes back into view
+
+// startMyBoards syncs when the page opens, a second after a change, when the page comes back into view or
+// the connection comes back, and now and then while the page is in view. It never keeps the page waiting,
+// and without a code it sends nothing. It returns the function that ends it.
+export function startMyBoards(api = new ApiClient()): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let running = false;
+  let changed = false; // since the running sync began
+  let ended = false;
+  let last = -Infinity; // when a sync ended
+  // The server wants no request for the list with this id before; by a clock that nobody can set.
+  let quiet = { id: "", until: 0 };
+
+  const pause = (): number => (codeState().id === quiet.id ? quiet.until - performance.now() : 0);
+  const plan = (ms: number, evenHidden = false): void => {
+    clearTimeout(timer);
+    // A long pause in parts: the person can enter another code meanwhile.
+    timer = setTimeout(() => void work(evenHidden), Math.min(Math.max(ms, pause()), AFTER_SUCCESS_MS));
+  };
+  const work = async (evenHidden: boolean): Promise<void> => {
+    if (running || (document.hidden && !evenHidden)) return; // coming into view plans again
+    if (pause() > 0) return plan(0, evenHidden);
+    running = true;
+    changed = false;
+    const { state, id } = codeState();
+    const done = state === "on" || state === "pending" ? await syncMyBoards(api) : { ok: true as const };
+    running = false;
+    last = Date.now();
+    if (ended) return;
+    if (!done.ok && done.retryAfter !== undefined) quiet = { id, until: performance.now() + done.retryAfter * 1000 };
+    if (changed) plan(AFTER_CHANGE_MS, true);
+    else plan(done.ok ? AFTER_SUCCESS_MS : AFTER_FAILURE_MS);
+  };
+  const onChange = (): void => {
+    changed = true;
+    if (!running) plan(AFTER_CHANGE_MS, true);
+  };
+  const onOnline = (): void => {
+    changed = true; // a sync that is running may have failed without the connection
+    if (!running) plan(0, true);
+  };
+  const onVisible = (): void => {
+    if (!document.hidden && Math.abs(Date.now() - last) >= MIN_PAUSE_MS) plan(0); // abs: the clock can be set back
+  };
+
+  window.addEventListener(CHANGED, onChange);
+  window.addEventListener("online", onOnline);
+  document.addEventListener("visibilitychange", onVisible);
+  plan(0);
+  return () => {
+    ended = true;
+    clearTimeout(timer);
+    window.removeEventListener(CHANGED, onChange);
+    window.removeEventListener("online", onOnline);
+    document.removeEventListener("visibilitychange", onVisible);
+  };
+}

@@ -2,10 +2,11 @@
 // the board (the first open, the join screen) and instead of it (the link was reset, the room is
 // gone). It decides what is true for the link that failed. This device may remember another link
 // to the same room, and that one may well work: it is offered, and never removed because a
-// different link failed.
+// different link failed. When a board was open, the person's list is asked for one in the background.
 import { parseLink } from "../crypto/link";
 import type { Link } from "../crypto/link";
-import { getRoom, removeRoom } from "../device/rooms";
+import { linkFromList, removeFailed } from "../device/code-sync";
+import { getRoom } from "../device/rooms";
 import type { DeviceRoom } from "../device/rooms";
 import { h } from "../ui/dom";
 import { renderErrorPage, renderRoomProblem } from "./error-page";
@@ -41,17 +42,20 @@ export function renderRoomClosed(root: HTMLElement, o: RoomClosedOpts): void {
   }
   const roomId = o.link.roomId;
   const record = getRoom(roomId);
-  if (record !== null && !sameSecret(record, o.link)) {
+  // offer is the page with the other link that this device remembers. keepFocus: the caller moves the focus.
+  const offer = (keepFocus: boolean): HTMLElement => {
     const open = h("button", { type: "button", class: "problem-open-saved secondary-button" }, "Open the saved room");
     open.addEventListener("click", () => o.navigate(`/r/${roomId}`));
-    root.append(
-      renderErrorPage({
-        title: o.roomName === undefined ? "This link is not valid" : "This link was replaced",
-        text: `${o.roomName === undefined ? "It does not open this room" : "The owner reset it, so it no longer opens the room"}, but this device remembers another link to it.`,
-        actions: [open],
-        onBack: toStart,
-      }),
-    );
+    return renderErrorPage({
+      title: o.roomName === undefined ? "This link is not valid" : "This link was replaced",
+      text: `${o.roomName === undefined ? "It does not open this room" : "The owner reset it, so it no longer opens the room"}, but this device remembers another link to it.`,
+      actions: [open],
+      onBack: toStart,
+      keepFocus,
+    });
+  };
+  if (record !== null && !sameSecret(record, o.link)) {
+    root.append(offer(false));
     return;
   }
   // The owner's own link cannot be reset, so an owner record with a 401 means a wrong link.
@@ -60,11 +64,23 @@ export function renderRoomClosed(root: HTMLElement, o: RoomClosedOpts): void {
     root.append(renderRoomProblem("unauthorized", { onBack: toStart }));
     return;
   }
-  renderLinkReplaced(root, {
+  // While the page was on screen this device can have got a link that works: then the board opens.
+  let removed = true;
+  const box = renderLinkReplaced(root, {
     roomName: o.roomName ?? record?.name ?? "",
-    navigate: (path) => o.navigate(path),
+    navigate: (path) => o.navigate(removed ? path : `/r/${roomId}`),
     remove: () => {
-      removeRoom(roomId);
+      removed = removeFailed(o.link);
     },
+  });
+  if (o.roomName === undefined) return; // views/room.ts has looked in the list already
+  void linkFromList(o.link).then((link) => {
+    if (link === null) return;
+    // The focus moves only from the page itself, never from a text below it that somebody copies. Nor does
+    // the page scroll: the person can be reading there.
+    const isOnPage = box.contains(document.activeElement);
+    const page = offer(true);
+    box.replaceWith(page);
+    if (isOnPage) page.querySelector("button")?.focus({ preventScroll: true });
   });
 }
