@@ -71,8 +71,9 @@ type ResetRun = {
   error: unknown; // why the last attempt failed; null while there is nothing to show
   conflict: boolean; // another reset came first: the row offers Reload, not Try again
   settled: boolean; // the tokens were dealt with; the run stays only for its message
-  seen: boolean; // an open dialog showed the error
-  missed: boolean; // it failed while no dialog showed it, and the dialog open now is the first to do so
+  // Who knows the error: nobody yet, the owner from the dialog open now, or it is old news, because
+  // an earlier dialog showed it or the owner answered it (Reload, or Reset link again).
+  shown: "no" | "here" | "before";
 };
 
 // notNamed keeps the tokens that the question of the run did not name.
@@ -211,8 +212,8 @@ class LinkResets {
     for (const role of LINK_ROLES) {
       const run = this.runs[role];
       if (run === undefined || run.sending) continue;
-      run.missed = !run.seen;
-      if (run.seen && (run.settled || (!run.mayBeStored && !run.conflict))) delete this.runs[role];
+      if (run.shown === "here") run.shown = "before";
+      if (run.shown === "before" && (run.settled || (!run.mayBeStored && !run.conflict))) delete this.runs[role];
     }
   }
 
@@ -271,6 +272,7 @@ class LinkResets {
     run.sending = true;
     run.conflict = false;
     run.error = null;
+    run.shown = "no";
     this.view?.patch();
     let failure: { err: unknown } | null = null;
     try {
@@ -311,8 +313,6 @@ class LinkResets {
   // fail keeps the reason for the row and speaks it once; the row can be rebuilt with it.
   private fail(run: ResetRun, err: unknown): void {
     run.error = err;
-    run.seen = false;
-    run.missed = false;
     announceAlert(errorText(err));
   }
 
@@ -343,9 +343,9 @@ class LinkResets {
 
   // settle finishes the runs whose link the server has replaced, whoever did it: the old link is
   // gone, so its tokens are dealt with now as the question was answered. Only a stored reset of the
-  // run itself is shown as done; every other row says that somebody else was faster, unless it did
-  // already in a dialog the owner saw. keepConflicts leaves the rows that offer Reload alone. It
-  // returns the roles whose reset is done.
+  // run itself is shown as done; every other row says that somebody else was faster, unless that is
+  // old news. keepConflicts leaves the rows that offer Reload alone. It returns the roles whose reset
+  // is done.
   async settle(keepConflicts = false): Promise<LinkRole[]> {
     const done: LinkRole[] = [];
     const over: { role: LinkRole; run: ResetRun }[] = [];
@@ -357,11 +357,13 @@ class LinkResets {
       if (this.isStored(role, run)) {
         done.push(role);
         delete this.runs[role];
-      } else if (run.conflict && !run.missed) {
+      } else if (run.conflict && run.shown === "before") {
         delete this.runs[role];
       } else {
         run.settled = true;
+        if (run.conflict) continue; // its message is there already
         run.conflict = true;
+        run.shown = "no";
         this.fail(run, new ApiError(409, "conflict", "the link was reset on another device"));
       }
     }
@@ -374,7 +376,7 @@ class LinkResets {
   // reload answers the Reload button of a row: it reads the server's versions, so this page shows the
   // truth, and finishes the run when its link is gone.
   async reload(role: LinkRole, run: ResetRun): Promise<void> {
-    run.missed = false;
+    run.shown = "before"; // also when this read fails: that is no refused reset
     try {
       await this.refresh();
     } catch (err) {
@@ -549,6 +551,8 @@ export async function openShareDialog(
   // reset counted from that one would do nothing. null means that there is nothing to send: Cancel,
   // or an earlier reset of this link whose answer got lost turned out to be stored.
   async function askRow(role: LinkRole): Promise<ResetRun | null> {
+    const failed = resets.runs[role];
+    if (failed !== undefined) failed.shown = "before";
     let versionRead = true;
     try {
       await resets.refresh();
@@ -589,8 +593,7 @@ export async function openShareDialog(
       error: null,
       conflict: false,
       settled: false,
-      seen: false,
-      missed: false,
+      shown: "no",
     };
   }
 
@@ -641,7 +644,7 @@ export async function openShareDialog(
       void (run.conflict ? resets.reload(role, run) : resets.send(role, run));
     });
     status.append(h("span", { class: "state-error-inline" }, errorText(error)), action);
-    if (body.isConnected) run.seen = true;
+    if (body.isConnected && run.shown === "no") run.shown = "here";
   }
 
   // patchCheckLine shows over the owner's links whether they are known to be the current ones.

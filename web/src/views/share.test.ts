@@ -1425,6 +1425,91 @@ describe("openShareDialog reset link (P2-18)", () => {
     expect(revoked(calls)).toEqual(["tokenid0001"]);
   });
 
+  it("a 409 that arrives after Share was opened again stays when the check of the links ends", async () => {
+    const { calls, api, server, session, fail } = await closedWhileSending(409, "conflict");
+    server.stored = { view: 1, edit: 3 };
+    const versions = gate();
+    server.gate = versions.wait;
+    await openShare(session, api);
+    await fail();
+    expect(statusOf("edit")).toBe(`${CONFLICT}Reload`);
+    const alert = document.querySelector(".alert-region") as HTMLElement;
+    expect(alert.textContent).toBe(CONFLICT);
+    alert.textContent = "";
+    server.gate = null;
+    versions.open();
+    await waitUntil(() => document.querySelector(".share-revoke-done") !== null, "the revoke result");
+    await settled();
+    await linkIs("edit", 3);
+    expect(statusOf("edit")).toBe(`${CONFLICT}Reload`);
+    expect(alert.textContent).toBe(""); // not spoken twice
+    expect(revoked(calls)).toEqual(["tokenid0001"]);
+    closeShare();
+    await openShare(session, api);
+    await settled();
+    expect(statusOf("edit")).toBe("");
+  });
+
+  it("a 409 that arrives while the closed dialog still reads the links for the other row shows at the next opening", async () => {
+    const { calls, api, server, session, fail } = await closedWhileSending(409, "conflict", () => {});
+    server.stored = { view: 1, edit: 3 };
+    const versions = gate();
+    server.gate = versions.wait;
+    press("view");
+    closeShare();
+    await fail();
+    server.gate = null;
+    versions.open();
+    await settled();
+    await openShare(session, api);
+    await settled();
+    expect(statusOf("edit")).toBe(`${CONFLICT}Reload`);
+    await linkIs("edit", 3);
+    expect(revoked(calls)).toEqual(["tokenid0001"]);
+  });
+
+  it("Reset link on a row that shows a 409 asks about the new link and drops the message", async () => {
+    const { server, fail } = await closedWhileSending(409, "conflict", () => {});
+    server.stored = { view: 1, edit: 3 };
+    await fail();
+    expect(statusOf("edit")).toBe(`${CONFLICT}Reload`);
+    press("edit");
+    await waitUntil(questionOpen, "the question about the new link");
+    answer(".dialog-cancel");
+    await settled();
+    expect(statusOf("edit")).toBe("");
+    await linkIs("edit", 3);
+  });
+
+  it.each([
+    { name: "a 409", finished: false },
+    { name: "a 409 whose tokens are dealt with", finished: true },
+  ])("Reload of $name that fails after Share was closed is not shown at the next opening", async ({ finished }) => {
+    const { calls, api, server, session, fail } = await closedWhileSending(409, "conflict", finished ? closeShare : () => {});
+    server.stored = { view: 1, edit: 3 };
+    await fail();
+    if (finished) {
+      await openShare(session, api);
+      await waitUntil(() => document.querySelector(".share-revoke-done") !== null, "the revoke result");
+    }
+    expect(statusOf("edit")).toBe(`${CONFLICT}Reload`);
+    const read = gate();
+    const room = vi.spyOn(api, "getRoom").mockImplementationOnce(async () => {
+      await read.wait;
+      throw new ApiError(500, "internal", messageFor("internal"));
+    });
+    retryOf("edit")?.click();
+    expect(room).toHaveBeenCalledTimes(1);
+    closeShare();
+    read.open();
+    await settled();
+    await openShare(session, api);
+    await settled();
+    expect(statusOf("edit")).toBe("");
+    await linkIs("edit", 3);
+    expect(revoked(calls)).toEqual(["tokenid0001"]);
+  });
+
   // ---- Two answers about the same link ----
 
   // refusedOnce opens Share with a join link reset that was answered "Reset only" and refused, so
