@@ -175,6 +175,8 @@ export class RoomSession {
   // whether the server still has its log. No stream event is applied before that answer.
   private opens = 0;
   private checkedOpen = 0;
+  // restores counts how often the page loaded a restored backup.
+  private restores = 0;
   private fetchedTotal = 0;
   private decryptFailsTotal = 0;
   private snapshotSeq = 0;
@@ -420,7 +422,8 @@ export class RoomSession {
       onPresence: (msg) => this.handlePresence(msg),
       onRoom: (msg) => this.handleRoom(msg),
       onReset: (lastSeq) => {
-        this.enqueue(() => this.resetNow(lastSeq)).catch((err: unknown) => this.onSyncFailure(err));
+        const restores = this.restores;
+        this.enqueue(() => this.resetNow(lastSeq, restores)).catch((err: unknown) => this.onSyncFailure(err));
       },
       onStatus: (s) => {
         this._status = s;
@@ -707,9 +710,11 @@ export class RoomSession {
 
   // resetNow reloads the board when the server's log ends before this page's state: the operator
   // restored an older backup, so events this page shows are gone and their seqs are given out
-  // again (PROTOCOL.md §7). Runs only inside the apply chain.
-  private async resetNow(lastSeq: number): Promise<void> {
-    if (lastSeq < this.lastSeq) await this.reloadFromSnapshot(true);
+  // again (PROTOCOL.md §7). restores is the count when the message came: the check of the log on the
+  // same connect can have loaded the backup since, whose log can be past lastSeq already. Runs only
+  // inside the apply chain.
+  private async resetNow(lastSeq: number, restores: number): Promise<void> {
+    if (lastSeq < this.lastSeq && restores === this.restores) await this.reloadFromSnapshot(true);
   }
 
   // isReplaced says whether the event shows that the log was replaced by an older backup and has grown
@@ -807,6 +812,7 @@ export class RoomSession {
     this.cursor = r.cursor;
     this.lastMark = r.lastMark;
     this.checkedOpen = open;
+    if (wentBack) this.restores += 1;
     this.snapshotSeq = snapSeq;
     this._historyGapFrom = r.gapFrom;
     this._unreadable = r.unreadable; // the count of the reloaded range

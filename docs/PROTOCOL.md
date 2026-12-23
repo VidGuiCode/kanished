@@ -539,7 +539,8 @@ data: {}
   client remembers the event at its `lastSeq`:
   - Each time its stream opens, the web app reads that event again (`GET events?after=<lastSeq - 1>&limit=1`)
     and applies no event of the stream before the answer. A request that fails is repeated with
-    backoff. Live events cost no request. `lastSeq` 0 has no event to compare.
+    backoff. Live events cost no request. `lastSeq` 0 has no event to compare. When this check has
+    loaded the restored backup, the `reset` of the same stream does not load it a second time.
   - Every page of a load or a catch-up of the web app also starts with the event it has last.
   - When another event stands there, the client loads the room again as after a `reset`, own changes
     included. The web app compares `id` and `ts`: a change that its sender sent again after the

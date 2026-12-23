@@ -1460,6 +1460,59 @@ describe("RoomSession live updates (P2-02)", () => {
       s.stop();
     });
 
+    it("a log that ends before the page: the check loads the board again, the reset message after it does not", async () => {
+      const { s, o, key, fake } = await connected();
+      const store = fake.mocks.postEvent.getMockImplementation()!;
+      for (const title of ["Mine", "Mine 2"]) {
+        fake.mocks.postEvent.mockRejectedValue(new ApiError(0, "network", "network request failed"));
+        const failed = fake.mocks.postEvent.mock.calls.length + 1;
+        await s.send("card.updated", { cardId: CARD, title });
+        await waitUntil(() => fake.mocks.postEvent.mock.calls.length === failed, "the failed request");
+        await restore(key, fake, []);
+        fake.mocks.postEvent.mockImplementation(store);
+        fake.mocks.getEvents.mockClear();
+        fake.mocks.getSnapshot.mockClear();
+        o.onStatus("offline");
+        o.onStatus("online"); // sends the change that waits: it takes seq 3 before the board is loaded
+        o.onOpen!();
+        o.onReset!(2);
+        await idle(s);
+        expect([s.lastSeq, s.confirmedState.name, s.state.cards[CARD]?.title, s.pendingCount]).toEqual([3, "T", title, 0]);
+        expect(requests(fake).slice(1)).toEqual([[0, 500]]);
+        expect(fake.mocks.getSnapshot).toHaveBeenCalledTimes(1);
+        await rename(key, fake, "lost 4"); // the next round restores the backup once more
+        await s.receive(fake.events[3]!);
+      }
+      expect(fake.posted).toHaveLength(2);
+      s.stop();
+    });
+
+    it("a reset message still counts after a reload that read the old log and did not see its last event", async () => {
+      const { s, o, key, keyBytes, fake } = await connected();
+      await pushN(key, fake.events, 4, 5);
+      fake.setSnapshot(await sealSnapshot(keyBytes, 8, { raw: serializeState((await openWith(keyBytes, fake)).confirmedState) }));
+      const backup = fake.events.splice(0).slice(0, 2); // everything is compacted away
+      fake.mocks.getEvents.mockClear();
+      const load = fake.mocks.getEvents.getMockImplementation()!;
+      let answer: () => void = () => {};
+      fake.mocks.getEvents.mockImplementationOnce(load).mockImplementationOnce(async (r, after, limit) => {
+        const page = await load(r, after, limit);
+        await new Promise<void>((resolve) => (answer = resolve));
+        return page;
+      });
+      void s.retrySync();
+      await waitUntil(() => fake.mocks.getEvents.mock.calls.length === 2, "the events after the snapshot");
+      fake.setSnapshot(null);
+      fake.events.push(...backup);
+      o.onOpen!();
+      o.onReset!(2);
+      await restore(key, fake, ["new 3", "new 4", "new 5", "new 6", "new 7", "new 8"]);
+      answer();
+      await idle(s);
+      expect([s.lastSeq, s.confirmedState.name, s.state.cards[CARD]?.title]).toEqual([8, "T", "new 8"]);
+      s.stop();
+    });
+
     it("a page that wakes up long after its last check writes no snapshot of its old board", async () => {
       const { s, o, key, fake, open } = await connected();
       await pushN(key, fake.events, 495, 5);
