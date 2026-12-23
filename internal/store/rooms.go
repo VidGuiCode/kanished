@@ -249,19 +249,21 @@ func (st *Store) DeleteRoom(ctx context.Context, roomID string) error {
 	if !crypto.ValidRoomID(roomID) {
 		return ErrRoomNotFound
 	}
-	st.mu.Lock()
-	r, cached := st.rooms[roomID]
-	if cached {
-		delete(st.rooms, roomID)
+	if err := st.lockRoom(ctx, roomID); err != nil {
+		return err
 	}
-	st.mu.Unlock()
-
+	r, cached := st.rooms[roomID]
 	if !cached {
 		if _, err := os.Stat(st.roomPath(roomID)); err != nil {
+			st.mu.Unlock()
 			return ErrRoomNotFound
 		}
 	}
-	if r != nil {
+	// Nobody opens the room again before its files are gone.
+	st.takeOutLocked(roomID)
+	st.mu.Unlock()
+	defer st.doneClosing(roomID)
+	if cached {
 		// Close before removing: on Windows an open file cannot be deleted.
 		r.mu.Lock()
 		_ = r.db.Close()

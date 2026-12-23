@@ -192,9 +192,15 @@ compaction to delete old events and reclaim space. New events must fit the room 
     64 KiB when 3 MiB of large pieces are being sent (1 MiB per client address);
   - request bodies take memory as their bytes arrive, three times their size: 24 MiB for snapshots
     (one of full size) and 8 MiB for all other requests, 2 MiB of it per client address. The first
-    8 KiB of a body are free. When the memory is used up, uploads that arrive at less than
-    256 KiB/s after their first second end with `429`; a request that still finds none for 5 s
-    gets `429` too;
+    8 KiB of a body are free. When the memory is used up, an upload that needs more waits for it
+    up to 5 s, then it gets `429`. Meanwhile uploads end with `429`, only as many as the missing
+    bytes ask for: first those that are behind 256 KiB/s after their first second, which can be
+    the one that asks. Of these the one goes that would still need the longest, by the length it
+    announced and its speed so far, so new slow uploads do not end one that is almost done. When
+    all are in time, a newer upload that waits too gives way to the older one: at once when nobody
+    else is still arriving, otherwise after 2.5 s. So of uploads that arrive together at least one
+    is always stored. When only the share of one address is used up, only uploads of that address
+    end;
   - at most 350 open streams, 150 per client address and 200 per credential of a room; queued live
     messages of all streams together at most 8 MiB (the streams furthest behind are ended);
   - every write of every response has a deadline of 30 s per 32 KiB; request headers at most 16
@@ -205,13 +211,15 @@ compaction to delete old events and reclaim space. New events must fit the room 
     stall in the middle of a request (a body that does not arrive, an answer nobody takes); one
     more ends the longest. A refused request waits one second for the rest of its body;
   - at most 50 room files open at once, each with a page cache of 128 KiB; the least recently used
-    idle one is closed. Opening a room again takes about half a millisecond;
+    idle one is closed. Opening a room again takes about half a millisecond, and waits until the
+    old connection is closed;
   - `GOMEMLIMIT` in the compose file makes Go collect garbage before the container limit is near.
 - **Reason:** rate limits count requests, not what a request holds, or for how long. Any holder of
   a room link could keep enough data in memory to have the container killed, for every room.
   A bound that waits for others would only replace that by a cheaper outage. So reading a room
   never needs memory or a connection that a slow or silent client can hold, whatever the number of
-  its addresses; a limit per address alone would not give that.
+  its addresses; a limit per address alone would not give that. Uploads hold the part that has
+  arrived, so without an order among them they would wait for each other until all are refused.
 - **Consequences:** the bounds are constants, not settings. A client must follow `lastSeq` and never
   take a short page for the end of the log (all clients so far do). A new handler reads its body
   with `decodeJSON` and does not hold more than about 64 KiB while it writes. A flood that is fast

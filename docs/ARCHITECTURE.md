@@ -169,6 +169,7 @@ func IPKey(a netip.Addr) string                           // IPv4 full address, 
 // allowCredential charges authenticated callers by token, link and address, or presence before the role check.
 // internal/limits.Budget (D-030): a total and a share per key, with or without waiting; used for the memory of
 // uploads (server/memory.go), snapshots being sent (server/api_events.go) and open streams (server/stream.go).
+// Missing says which of the two bounds is used up: uploads of other clients end only for the total.
 // internal/server/listener.go (D-030): the connection cap. A handler's waits for its client are noted on the
 // limitedConn (requestBody, statusWriter), so that a full server can close the connection it waited for longest;
 // at most 150 may stall in the middle of a request.
@@ -351,5 +352,6 @@ func (r *Room) Identity(ctx context.Context) (mcp.Identity, error) // rights fro
 ## 9. Concurrency
 
 - One goroutine per request (net/http). Each open room has one writer lock; events are appended in
-  order under it. Idle rooms are closed, and at most 50 stay open (D-030). SSE subscribers per room
-  get events through a channel.
+  order under it. Idle rooms are closed, and at most 50 stay open (D-030). A request for a room that
+  is being closed or deleted waits for the end of that, outside the store's lock (`lockRoom`).
+  SSE subscribers per room get events through a channel.

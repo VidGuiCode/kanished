@@ -103,16 +103,17 @@ type LinkVersions struct {
 }
 
 // Store keeps the open rooms in a cache; idle rooms are closed by the janitor. One *sql.DB per
-// room with one connection, plus a per-room writer lock, so appends are ordered and there is no
-// SQLITE_BUSY between our own connections.
+// room with one connection, plus a per-room writer lock, so appends are ordered. A room file never
+// has two of our connections (lockRoom), so there is no SQLITE_BUSY between them.
 type Store struct {
 	maxRoomSize atomic.Int64
 	dataDir     string
 	log         *slog.Logger
 
-	mu     sync.Mutex
-	rooms  map[string]*roomDB
-	closed bool
+	mu      sync.Mutex
+	rooms   map[string]*roomDB
+	closing map[string]chan struct{} // rooms out of the cache whose file is still in use (openrooms.go)
+	closed  bool
 
 	maxOpen int // rooms kept open at once; tests set it
 
@@ -145,6 +146,7 @@ func Open(dataDir string, log *slog.Logger) (*Store, error) {
 		dataDir: abs,
 		log:     log,
 		rooms:   map[string]*roomDB{},
+		closing: map[string]chan struct{}{},
 		maxOpen: defaultMaxOpenRooms,
 		stop:    make(chan struct{}),
 	}
@@ -205,17 +207,28 @@ func (st *Store) janitor() {
 // closeIdle closes cached rooms that have no operation in progress and have been idle for
 // maxIdle. Callers (janitor, tests) pass now explicitly.
 func (st *Store) closeIdle(now time.Time, maxIdle time.Duration) {
+	idle := func(r *roomDB) bool { return r != nil && r.refs == 0 && now.Sub(r.lastUsed) >= maxIdle }
 	st.mu.Lock()
-	var idle []idleRoom
+	var ids []string
 	for id, r := range st.rooms {
-		if r.refs == 0 && now.Sub(r.lastUsed) >= maxIdle {
-			idle = append(idle, idleRoom{id, r})
-			delete(st.rooms, id)
+		if idle(r) {
+			ids = append(ids, id)
 		}
 	}
 	st.mu.Unlock()
-
-	st.closeRooms(idle)
+	// One after the other: a request for a room later in the list does not wait for all before it.
+	for _, id := range ids {
+		st.mu.Lock()
+		r := st.rooms[id]
+		take := idle(r)
+		if take {
+			st.takeOutLocked(id)
+		}
+		st.mu.Unlock()
+		if take {
+			st.closeRoom(idleRoom{id, r})
+		}
+	}
 }
 
 // acquire validates the room id (before building any path — this blocks path traversal), opens
@@ -225,7 +238,8 @@ func (st *Store) closeIdle(now time.Time, maxIdle time.Duration) {
 // on a full disk too (dsnFullDisk), except one of an older schema, which needs space to migrate →
 // ErrStorageFull.
 //
-// Opening a room over the cap of open rooms closes the least recently used idle one (D-030).
+// Opening a room over the cap of open rooms closes the least recently used idle one (D-030). A room
+// that is being closed is opened again only after that (lockRoom).
 func (st *Store) acquire(ctx context.Context, roomID string) (*roomDB, error) {
 	if !crypto.ValidRoomID(roomID) {
 		return nil, ErrRoomNotFound
@@ -233,11 +247,10 @@ func (st *Store) acquire(ctx context.Context, roomID string) (*roomDB, error) {
 	var evicted []idleRoom
 	// Deferred first, so it runs after st.mu is free: closing a file must not stop other rooms.
 	defer func() { st.closeRooms(evicted) }()
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	if st.closed {
-		return nil, ErrClosed
+	if err := st.lockRoom(ctx, roomID); err != nil {
+		return nil, err
 	}
+	defer st.mu.Unlock()
 	if r, ok := st.rooms[roomID]; ok {
 		r.refs++
 		r.lastUsed = time.Now()

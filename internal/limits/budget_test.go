@@ -61,3 +61,31 @@ func TestBudgetAcquireWaits(t *testing.T) {
 		t.Errorf("used = %d after a refused wait, want 2", got)
 	}
 }
+
+func TestBudgetMissing(t *testing.T) {
+	b := NewBudget(10, 6)
+	if !b.TryAcquire("a", 5) || !b.TryAcquire("b", 3) {
+		t.Fatal("budget not free")
+	}
+	for _, c := range []struct {
+		key     string
+		n       int64
+		missing int64
+		own     bool
+	}{
+		{"a", 1, -1, false}, // free
+		{"a", 2, 1, true},   // the share is used up, the total has 2
+		{"a", 4, 3, true},   // both are used up: the share counts
+		{"b", 3, 1, false},  // the share has 3, the total 2
+		{"c", 2, 0, false},
+	} {
+		if missing, own := b.Missing(c.key, c.n); missing != c.missing || own != c.own {
+			t.Errorf("Missing(%s, %d) = %d, %v; want %d, %v", c.key, c.n, missing, own, c.missing, c.own)
+		}
+		if got := b.TryAcquire(c.key, c.n); got != (c.missing <= 0) {
+			t.Errorf("TryAcquire(%s, %d) = %v beside %d missing", c.key, c.n, got, c.missing)
+		} else if got {
+			b.Release(c.key, c.n)
+		}
+	}
+}

@@ -65,6 +65,17 @@ func (b *Budget) takeLocked(key string, n int64) bool {
 	return true
 }
 
+// Missing returns how many units have to get free before key can take n, and whether they are missing
+// in key's own share: then only what key itself gives back helps. Nothing is missing at 0 or less.
+func (b *Budget) Missing(key string, n int64) (missing int64, own bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if missing = n - (b.perKey - b.keys[key]); missing > 0 {
+		return missing, true
+	}
+	return n - (b.total - b.used), false
+}
+
 // Release gives back n units that key holds.
 func (b *Budget) Release(key string, n int64) {
 	if n <= 0 {

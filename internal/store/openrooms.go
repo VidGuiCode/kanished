@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"time"
 )
 
@@ -31,25 +32,73 @@ func (st *Store) evictLocked() []idleRoom {
 		if oldest.r == nil {
 			break
 		}
-		delete(st.rooms, oldest.id)
+		st.takeOutLocked(oldest.id)
 		out = append(out, oldest)
 	}
 	return out
 }
 
-// closeRooms closes rooms that were taken out of the cache. It first writes the activity that
-// Touch kept only in memory, so the room does not expire early (P2-FIX-07).
+// takeOutLocked takes a room out of the cache and notes that its file is being closed. The caller
+// holds st.mu and calls doneClosing when it is done with the file.
+func (st *Store) takeOutLocked(roomID string) {
+	delete(st.rooms, roomID)
+	st.closing[roomID] = make(chan struct{})
+}
+
+// doneClosing ends what takeOutLocked began: the room can be opened again.
+func (st *Store) doneClosing(roomID string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	close(st.closing[roomID])
+	delete(st.closing, roomID)
+}
+
+// lockRoom locks st.mu at a moment when the room's file is not being closed. A room opened before
+// that would have two connections, and what closing writes would make a transaction of the new one
+// fail with SQLITE_BUSY at once: the busy timeout does not help a transaction that has read
+// already. The wait is outside st.mu, so other rooms go on, and ends with ctx or the store. After
+// an error st.mu is not locked.
+func (st *Store) lockRoom(ctx context.Context, roomID string) error {
+	for {
+		st.mu.Lock()
+		if st.closed {
+			st.mu.Unlock()
+			return ErrClosed
+		}
+		closing, ok := st.closing[roomID]
+		if !ok {
+			return nil
+		}
+		st.mu.Unlock()
+		select {
+		case <-closing:
+		case <-st.stop:
+			return ErrClosed
+		case <-ctx.Done():
+			return fmt.Errorf("wait for the room file: %w", ctx.Err())
+		}
+	}
+}
+
+// closeRooms closes rooms that were taken out of the cache.
 func (st *Store) closeRooms(rooms []idleRoom) {
 	for _, e := range rooms {
-		e.r.mu.Lock()
-		flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		if err := e.r.flushActivity(flushCtx); err != nil {
-			st.log.Warn("flush activity", "room", e.id, "err", err)
-		}
-		cancel()
-		if err := e.r.db.Close(); err != nil {
-			st.log.Warn("close idle room", "room", e.id, "err", err)
-		}
-		e.r.mu.Unlock()
+		st.closeRoom(e)
+	}
+}
+
+// closeRoom first writes the activity that Touch kept only in memory, so the room does not expire
+// early (P2-FIX-07).
+func (st *Store) closeRoom(e idleRoom) {
+	defer st.doneClosing(e.id)
+	e.r.mu.Lock()
+	defer e.r.mu.Unlock()
+	flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := e.r.flushActivity(flushCtx); err != nil {
+		st.log.Warn("flush activity", "room", e.id, "err", err)
+	}
+	if err := e.r.db.Close(); err != nil {
+		st.log.Warn("close idle room", "room", e.id, "err", err)
 	}
 }
