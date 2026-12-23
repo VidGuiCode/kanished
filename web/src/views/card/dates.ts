@@ -3,7 +3,9 @@
 // see plain text. Overdue is text, never colour only.
 import { formatDueDate } from "../../model/dates";
 import { isOverdue } from "../../model/derived";
+import { quotedCardTitle } from "../../model/activity";
 import { T_CARD_UPDATED } from "../../model/types";
+import { confirmDialog } from "../../ui/dialog";
 import { h } from "../../ui/dom";
 import { fieldError } from "../../ui/field-error";
 import type { FieldError } from "../../ui/field-error";
@@ -21,16 +23,17 @@ type DateField = "startDate" | "dueDate";
 // and can correct it (P2-FIX-35). The panel rebuilds on every session change and both must
 // outlive that (P2-FIX-21). A kept value is never saved; it leaves when the person changes the
 // field again, when the other date is saved, when another card's section renders or the panel
-// closes.
-const refused: Record<DateField, { message: string; value: string | null }> = {
-  startDate: { message: "", value: null },
-  dueDate: { message: "", value: null },
+// closes. base is the saved date the kept value started from.
+const refused: Record<DateField, { message: string; value: string | null; base: string | null }> = {
+  startDate: { message: "", value: null, base: null },
+  dueDate: { message: "", value: null, base: null },
 };
 let stateCardId = "";
 
 function forget(field: DateField): void {
   refused[field].message = "";
   refused[field].value = null;
+  refused[field].base = null;
 }
 
 // unsaved says, per date field of the open panel, which date stands in it without being saved.
@@ -100,8 +103,8 @@ export function renderPriorityDatesSection(ctx: CardSectionContext, today: strin
         "div",
         { class: "date-fields" },
         h("div", { class: "date-field" }, priorityRow),
-        h("div", { class: "date-field" }, ...dateInput(ctx, "Start date", "startDate")),
-        h("div", { class: "date-field" }, ...dateInput(ctx, "Due date", "dueDate")),
+        h("div", { class: "date-field" }, ...dateInput(ctx, "Start date", "startDate", today)),
+        h("div", { class: "date-field" }, ...dateInput(ctx, "Due date", "dueDate", today)),
       ),
     );
     if (isOverdue(ctx.state, ctx.cardId, today)) {
@@ -141,8 +144,9 @@ function isTypingKey(ev: KeyboardEvent): boolean {
 // first "change": the browser sends one as soon as the parts make a date, and the first digit of
 // the year already makes the year 2. A typed date is saved when the person leaves the field or
 // presses Enter; Escape gives the saved date back. The panel is not rebuilt meanwhile, because a
-// new field would put the cursor back on its first part.
-function dateInput(ctx: CardSectionContext, label: string, field: DateField): HTMLElement[] {
+// new field would put the cursor back on its first part. So the room can hold a newer date than the
+// field shows: a field the person did not change never replaces it, and a changed one asks first.
+function dateInput(ctx: CardSectionContext, label: string, field: DateField, today: string): HTMLElement[] {
   const other: DateField = field === "startDate" ? "dueDate" : "startDate";
   const row = h("div", { class: "date-row" }, h("label", { class: "date-label", for: FIELD_ID[field] }, label));
   const input = h("input", {
@@ -154,6 +158,8 @@ function dateInput(ctx: CardSectionContext, label: string, field: DateField): HT
   });
   const err: FieldError = fieldError(refused[field]);
   input.value = refused[field].value ?? ctx.card[field] ?? "";
+  // base is the saved date the person knows of: the one the field showed before they changed it.
+  let base = refused[field].value !== null ? refused[field].base : ctx.card[field];
   const clear = h("button", {
     type: "button",
     class: "date-clear remove-button",
@@ -169,7 +175,8 @@ function dateInput(ctx: CardSectionContext, label: string, field: DateField): HT
   // has no value to keep: the field shows the saved date again.
   const refuse = (value: string | null, message: string): void => {
     refused[field].value = value;
-    if (value === null) input.value = saved(field) ?? "";
+    refused[field].base = base;
+    if (value === null) showSaved();
     err.show(message);
     syncClear();
   };
@@ -177,7 +184,53 @@ function dateInput(ctx: CardSectionContext, label: string, field: DateField): HT
   // saved is the stored date now: the panel does not follow the room while a date is typed.
   const saved = (which: DateField): string | null => (ctx.session.state.cards[ctx.cardId] ?? ctx.card)[which];
 
+  const showSaved = (): void => {
+    base = saved(field);
+    input.value = base ?? "";
+    syncClear();
+  };
+
+  // mayReplace asks before value replaces a date that someone else saved meanwhile, and asks again
+  // when that date changes while the question is open.
+  let asking = false;
+  const mayReplace = async (value: string | null): Promise<boolean> => {
+    if (saved(field) === base) return true;
+    asking = true;
+    try {
+      // One task later: this can run in the blur of the field, before the focus has reached the
+      // next control, and the dialog gives the focus back to the one it finds.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      while (saved(field) !== base && saved(field) !== value) {
+        // The browser's Back button took the board away: there is no page to ask on.
+        if (!input.isConnected && document.querySelector("main.board") === null) return false;
+        const now = saved(field);
+        const what = label.toLowerCase();
+        const card = quotedCardTitle((ctx.session.state.cards[ctx.cardId] ?? ctx.card).title);
+        const ok = await confirmDialog({
+          title: `Replace the changed ${what}?`,
+          message:
+            (now === null
+              ? `Someone else removed the ${what} of ${card}.`
+              : `Someone else changed the ${what} of ${card} to ${formatDueDate(now, today)}.`) +
+            (value === null
+              ? " Clearing it would remove the new date for everyone."
+              : ` Your date (${formatDueDate(value, today)}) would ${now === null ? "set it again" : "replace it"} for everyone.`),
+          confirmLabel: "Replace",
+          cancelLabel: now === null ? "Leave it empty" : "Keep the new date",
+          danger: true,
+        });
+        if (!ok) return false;
+        base = now;
+      }
+      return true;
+    } finally {
+      asking = false;
+    }
+  };
+
   const send = (value: string | null): Promise<void> => {
+    const before = base;
+    base = value;
     forget(field);
     err.clear();
     return ctx.session.send(T_CARD_UPDATED, { cardId: ctx.cardId, [field]: value }).then((res) => {
@@ -190,6 +243,7 @@ function dateInput(ctx: CardSectionContext, label: string, field: DateField): HT
         }
         return;
       }
+      base = before;
       refuse(value, res.message);
       rerenderPanel(); // this section may have been rebuilt meanwhile: show the kept message
     });
@@ -199,30 +253,30 @@ function dateInput(ctx: CardSectionContext, label: string, field: DateField): HT
   const commit = async (): Promise<void> => {
     const value = input.value === "" ? null : input.value;
     syncClear();
-    if (value === null) {
-      if (input.validity.badInput) {
-        refuse(null, "Enter the whole date."); // half a date is no wish to clear the saved one
-        rerenderPanel(); // a new field: the typed parts have no other way out
-        return;
-      }
-      if (saved(field) === null) {
-        forget(field); // an emptied field that was never saved: nothing to send
-        err.clear();
-        return;
-      }
-      await send(null); // cleared
+    if (value === null && input.validity.badInput) {
+      refuse(null, "Enter the whole date."); // half a date is no wish to clear the saved one
+      rerenderPanel(); // a new field: the typed parts have no other way out
+      return;
+    }
+    // The person changed nothing, or wants what is saved already: nothing to send. The field shows
+    // the saved date, which can be a newer one of someone else.
+    if (value === base || value === saved(field)) {
+      forget(field);
+      err.clear();
+      showSaved();
       return;
     }
     // start ≤ due on the resulting values, else refuse locally.
     const start = field === "startDate" ? value : saved("startDate");
     const due = field === "dueDate" ? value : saved("dueDate");
-    if (start !== null && due !== null && start > due) {
+    if (value !== null && start !== null && due !== null && start > due) {
       refuse(value, REFUSED_ORDER[field]);
       return;
     }
-    if (value === saved(field)) {
-      forget(field); // back to the saved date: nothing to send
+    if (!(await mayReplace(value))) {
+      forget(field);
       err.clear();
+      showSaved();
       return;
     }
     await send(value);
@@ -235,7 +289,7 @@ function dateInput(ctx: CardSectionContext, label: string, field: DateField): HT
   const hold = `date:${field}`;
   unsaved.set(field, () => {
     const value = input.value;
-    if (typing ? value === (saved(field) ?? "") && !input.validity.badInput : refused[field].value === null) return null;
+    if (typing || asking ? value === (base ?? "") && !input.validity.badInput : refused[field].value === null) return null;
     return { label: `${label}: “${(ctx.session.state.cards[ctx.cardId] ?? ctx.card).title}”`, text: value };
   });
   // The panel is drawn one task after the save. The save can be done before the focus that leaves the
@@ -289,14 +343,8 @@ function dateInput(ctx: CardSectionContext, label: string, field: DateField): HT
   });
   clear.addEventListener("click", () => {
     typing = false;
-    const hadSaved = saved(field) !== null;
     input.value = "";
-    syncClear();
-    if (hadSaved) void send(null);
-    else {
-      forget(field);
-      err.clear();
-    }
+    void commit();
     // The button is gone with the value: the field takes the focus.
     input.focus();
     releasePanel(hold);

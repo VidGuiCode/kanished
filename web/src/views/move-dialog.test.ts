@@ -2,7 +2,8 @@
 // case, the full-column confirm and the focus return.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openMoveDialog } from "./move-dialog";
-import { makeCard, makeFakeSession, makeState } from "../testutil/fakes";
+import { closeToast } from "../ui/toast";
+import { makeCard, makeFakeSession, makeState, stubMediaQuery } from "../testutil/fakes";
 import type { RoomSession } from "../room/session";
 import type { BoardState } from "../model/types";
 
@@ -42,6 +43,7 @@ const optionTexts = (sel: HTMLSelectElement): string[] =>
   Array.from(sel.querySelectorAll("option")).map((o) => o.textContent ?? "");
 
 afterEach(() => {
+  closeToast();
   // Close a dialog a failing test left open: openDialog keeps a module-level open count.
   const backdrop = document.querySelector(".dialog-backdrop");
   backdrop?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
@@ -57,9 +59,20 @@ describe("openMoveDialog", () => {
     const { col, pos } = selects();
     expect(Array.from(col.querySelectorAll("option")).map((o) => o.textContent)).toEqual(["To do", "Done"]);
     expect(col.value).toBe("colA");
-    expect(optionTexts(pos)).toEqual(["Top", "After “First”", "Bottom"]);
+    // The place after the last card has one name, "Bottom" (P2-FIX-52).
+    expect(optionTexts(pos)).toEqual(["Top", "Bottom"]);
     expect(optionTexts(pos).some((t) => t.includes("Second"))).toBe(false); // the moving card is excluded
-    expect(pos.value).toBe("1"); // preselected: its current place, after First
+    expect(pos.value).toBe("bottom"); // preselected: its current place, after First
+  });
+
+  it("lists every position once and preselects the current one", () => {
+    const session = sessionWith();
+    session.state.cards["card3"] = makeCard({ title: "Third", columnId: "colA" });
+    session.state.columns[0]!.cards = ["card1", "card2", "card3"];
+    open(session, "card2");
+    const { pos } = selects();
+    expect(optionTexts(pos)).toEqual(["Top", "After “First”", "Bottom"]);
+    expect(pos.value).toBe("card1");
   });
 
   it("changing the column rebuilds the positions for that column", () => {
@@ -68,8 +81,8 @@ describe("openMoveDialog", () => {
     const { col, pos } = selects();
     col.value = "colB";
     col.dispatchEvent(new Event("change"));
-    expect(optionTexts(pos)).toEqual(["Top", "Bottom"]); // empty column: Top is Bottom
-    expect(pos.value).toBe("0");
+    expect(optionTexts(pos)).toEqual(["Top"]); // empty column: Top is Bottom
+    expect(pos.value).toBe("top");
   });
 
   it("Move sends card.moved with the right after for Top, After X and Bottom", async () => {
@@ -82,7 +95,7 @@ describe("openMoveDialog", () => {
     const { col, pos } = selects();
     col.value = "colB";
     col.dispatchEvent(new Event("change"));
-    pos.value = "0"; // Top
+    pos.value = "top";
     (document.querySelector(".dialog-confirm") as HTMLElement).click();
     await vi.waitFor(() => expect(session.send).toHaveBeenCalled());
     expect(session.send.mock.calls[0]![0]).toBe("card.moved");
@@ -99,7 +112,7 @@ describe("openMoveDialog", () => {
     let { col, pos } = selects();
     col.value = "colB";
     col.dispatchEvent(new Event("change"));
-    pos.value = "2"; // Bottom
+    pos.value = "bottom";
     (document.querySelector(".dialog-confirm") as HTMLElement).click();
     await vi.waitFor(() => expect(session.send).toHaveBeenCalledTimes(1));
     expect(session.send.mock.calls[0]![1]).toEqual({ cardId: "card2", columnId: "colB", after: "card4" });
@@ -108,7 +121,7 @@ describe("openMoveDialog", () => {
     ({ col, pos } = selects());
     col.value = "colB";
     col.dispatchEvent(new Event("change"));
-    pos.value = "1"; // After “Third”
+    pos.value = "card3"; // After “Third”
     (document.querySelector(".dialog-confirm") as HTMLElement).click();
     await vi.waitFor(() => expect(session.send).toHaveBeenCalledTimes(2));
     expect(session.send.mock.calls[1]![1]).toEqual({ cardId: "card2", columnId: "colB", after: "card3" });
@@ -119,7 +132,8 @@ describe("openMoveDialog", () => {
     const long = "A".repeat(61);
     session.state.cards["card1"]!.title = long;
     session.state.cards["card3"] = makeCard({ title: "B".repeat(60), columnId: "colA" });
-    session.state.columns[0]!.cards = ["card1", "card2", "card3"];
+    session.state.cards["card4"] = makeCard({ title: "Last", columnId: "colA" });
+    session.state.columns[0]!.cards = ["card1", "card2", "card3", "card4"];
     open(session, "card2");
     const { pos } = selects();
     // 60 characters are shown whole; a longer title is cut at 60 with an ellipsis.
@@ -152,5 +166,146 @@ describe("openMoveDialog", () => {
     (document.querySelector(".dialog-cancel") as HTMLElement).click();
     await vi.waitFor(() => expect(document.querySelector(".dialog")).toBeNull());
     expect(session.send).not.toHaveBeenCalled();
+  });
+});
+
+// While the dialog is open the board belongs to everyone (P2-FIX-52).
+describe("openMoveDialog while someone else changes the board", () => {
+  const confirm = (): void => (document.querySelector(".dialog-confirm") as HTMLElement).click();
+  const choose = (columnId: string, position: string): void => {
+    const { col, pos } = selects();
+    col.value = columnId;
+    col.dispatchEvent(new Event("change"));
+    pos.value = position;
+  };
+
+  // Mover in colA; First, Second and Third in colB.
+  function sessionWithThree(): FakeSession {
+    const s = makeState();
+    s.cards = {
+      mover: makeCard({ title: "Mover", columnId: "colA" }),
+      first: makeCard({ title: "First", columnId: "colB" }),
+      second: makeCard({ title: "Second", columnId: "colB" }),
+      third: makeCard({ title: "Third", columnId: "colB" }),
+    };
+    s.columns[0]!.cards = ["mover"];
+    s.columns[1]!.cards = ["first", "second", "third"];
+    return sessionWith(s);
+  }
+
+  it("the card goes after the chosen card, wherever that card is now", async () => {
+    const session = sessionWithThree();
+    const { p } = open(session, "mover");
+    choose("colB", "second");
+    session.state.cards["first"]!.archived = true;
+    session.state.columns[1]!.cards = ["second", "third"];
+    confirm();
+    await p;
+    expect(session.send).toHaveBeenCalledWith("card.moved", { cardId: "mover", columnId: "colB", after: "second" });
+  });
+
+  it("says so when the chosen card has left the column, and asks for the position again", async () => {
+    const session = sessionWithThree();
+    const { p } = open(session, "mover");
+    choose("colB", "second");
+    session.state.columns[1]!.cards = ["first", "third"];
+    confirm();
+    expect(session.send).not.toHaveBeenCalled();
+    expect(document.querySelector(".dialog .field-error")?.textContent).toBe(
+      "“Second” is no longer in that column. Choose the position again.",
+    );
+    const { pos } = selects();
+    expect(optionTexts(pos)).toEqual(["Top", "After “First”", "Bottom"]);
+    expect(document.activeElement).toBe(pos);
+    pos.value = "bottom";
+    confirm();
+    await p;
+    expect(session.send).toHaveBeenCalledWith("card.moved", { cardId: "mover", columnId: "colB", after: "third" });
+  });
+
+  it("says so when the chosen column is gone", () => {
+    const session = sessionWithThree();
+    open(session, "mover");
+    choose("colB", "top");
+    session.state.columns.pop();
+    confirm();
+    expect(session.send).not.toHaveBeenCalled();
+    expect(document.querySelector(".dialog .field-error")?.textContent).toBe("That column was deleted. Choose another one.");
+    expect(optionTexts(selects().col)).toEqual(["To do"]);
+  });
+
+  it("a card that left the board meanwhile is not moved, and a toast says so", async () => {
+    const session = sessionWithThree();
+    const { p } = open(session, "mover");
+    choose("colB", "top");
+    session.state.columns[0]!.cards = [];
+    confirm();
+    await p;
+    expect(session.send).not.toHaveBeenCalled();
+    expect(document.querySelector(".toast-alert")?.textContent).toBe("This card is no longer on the board.");
+  });
+
+  it("a card that someone else moved out asks before it goes back into the full column", async () => {
+    const session = sessionWithThree();
+    session.state.columns[1]!.limit = 3;
+    const { p } = open(session, "third");
+    choose("colB", "bottom");
+    // Third moves to colA and another card takes its place: colB is full again.
+    session.state.cards["third"] = { ...session.state.cards["third"]!, columnId: "colA" };
+    session.state.columns[0]!.cards = ["third"];
+    session.state.cards["mover"]!.columnId = "colB";
+    session.state.columns[1]!.cards = ["first", "second", "mover"];
+    confirm();
+    await vi.waitFor(() => expect(document.querySelector(".dialog h2")?.textContent).toBe("Column is full"));
+    (document.querySelector(".dialog-cancel") as HTMLElement).click();
+    await p;
+    expect(session.send).not.toHaveBeenCalled();
+  });
+});
+
+describe("the toast after a move (P2-FIX-52)", () => {
+  const moveToDone = async (session: FakeSession): Promise<void> => {
+    const { p } = open(session, "card2");
+    const { col } = selects();
+    col.value = "colB";
+    col.dispatchEvent(new Event("change"));
+    (document.querySelector(".dialog-confirm") as HTMLElement).click();
+    await p;
+  };
+
+  it("says “Moved to <column>”, without a button on the desktop layout", async () => {
+    await moveToDone(sessionWith());
+    expect(document.querySelector(".toast-text")?.textContent).toBe("Moved to Done");
+    expect(document.querySelector(".toast-action")).toBeNull();
+  });
+
+  it("on a phone “Show” goes to the column through its tab; not while a card is open over the board", async () => {
+    stubMediaQuery(true);
+    const tab = document.createElement("button");
+    tab.className = "column-tab";
+    tab.dataset.columnId = "colB";
+    const clicked = vi.fn();
+    tab.addEventListener("click", clicked);
+    document.body.append(tab);
+    await moveToDone(sessionWith());
+    const show = document.querySelector<HTMLElement>(".toast-action");
+    expect(show?.textContent).toBe("Show");
+    show?.click();
+    expect(clicked).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(tab);
+
+    const panel = document.createElement("aside");
+    panel.className = "card-panel";
+    document.body.append(panel);
+    await moveToDone(sessionWith());
+    expect(document.querySelector(".toast-text")?.textContent).toBe("Moved to Done");
+    expect(document.querySelector(".toast-action")).toBeNull();
+  });
+
+  it("a refused move says why", async () => {
+    const session = sessionWith();
+    session.send.mockResolvedValue({ ok: false, code: "offline", message: "You are offline." });
+    await moveToDone(session);
+    expect(document.querySelector(".toast-alert")?.textContent).toBe("You are offline.");
   });
 });

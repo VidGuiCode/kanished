@@ -13,6 +13,7 @@ import { newId } from "../../crypto/secrets";
 import { announceAlert } from "../../ui/announce";
 import { h } from "../../ui/dom";
 import { fieldError } from "../../ui/field-error";
+import type { FieldErrorSlot } from "../../ui/field-error";
 import { focusKeySelector } from "../../ui/focus-keep";
 import { openMenu } from "../../ui/menu";
 import { getOwn } from "../../model/records";
@@ -37,6 +38,8 @@ let edit: ItemEdit | null = null;
 // so a remote change never pulls it back while the user edits another field (P2-REVIEW).
 let focusEdit = false;
 let sectionError: string | null = null;
+// The message under the add field; it leaves when the person types in it again.
+const addError: FieldErrorSlot = { message: "" };
 let stateCardId = "";
 
 const ADD_FIELD = "checklist-add";
@@ -57,6 +60,7 @@ onPanelClose(() => {
   edit = null;
   focusEdit = false;
   sectionError = null;
+  addError.message = "";
   stateCardId = "";
 });
 
@@ -67,6 +71,7 @@ export function renderChecklistSection(ctx: CardSectionContext): HTMLElement {
     stateCardId = ctx.cardId;
     edit = null;
     sectionError = null;
+    addError.message = "";
     // The first render of a card: an item that still holds unsaved text opens in its editor again
     // (the first one; the others give their text back when "Edit" is chosen). The draft of an
     // item that is gone has no field to come back to.
@@ -112,11 +117,21 @@ export function renderChecklistSection(ctx: CardSectionContext): HTMLElement {
     input.addEventListener("input", () => {
       setDraft(ctx.session, ctx.cardId, ADD_FIELD, input.value);
     });
+    const row = h("div", { class: "checklist-add-row" });
+    const err = fieldError(addError, input);
     const add = h("button", { type: "button", class: "checklist-add-button" }, "Add");
     const submitAdd = () => {
       if (add.disabled) return;
       const text = trimAscii(input.value);
-      if (text === "" || codePoints(text) > MAX_TEXT) return; // the field trims; limits are enforced by the reducer
+      if (text === "") return;
+      if (codePoints(text) > MAX_TEXT) {
+        err.show("Use at most 500 characters.");
+        row.after(err.el);
+        input.focus();
+        // The line can be under the panel's sticky footer when the field is just above it.
+        if (typeof err.el.scrollIntoView === "function") err.el.scrollIntoView({ block: "nearest" });
+        return;
+      }
       const after = items.length > 0 ? (items[items.length - 1]?.itemId ?? null) : null;
       const raw = input.value;
       add.disabled = true;
@@ -140,7 +155,9 @@ export function renderChecklistSection(ctx: CardSectionContext): HTMLElement {
         submitAdd();
       }
     });
-    body.push(h("div", { class: "checklist-add-row" }, input, add));
+    row.append(input, add);
+    body.push(row);
+    if (addError.message !== "") body.push(err.el); // the line is on the page only while it says something
   }
 
   const section = renderSection("Checklist", ...body);

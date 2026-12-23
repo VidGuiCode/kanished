@@ -58,6 +58,9 @@ describe("confirmColumnLimit", () => {
     const movingCardId = state.columns[0]!.cards[0]!;
     expect(await confirmColumnLimit(state, COLUMN, movingCardId)).toBe(true);
     expect(document.querySelector(".dialog-backdrop")).toBeNull();
+    // Also over the limit (it was lowered under the cards that are there), P2-FIX-52.
+    expect(await confirmColumnLimit(stateWithLimit(1, 2), COLUMN, "card0000000")).toBe(true);
+    expect(document.querySelector(".dialog-backdrop")).toBeNull();
     // A different card moving in still asks.
     const p = confirmColumnLimit(state, COLUMN, "cardZZZZZZZZZ");
     // A move says "Move", not "Add" (P2-FIX-22).

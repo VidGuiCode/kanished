@@ -7,6 +7,8 @@ import { apply } from "../../model/reducer";
 import type { Envelope, Payload } from "../../model/types";
 import type { RoomSession } from "../../room/session";
 import { h } from "../../ui/dom";
+import { closeAllDialogs } from "../../ui/dialog";
+import { waitUntil } from "../../testutil/wait";
 
 type FakeSession = RoomSession & {
   send: ReturnType<typeof vi.fn>;
@@ -86,6 +88,7 @@ function settle(): Promise<void> {
 }
 
 afterEach(() => {
+  closeAllDialogs();
   setPanelHost(null); // resets the section's kept message (P2-FIX-21)
   for (const u of unsubs.splice(0)) u();
   document.body.replaceChildren();
@@ -403,5 +406,115 @@ describe("the dates check's message (P2-FIX-21)", () => {
     setPanelHost(null);
     session.notify({ kind: "state" });
     expect(shown(root)).toBe("");
+  });
+});
+
+// The panel is not rebuilt while a date is typed, so the room can hold a newer date than the field
+// shows (P2-FIX-52).
+describe("a date that someone else changes while the field is in use", () => {
+  const key = (el: HTMLElement, k: string): void => void el.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+  const due = (root: HTMLElement): HTMLInputElement => root.querySelector('input[aria-label="Due date"]') as HTMLInputElement;
+  const dialog = (): HTMLElement | null => document.querySelector(".dialog");
+  const question = (): Promise<void> => waitUntil(() => dialog() !== null, "the question");
+  const saved = (session: FakeSession): string | null | undefined => session.state.cards[CARD_ID]?.dueDate;
+  // The change reaches the state; the panel waits, as holdPanel makes it.
+  const remote = (session: FakeSession, dueDate: string | null): void => {
+    session.state = { ...session.state, cards: { [CARD_ID]: { ...session.state.cards[CARD_ID]!, dueDate } } };
+  };
+
+  it.each([
+    ["an empty field", null],
+    ["a field with a date", "2026-12-05"],
+  ])("leaving %s unchanged sends nothing and shows the new date", async (_name, before) => {
+    const session = sessionWith({ dueDate: before });
+    const root = mount(session);
+    key(due(root), before === null ? "Delete" : "ArrowUp");
+    if (before !== null) key(due(root), "ArrowDown");
+    remote(session, "2028-12-31");
+    expect(unsavedDates()).toEqual([]); // nothing of this person is lost when they leave
+    due(root).dispatchEvent(new FocusEvent("blur"));
+    await settle();
+    expect(session.send).not.toHaveBeenCalled();
+    expect(dialog()).toBeNull();
+    expect(due(root).value).toBe("2028-12-31");
+  });
+
+  it("a typed date asks first; the new date can stay", async () => {
+    const session = sessionWith({ dueDate: "2026-12-05" });
+    const root = mount(session);
+    key(due(root), "2");
+    due(root).value = "2026-12-25";
+    remote(session, "2028-12-31");
+    due(root).dispatchEvent(new FocusEvent("blur"));
+    await question();
+    expect(dialog()?.textContent).toContain("Replace the changed due date?");
+    expect(dialog()?.textContent).toContain(
+      "Someone else changed the due date of “First” to 31 Dec 2028. Your date (25 Dec) would replace it for everyone.",
+    );
+    expect(unsavedDates()).toEqual([{ label: "Due date: “First”", text: "2026-12-25" }]); // still not saved
+    (document.querySelector(".dialog-cancel") as HTMLElement).click();
+    await settle();
+    expect(session.send).not.toHaveBeenCalled();
+    expect(due(root).value).toBe("2028-12-31");
+    expect(unsavedDates()).toEqual([]);
+  });
+
+  it("Replace saves the typed date, and asks again when the date changed once more", async () => {
+    const session = sessionWith({ dueDate: "2026-12-05" });
+    const root = mount(session);
+    key(due(root), "2");
+    due(root).value = "2026-12-25";
+    remote(session, "2028-12-31");
+    key(due(root), "Enter");
+    await question();
+    remote(session, null);
+    (document.querySelector(".dialog-confirm") as HTMLElement).click();
+    await settle();
+    expect(session.send).not.toHaveBeenCalled();
+    expect(dialog()?.textContent).toContain(
+      "Someone else removed the due date of “First”. Your date (25 Dec) would set it again for everyone.",
+    );
+    (document.querySelector(".dialog-confirm") as HTMLElement).click();
+    await settle();
+    expect(session.send).toHaveBeenCalledTimes(1);
+    expect(saved(session)).toBe("2026-12-25");
+  });
+
+  it("Clear asks too, unless the field was empty before", async () => {
+    let session = sessionWith({ dueDate: "2026-12-05" });
+    let root = mount(session);
+    key(due(root), "2");
+    remote(session, "2028-12-31");
+    (root.querySelector('button[aria-label="Clear due date"]') as HTMLElement).click();
+    await question();
+    expect(dialog()?.textContent).toContain("Clearing it would remove the new date for everyone.");
+    (document.querySelector(".dialog-confirm") as HTMLElement).click();
+    await settle();
+    expect(saved(session)).toBeNull();
+
+    session = sessionWith();
+    root = mount(session);
+    key(due(root), "2");
+    due(root).value = "2026-12-25";
+    remote(session, "2028-12-31");
+    (root.querySelector('button[aria-label="Clear due date"]') as HTMLElement).click();
+    await settle();
+    expect(session.send).not.toHaveBeenCalled();
+    expect(due(root).value).toBe("2028-12-31");
+  });
+
+  it("a refused date that stays in its field remembers which date it started from", async () => {
+    const session = sessionWith({ startDate: "2026-12-10", dueDate: "2026-12-20" });
+    const root = mount(session);
+    due(root).value = "2026-12-05";
+    due(root).dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    remote(session, "2028-12-31");
+    session.notify({ kind: "state" });
+    expect(due(root).value).toBe("2026-12-05"); // refused, still there
+    due(root).value = "2026-12-15";
+    due(root).dispatchEvent(new Event("change", { bubbles: true }));
+    await question();
+    expect(session.send).not.toHaveBeenCalled();
   });
 });

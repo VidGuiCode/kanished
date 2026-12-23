@@ -368,6 +368,36 @@ describe("renderColumn", () => {
     expect((session.send.mock.calls[0] as [string, Record<string, unknown>])[1]).toEqual({ columnId: "colA" });
   });
 
+  it("delete asks about the cards that are there now, not about those of the opened menu (P2-FIX-52)", async () => {
+    const { session, ctx } = makeCtx();
+    const root = document.createElement("div");
+    document.body.append(root);
+    root.append(renderColumn(ctx, ctx.state.columns[1]!)); // colB, no cards
+    (root.querySelector(".column-menu") as HTMLElement).click();
+    // Someone else adds a card; a change makes new column objects, as the reducer does.
+    const setCards = (cards: string[]): void => {
+      session.state.columns[1] = { ...session.state.columns[1]!, cards };
+    };
+    setCards(["card1"]);
+    (Array.from(document.querySelectorAll('[role="menuitem"]')) as HTMLElement[])
+      .find((i) => i.textContent?.includes("Delete"))
+      ?.click();
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+    expect(document.querySelector(".dialog")?.textContent).toContain("Its 1 card is archived");
+    // A second card arrives while the question is open: it is asked again.
+    setCards(["card1", "card2"]);
+    (document.querySelector(".dialog-confirm") as HTMLElement).click();
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+    expect(document.querySelector(".dialog")?.textContent).toContain("Its 2 cards are archived");
+    // A card that left meanwhile needs no new question.
+    setCards(["card2"]);
+    (document.querySelector(".dialog-confirm") as HTMLElement).click();
+    await flush();
+    expect(session.send).toHaveBeenCalledWith("column.deleted", { columnId: "colB" }, expect.any(String));
+  });
+
   it("view role renders no menu and no add-card", () => {
     const { ctx } = makeCtx("view");
     const root = document.createElement("div");

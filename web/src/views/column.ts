@@ -156,26 +156,36 @@ export function columnMenuItems(ctx: ColumnCtx, col: Column): MenuItem[] {
       danger: true,
       hint: only ? "A board needs at least one column" : undefined,
       onSelect: () => {
-        const n = col.cards.length;
-        if (n === 0) {
-          void ctx.save(T_COLUMN_DELETED, { columnId: col.columnId }, newId(16));
-          return;
-        }
-        void confirmDialog({
-          title: `Delete column “${col.title}”?`,
-          message:
-            n === 1
-              ? "Its 1 card is archived; you can restore it from Archived."
-              : `Its ${n} cards are archived; you can restore them from Archived.`,
-          confirmLabel: "Delete column",
-          danger: true,
-        }).then((ok) => {
-          if (ok) void ctx.save(T_COLUMN_DELETED, { columnId: col.columnId }, newId(16));
-        });
+        void deleteColumn(ctx, col.columnId);
       },
     },
   );
   return items;
+}
+
+// deleteColumn deletes a column and asks first while it holds cards (FR-BOARD-02). It reads the
+// column as it is now: other people add cards while the menu or the question is open, and a card
+// the person was not asked about brings the question again.
+async function deleteColumn(ctx: ColumnCtx, columnId: string): Promise<void> {
+  let agreed: readonly string[] = [];
+  for (;;) {
+    const col = ctx.session.state.columns.find((c) => c.columnId === columnId);
+    if (col === undefined) return; // someone else deleted it
+    if (col.cards.every((id) => agreed.includes(id))) break;
+    agreed = col.cards;
+    const n = agreed.length;
+    const ok = await confirmDialog({
+      title: `Delete column “${col.title}”?`,
+      message:
+        n === 1
+          ? "Its 1 card is archived; you can restore it from Archived."
+          : `Its ${n} cards are archived; you can restore them from Archived.`,
+      confirmLabel: "Delete column",
+      danger: true,
+    });
+    if (!ok) return;
+  }
+  await ctx.save(T_COLUMN_DELETED, { columnId }, newId(16));
 }
 
 // renderColumn renders one column section. `visible` (P2-14) is the filter bar's list of visible

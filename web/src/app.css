@@ -3973,6 +3973,14 @@ form button[type="submit"] {
 }
 
 
+/* On a phone an open card fills the window. The toast stays above the card's footer, so that Move
+   to…, Archive and Delete card are free right after a move (P2-FIX-52). */
+@media (max-width: 640px) {
+  body.sheet-open .toast {
+    bottom: calc(5.25rem + env(safe-area-inset-bottom));
+  }
+}
+
 .toast-alert {
   border-left: 3px solid var(--danger);
 }

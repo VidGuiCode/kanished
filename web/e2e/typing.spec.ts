@@ -141,6 +141,57 @@ test.describe("a date typed on the keyboard", () => {
     await expect(due).toHaveValue("2026-12-25");
     await ctx.close();
   });
+
+  test("a date someone else saved meanwhile stays: an unchanged field sends nothing, a typed date asks (P2-FIX-52)", async ({ page, browser }) => {
+    const { edit } = await linksOf((await createRoom(page)).owner);
+    const title = `Dated ${mark()}`;
+    await addCard(page, "To do", title);
+    const ctx = await browser.newContext();
+    const other = await ctx.newPage();
+    await other.goto(edit);
+    await joinRoom(other, `Bo ${mark()}`);
+    await other.locator(".card", { hasText: title }).click();
+    const theirs = async (date: string, shown: string): Promise<void> => {
+      await other.locator("#card-due-date").fill(date);
+      await waitForStoredChanges(other);
+      await expect(page.locator(".card", { hasText: title })).toContainText(shown);
+    };
+
+    await page.locator(".card", { hasText: title }).click();
+    await waitForStoredChanges(page);
+    const posts = eventPosts(page);
+    const due = page.locator("#card-due-date");
+    await due.focus();
+    await page.keyboard.press("Delete");
+    await theirs("2028-12-31", "31 Dec 2028");
+    await page.locator(".comment-add-input").click();
+    await expect(due).toHaveValue("2028-12-31");
+    await expect(page.locator(".comment-add-input")).toBeFocused();
+    expect(posts()).toBe(0);
+
+    // A typed date: the question comes once the focus has reached the next control, and gives it back.
+    await due.focus();
+    await page.keyboard.type("01022029", { delay: 30 });
+    await theirs("2028-11-30", "30 Nov 2028");
+    await page.locator(".comment-add-input").focus();
+    const question = page.locator(".dialog", { hasText: "Replace the changed due date?" });
+    await expect(question).toContainText("to 30 Nov 2028. Your date (2 Jan 2029) would replace it for everyone.");
+    await question.getByRole("button", { name: "Keep the new date" }).click();
+    await expect(due).toHaveValue("2028-11-30");
+    await expect(page.locator(".comment-add-input")).toBeFocused();
+    expect(posts()).toBe(0);
+
+    await due.focus();
+    await page.keyboard.type("01022029", { delay: 30 });
+    await theirs("2028-10-29", "29 Oct 2028");
+    await page.keyboard.press("Enter");
+    await question.getByRole("button", { name: "Replace" }).click();
+    await waitForStoredChanges(page);
+    await expect(due).toHaveValue("2029-01-02");
+    await expect(other.locator("#card-due-date")).toHaveValue("2029-01-02");
+    expect(posts()).toBe(1);
+    await ctx.close();
+  });
 });
 
 // A conversion driven over the DevTools protocol: the browser sends its own trusted composition
@@ -196,4 +247,40 @@ test.describe("an input method", () => {
     await expect(field).toHaveValue("東京");
     await expect(page.locator(".dep-option .dep-title")).toHaveText(["東京"]);
   });
+});
+
+test("Find a card: the option the arrow keys choose is scrolled into view, and stays there when the board changes (P2-FIX-52)", async ({ page, browser }) => {
+  const { edit } = await linksOf((await createRoom(page)).owner);
+  const title = `Blocked ${mark()}`;
+  await addCard(page, "To do", title);
+  for (let i = 1; i <= 14; i++) await addCard(page, "Doing", `Option ${i}`);
+  await page.locator(".card", { hasText: title }).click();
+  await page.locator(".dep-add").click();
+  await page.locator(".dep-filter").press("ArrowUp"); // from none to the last one
+  const active = page.locator('.dep-option[aria-selected="true"]');
+  await expect(active.locator(".dep-title")).toHaveText("Option 14");
+  const inList = (): Promise<boolean> =>
+    active.evaluate((el) => {
+      const list = el.parentElement!.getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      return box.top >= list.top - 1 && box.bottom <= list.bottom + 1;
+    });
+  expect(await page.locator(".dep-options").evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+  await expect.poll(inList).toBe(true);
+
+  const ctx = await browser.newContext();
+  const other = await ctx.newPage();
+  await other.goto(edit);
+  await joinRoom(other, `Bo ${mark()}`);
+  const ping = `Ping ${mark()}`;
+  await addCard(other, "Done", ping);
+  await expect(page.locator(".dep-option", { hasText: ping })).toBeAttached();
+  await expect(active.locator(".dep-title")).toHaveText("Option 14");
+  await expect.poll(inList).toBe(true);
+  await ctx.close();
+
+  // Another text starts at its first match, not where the old choice was.
+  await page.locator(".dep-filter").pressSequentially("o");
+  await expect(page.locator(".dep-option").first()).toContainText("Option 1");
+  expect(await page.locator(".dep-options").evaluate((el) => el.scrollTop)).toBe(0);
 });

@@ -9,12 +9,12 @@ import type { RoomSession } from "../room/session";
 
 // confirmColumnLimit resolves true when the add or move may go ahead. movingCardId: the card that
 // is moved; the question then says "Move", not "Add" (P2-FIX-22). A card that is already in this
-// column does not count (a reorder never crosses the limit).
+// column never asks: a reorder adds no card, also in a column that is over its limit.
 export async function confirmColumnLimit(state: BoardState, columnId: string, movingCardId?: string): Promise<boolean> {
   const col = state.columns.find((c) => c.columnId === columnId);
   if (col === undefined || col.limit === null) return true;
-  let count = columnCount(state, columnId);
-  if (movingCardId !== undefined && col.cards.includes(movingCardId)) count -= 1;
+  if (movingCardId !== undefined && col.cards.includes(movingCardId)) return true;
+  const count = columnCount(state, columnId);
   if (count < col.limit) return true;
   const verb = movingCardId === undefined ? "Add" : "Move";
   return confirmDialog({

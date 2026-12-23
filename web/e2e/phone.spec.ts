@@ -495,6 +495,50 @@ test.describe("phone long-press drag (P2-FIX-19)", () => {
     await column("Doing").locator(".card", { hasText: edge }).tap();
     await expect(page.locator(".card-panel")).toBeVisible();
   });
+
+  test("“Move to…” says where the card went, and “Show” goes to that column (P2-FIX-52)", async ({ page }) => {
+    await createRoom(page);
+    const title = `Moved ${mark()}`;
+    await addCard(page, "To do", title);
+    await page.locator(".card-actions").tap();
+    await page.getByRole("menuitem", { name: "Move to…" }).tap();
+    await page.locator(".dialog-select").first().selectOption({ label: "Doing" });
+    await expect(page.locator(".dialog-select").nth(1).locator("option")).toHaveText(["Top"]);
+    await page.locator(".dialog-confirm").tap();
+    const toast = page.locator(".toast");
+    await expect(toast.locator(".toast-text")).toHaveText("Moved to Doing");
+    expect((await boxOf(toast.locator(".toast-action"))).height).toBeGreaterThanOrEqual(44);
+    await toast.locator(".toast-action").tap();
+    await expect(page.locator(".column-tab", { hasText: "Doing" })).toHaveAttribute("aria-current", "true");
+    await expect(page.locator(".card-open", { hasText: title })).toBeInViewport();
+    await expect(page.locator(".card-open", { hasText: title })).toBeFocused();
+  });
+
+  test("a message in an open card is not under the card's footer and does not cover it (P2-FIX-52)", async ({ page }) => {
+    await createRoom(page);
+    await addCard(page, "To do", `Footer ${mark()}`);
+    await page.locator(".card-open").tap();
+    const footer = page.locator(".card-panel-footer");
+    // The add field stands right above the footer: its error must not go under it.
+    const input = page.locator(".checklist-add-input");
+    await input.fill("x".repeat(501));
+    await page.locator(".card-panel").evaluate((panel) => {
+      const row = panel.querySelector(".checklist-add-row")!.getBoundingClientRect();
+      panel.scrollTop += row.bottom - panel.querySelector(".card-panel-footer")!.getBoundingClientRect().top;
+    });
+    await page.locator(".checklist-add-button").tap();
+    const error = page.locator(".checklist-add-row + .field-error");
+    await expect(error).toHaveText("Use at most 500 characters.");
+    const line = await boxOf(error);
+    expect(line.y + line.height).toBeLessThanOrEqual((await boxOf(footer)).y + 1);
+
+    await page.locator(".card-panel-move").tap();
+    await page.locator(".dialog-select").first().selectOption({ label: "Doing" });
+    await page.locator(".dialog-confirm").tap();
+    await expect(page.locator(".toast-text")).toHaveText("Moved to Doing");
+    const toast = await boxOf(page.locator(".toast"));
+    expect(toast.y + toast.height).toBeLessThanOrEqual((await boxOf(footer)).y);
+  });
 });
 
 // Layout polish at 360 px (P2-FIX-24): a two-row header, fields that are touch targets, the card

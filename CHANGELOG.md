@@ -141,6 +141,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Cards and columns glide to their new place after a drop, a sort, a filter or a change by someone else;
   drawers, sheets, dialogs and messages slide in and out. "Reduce motion" turns all of it off (P2-FIX-49)
+- “Move to…” lists every position once, and a line says “Moved to …” after the move; on a phone its “Show” button goes to that column (P2-FIX-52)
 - A calmer board: cards are flat notes with one folded corner, without tape, pins or tilt; headings use the
   system's sans-serif font; the filter buttons, column titles and the top bar are quieter (P2-FIX-48)
 - The setup lines for a local token pass it in KANISHED_TOKEN instead of the program's arguments; --token
@@ -183,6 +184,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When a link reset is refused after Share was closed, the next opening of Share says so and offers Try again,
   which also revokes the chosen API tokens (pre-v1 audit)
 - A dragged card no longer jumps under the pointer when the drag starts (P2-FIX-49)
+- Leaving a date field you did not change no longer removes or resets the date someone else set meanwhile; a date you typed asks before it replaces theirs (P2-FIX-52)
+- Deleting a column always asks about the cards in it now, also when someone added them while its menu or the question was open (P2-FIX-52)
+- “Move to…” puts a card after the card you chose, also when others changed the column meanwhile; if that card or column is gone it says so, a full column always asks first, and a refused move says why (P2-FIX-52)
+- “Add blocker” keeps the card you chose with the arrow keys when the list changes, chooses no other one when that card is gone, and scrolls the chosen one into view (P2-FIX-52)
+- A new checklist item over 500 characters says why it is not added (P2-FIX-52)
+- Reordering cards inside a column that is over its card limit no longer asks (P2-FIX-52)
 - Your own avatar in the top bar showed “A(” instead of your initial (P2-FIX-48)
 - When several people's browsers saved a large board's snapshot at the same moment, the server could refuse
   all of them. Now at least one is always stored (pre-v1 audit)

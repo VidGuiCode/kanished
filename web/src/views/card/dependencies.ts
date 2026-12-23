@@ -18,9 +18,13 @@ import { onPanelClose, rerenderPanel } from "./panel-host";
 let pickerOpen = false;
 let filter = "";
 let stateCardId = "";
-// activeIndex is the option the arrow keys moved to (-1: none). The focus stays in the filter
+// activeId is the card whose option the arrow keys moved to (null: none). It is the card and not
+// its place, because the list changes with the board: when that card leaves the list, nothing is
+// chosen, and Enter never adds the card that took its place. The focus stays in the filter
 // field, so the active option is only announced through aria-activedescendant (P2-FIX-05).
-let activeIndex = -1;
+let activeId: string | null = null;
+// optionsTop is how far the option list is scrolled: every rebuild of the panel makes a new list.
+let optionsTop = 0;
 // sectionError is the last refusal of a blocker event; the section shows it as an error line
 // (P2-FIX-06, AGENTS.md hard rule 4: every refused save is visible).
 let sectionError: string | null = null;
@@ -29,7 +33,7 @@ let sectionError: string | null = null;
 onPanelClose(() => {
   pickerOpen = false;
   filter = "";
-  activeIndex = -1;
+  activeId = null;
   sectionError = null;
 });
 
@@ -39,7 +43,7 @@ export function renderDependenciesSection(ctx: CardSectionContext): HTMLElement 
     stateCardId = ctx.cardId;
     pickerOpen = false;
     filter = "";
-    activeIndex = -1;
+    activeId = null;
     sectionError = null;
   }
   const body: Node[] = [];
@@ -63,7 +67,8 @@ export function renderDependenciesSection(ctx: CardSectionContext): HTMLElement 
     toggle.addEventListener("click", () => {
       pickerOpen = !pickerOpen;
       filter = "";
-      activeIndex = -1;
+      activeId = null;
+      optionsTop = 0;
       rerenderPanel();
       if (pickerOpen) {
         sectionRoot()?.querySelector<HTMLInputElement>(".dep-filter")?.focus();
@@ -168,17 +173,31 @@ function renderPicker(ctx: CardSectionContext): HTMLElement {
   let matches: string[] = [];
   const paint = (): void => {
     matches = matchingCards(ctx);
-    const active = activeIndex >= 0 && activeIndex < matches.length ? activeIndex : -1;
+    if (activeId !== null && (!matches.includes(activeId) || wouldCreateCycle(ctx.state, ctx.cardId, activeId))) activeId = null;
+    const active = activeId === null ? -1 : matches.indexOf(activeId);
     if (active >= 0) input.setAttribute("aria-activedescendant", `dep-option-${active}`);
     else input.removeAttribute("aria-activedescendant");
     listbox.replaceChildren(...renderOptions(ctx, matches, active));
   };
+  // The focus stays in the field, so the browser does not bring the active option into view.
+  const reveal = (): void => {
+    const option = listbox.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (option !== null && typeof option.scrollIntoView === "function") option.scrollIntoView({ block: "nearest" });
+  };
+  listbox.addEventListener("scroll", () => {
+    optionsTop = listbox.scrollTop;
+  });
+  const top = optionsTop;
+  queueMicrotask(() => {
+    listbox.scrollTop = top; // once the list is on the page
+  });
   input.value = filter;
   paint();
   input.addEventListener("input", () => {
     filter = input.value;
-    activeIndex = -1; // another filter starts without an active option
+    activeId = null; // another filter starts without an active option
     paint();
+    listbox.scrollTop = 0; // and shows its first match
   });
   input.addEventListener("keydown", (ev) => {
     const ke = ev as KeyboardEvent;
@@ -186,10 +205,10 @@ function renderPicker(ctx: CardSectionContext): HTMLElement {
       ke.preventDefault();
       stepActive(ctx, matches, ke.key === "ArrowDown" ? 1 : -1);
       paint();
+      reveal();
     } else if (ke.key === "Enter") {
       ke.preventDefault();
-      const id = matches[activeIndex];
-      if (id !== undefined) addBlocker(ctx, id);
+      if (activeId !== null) addBlocker(ctx, activeId);
     } else if (ke.key === "Escape") {
       ke.preventDefault(); // the panel must not close too (card-panel respects defaultPrevented)
       closePicker();
@@ -272,7 +291,7 @@ function matchingCards(ctx: CardSectionContext): string[] {
 // closePicker closes the picker and returns the focus to its toggle.
 function closePicker(): void {
   pickerOpen = false;
-  activeIndex = -1;
+  activeId = null;
   rerenderPanel();
   toggleInDom()?.focus();
 }
@@ -280,14 +299,12 @@ function closePicker(): void {
 // stepActive moves the active option delta steps among the enabled ones (cycling); the caller paints
 // the list again. The focus never leaves the filter field.
 function stepActive(ctx: CardSectionContext, matches: string[], delta: number): void {
-  const enabled = matches
-    .map((id, i) => ({ id, i }))
-    .filter((o) => !wouldCreateCycle(ctx.state, ctx.cardId, o.id));
+  const enabled = matches.filter((id) => !wouldCreateCycle(ctx.state, ctx.cardId, id));
   if (enabled.length === 0) return;
-  const at = enabled.findIndex((o) => o.i === activeIndex);
+  const at = activeId === null ? -1 : enabled.indexOf(activeId);
   const next =
     at < 0 ? (delta > 0 ? 0 : enabled.length - 1) : (at + delta + enabled.length) % enabled.length;
-  activeIndex = enabled[next]?.i ?? -1;
+  activeId = enabled[next] ?? null;
 }
 
 function toggleInDom(): HTMLElement | null {

@@ -64,6 +64,21 @@ test.describe("drag and drop", () => {
     await expect(doingAfter.locator(".card", { hasText: cardTitle })).toBeVisible();
   });
 
+  test("a card is reordered inside a column over its limit without a question (P2-FIX-52)", async ({ page }) => {
+    await createRoom(page);
+    const col = page.locator("section.column").first();
+    await addCard(page, "To do", "Upper");
+    await addCard(page, "To do", "Lower");
+    await col.locator(".column-menu").click();
+    await page.getByRole("menuitem", { name: "Set card limit…" }).click();
+    await page.locator(".dialog-input").fill("1");
+    await page.locator(".dialog-confirm").click();
+    await expect(col.locator(".column-count")).toHaveText("2 / 1");
+    await dragMouse(page, col.locator(".card", { hasText: "Lower" }), col.locator(".card", { hasText: "Upper" }));
+    await expect(col.locator(".card .card-title")).toHaveText(["Lower", "Upper"]);
+    await expect(page.locator(".dialog")).toHaveCount(0);
+  });
+
   // What the unit tests cannot show: a real list that scrolls under a real pointer.
   test("the wheel during a drag: the card lands under the pointer, not where the pointer was before the scroll", async ({ page }) => {
     test.setTimeout(60_000);

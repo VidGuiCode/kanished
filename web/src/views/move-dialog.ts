@@ -1,15 +1,29 @@
 // The "Move to…" dialog (P2-16, FR-BOARD-05): pick a column and a position for a card with the
 // keyboard alone. Built on ui/dialog.ts (focus trap, Escape, focus return). The confirm about a
 // full target column must be able to open, so this dialog closes itself before asking.
+//
+// Other people change the board while the dialog is open. A position is therefore kept as the card
+// it follows and not as a number, and everything is read again when Move is pressed.
 import { h } from "../ui/dom";
 import { openDialog } from "../ui/dialog";
 import { announce } from "../ui/announce";
+import { fieldError } from "../ui/field-error";
+import { focusKeySelector } from "../ui/focus-keep";
+import { isPhoneLayout } from "../ui/media";
+import { topPanel } from "../ui/panels";
+import { showToast } from "../ui/toast";
 import { confirmColumnLimit } from "./column-limit";
 import { quotedCardTitle } from "../model/activity";
-import { positionOf, positionToAfter } from "../model/moves";
-import type { MovePosition } from "../model/moves";
+import { positionOf } from "../model/moves";
+import { getOwn } from "../model/records";
 import { T_CARD_MOVED } from "../model/types";
+import type { Column } from "../model/types";
 import type { RoomSession } from "../room/session";
+
+// The values of the two fixed positions; every other option's value is the id of the card before
+// the position. No id has these forms (ids are 11 characters).
+const TOP = "top";
+const BOTTOM = "bottom";
 
 // openMoveDialog opens the dialog for cardId and resolves when it is done (moved, cancelled or
 // unchanged). Nothing is sent when the chosen position is the card's current one.
@@ -23,37 +37,50 @@ export function openMoveDialog(session: RoomSession, cardId: string): Promise<vo
 
     const colSelect = h("select", { class: "dialog-select", "aria-label": "Column" });
     const posSelect = h("select", { class: "dialog-select", "aria-label": "Position" });
-    for (const col of session.state.columns) {
-      colSelect.append(h("option", { value: col.columnId }, col.title));
-    }
-    colSelect.value = card.columnId;
+    const err = fieldError({ message: "" }, colSelect, posSelect);
 
-    // fillPositions rebuilds the position options for the chosen column: Top, "After “<card>”"
-    // for every card of that column (the moving card excluded), then Bottom.
-    const fillPositions = (preselect: number | null): void => {
-      const columnId = colSelect.value;
-      const rest = (session.state.columns.find((c) => c.columnId === columnId)?.cards ?? []).filter(
-        (id) => id !== cardId && !session.state.cards[id]?.archived,
-      );
-      posSelect.replaceChildren();
-      posSelect.append(h("option", { value: "0" }, "Top"));
-      rest.forEach((id, i) => {
-        // A long title is cut (P2-FIX-33): the option list is never wider than the screen.
-        const title = session.state.cards[id]?.title ?? "a card";
-        posSelect.append(h("option", { value: String(i + 1) }, `After ${quotedCardTitle(title)}`));
-      });
-      posSelect.append(h("option", { value: String(rest.length) }, "Bottom"));
-      // "Bottom" (rest.length) equals the last After option's index when the list is not empty;
-      // preselecting by clamped value keeps a valid choice in every case.
-      if (preselect === null) return;
-      const values = Array.from(posSelect.querySelectorAll("option")).map((o) => o.value);
-      const want = String(Math.min(preselect, rest.length));
-      posSelect.value = values.includes(want) ? want : "0";
+    const columnOf = (columnId: string): Column | undefined => session.state.columns.find((c) => c.columnId === columnId);
+    // restOf lists the cards of a column without the moving card.
+    const restOf = (columnId: string): string[] => (columnOf(columnId)?.cards ?? []).filter((id) => id !== cardId);
+
+    const fillColumns = (preselect: string): void => {
+      colSelect.replaceChildren(...session.state.columns.map((col) => h("option", { value: col.columnId }, col.title)));
+      if (columnOf(preselect) !== undefined) colSelect.value = preselect;
     };
 
-    const current = positionOf(session.state, cardId);
-    fillPositions(current !== null && current.columnId === card.columnId ? current.index : 0);
-    colSelect.addEventListener("change", () => fillPositions(0));
+    // fillPositions rebuilds the position options for the chosen column: Top, "After “<card>”" for
+    // its cards, and Bottom, which is the place after the last one. An empty column has only Top.
+    const fillPositions = (preselect: string): void => {
+      const rest = restOf(colSelect.value);
+      const options = [h("option", { value: TOP }, "Top")];
+      for (const id of rest.slice(0, -1)) {
+        // A long title is cut (P2-FIX-33): the option list is never wider than the screen.
+        options.push(h("option", { value: id }, `After ${quotedCardTitle(session.state.cards[id]?.title ?? "a card")}`));
+      }
+      if (rest.length > 0) options.push(h("option", { value: BOTTOM }, "Bottom"));
+      posSelect.replaceChildren(...options);
+      const want = preselect !== TOP && preselect === rest[rest.length - 1] ? BOTTOM : preselect;
+      posSelect.value = options.some((o) => o.value === want) ? want : TOP;
+    };
+
+    // afterOf returns the card the chosen position follows as the column is now: null for the top,
+    // undefined when that card has left the column.
+    const afterOf = (columnId: string, position: string): string | null | undefined => {
+      if (position === TOP) return null;
+      const rest = restOf(columnId);
+      if (position === BOTTOM) return rest[rest.length - 1] ?? null;
+      return rest.includes(position) ? position : undefined;
+    };
+
+    // currentAfter is the card this card follows now, null at the top of its column.
+    const currentAfter = (): string | null => {
+      const now = positionOf(session.state, cardId);
+      return now === null || now.index === 0 ? null : (restOf(now.columnId)[now.index - 1] ?? null);
+    };
+
+    fillColumns(card.columnId);
+    fillPositions(currentAfter() ?? TOP);
+    colSelect.addEventListener("change", () => fillPositions(TOP));
 
     const move = h("button", { type: "button", class: "dialog-confirm" }, "Move");
     const cancel = h("button", { type: "button", class: "dialog-cancel" }, "Cancel");
@@ -62,6 +89,7 @@ export function openMoveDialog(session: RoomSession, cardId: string): Promise<vo
       { class: "dialog-body" },
       h("label", { class: "dialog-field" }, "Column", colSelect),
       h("label", { class: "dialog-field" }, "Position", posSelect),
+      err.el,
       h("div", { class: "dialog-actions" }, cancel, move),
     );
 
@@ -77,37 +105,91 @@ export function openMoveDialog(session: RoomSession, cardId: string): Promise<vo
       finish();
     });
     move.addEventListener("click", () => {
-      const pos: MovePosition = { columnId: colSelect.value, index: Number(posSelect.value) };
+      const columnId = colSelect.value;
+      const position = posSelect.value;
+      const from = positionOf(session.state, cardId);
+      // The chosen place is gone: the dialog stays, with the choices of now.
+      if (from !== null && columnOf(columnId) === undefined) {
+        fillColumns(from.columnId);
+        fillPositions(TOP);
+        err.show("That column was deleted. Choose another one.");
+        colSelect.focus();
+        return;
+      }
+      if (from !== null && afterOf(columnId, position) === undefined) {
+        const lost = goneText(session, position);
+        fillPositions(TOP);
+        err.show(`${lost} Choose the position again.`);
+        posSelect.focus();
+        return;
+      }
       dialog?.close(); // before any confirm dialog, which needs the dialog slot
       void (async () => {
-        const now = positionOf(session.state, cardId);
-        if (now !== null && now.columnId === pos.columnId && now.index === pos.index) {
+        if (from === null) {
+          showToast({ text: "This card is no longer on the board.", alert: true });
+          finish();
+          return;
+        }
+        if (from.columnId === columnId && afterOf(columnId, position) === currentAfter()) {
           announce("Nothing to move.");
           finish();
           return;
         }
-        if (pos.columnId !== card.columnId) {
-          // FR-BOARD-08: going over the target column's limit needs the user's confirm first.
-          if (!(await confirmColumnLimit(session.state, pos.columnId, cardId))) {
-            announce("Move cancelled.");
-            finish();
-            return;
-          }
+        // FR-BOARD-08: going over the target column's limit needs the user's confirm first.
+        if (!(await confirmColumnLimit(session.state, columnId, cardId))) {
+          announce("Move cancelled.");
+          finish();
+          return;
         }
-        const res = await session.send(T_CARD_MOVED, {
-          cardId,
-          columnId: pos.columnId,
-          after: positionToAfter(session.state, cardId, pos),
-        });
-        if (res.ok) {
-          const colTitle = session.state.columns.find((c) => c.columnId === pos.columnId)?.title ?? "";
-          const rest = (session.state.columns.find((c) => c.columnId === pos.columnId)?.cards ?? []).filter(
-            (id) => id !== cardId && !session.state.cards[id]?.archived,
-          );
-          announce(`Moved “${card.title}” to “${colTitle}”, position ${pos.index + 1} of ${rest.length + 1}.`);
+        const after = afterOf(columnId, position); // again: the question can have been open for long
+        if (after === undefined) {
+          showToast({ text: `${goneText(session, position)} The card was not moved.`, alert: true });
+          finish();
+          return;
         }
+        const res = await session.send(T_CARD_MOVED, { cardId, columnId, after });
+        if (res.ok) sayMoved(session, cardId, columnId, from.columnId !== columnId);
+        else showToast({ text: res.message, alert: true });
         finish();
       })();
     });
   });
+}
+
+// goneText says that the card a position was chosen after has left the column.
+function goneText(session: RoomSession, cardId: string): string {
+  const card = getOwn(session.state.cards, cardId);
+  return `${card === undefined ? "The card before that position" : quotedCardTitle(card.title)} is no longer in that column.`;
+}
+
+// sayMoved shows "Moved to <column>" and speaks the exact position. A phone shows one column at a
+// time, so the toast offers the way to the other one, through its tab; not under an open card,
+// which covers the board.
+function sayMoved(session: RoomSession, cardId: string, columnId: string, otherColumn: boolean): void {
+  const col = session.state.columns.find((c) => c.columnId === columnId);
+  const title = col?.title ?? "";
+  const show = otherColumn && isPhoneLayout() && topPanel() === null;
+  showToast({
+    text: `Moved to ${title}`,
+    ...(show
+      ? {
+          action: {
+            label: "Show",
+            onSelect: () => {
+              const tab = Array.from(document.querySelectorAll<HTMLElement>("button.column-tab")).find(
+                (b) => b.dataset.columnId === columnId,
+              );
+              tab?.click();
+              // The button that had the focus is gone with the toast.
+              const tile = document.querySelector<HTMLElement>(focusKeySelector(`card:${cardId}`));
+              (tile ?? tab)?.focus({ preventScroll: true });
+            },
+          },
+        }
+      : {}),
+  });
+  const place = (positionOf(session.state, cardId)?.index ?? 0) + 1;
+  announce(
+    `Moved “${getOwn(session.state.cards, cardId)?.title ?? ""}” to “${title}”, position ${place} of ${col?.cards.length ?? place}.${show ? " Show is available." : ""}`,
+  );
 }

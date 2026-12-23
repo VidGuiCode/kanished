@@ -349,6 +349,34 @@ describe("renderChecklistSection", () => {
     expect(document.activeElement?.classList.contains("checklist-add-input")).toBe(true); // focus kept
   });
 
+  it("an item over 500 characters says so under the add field and keeps the text (P2-FIX-52)", async () => {
+    const session = sessionWith([]);
+    const root = mount(session);
+    const input = root.querySelector<HTMLInputElement>(".checklist-add-input")!;
+    const type = (el: HTMLInputElement, text: string): void => {
+      el.value = text;
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    type(input, "🦋".repeat(501));
+    root.querySelector<HTMLElement>(".checklist-add-button")!.click();
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+    expect(root.querySelector(".checklist-add-row + .field-error")?.textContent).toBe("Use at most 500 characters.");
+    expect(document.activeElement).toBe(input);
+
+    // A change by another person builds the section again: the text and the message stay.
+    session.notify({ kind: "state" });
+    const again = root.querySelector<HTMLInputElement>(".checklist-add-input")!;
+    expect(again.value).toBe("🦋".repeat(501));
+    const line = root.querySelector<HTMLElement>(".checklist-add-row + .field-error")!;
+    expect(line.textContent).toBe("Use at most 500 characters.");
+    type(again, "🦋".repeat(500));
+    expect(line.style.display).toBe("none");
+    root.querySelector<HTMLElement>(".checklist-add-button")!.click();
+    await flush();
+    expect(session.send).toHaveBeenCalledTimes(1);
+  });
+
   it("not editable (view role): checkboxes disabled, no buttons, no add field; empty state text", () => {
     const root = mount(sessionWith([{ itemId: "item0000001", text: "a", done: true }], "view"));
     expect(root.querySelector<HTMLInputElement>(".checklist-toggle")?.disabled).toBe(true);

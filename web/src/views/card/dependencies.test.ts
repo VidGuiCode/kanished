@@ -378,3 +378,43 @@ describe("Find a card keeps its field while the list follows the text", () => {
     expect(session.state.cards[CARD_ID]?.blockedBy).toEqual([B]);
   });
 });
+
+describe("the chosen card of Find a card (P2-FIX-52)", () => {
+  const press = (root: HTMLElement, key: string): void =>
+    void root.querySelector(".dep-filter")!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  const chosen = (root: HTMLElement): string | null =>
+    root.querySelector('.dep-option[aria-selected="true"] .dep-title')?.textContent ?? null;
+
+  it("stays on its card when the list changes, and is dropped with it", async () => {
+    const session = sessionWith();
+    const root = mount(session);
+    (root.querySelector(".dep-add") as HTMLElement).click();
+    press(root, "ArrowDown");
+    press(root, "ArrowDown");
+    expect(chosen(root)).toBe("Gamma");
+    // Someone else archives Beta: Gamma is now the first option and stays the chosen one.
+    session.state.cards[B]!.archived = true;
+    session.notify({ kind: "state" });
+    expect(chosen(root)).toBe("Gamma");
+    expect(root.querySelector(".dep-filter")?.getAttribute("aria-activedescendant")).toBe("dep-option-0");
+    // Then Gamma: Delta takes its place in the list and is not chosen for the person.
+    session.state.cards[C]!.archived = true;
+    session.notify({ kind: "state" });
+    expect(chosen(root)).toBeNull();
+    press(root, "Enter");
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+    expect(root.querySelector(".dep-picker")).not.toBeNull();
+  });
+
+  it("is dropped when it would create a cycle by now", async () => {
+    const session = sessionWith();
+    const root = mount(session);
+    (root.querySelector(".dep-add") as HTMLElement).click();
+    press(root, "ArrowDown");
+    expect(chosen(root)).toBe("Beta");
+    session.state.cards[B]!.blockedBy = [CARD_ID];
+    session.notify({ kind: "state" });
+    expect(chosen(root)).toBeNull();
+  });
+});
