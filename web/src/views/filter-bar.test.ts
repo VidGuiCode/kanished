@@ -185,6 +185,26 @@ describe("renderFilterBar", () => {
     expect(Array.from(menu.querySelectorAll("button")).map((b) => b.textContent)).toEqual(["bug", "docs"]);
   });
 
+  it("a change by someone else leaves the options of an open menu in place, so a press still counts (P2-FIX-57)", () => {
+    const { bar, onChange } = mkBar();
+    button(bar.el, "Label").click();
+    const options = (): Element[] => Array.from(document.querySelectorAll(".filter-menu .menu-item"));
+    const before = options();
+    const next = barState();
+    next.name = "Renamed by Bob";
+    bar.update(next); // between the press and the release
+    expect(options()).toEqual(before);
+    options().forEach((o, i) => expect(o).toBe(before[i]));
+    (before[0] as HTMLElement).click();
+    expect(onChange.mock.calls.at(-1)?.[0].filter.labels).toEqual(["lbl00000001"]);
+    // A new name is still shown.
+    const renamed = barState();
+    renamed.labels.lbl00000001 = { name: "defect", color: "red" };
+    bar.update(renamed);
+    expect(options()[0]?.textContent).toBe("defect");
+    expect(options()[0]?.getAttribute("aria-checked")).toBe("true");
+  });
+
   it("an empty label list shows the empty state", () => {
     const { session, bar } = mkBar();
     session.state.labels = {};

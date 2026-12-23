@@ -355,6 +355,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the page (pre-v1 audit)
 - The browser and AI agents now read unusual event texts the same way (duplicate keys, a byte order mark,
   broken UTF-8, lone surrogates, very deep nesting), so their boards no longer differ (pre-v1 audit)
+- A click on a filter option on a desktop is no longer lost when someone else changes the board at that moment
+  (P2-FIX-57)
 - Half an emoji, as some keyboards and clipboards leave it, is replaced before a change is shown and sent, so
   you see at once the text that everybody else reads (P2-FIX-55)
 - A snapshot with a time outside the range of a browser date is refused, and a card, its history or the

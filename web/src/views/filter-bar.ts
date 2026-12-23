@@ -298,6 +298,11 @@ export function renderFilterBar(
     }
   }
 
+  // entriesKey changes when an option would look different: its value, its name or its colour.
+  function entriesKey(list: Entry[]): string {
+    return JSON.stringify(list.map((e) => [e.value, e.label, e.chip === true ? labelColorOf(e.value) : ""]));
+  }
+
   function openMenuFor(kind: MenuKind, anchor: HTMLButtonElement): void {
     closeMenu();
     anchor.setAttribute("aria-expanded", "true");
@@ -307,13 +312,19 @@ export function renderFilterBar(
     );
     const itemButtons: HTMLButtonElement[] = [];
     let placed = false;
+    let built: string | null = null;
 
+    // fill makes the options again when a member or a label changed, and only then: an option that
+    // is being pressed must stay, or a change by someone else takes the click away (P2-FIX-57).
     const fill = (): void => {
+      const { multi, list, empty } = entries(kind);
+      const next = entriesKey(list);
+      if (next === built) return;
+      built = next;
       const focused = itemButtons.indexOf(document.activeElement as HTMLButtonElement);
       const at = popup.scrollTop;
       clear(popup);
       itemButtons.length = 0;
-      const { multi, list, empty } = entries(kind);
       if (empty !== undefined && list.length === 0) {
         popup.append(h("p", { class: "menu-empty" }, empty));
         placeMenu(popup, anchor);
@@ -461,7 +472,7 @@ export function renderFilterBar(
     // being pressed must stay.
     const rebuild = (): void => {
       const groups = KINDS.map(([kind, label]) => ({ kind, label, ...entries(kind) }));
-      const next = JSON.stringify(groups.map((g) => g.list.map((e) => [e.value, e.label, e.chip === true ? labelColorOf(e.value) : ""])));
+      const next = groups.map((g) => entriesKey(g.list)).join("\n");
       if (next !== built) {
         built = next;
         const focus = captureFocus(choices);
