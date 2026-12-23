@@ -47,7 +47,7 @@ type Loader struct {
 
 	state     *events.State
 	cursor    int64
-	lastID    string // id of the event at the cursor; "" when the log did not show it yet (a snapshot ends there)
+	last      mark // the event at the cursor; zero when the log did not show it yet (a snapshot ends there)
 	started   bool
 	skipped   int
 	unknown   bool  // a skipped event opened but its payload is unknown: perhaps a newer format (PROTOCOL.md §4.6)
@@ -57,6 +57,15 @@ type Loader struct {
 	failed    int   // snapshot or events that did not open (authentication failed)
 	putAfter  int64 // no snapshot is written before this seq: the last upload did not finish in time
 }
+
+// mark names one stored event. An event that is sent again after a restored backup keeps its id and
+// can even get its old seq, after other events than before; its ts is new.
+type mark struct {
+	id string
+	ts int64
+}
+
+func markOf(env events.Envelope) mark { return mark{id: env.ID, ts: env.TS} }
 
 // NewLoader returns a Loader for one room. log nil discards.
 func NewLoader(src EventSource, key crypto.Key, roomID string, l events.Limits, log *slog.Logger) *Loader {
@@ -114,7 +123,7 @@ func (l *Loader) Refresh(ctx context.Context) (*events.State, error) {
 		return nil, errHistoryMissing(gap.from)
 	}
 	replaced := errors.Is(err, errReplaced)
-	if err != nil && (replaced || l.lastID == "") {
+	if err != nil && (replaced || l.last == mark{}) {
 		l.started = false
 	}
 	switch {
@@ -171,10 +180,10 @@ func (l *Loader) start(ctx context.Context) error {
 // does not follow the cursor. With verify the first page also holds the event at the cursor, so that
 // a restored log which grew past the cursor again is noticed without an extra request; errReplaced
 // then says that the log is not the one the state was built from. After a snapshot the first page
-// holds that event as well: its id is not known yet, and the next call compares with it.
+// holds that event as well: it is not known yet, and the next call compares with it.
 func (l *Loader) catchUp(ctx context.Context, verify bool) error {
 	after := l.cursor
-	if (verify || l.lastID == "") && after > 0 {
+	if (verify || l.last == mark{}) && after > 0 {
 		after--
 	}
 	stalled := false
@@ -196,7 +205,7 @@ func (l *Loader) catchUp(ctx context.Context, verify bool) error {
 				return &historyGap{from: env.Seq}
 			}
 			l.applyOne(env)
-			l.cursor, l.lastID = env.Seq, env.ID
+			l.cursor, l.last = env.Seq, markOf(env)
 		}
 		if l.cursor >= lastSeq {
 			return nil
@@ -216,17 +225,17 @@ func (l *Loader) catchUp(ctx context.Context, verify bool) error {
 }
 
 // sameLog reports whether the page, asked from the cursor on, holds the event the state ends with.
-// The first page after a snapshot tells the id of that event.
+// The first page after a snapshot tells which event that is.
 func (l *Loader) sameLog(envs []events.Envelope) bool {
 	for _, env := range envs {
 		if env.Seq == l.cursor {
-			if l.lastID == "" {
-				l.lastID = env.ID
+			if l.last == (mark{}) {
+				l.last = markOf(env)
 			}
-			return env.ID == l.lastID
+			return markOf(env) == l.last
 		}
 	}
-	return l.lastID == ""
+	return l.last == mark{}
 }
 
 // testKey opens an event that is not applied, only to tell a wrong key from a missing history.
@@ -247,7 +256,7 @@ func (l *Loader) Skipped() int { return l.skipped }
 // format version is refused: this program cannot know what it holds.
 func (l *Loader) loadSnapshot(ctx context.Context) error {
 	l.state, l.cursor, l.snapUpTo = events.NewState(l.limits), 0, 0
-	l.lastID, l.putAfter = "", 0
+	l.last, l.putAfter = mark{}, 0
 	var before int64
 	for range 2 {
 		snap, err := l.src.Snapshot(ctx, before)

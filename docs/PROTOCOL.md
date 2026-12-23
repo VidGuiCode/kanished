@@ -459,10 +459,10 @@ while the body was still on its way, the answer is `401 unauthorized` and nothin
   `lastSeq + 1` (the events between were deleted while it was idle) drops its state and loads the
   room again. A state with missing history is never written as a snapshot.
 - The bridge also loads the room again when the log is not the one it applied (a restored backup):
-  the room's `lastSeq` is below its own, or another event `id` stands at its `lastSeq`. A loaded
+  the room's `lastSeq` is below its own, or another event stands at its `lastSeq` (§7). A loaded
   bridge therefore asks for the events after `lastSeq - 1`. After a snapshot it asks for the events
-  after `upToSeq - 1`: the snapshot does not name its last event, and the bridge learns the `id`
-  there. When that request fails, the next one starts again with the snapshot. A first load does the
+  after `upToSeq - 1`: the snapshot does not name its last event, and the bridge learns
+  there which one it is. When that request fails, the next one starts again with the snapshot. A first load does the
   same: a backup that was restored between two of its requests is noticed when the room's `lastSeq`
   is below what the bridge has read already. One call loads the room again once; when the log was
   replaced once more by then, the tool answers "The board was replaced on the server while it was
@@ -543,8 +543,8 @@ data: {}
     loaded the restored backup, the `reset` of the same stream does not load it a second time.
   - Every page of a load or a catch-up of the web app also starts with the event it has last.
   - When another event stands there, the client loads the room again as after a `reset`, own changes
-    included. The web app compares `id` and `ts`: a change that its sender sent again after the
-    restore keeps its `id`, can get its old `seq` and has a new `ts`. The bridge compares the `id` (§6.3).
+    included. The web app and the bridge (§6.3) compare `id` and `ts`: a change that its sender sent
+    again after the restore keeps its `id`, can get its old `seq` and has a new `ts`.
   - When the event is not there any more (deleted, §6.3), nothing shows whether the log is the same.
     The web app loads the room again, but sends no answered change once more.
 - A client that cannot keep up (more than 256 queued messages, or the furthest behind when all

@@ -246,6 +246,31 @@ func TestLoaderRestoredBackup(t *testing.T) {
 	}
 }
 
+// TestLoaderRestoredBackupSameLastEvent: after the restore the last event was sent again. It has its
+// old id and its old seq, but the event before it is another one.
+func TestLoaderRestoredBackupSameLastEvent(t *testing.T) {
+	k := testKey(t)
+	all := seal(t, k, 1, payloads(10))
+	src := &fakeSource{envs: all}
+	var buf bytes.Buffer
+	l := newTestLoader(src, k, &buf)
+	if _, err := l.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	other := events.Payload{V: 1, Type: events.TypeCardCreated, By: "memberAna01", At: 1,
+		Data: []byte(`{"cardId":"cardOther01","columnId":"colTodo0001","title":"Other","after":null}`)}
+	again := all[9]
+	again.TS += 60_000
+	src.envs = append(slices.Clone(all[:8]), append(seal(t, k, 9, []events.Payload{other}), again)...)
+	st, err := l.Refresh(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := canon(t, st), canon(t, replay(t, src.envs, k)); got != want {
+		t.Errorf("state after the restore:\n%s\nwant\n%s", got, want)
+	}
+}
+
 // snapshotOf seals the state of envs as a snapshot blob.
 func snapshotOf(t *testing.T, k crypto.Key, envs []events.Envelope, kr crypto.Key) string {
 	t.Helper()
