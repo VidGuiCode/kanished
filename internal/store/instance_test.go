@@ -809,6 +809,9 @@ const fragment = 16
 func (f fragments) add(texts ...string) {
 	for _, s := range texts {
 		for ; len(s) >= fragment; s = s[fragment:] {
+			if s[:fragment] == strings.Repeat("\x00", fragment) { // no key; the file is full of zeros
+				continue
+			}
 			f[[fragment]byte([]byte(s))] = true
 		}
 	}
@@ -838,6 +841,7 @@ func TestReplacedContentIsGone(t *testing.T) {
 		hash    string
 		rec     Record
 		version int64
+		signIn  SignIn
 	}
 	rnd := mathrand.New(mathrand.NewPCG(3, 6))
 	length := func() int { return []int{40, 300, 700, 1100, 2500, 5500, 21000, 60000}[rnd.IntN(8)] + rnd.IntN(200) }
@@ -850,7 +854,7 @@ func TestReplacedContentIsGone(t *testing.T) {
 	for step := range steps {
 		if len(live) < 30 || rnd.IntN(3) == 0 {
 			kind := []RecordKind{AIConnections, MyBoards}[rnd.IntN(2)]
-			e := &entry{kind, randomHash(t), randomRecord(t, kind, length()), 1}
+			e := &entry{kind, randomHash(t), randomRecord(t, kind, length()), 1, SignIn{}}
 			if err := in.CreateRecord(ctx, kind, e.hash, e.rec, day0); err != nil {
 				t.Fatal(err)
 			}
@@ -859,8 +863,17 @@ func TestReplacedContentIsGone(t *testing.T) {
 		}
 		i := rnd.IntN(len(live))
 		e, next := live[i], randomRecord(t, live[i].kind, length())
-		op := rnd.IntN(4)
+		op := rnd.IntN(5)
 		switch {
+		case op == 4 && e.kind == AIConnections:
+			old.add(string(e.signIn.Key[:]))
+			at := SignIn{}
+			if rnd.IntN(3) > 0 {
+				at = SignIn{Key: randomKey(t), Step: rnd.Int64N(1 << 40)}
+			}
+			err = in.ChangeSignIn(ctx, e.rec.ConnectionID, day0, func(SignInState) (SignIn, error) { return at, nil })
+			e.signIn = at
+			e.version-- // a sign-in is no change of the record
 		case op == 0 && e.kind == AIConnections:
 			old.add(e.rec.Wrapped, e.rec.Mine, e.rec.List)
 			_, err = in.ReplaceToken(ctx, e.hash, e.version, next.TokenHash, next.Wrapped, next.Mine, next.List, day0)
@@ -880,7 +893,7 @@ func TestReplacedContentIsGone(t *testing.T) {
 			_, err = in.ReplaceList(ctx, e.kind, e.hash, e.version, next.List, day0)
 			e.rec.List = next.List
 		default:
-			old.add(e.rec.Wrapped, e.rec.Mine, e.rec.List)
+			old.add(e.rec.Wrapped, e.rec.Mine, e.rec.List, string(e.signIn.Key[:]))
 			err = in.DeleteRecord(ctx, e.kind, e.hash, 0, day0)
 			live = slices.Delete(live, i, i+1)
 		}
@@ -901,6 +914,9 @@ func TestReplacedContentIsGone(t *testing.T) {
 		want.Version = e.version
 		wantRecord(t, in, e.kind, e.hash, day0, want)
 		present.add(e.rec.List)
+		if e.signIn != (SignIn{}) {
+			wantSignIn(t, in, e.rec.ConnectionID, e.signIn)
+		}
 	}
 	if n := present.in(instanceBytes(t, dir)); n < len(present)*9/10 {
 		t.Errorf("found %d of %d pieces of the stored lists", n, len(present))
@@ -1000,7 +1016,7 @@ func TestInstanceHoldsNoDetails(t *testing.T) {
 		}
 	}
 	for table, want := range map[string]string{
-		"ai_connections": "auth_hash connection_id token_hash version changed_day last_used_day pad wrapped mine list",
+		"ai_connections": "auth_hash connection_id token_hash version changed_day last_used_day pad wrapped mine list signin_key signin_step",
 		"my_boards":      "auth_hash version seen_day pad list",
 		"retired_codes":  "auth_hash day",
 	} {
@@ -1061,6 +1077,29 @@ func TestInstanceUnusableFile(t *testing.T) {
 			return b
 		}
 	}
+	// A file of version 1 whose first page of a table has noise in it.
+	oldWithNoise := func(table string) func(string) []byte {
+		return func(path string) []byte {
+			oldInstance(t, filepath.Dir(path))
+			db, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var page int
+			if err := db.QueryRow(`SELECT rootpage FROM sqlite_schema WHERE name = ?`, table).Scan(&page); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			copy(b[(page-1)*4096:], bytes.Repeat([]byte{0xa5}, 4096))
+			return b
+		}
+	}
 	bytesOf := func(b []byte) func(string) []byte { return func(string) []byte { return b } }
 	for name, c := range map[string]struct {
 		file func(path string) []byte
@@ -1072,8 +1111,10 @@ func TestInstanceUnusableFile(t *testing.T) {
 		"pages with noise": {bytesOf(append(slices.Clone(valid[:4096]), bytes.Repeat([]byte{0xa5}, len(valid)-4096)...)), ErrInstanceDamaged},
 		"missing table":    {withSQL(`DROP TABLE my_boards`), ErrInstanceDamaged},
 		"another database": {withSQL(`CREATE TABLE notes (a)`), ErrInstanceDamaged},
-		"newer version":    {withSQL(`PRAGMA user_version = 2`), ErrInstanceNewer},
+		"newer version":    {withSQL(`PRAGMA user_version = 3`), ErrInstanceNewer},
 		"negative version": {withSQL(`PRAGMA user_version = -1`), ErrInstanceDamaged},
+		"version 1, AI":    {oldWithNoise("ai_connections"), ErrInstanceDamaged},
+		"version 1, lists": {oldWithNoise("my_boards"), ErrInstanceDamaged},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -1142,12 +1183,18 @@ func TestClosedInstance(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, call := range map[string]func() error{
-		"Close":           in.Close,
-		"CreateRecord":    func() error { return in.CreateRecord(ctx, AIConnections, hash, rec, day0) },
-		"CheckRecord":     func() error { _, err := in.CheckRecord(ctx, AIConnections, hash, day0); return err },
-		"Record":          func() error { _, err := in.Record(ctx, AIConnections, hash, day0); return err },
-		"OpenList":        func() error { _, _, _, err := in.OpenList(ctx, hash, 10, day0); return err },
-		"ListPiece":       func() error { _, err := in.ListPiece(ctx, hash, 1, 0, 10); return err },
+		"Close":        in.Close,
+		"CreateRecord": func() error { return in.CreateRecord(ctx, AIConnections, hash, rec, day0) },
+		"CheckRecord":  func() error { _, err := in.CheckRecord(ctx, AIConnections, hash, day0); return err },
+		"Record":       func() error { _, err := in.Record(ctx, AIConnections, hash, day0); return err },
+		"OpenList":     func() error { _, _, _, err := in.OpenList(ctx, hash, 10, day0); return err },
+		"ListPiece":    func() error { _, err := in.ListPiece(ctx, hash, 1, 0, 10); return err },
+		"AIConnection": func() error { _, err := in.AIConnection(ctx, rec.TokenHash, day0); return err },
+		"SignedInConnection": func() error {
+			_, _, err := in.SignedInConnection(ctx, rec.ConnectionID, day0)
+			return err
+		},
+		"ChangeSignIn":    func() error { return in.ChangeSignIn(ctx, rec.ConnectionID, day0, nil) },
 		"UseAIConnection": func() error { _, err := in.UseAIConnection(ctx, rec.TokenHash, day0); return err },
 		"ReplaceList":     func() error { _, err := in.ReplaceList(ctx, AIConnections, hash, 1, "l", day0); return err },
 		"DeleteRecord":    func() error { return in.DeleteRecord(ctx, AIConnections, hash, 0, day0) },

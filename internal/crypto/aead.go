@@ -20,13 +20,18 @@ const (
 	PurposeAIOwnerKey = "ai-owner-key"
 	PurposeAIList     = "ai-list"
 	PurposeMyBoards   = "my-boards"
+	// The two purposes of the tokens of an AI app that signed in (PROTOCOL.md §3.1, §12). Only the server
+	// uses them.
+	PurposeOAuthAccess  = "oauth-access"
+	PurposeOAuthRefresh = "oauth-refresh"
 )
 
 // validPurpose reports whether p is one of the purposes above.
 func validPurpose(p string) bool {
 	switch p {
 	case PurposeEvent, PurposeSnapshot, PurposeTokenName, PurposePresence,
-		PurposeAIKey, PurposeAIOwnerKey, PurposeAIList, PurposeMyBoards:
+		PurposeAIKey, PurposeAIOwnerKey, PurposeAIList, PurposeMyBoards,
+		PurposeOAuthAccess, PurposeOAuthRefresh:
 		return true
 	}
 	return false

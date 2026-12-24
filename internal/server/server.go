@@ -61,6 +61,8 @@ type Server struct {
 	storage        *storageCache                                    // cached total size of the data folder (P3-15)
 	createMu       sync.Mutex                                       // serialises the limit checks and the creation of rooms and records (P3-15)
 	records        *recordLimits                                    // new sealed records and replaced codes per day
+	codes          *codeStore                                       // consents that wait for their AI app (oauth_codes.go)
+	steps          *stepTimes                                       // when AI apps that signed in began to use their newest tokens
 	now            func() time.Time                                 // unit-testable clock
 	hub            *room.Hub                                        // live fan-out to the rooms' open SSE streams (P2-01)
 	keepAlive      time.Duration                                    // SSE keep-alive period; tests set a shorter value
@@ -103,6 +105,8 @@ func New(cfg config.Config, log *slog.Logger, webFS fs.FS, st *store.Store) *Ser
 		st:             st,
 		now:            time.Now,
 		hub:            room.NewHub(room.DefaultBuffer),
+		codes:          newCodeStore(),
+		steps:          newStepTimes(time.Now()),
 		keepAlive:      keepAliveInterval,
 		expireFirst:    expireFirst,
 		expireEvery:    expireInterval,
@@ -164,7 +168,7 @@ func New(cfg config.Config, log *slog.Logger, webFS fs.FS, st *store.Store) *Ser
 	mcp := s.registerMCP(mux)
 	mux.HandleFunc("GET /api/", s.apiNotFound)
 	s.registerStatic(mux, mcp)
-	s.handler = securityHeaders(s.requestLog(s.recover(s.rateLimitIP(s.shareMemory(noStoreAPI(mux))))))
+	s.handler = securityHeaders(s.requestLog(s.recover(closeAfterSecret(noStoreAPI(s.rateLimitIP(s.shareMemory(mux)))))))
 	return s
 }
 

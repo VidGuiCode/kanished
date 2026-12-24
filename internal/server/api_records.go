@@ -45,6 +45,7 @@ const (
 
 const (
 	recordsUnavailableMessage = "AI connections and saved lists of boards are not available on this server right now. Ask the server's operator."
+	signInUnavailableMessage  = "This server cannot open the sign-ins of AI apps right now. Ask the server's operator."
 	proofFailedMessage        = "This needs a board that exists on this server."
 	codeRetiredMessage        = "This code was replaced or deleted."
 	valueInUseMessage         = "This value is already in use on this server. Try again."
@@ -103,7 +104,10 @@ func newRecordLimits(now func() time.Time) *recordLimits {
 
 // SetInstance gives the server its instance.db. Call it before Handler or Run is used. Without it
 // the routes of the sealed records answer 503 and everything else works.
-func (s *Server) SetInstance(in *store.Instance) { s.instance = in }
+func (s *Server) SetInstance(in *store.Instance) {
+	s.instance = in
+	s.steps = newStepTimes(s.now())
+}
 
 // registerRecords adds the routes of both kinds.
 func (s *Server) registerRecords(mux *http.ServeMux) {
@@ -175,6 +179,8 @@ func (s *Server) writeRecordError(w http.ResponseWriter, rt recordRoute, err err
 		httpx.WriteError(w, http.StatusConflict, "conflict", valueInUseMessage)
 	case errors.Is(err, store.ErrConflict):
 		httpx.WriteError(w, http.StatusConflict, "conflict", rt.conflict)
+	case errors.Is(err, store.ErrInstanceOld):
+		httpx.WriteError(w, http.StatusServiceUnavailable, "storage_unavailable", signInUnavailableMessage)
 	case errors.Is(err, store.ErrInstanceDamaged):
 		s.log.Error("instance.db is damaged", "error", err)
 		httpx.WriteError(w, http.StatusServiceUnavailable, "storage_unavailable", recordsUnavailableMessage)

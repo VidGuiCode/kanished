@@ -107,12 +107,25 @@ the AI app. The list of ticked boards, with their keys, is stored encrypted. Onl
 browsers of the person who made the connection open it (with a personal code: every browser that has the
 code), and the server keeps no more than a hash of the token. For a call the server opens the list,
 decrypts the one board that the call names **in memory for that request only**, answers, and drops
-everything. While an AI app is being connected with OAuth the server holds the token itself in memory for
-at most 60 seconds. It never writes a readable key or plaintext to disk or logs. Trade-off, accepted:
+everything. It never writes a readable key or plaintext to disk or logs. Trade-off, accepted:
 while the request runs, the server could read that room. So a room that is open to a web AI app shows a
 visible badge **"AI connector active"**, and the page states this in one line. After the last AI app
 lost access, the room keeps the note `AI connector was used since <date>`: a changed server could have
 kept the room key. A connection that is not used for 90 days deletes itself.
+
+An app that cannot send a header, claude.ai for example, **signs in** instead (OAuth, PROTOCOL.md §12). It
+registers itself, the person says yes in the browser, and the app gets an access token for one hour and a
+refresh token for the next one. The token of the connection is in the server's memory only while the request
+with that yes runs. The wrap key made from it, which opens the list only together with the server's file, is
+kept in memory for at most 60 seconds for the code, and after that only sealed inside the tokens that the
+AI app holds. There is one sign-in per connection. The server stores one key and one number for it, which
+open nothing without the app's token, and no token and no hash of one. A new token for the connection, a new
+sign-in or disconnecting ends the old sign-in at once. An old refresh token that comes back is a copy that
+someone else may have, and it ends the sign-in too. This is not noticed when it comes within 10 minutes after
+the newer one was first used: parts of an app refresh at the same time, and that must not disconnect it. For the
+same reason refreshes in the 10 minutes after a renewal give tokens that are worth the same. An app whose parts do not share
+the newest tokens can still lose its sign-in, and the person signs in again.
+Restoring a backup of the server can bring an ended sign-in back.
 
 The part "Claude and other web apps" of the API tokens page does all this: the first connection, the
 boards and rights of each app, a new token, and the end. Only the owner of a board can open it to an app,
@@ -166,11 +179,11 @@ server. All are environment variables in `docker-compose.yml`.
 | `KANISHED_MAX_TOKENS_PER_ROOM` | 20 | API token spam |
 | `KANISHED_MAX_RECORDS` | 1000 of each kind | AI connections and personal lists filling the server. New ones are also limited to 10 a day per address and 5 a day per board, and new codes for a list to 20 a day per address |
 | `KANISHED_UNUSED_ROOM_TTL` | 24h | Rooms created and never opened again |
-| `KANISHED_RATE_LIMIT` | 60/min per address | Strict budget for creating rooms, AI connections and personal lists, and failed authentication (wrong links, wrong tokens) |
+| `KANISHED_RATE_LIMIT` | 60/min per address | Strict budget for creating rooms, AI connections and personal lists, the page where AI apps sign in, and failed authentication (wrong links, wrong tokens) |
 | `KANISHED_RATE_LIMIT_LINK` | 600/min per link and room | Edits from people sharing a link |
 | `KANISHED_RATE_LIMIT_ADDRESS` | 600/min per address | Floods from one network. AI apps that register or ask where to sign in have a second budget of this size |
 | `KANISHED_RATE_LIMIT_PRESENCE` | 120/min per link and room | Presence floods |
-| `KANISHED_RATE_LIMIT_TOKEN` | 300/min per API token, and the same per AI connection | AI agent floods |
+| `KANISHED_RATE_LIMIT_TOKEN` | 300/min per API token, the same per AI connection, and again for renewing the tokens of its sign-in | AI agent floods |
 | `KANISHED_CREATE_PASSWORD` | empty (off) | Optional lock if the server is ever spammed |
 
 Creating a room, an AI connection or a personal list and failed authentications count against
@@ -179,6 +192,9 @@ a personal list that is opened has the budget of a link. People sharing a link c
 with a separate, loose limit per address. An AI app that registers or asks where to sign in counts only against
 a second budget of that size: its provider sends the requests of all its people from a few addresses, and the
 server stores nothing for them. These requests need no link, so they never use up the limit of the boards.
+The page to sign in on asks from the person's own browser and counts against `KANISHED_RATE_LIMIT`. An app that
+gets or renews its tokens with a real code or refresh token counts only for its AI connection, so nobody at the
+same address can keep it from doing so; every other request for tokens counts like a wrong token at `/mcp`.
 Page files are free. Presence posts have their own budget for links. All token requests use only the token
 budget. Wrong tokens at `/mcp` count against a
 budget of their own with the size of `KANISHED_RATE_LIMIT`: the web AI apps of one provider share its

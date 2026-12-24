@@ -100,6 +100,10 @@ func TestOAuthOtherAddresses(t *testing.T) {
 		{"GET", "/oauth/register", 405, "POST"},
 		{"OPTIONS", "/oauth/register", 405, "POST"},
 		{"POST", "/oauth/authorize", 405, "GET, HEAD"},
+		{"POST", "/oauth/authorize/info", 405, "GET, HEAD"},
+		{"GET", "/oauth/consent", 405, "POST"},
+		{"GET", "/oauth/token", 405, "POST"},
+		{"OPTIONS", "/oauth/token", 405, "POST"},
 		{"POST", "/.well-known/oauth-authorization-server", 405, "GET, HEAD"},
 		{"PUT", "/.well-known/oauth-protected-resource/mcp", 405, "GET, HEAD"},
 	} {

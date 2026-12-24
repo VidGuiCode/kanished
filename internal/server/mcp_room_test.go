@@ -596,12 +596,14 @@ func TestWebRoomWiped(t *testing.T) {
 	free(t, s)
 }
 
-// TestServerHoldsNoRoomSecrets: no field of Server can keep a key or a board between two calls.
+// TestServerHoldsNoRoomSecrets: no field of Server can keep a key or a board between two calls. The one
+// exception is the store of codes, which TestCodesAreWiped looks at.
 func TestServerHoldsNoRoomSecrets(t *testing.T) {
 	banned := []reflect.Type{reflect.TypeFor[crypto.Key](), reflect.TypeFor[events.State](), reflect.TypeFor[mcp.Loader](),
 		reflect.TypeFor[webRoom](), reflect.TypeFor[ailist.Board](), reflect.TypeFor[ailist.List](),
-		reflect.TypeFor[mcpCall](), reflect.TypeFor[crypto.AIToken]()}
-	seen := map[reflect.Type]bool{}
+		reflect.TypeFor[mcpCall](), reflect.TypeFor[crypto.AIToken](), reflect.TypeFor[mcpBearer](), reflect.TypeFor[crypto.OAuthToken](),
+		reflect.TypeFor[store.SignIn](), reflect.TypeFor[pendingCode]()}
+	seen := map[reflect.Type]bool{reflect.TypeFor[codeStore](): true}
 	var look func(typ reflect.Type, path string)
 	look = func(typ reflect.Type, path string) {
 		if seen[typ] {

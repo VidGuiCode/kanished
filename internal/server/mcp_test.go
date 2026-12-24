@@ -556,7 +556,11 @@ func TestCallWiped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	call, err := s.openCall(app.token, rec)
+	wrapKey, err := app.token.WrapKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	call, err := s.openCall(wrapKey, rec)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -567,9 +571,6 @@ func TestCallWiped(t *testing.T) {
 	call.close()
 	if boards[0].Key != (crypto.Key{}) || strings.Trim(string(boards[0].Secret), "\x00") != "" {
 		t.Error("the list still has a key or a secret")
-	}
-	if app.token == (crypto.AIToken{}) {
-		t.Error("the caller's token was changed")
 	}
 }
 

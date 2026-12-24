@@ -67,6 +67,9 @@ var (
 	// ErrInstanceNewer means that a newer version of Kanished wrote instance.db. The file is left as
 	// it is.
 	ErrInstanceNewer = errors.New("instance.db was written by a newer version of Kanished")
+	// ErrInstanceOld means that a full disk stopped the upgrade of instance.db at the start: AI apps cannot
+	// sign in, everything else works.
+	ErrInstanceOld = errors.New("instance.db was not upgraded, because the disk was full")
 )
 
 const (
@@ -100,12 +103,14 @@ const (
 )
 
 // instanceVersion is the PRAGMA user_version of instance.db; a later version adds a migration step.
-const instanceVersion = 1
+// v2 (P3-08b) adds the sign-in of an AI app to its connection (signin.go).
+const instanceVersion = 2
 
-// instanceTables is the number of tables of version 1.
+// instanceTables is the number of tables of every version.
 const instanceTables = 3
 
-// instanceDDL creates version 1. Every day is the number of days since 1970-01-01 (UTC).
+// instanceDDL creates version 1; instanceV2 makes version 2 of it, for a new file too. Every day is the
+// number of days since 1970-01-01 (UTC).
 //
 // pad keeps what is sealed out of the pages that SQLite shares between rows. When rows move between
 // such pages, SQLite can leave a copy in the unused part of a page, secure_delete or not, and nothing
@@ -138,6 +143,14 @@ CREATE TABLE retired_codes (
 ) WITHOUT ROWID;
 `
 
+// instanceV2 adds the columns at the end of the table, so they stand after pad. Both are NULL while
+// nobody is signed in.
+const instanceV2 = `
+ALTER TABLE ai_connections ADD COLUMN signin_key BLOB;
+ALTER TABLE ai_connections ADD COLUMN signin_step INTEGER;
+PRAGMA user_version = 2;
+`
+
 // recordLife says how long the records of a kind live: day is the SQL expression of the day that
 // counts, keep the number of days after it. id is the column that names a record; of a connection it
 // stays the same when the bearer secret is replaced.
@@ -157,14 +170,15 @@ type Instance struct {
 	log        *slog.Logger
 	maxRecords int
 	shrinkTime time.Duration // tests set a shorter value
+	old        bool          // the file has version 1: there was no space to upgrade it
 	closed     atomic.Bool
 }
 
 // OpenInstance opens <dataDir>/instance.db, or creates it. maxRecords is the most records of each
 // kind, now the server clock in milliseconds. A damaged file → ErrInstanceDamaged, one of a newer
 // version → ErrInstanceNewer; neither is changed. A full disk stops only the creation of the file
-// (ErrStorageFull), never the opening of one that exists. Nothing is deleted here: at the start the
-// clock can still be wrong.
+// (ErrStorageFull), never the opening of one that exists; one of an older version is then upgraded at the
+// next start. Nothing is deleted here: at the start the clock can still be wrong.
 func OpenInstance(ctx context.Context, dataDir string, maxRecords int, now int64, log *slog.Logger) (*Instance, error) {
 	abs, err := filepath.Abs(dataDir)
 	if err != nil {
@@ -176,14 +190,17 @@ func OpenInstance(ctx context.Context, dataDir string, maxRecords int, now int64
 		return nil, mapDiskFull(fmt.Errorf("open instance.db: %w", err))
 	}
 	_ = f.Close() // nothing was written
-	db, err := openInstanceFile(ctx, dsn(path, true))
+	db, old, err := openInstanceFile(ctx, dsn(path, true))
 	if errors.Is(err, ErrStorageFull) {
-		db, err = openInstanceFile(ctx, dsnFullDisk(path))
+		db, old, err = openInstanceFile(ctx, dsnFullDisk(path))
 	}
 	if err != nil {
 		return nil, err
 	}
-	in := &Instance{db: db, log: log, maxRecords: maxRecords, shrinkTime: shrinkTime}
+	if old {
+		log.Error("the disk is full, so instance.db could not be upgraded: AI apps cannot sign in until the server is started again with free space")
+	}
+	in := &Instance{db: db, log: log, maxRecords: maxRecords, shrinkTime: shrinkTime, old: old}
 	for kind := range recordLife {
 		n, err := countRecords(ctx, db, kind, now/dayMillis)
 		if err != nil {
@@ -198,63 +215,83 @@ func OpenInstance(ctx context.Context, dataDir string, maxRecords int, now int64
 	return in, nil
 }
 
-// openInstanceFile opens the file with one connection and creates or checks its tables. dsn is one
-// that does not switch the file to WAL, because auto_vacuum must be set before that.
-func openInstanceFile(ctx context.Context, dsn string) (*sql.DB, error) {
+// openInstanceFile opens the file with one connection and creates, upgrades or checks its tables. dsn is
+// one that does not switch the file to WAL, because auto_vacuum must be set before that. old is as in
+// Instance.
+func openInstanceFile(ctx context.Context, dsn string) (db *sql.DB, old bool, err error) {
 	// secure_delete overwrites deleted content with zeros; temp_store keeps copies of it out of
 	// temporary files.
-	db, err := sql.Open("sqlite", dsn+"&_pragma=secure_delete(ON)&_pragma=temp_store(MEMORY)")
+	db, err = sql.Open("sqlite", dsn+"&_pragma=secure_delete(ON)&_pragma=temp_store(MEMORY)")
 	if err != nil {
-		return nil, fmt.Errorf("open instance.db: %w", err)
+		return nil, false, fmt.Errorf("open instance.db: %w", err)
 	}
 	db.SetMaxOpenConns(1)
-	if err := prepareInstance(ctx, db); err != nil {
+	if old, err = prepareInstance(ctx, db); err != nil {
 		_ = db.Close() // the first error says more
-		return nil, mapInstance(err)
+		return nil, false, mapInstance(err)
 	}
-	return db, nil
+	return db, old, nil
 }
 
-// prepareInstance creates the tables of an empty file, refuses a file it does not know and switches
-// to WAL. Tables and version are written in one transaction, so a file with tables and version 0 is
-// not ours.
-func prepareInstance(ctx context.Context, db *sql.DB) error {
+// prepareInstance creates the tables of an empty file, upgrades an older one, refuses a file it does not
+// know and switches to WAL. Tables and version are written in one transaction, so a file with tables and
+// version 0 is not ours. old is as in Instance.
+func prepareInstance(ctx context.Context, db *sql.DB) (old bool, err error) {
 	var version, tables int
 	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
-		return fmt.Errorf("read user_version: %w", err)
+		return false, fmt.Errorf("read user_version: %w", err)
 	}
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table'`).Scan(&tables); err != nil {
-		return fmt.Errorf("read tables: %w", err)
+		return false, fmt.Errorf("read tables: %w", err)
 	}
 	switch {
 	case version > instanceVersion:
-		return ErrInstanceNewer
+		return false, ErrInstanceNewer
 	case version < 0, version == 0 && tables > 0, version > 0 && tables < instanceTables:
-		return ErrInstanceDamaged
+		return false, ErrInstanceDamaged
+	case version == 1:
+		// Only to read the tables, on any day: damage must show before the file is changed.
+		for kind := range recordLife {
+			if _, err := countRecords(ctx, db, kind, 0); err != nil {
+				return false, err
+			}
+		}
+		err := writeSchema(ctx, db, instanceV2)
+		if old = errors.Is(mapInstance(err), ErrStorageFull); err != nil && !old {
+			return false, err
+		}
 	case version == 0:
 		// Lets emptyWAL give the space of deleted records back; it works only before the first table.
 		// The page size is SQLite's default; pad depends on it.
 		if _, err := db.ExecContext(ctx, `PRAGMA page_size = 4096; PRAGMA auto_vacuum = INCREMENTAL`); err != nil {
-			return fmt.Errorf("set page size and auto_vacuum: %w", err)
+			return false, fmt.Errorf("set page size and auto_vacuum: %w", err)
 		}
-		tx, err := db.BeginTx(ctx, nil)
-		if err != nil {
-			return fmt.Errorf("begin: %w", err)
-		}
-		defer func() { _ = tx.Rollback() }()
-		if _, err := tx.ExecContext(ctx, instanceDDL+fmt.Sprintf("PRAGMA user_version = %d", instanceVersion)); err != nil {
-			return fmt.Errorf("create tables: %w", err)
-		}
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("commit: %w", err)
+		if err := writeSchema(ctx, db, instanceDDL+instanceV2); err != nil {
+			return false, err
 		}
 	}
 	var mode string
 	if err := db.QueryRowContext(ctx, `PRAGMA journal_mode = WAL`).Scan(&mode); err != nil {
-		return fmt.Errorf("set journal_mode: %w", err)
+		return false, fmt.Errorf("set journal_mode: %w", err)
 	}
 	if mode != "wal" {
-		return fmt.Errorf("journal_mode = %q, want wal", mode)
+		return false, fmt.Errorf("journal_mode = %q, want wal", mode)
+	}
+	return old, nil
+}
+
+// writeSchema runs the statements that create or upgrade the tables, in one transaction.
+func writeSchema(ctx context.Context, db *sql.DB, statements string) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, statements); err != nil {
+		return fmt.Errorf("write tables: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit: %w", err)
 	}
 	return nil
 }
@@ -477,10 +514,9 @@ func (in *Instance) ListPiece(ctx context.Context, authHash string, version, off
 	return b, nil
 }
 
-// UseAIConnection returns the AI connection of a call token and notes the day of its use. An unknown
-// or replaced token, or an expired connection → ErrRecordNotFound. A day that cannot be written is
-// logged and does not fail the call.
-func (in *Instance) UseAIConnection(ctx context.Context, tokenHash string, now int64) (rec Record, err error) {
+// AIConnection returns the AI connection of a call token. An unknown or replaced token, or an expired
+// connection → ErrRecordNotFound. It is no use of the connection.
+func (in *Instance) AIConnection(ctx context.Context, tokenHash string, now int64) (rec Record, err error) {
 	defer func() { err = mapInstance(err) }()
 	if in.closed.Load() {
 		return Record{}, ErrClosed
@@ -488,13 +524,19 @@ func (in *Instance) UseAIConnection(ctx context.Context, tokenHash string, now i
 	if !validHash(tokenHash) {
 		return Record{}, ErrBadInput
 	}
-	today := now / dayMillis
+	return in.findConnection(ctx, "token_hash", tokenHash, now/dayMillis, "")
+}
+
+// findConnection returns the AI connection with the value in the column, unless it is expired. more names
+// further columns, which it stores in dest.
+func (in *Instance) findConnection(ctx context.Context, column, value string, today int64, more string, dest ...any) (Record, error) {
 	life := recordLife[AIConnections]
+	var rec Record
 	var lastUsed sql.NullInt64
-	err = in.db.QueryRowContext(ctx,
-		`SELECT connection_id, version, last_used_day, wrapped, mine, list FROM ai_connections
-		 WHERE token_hash = ? AND `+life.day+` > ?`, tokenHash, today-life.keep).
-		Scan(&rec.ConnectionID, &rec.Version, &lastUsed, &rec.Wrapped, &rec.Mine, &rec.List)
+	err := in.db.QueryRowContext(ctx,
+		`SELECT connection_id, version, last_used_day, wrapped, mine, list`+more+` FROM ai_connections
+		 WHERE `+column+` = ? AND `+life.day+` > ?`, value, today-life.keep).
+		Scan(append([]any{&rec.ConnectionID, &rec.Version, &lastUsed, &rec.Wrapped, &rec.Mine, &rec.List}, dest...)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Record{}, ErrRecordNotFound
 	}
@@ -502,7 +544,17 @@ func (in *Instance) UseAIConnection(ctx context.Context, tokenHash string, now i
 		return Record{}, fmt.Errorf("read record: %w", err)
 	}
 	rec.LastUsedDay = dayText(lastUsed)
-	if !lastUsed.Valid || lastUsed.Int64 < today {
+	return rec, nil
+}
+
+// UseAIConnection is AIConnection for a call: it notes the day of the use. A day that cannot be written
+// is logged and does not fail the call.
+func (in *Instance) UseAIConnection(ctx context.Context, tokenHash string, now int64) (Record, error) {
+	rec, err := in.AIConnection(ctx, tokenHash, now)
+	if err != nil {
+		return Record{}, err
+	}
+	if today := now / dayMillis; rec.LastUsedDay < dayText(sql.NullInt64{Int64: today, Valid: true}) {
 		if err := in.noteUse(ctx, tokenHash, today); err != nil {
 			in.log.Warn("note the use of an AI connection", "err", err)
 		}

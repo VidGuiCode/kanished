@@ -21,9 +21,11 @@ const pruneInterval = time.Minute
 // strict address budget (ip), OAuth and metadata a wide one of their own (oauth). Room routes and the other
 // routes of sealed records require authentication: failures use the strict budget, accepted credentials have
 // separate budgets.
-// /mcp does the same with a strict budget of its own (mcp): web AI apps share the addresses of their
-// provider, and a wrong token there must not lock those addresses out of the rest. token has the API
-// tokens and the AI connections, lists the calls of list_boards of a connection.
+// The two endpoints of the consent page use ip as well: a person's browser calls them.
+// /mcp and /oauth/token do the same as the room routes with a strict budget of their own (mcp): web AI apps
+// share the addresses of their provider, and a wrong token there must not lock those addresses out of the
+// rest. token has the API tokens and the AI connections, with their calls and their sign-ins apart, lists
+// the calls of list_boards of a connection.
 type rateLimits struct {
 	ip, link, address, presence, token, mcp, oauth, lists *limits.Limiter
 	trusted                                               []netip.Prefix
@@ -58,6 +60,10 @@ func (l *rateLimits) chargedByRoute(r *http.Request) *limits.Limiter {
 		return l.ip
 	case p == authorizePath: // a page of the web app
 		return nil
+	case p == infoPath || p == consentPath:
+		return l.ip
+	case p == tokenPath && r.Method == http.MethodPost: // handleToken charges it
+		return nil
 	case isOAuthPath(p):
 		return l.oauth
 	}
@@ -88,7 +94,7 @@ func (s *Server) rateLimitIP(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if budget := s.rl.chargedByRoute(r); budget != nil {
 			if ok, retry := budget.Allow(s.clientKey(r)); !ok {
-				if r.URL.Path == registerPath {
+				if r.URL.Path == registerPath { // the 429 of tokenPath is in handleToken
 					writeOAuthLimited(w, retry)
 				} else {
 					writeRateLimited(w, retry)

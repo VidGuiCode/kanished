@@ -190,7 +190,8 @@ compaction to delete old events and reclaim space. New events must fit the room 
   request is limited (any client could send it to skip the limit).
 - **Consequences:** counters live in memory and reset on restart. P4-05 and P4-06 add their
   budgets to `internal/limits`. Since P3-08a OAuth and metadata have a wide address budget of their own
-  (D-017).
+  (D-017). Since P3-08b the requests of the consent page are charged to the strict one again, and
+  `/oauth/token` is charged by what the request brings.
 
 ### D-021 Route-based rate-limit budgets
 - **Date:** 2026-12-12 · **Task:** P4-06 · **Status:** accepted
@@ -200,7 +201,7 @@ compaction to delete old events and reclaim space. New events must fit the room 
 - **Reason:** A shared network can support a classroom. A fabricated authorization header
   cannot change the route's budget.
 - **Consequences:** Since P3-08a OAuth and metadata have a loose address budget of their own instead of
-  the strict one (D-017).
+  the strict one (D-017). Since P3-08b the consent page and `/oauth/token` are exceptions (D-020).
 
 ### D-026 Event data decoded with encoding/json/v2
 - **Date:** 2026-12-03 · **Task:** P2-FIX-01 · **Status:** accepted
@@ -370,6 +371,35 @@ compaction to delete old events and reclaim space. New events must fit the room 
   library: a character is one byte (Latin-1; links are ASCII), and the points that choose the mask differ a little
   from the standard, which changes the picture but not whether it can be read. A text of more than 2331 characters
   throws an error; no link is near that.
+
+### D-036 One sign-in per AI connection, and its tokens are kept by the app only
+- **Date:** 2026-12-24 · **Task:** P3-08b · **Status:** accepted
+- **Decision:** an AI connection has at most one sign-in. `instance.db` holds a random key and a step number for
+  it, nothing else. The access and refresh tokens are sealed with that key and hold the wrap key `W`, their step
+  and an expiry or the hash of the client id (PROTOCOL.md §3.1, §12). A refresh gives the next step, but the
+  same one again when that was given out for the first time less than 10 minutes ago. A token of the step before
+  the newest one works for 10 minutes after the newest was first used; an older one ends the sign-in.
+  `invalid_grant` is only a definite answer, every problem of the server is `503`. When the disk has no space to
+  upgrade `instance.db`, the server uses the old file as it is.
+- **Reason:** apps refresh in several places at once and answers get lost, and the MCP documents do not say how
+  a client copes. Pairs of one step are equal, so neither case needs a rule, nothing is ever pushed out by a
+  limit, and an old copy is recognised however old it is. Three servers of one app that refresh within a second
+  would be two steps apart if every refresh went a step further, and the slowest would end a healthy sign-in. A
+  normal refresh writes nothing. What a person does to the connection ends the sign-in without code of its own,
+  because `W` no longer opens the list. The call token itself in a token would go on working after the sign-in
+  ended; `W` alone opens nothing. An app throws its sign-in away at `invalid_grant`, so a full disk or a clock
+  that is wrong at the start must not give that answer. An upgrade that fails must not take the lists of all
+  people offline.
+- **Rejected:** a table of token hashes with parents and a limit (lost answers and parallel refreshes leave
+  siblings that need rules, and a limit can delete the pair that is in use); the call token as the access token
+  (it never expires, and it could be ended only together with the connection); counting the 10 minutes for the
+  next step from the first use of a step (a pair that lay unused, or a restart, would leave a spent token as
+  good as the newest one, and a thief who has it would not be found).
+- **Consequences:** two copies of the file show how often a sign-in was renewed in between, and a restored
+  backup can bring an ended one back. A stolen refresh token that is used within the 10 minutes is not noticed,
+  nor one that the app spent in a quick row of refreshes, until the next step is used. An app whose parts do not
+  share the newest pair can lose its sign-in, although nobody copied anything. Tokens are 132 and 164 characters
+  long. A version of Kanished before this one refuses the upgraded `instance.db` and leaves it as it is.
 
 ## Workflow
 

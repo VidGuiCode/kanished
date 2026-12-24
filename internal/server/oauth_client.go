@@ -105,6 +105,7 @@ var (
 // are not checked.
 func checkReturnAddress(address string) (problem string) {
 	const wrongKind = "must be https, http on localhost, 127.0.0.1 or [::1], or a private-use scheme with a dot"
+	const capitals = "must have https or http in small letters"
 	for i := range len(address) {
 		if address[i] <= ' ' || address[i] > '~' {
 			return "must have only printable ASCII characters and no spaces"
@@ -130,6 +131,9 @@ func checkReturnAddress(address string) (problem string) {
 		}
 	}
 	switch {
+	// url.Parse makes the scheme small, but addresses are compared as they are written.
+	case (u.Scheme == "https" || u.Scheme == "http") && !strings.HasPrefix(address, u.Scheme+":"):
+		return capitals
 	case u.Scheme == "https":
 	case u.Scheme == "http" && isLoopbackHost(u.Hostname()):
 	case strings.Contains(u.Scheme, "."): // an app on the device (RFC 8252 §7.1); it has no host to check

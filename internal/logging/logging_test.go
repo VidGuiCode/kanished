@@ -55,6 +55,11 @@ func TestRedact(t *testing.T) {
 			"token [redacted] was used",
 		},
 		{
+			"tokens of an app that signed in",
+			"kan_oa_AAECAwQFBgcICQoLDA0ODwAcjJys and kan_or_AAECAwQFBgcICQoLDA0ODwAdzd3t_g4e",
+			"[redacted] and [redacted]",
+		},
+		{
 			"link with a personal code",
 			"see https://board.example.com/my-boards#c=208H44RM2MB1E60S38DHR78Y3WYP for details",
 			"see https://board.example.com/my-boards#[redacted] for details",

@@ -13,13 +13,17 @@ import (
 	"github.com/VidGuiCode/kanished/internal/httpx"
 )
 
-// OAuth for /mcp (PROTOCOL.md §12): how an AI app finds out where to sign in, and how it registers.
-// Registration stores nothing: the client id contains it (oauth_client.go).
+// OAuth for /mcp (PROTOCOL.md §12): the addresses, how an AI app finds out where to sign in, and how it
+// registers. Registration stores nothing: the client id contains it (oauth_client.go). The consent of the
+// person is in oauth_authorize.go, the tokens are in oauth_token.go.
 
 const (
 	oauthPrefix     = "/oauth/"
 	wellKnownPrefix = "/.well-known/"
 	authorizePath   = oauthPrefix + "authorize"
+	infoPath        = authorizePath + "/info"
+	consentPath     = oauthPrefix + "consent"
+	tokenPath       = oauthPrefix + "token"
 	registerPath    = oauthPrefix + "register"
 	resourcePath    = wellKnownPrefix + "oauth-protected-resource"
 	authServerPath  = wellKnownPrefix + "oauth-authorization-server"
@@ -50,9 +54,15 @@ func (s *Server) handleOAuth(w http.ResponseWriter, r *http.Request) {
 	case authServerPath:
 		handle = s.handleAuthServerMetadata
 	case authorizePath:
-		handle = s.serveWeb
+		handle = s.serveAuthorizePage
+	case infoPath:
+		handle = s.handleAuthorizeInfo
 	case registerPath:
 		methods, handle = []string{http.MethodPost}, s.handleRegister
+	case consentPath:
+		methods, handle = []string{http.MethodPost}, s.handleConsent
+	case tokenPath:
+		methods, handle = []string{http.MethodPost}, s.handleToken
 	default:
 		httpx.WriteError(w, http.StatusNotFound, "not_found", "not found")
 		return
@@ -63,6 +73,25 @@ func (s *Server) handleOAuth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	handle(w, r)
+}
+
+// serveAuthorizePage serves the web app for the consent page. An AI app can open that page in a pop-up and
+// wait for it. With "same-origin" the pop-up would lose the page that opened it for good, and the app might
+// never hear that the sign-in is done.
+func (s *Server) serveAuthorizePage(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cross-Origin-Opener-Policy", "unsafe-none")
+	s.serveWeb(w, r)
+}
+
+// closeAfterSecret ends the connection after every answer to a request with a token or a code in its body,
+// also after an error: net/http keeps the buffers of an open connection, and with them what was sent.
+func closeAfterSecret(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == consentPath || r.URL.Path == tokenPath {
+			w.Header().Set("Connection", "close")
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // resourceMetadata says which server gives access to /mcp (RFC 9728).
@@ -101,7 +130,7 @@ func (s *Server) handleAuthServerMetadata(w http.ResponseWriter, r *http.Request
 	writeMetadata(w, authServerMetadata{
 		Issuer:                origin,
 		AuthorizationEndpoint: origin + authorizePath,
-		TokenEndpoint:         origin + oauthPrefix + "token",
+		TokenEndpoint:         origin + tokenPath,
 		RegistrationEndpoint:  origin + registerPath,
 		ResponseTypes:         oauthResponseTypes,
 		GrantTypes:            oauthGrantTypes,

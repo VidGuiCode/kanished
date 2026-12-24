@@ -71,12 +71,13 @@ without a prototype; `constructor` is a valid id, `__proto__` is not).
 
 - **Cipher:** AES-256-GCM, key `K`, 12-byte random nonce per message, 16-byte tag.
 - **Additional data (AAD):** the ASCII string `kanished/1/<roomId>/<purpose>`, where `purpose` is
-  one of `event`, `snapshot`, `token-name`, `presence`; sealed records (§3.1) use four more purposes
-  and another id in place of the room id. A blob from one room, record or purpose never decrypts in
+  one of `event`, `snapshot`, `token-name`, `presence`; sealed records and the tokens of OAuth (§3.1) use
+  six more purposes and another id in place of the room id. A blob from one room, record or purpose never decrypts in
   another.
 - **Blob:** `b64u( 0x01 || nonce(12) || ciphertext+tag )`. The first byte is the format version.
   Any other version byte → error `unsupported_blob_version`.
-- Plaintext inside a blob is UTF-8 JSON (exception: the two key purposes of §3.1 hold 32 raw bytes).
+- Plaintext inside a blob is UTF-8 JSON (exception: the two key purposes and the two
+  token purposes of §3.1 hold raw bytes).
 - Decryption failure (wrong key, damaged data, wrong AAD) is an error value, never a crash
   (FR-E2E-05). The client shows "This link's key does not match this room" or "Some data could not
   be read" and keeps everything else working.
@@ -102,6 +103,14 @@ HKDF-SHA256 with UTF-8 `salt` and `info` and 32 bytes of output.
   payload" (exact names, the last of a duplicate name, broken text as U+FFFD, no byte order mark).
 - An `ai-key` or `ai-owner-key` plaintext of another length than 32 bytes is `bad_key`. Every other
   refused content is `bad_blob`.
+
+**Tokens of OAuth (§12).** Two more purposes seal the tokens of an AI app that signed in, with the sign-in
+key of its AI connection. Only the server makes and opens them, so they are not in the shared vectors.
+
+| Purpose | Id in the AAD | Plaintext, integers big-endian | Length |
+|---|---|---|---|
+| `oauth-access` | connection id | `W` (32 bytes), step (8 bytes), expiry in ms (8 bytes) | 48 bytes |
+| `oauth-refresh` | connection id | `W` (32 bytes), step (8 bytes), SHA-256 of the client id (32 bytes) | 72 bytes |
 
 ## 4. Events
 
@@ -591,8 +600,11 @@ meantime, the answer ends before that length; the client then reads it again.
   more.
 - **Storage:** tables `ai_connections` and `my_boards` in `/data/instance.db` (primary key
   `hash(auth)`, without a row id) and `retired_codes`. They hold no room id, name, address or exact
-  time. Sealed content that was replaced or deleted is overwritten, and the WAL is emptied after each
-  such change. At most an old hash or connection id can stay in an unused part of the file until
+  time. `ai_connections` also has the sign-in key and the step number of an AI app that signed in (§12). The
+  key opens nothing without a token that the AI app has. The first step is random, so one file says nothing;
+  two copies of it show how often a sign-in was renewed in between.
+  Sealed content and sign-in keys that were replaced or deleted are overwritten, and the WAL is emptied
+  after each such change. At most an old hash or connection id can stay in an unused part of the file until
   SQLite writes there again.
 - **Expiry:** an AI connection has the day of its last `/mcp` call (`lastUsedDay`) and of its creation
   or last write; it is deleted 90 days after the later one, and a `GET` changes neither. A person's list
@@ -603,8 +615,11 @@ meantime, the answer ends before that length; the client then reads it again.
 - When the server cannot use `instance.db` (damaged, or written by a newer version), it leaves the file as
   it is and logs why. Every request of §6.4 and §6.5 with a well-formed
   bearer is then `503 storage_unavailable`; rooms work as usual.
-- Restoring a backup of the server brings back tokens and codes that were replaced since; the guide for
-  operators says so.
+- A file from before sign-ins (version 1) is upgraded at the start. When the disk has no space for that, the
+  server uses it as it is until the next start: everything works but the sign-in of §12, which gets `503`: a consent
+  with `allow` and every token.
+- Restoring a backup of the server brings back tokens, codes and sign-ins that were replaced or ended since;
+  the guide for operators says so.
 
 ## 7. Server-Sent Events
 
@@ -754,9 +769,9 @@ still know it, only to say what to do instead. Nothing makes one any more.
 ### 9.2 AI connections
 
 One AI connection lets one web AI app (claude.ai, for example) work on the boards a person chose. The
-person gives the app one token; boards are added and removed later without touching the app. The formats,
-the routes (§6.4), `/mcp` (§11.2) and the page (§9.6) are in the code; of OAuth (§12) only the metadata and
-the registration are.
+person gives the app one token, or the app signs in (§12); boards are added and removed later without touching
+the app. The formats, the routes (§6.4), `/mcp` (§11.2) and the page (§9.6) are in the code; of OAuth (§12)
+everything but the page to sign in on.
 
 | Value | Made from | Held by |
 |---|---|---|
@@ -765,7 +780,7 @@ the registration are.
 | `auth` | `HKDF(X, "kanished ai v1", "manage")` | browser; the bearer of `/api/v1/ai-connection`; the server stores its hash |
 | `M` owner key | `HKDF(X, "kanished ai v1", "owner")` | browser |
 | `T` call token | 32 random bytes | the AI app; the server stores `hash(T)` |
-| `W` wrap key | `HKDF(T, "kanished ai v1", "wrap")` | derived during a call |
+| `W` wrap key | `HKDF(T, "kanished ai v1", "wrap")` | derived during a call; for an app that signed in: sealed in its tokens, and at most 60 s in the server's memory for a code (§12) |
 | `L` list key | 32 random bytes, new with every token | browser; the server in memory during a call |
 
 - **Token string:** `kan_ai_` + `b64u(T)`, exactly 50 characters. It names no server, room or key.
@@ -784,10 +799,13 @@ the registration are.
 - Unknown fields are ignored by the server and kept by a browser that rewrites the list.
 - A new token makes a new `T` and a new `L`. A new `X` (after a new personal code) keeps `T` and `L` and
   replaces `auth` and `mine`.
-- **What the server can read:** nothing while no call runs, except that it holds `T` in memory for at most
-  60 s while an AI app is being connected with OAuth (§12). During a call it holds `T`, `L`, the list and
-  the board that the call opens, in memory only. Never log, store or put into an error: `T`, `X`, `auth`,
-  a key, an entry of the list.
+- **What the server can read:** nothing while no call runs. When an AI app is connected with OAuth (§12), `T`
+  is in memory only while the consent request runs. `W`, which opens the list only together with the server's
+  file, is kept in memory for at most 60 s for the code, and after that only sealed inside the tokens that
+  the AI app holds. During a call the server holds `T` or an access token, `W`, `L`, the list and
+  the board that the call opens, in memory only. Never log, store or put into an error: `T`, `W`, `X`, `auth`,
+  a token, a code, a key, an entry of the list. Of all
+  these only the sign-in key of §12 is in the file as it is.
 
 ### 9.3 Personal code and the person's list
 
@@ -1134,7 +1152,7 @@ idempotent: browsers that merge the same lists in any order end with the same on
 |---|---|---|
 | 400 | `bad_request` | malformed JSON, missing or invalid field (message names the field) |
 | 401 | `unauthorized` | no or unknown credential |
-| 403 | `forbidden` | credential's role is not allowed; a `web` token on a room route (§6.1); a proof that fails (§6.6) |
+| 403 | `forbidden` | credential's role is not allowed; a `web` token on a room route (§6.1); a proof that fails (§6.6); a consent sent by another website (§12) |
 | 403 | `create_password_required` | room creation needs the password |
 | 403 | `room_limit_reached` | `KANISHED_MAX_ROOMS` reached |
 | 403 | `token_limit_reached` | `KANISHED_MAX_TOKENS_PER_ROOM` reached |
@@ -1146,11 +1164,11 @@ idempotent: browsers that merge the same lists in any order end with the same on
 | 409 | `outdated_client` | a snapshot from an older format version (§4.6); message "This page is out of date. Reload to continue." |
 | 410 | `gone` | a personal code that was replaced or deleted (§6.5) |
 | 413 | `payload_too_large` | body or blob over its limit |
-| 415 | `unsupported_media_type` | `POST /oauth/consent` without `Content-Type: application/json` |
-| 429 | `rate_limited` | any rate or daily creation limit in DESIGN.md §Limits, new sealed records and new codes (§6.6), too many open streams (§7), or an upload over 8 KiB that finds no free memory, arrives too slowly while others need it, or gives way to an older one. `Retry-After` gives the seconds to wait. `POST /oauth/register` has a form of its own (§12) |
+| 415 | `unsupported_media_type` | `POST /oauth/consent` without `Content-Type: application/json` (§12) |
+| 429 | `rate_limited` | any rate or daily creation limit in DESIGN.md §Limits, new sealed records and new codes (§6.6), too many open streams (§7), or an upload over 8 KiB that finds no free memory, arrives too slowly while others need it, or gives way to an older one. `Retry-After` gives the seconds to wait. `POST /oauth/register` and `POST /oauth/token` have a form of their own (§12) |
 | 507 | `room_full` / `storage_full` | room size or total storage limit |
 | 500 | `internal` | anything else (message never contains details) |
-| 503 | `storage_unavailable` / `web_not_built` | the data folder, or `instance.db` (§6.6), cannot be used / the web app is missing in this build |
+| 503 | `storage_unavailable` / `web_not_built` | the data folder, or `instance.db` (§6.6), cannot be used (`POST /oauth/token` has a form of its own, §12) / the web app is missing in this build |
 
 ## 11. MCP tools
 
@@ -1236,13 +1254,17 @@ length limits count that text.
 
 ### 11.2 `/mcp`
 
-1. Only `Authorization: Bearer kan_ai_…` (§9.2). No header → `401` with `WWW-Authenticate` (§12), not
+1. Only `Authorization: Bearer` with a call token `kan_ai_…` (§9.2) or the access token `kan_oa_…` of an app
+   that signed in (§12). No header → `401` with `WWW-Authenticate` (§12), not
    charged. Anything else → charged to a strict budget of its own for `/mcp` (the size of the strict
-   address budget), then `401`. `kan_web_…` and `kan_local_…` get a sentence that says what to do.
-2. `hash(T)` finds the connection, `T` gives `W`, `W` opens `L`, `L` opens the list. A list that does not
-   open → `500 internal`, logged without content. The connection is read twice: before the body, and again
+   address budget), then `401`. `kan_web_…`, `kan_local_…` and `kan_or_…` get a sentence that says what to do.
+   An access token that is only expired is a real one: `401`, charged to the budget of its connection (rule 4).
+2. `hash(T)` finds the connection and `T` gives `W`; an access token names the connection and holds `W`. `W`
+   opens `L`, `L` opens the list. A call token whose `W` does not open `L`, or a list that does not
+   open → `500 internal`, logged without content; an access token whose `W` does not open `L` is from before a
+   new call token → `401`. The connection is read twice: before the body, and again
    when the whole body has arrived. The second one counts, so a request that holds back its body cannot use
-   a token or a list that was replaced meanwhile. The second read is not charged.
+   a token, a sign-in or a list that was replaced, ended or expired meanwhile. The second read is not charged.
 3. The room is checked on **every** call: `hash(s)` of the entry must be a token of the room with the same
    token id, of kind `web` and not revoked. The rights come from the room file, never from the list or the
    connection. Else the tool says "The board X is not open to this AI app any more."
@@ -1285,7 +1307,8 @@ length limits count that text.
     no answer has a CORS header, so a page on another site can neither send a token nor read an answer.
     `Origin`, `Sec-Fetch-Site` and `Host` are not checked: programs send them too, and a reverse proxy on the
     same machine connects to `127.0.0.1` with the public host.
-11. While `instance.db` cannot be used, a well-formed token gets `503 storage_unavailable`, not charged.
+11. While `instance.db` cannot be used, a well-formed token gets `503 storage_unavailable`, not charged. The same
+    for an access token while the file could not be upgraded for sign-ins (§6.6).
     A call that waits for a place ends when the AI app hangs up or the server stops. One that has opened its
     board runs to its end within its 20 s, so that a change is not left half done; when the server stops, it
     has 5 s more. The tool then says "The Kanished server is being restarted. Try again in a moment."
@@ -1293,10 +1316,12 @@ length limits count that text.
 ## 12. OAuth for `/mcp` (FR-MCP-10)
 
 Minimal OAuth 2.1 so claude.ai can connect without request headers. Added by P3-08a (metadata,
-registration), P3-08b (consent endpoints, codes, token) and P3-08c (consent page). `<origin>` is
+registration), P3-08b (consent endpoints, codes, tokens) and P3-08c (consent page). `<origin>` is
 `KANISHED_PUBLIC_URL` when set, else derived from the request (scheme + host). All clients are
 public (PKCE, no client secret). OAuth endpoints answer errors in the RFC 6749 format
-`{"error":"<code>","error_description":"<sentence>"}`; the two consent endpoints (our own) use §10.
+`{"error":"<code>","error_description":"<sentence>"}` with `400` unless another status is named; the two
+consent endpoints (our own) use §10. Every answer under `/oauth/` except the page has
+`Cache-Control: no-store`, and every answer to `POST /oauth/token` also `Pragma: no-cache` (RFC 6749 §5.1).
 
 - **Other addresses:** every other request under `/.well-known/` and `/oauth/` → `404 not_found`, and a
   known address with another method → `405 method_not_allowed` with `Allow`, both as JSON in the form of
@@ -1306,7 +1331,14 @@ public (PKCE, no client secret). OAuth endpoints answer errors in the RFC 6749 f
 - **Budgets:** the metadata, `/oauth/register` and the addresses that do not exist have a budget
   per address of their own with the size of `KANISHED_RATE_LIMIT_ADDRESS`: all people with the same web AI app
   share its addresses, and requests without a credential must not use up what links need. The page is free.
-  `429` of `/oauth/register` is
+  The two consent endpoints come from the person's browser and count for the strict address budget.
+  `/oauth/token` is not charged by its address: a real code or refresh token is charged to a budget of its AI
+  connection with the size of `KANISHED_RATE_LIMIT_TOKEN`, apart from that of its calls, and everything that is
+  refused before one is found to the budget for wrong tokens at `/mcp` (§11.2 rule 1). Its `503` is never charged
+  to the address; its connection has paid when the server could still find out that the code or token is a real
+  one, which it cannot without a usable `instance.db`. So a stranger with the
+  same address cannot keep an app from renewing its tokens.
+  `429` of `/oauth/register` and `/oauth/token` is
   `{"error":"temporarily_unavailable","error_description":"…"}` with `Retry-After`; the others have the form
   of §10.
 - **Metadata** (`Cache-Control: max-age=300`):
@@ -1326,7 +1358,8 @@ public (PKCE, no client secret). OAuth endpoints answer errors in the RFC 6749 f
 - **Return addresses:** all of one client together have at most 2 000 characters. Each has only printable
   ASCII without spaces, no fragment (also no empty one), no user info, and no `code`, `state`, `iss` or
   `error` in its query, which must be readable (no bad `%` escape, no `;`). It is one of:
-  - `https` with a host, or `http` with the host `localhost`, `127.0.0.1` or `[::1]`, written exactly so.
+  - `https` with a host, or `http` with the host `localhost`, `127.0.0.1` or `[::1]`. Both schemes and these
+    three hosts are written exactly so, in small letters: addresses are compared as they are written.
     The host is a name of `[A-Za-z0-9._-]` or an IP address, never with `%` escapes. A host whose last part is
     a number, decimal or `0x…`, must be an IPv4 address in the usual form `a.b.c.d`, because a browser reads
     `2130706433` and `0x7f.1` as `127.0.0.1`. The port, when there is a `:`, is from 1 to 65535;
@@ -1341,49 +1374,125 @@ public (PKCE, no client secret). OAuth endpoints answer errors in the RFC 6749 f
   like a registration and makes it again; anything that does not give the same text is an unknown client. It is
   no secret and not signed: a made-up one gives nothing that an open registration would not give.
 
-**Not in the code yet:** everything below in this section, except the address of the page and the `401` of
-`/mcp`. P3-08b replaces the rules for tokens, codes and `redirect_uri` that stand here: the app will get
-access tokens that expire and refresh tokens, as the metadata already says, and not the token of the AI
-connection.
+- **An authorization request** is the query of `/oauth/authorize` as the app wrote it, **without** the `?`: for the
+  page that is `location.search` without its first character. A parameter without a value counts as not sent
+  (RFC 6749 §3.1), for example `state=`, `resource=` or `redirect_uri=`; the same at `/oauth/token`. The two
+  consent endpoints read the request in this order:
+  1. A query that cannot be read, or with two `client_id` or `redirect_uri`; a `client_id` that is no
+     registration; a `redirect_uri` that is not a registered one: **fatal**, nobody is sent anywhere.
+     `redirect_uri` may be missing when the client has exactly one return address. Else it equals a
+     registered one byte for byte, or, when that is `http` on `localhost`, `127.0.0.1` or `[::1]`, in
+     everything but the port: a program on the person's device takes another free port every time. The host
+     stays the registered one: `localhost` is not `127.0.0.1`.
+  2. Everything else is told to the app **at its return address**, with `error` and `error_description`:
+     `response_type`, `code_challenge`, `code_challenge_method` or `state` given twice → `invalid_request`;
+     `response_type` not `code` → `unsupported_response_type`; `code_challenge` not 43 characters of
+     `[A-Za-z0-9_-]`, or `code_challenge_method` not `S256` → `invalid_request`; a `resource` that is not
+     `<origin>/mcp`, with or without a `/` at the end → `invalid_target`; a `state` over 2 000 bytes →
+     `invalid_request`. Other parameters, `scope` too, are ignored.
+- **The answer to the app** is its return address with `code`, or `error` and `error_description`, then
+  `state` when the request had one, then `iss=<origin>` (RFC 9207). They are added to the query as encoded
+  text, after `&` when it is not empty. What the app registered stays as it is, byte for byte.
+- **The page `GET /oauth/authorize`** has `Cross-Origin-Opener-Policy: unsafe-none`. An app can open it in a
+  pop-up, which would lose the window that opened it with the `same-origin` of all other pages. No page of
+  Kanished can be put into a frame. **Not in the code yet:** the page itself. The address
+  serves the web app, which does not know it.
+- **`GET /oauth/authorize/info?<authorization request>`** is for the page:
+  - fatal → `400 bad_request` with a sentence for the person;
+  - an error for the app → `200 {"redirectUri","redirectTo"}`: the return address, and the same with the
+    error;
+  - a good request → `200 {"clientName","redirectUri"}`. The name can be empty, and it is what the app says
+    about itself: control and direction characters are not removed.
+- **`POST /oauth/consent`** (JSON, body ≤ 16 KiB) is for the page:
+  `{"query":"<authorization request>","decision":"allow" or "deny","token":"kan_ai_…"}`, no other field.
+  - A request from a page of another website → `403 forbidden` (`Sec-Fetch-Site`, else `Origin`; `<origin>`
+    counts as this site). Another `Content-Type` than `application/json` → `415 unsupported_media_type`.
+  - The request is read again: fatal and an error for the app are answered as by `info`.
+  - `deny` → `200 {"redirectTo"}` with `error=access_denied`, without `error_description`. `token` is ignored
+    and may be missing.
+  - `allow`: `token` is the call token `T` (§9.2) of an AI connection that is on this server and whose `W`
+    opens `wrapped`. Else `400 bad_request` with a sentence. → `200 {"redirectTo"}` with `code`. This is no
+    use of the connection. When `instance.db` cannot be used or could not be upgraded for sign-ins (§6.6) →
+    `503 storage_unavailable`: there is no code that the app could not exchange.
+- **Code:** 32 random bytes, `b64u`. It works once and for 60 s, and an AI connection has at most one: the next
+  consent ends the one before. The server keeps for it, in memory only: the hashes of the code and of the
+  client id, the return address, the `code_challenge`, the connection id, the time and `W`, which is wiped
+  when the code is used or its time is over. `T` is in memory only while the consent request runs. A second use
+  of a code is refused and, other than RFC 6749 §4.1.2 advises, does not end the tokens of the first: the server
+  keeps nothing of a used code, and a stolen one is useless without the `code_verifier`.
+- **One sign-in per AI connection.** The server keeps two values for it in `instance.db`: the sign-in key
+  `Ks`, 32 random bytes, and the step `g`. It keeps no token, no hash of one, no expiry and no client id.
+  A pair of tokens has a step `n`, and is sealed for the app (§3.1):
+  - access token: `kan_oa_` + `c` + seal(`Ks`, `c`, `oauth-access`, `W` ‖ `n` ‖ expiry), 132 characters;
+  - refresh token: `kan_or_` + `c` + seal(`Ks`, `c`, `oauth-refresh`, `W` ‖ `n` ‖ SHA-256(client id)), 164
+    characters.
 
-- **`GET /oauth/authorize`** — consent page served by the web app (SPA route). Its query is
-  validated in this order: unknown `client_id` → **fatal** (no redirect); `redirect_uri` absent
-  with exactly one registered URI → that one, else it must equal a registered URI byte for byte →
-  else **fatal**. Then errors are **redirected** to `redirect_uri` with `error`,
-  `error_description`, `state` (if given) and `iss=<origin>` (RFC 9207):
-  `response_type != code` → `unsupported_response_type`; `code_challenge` not 43 chars of
-  `[A-Za-z0-9_-]` → `invalid_request`; `code_challenge_method != S256` → `invalid_request`;
-  `resource` present and not `<origin>/mcp` (trailing `/` accepted) → `invalid_target`; `state`
-  longer than 2 000 → `invalid_request`.
-- **Consent endpoints** (used only by the consent page):
-  - `GET /oauth/authorize/info?<the same query as /oauth/authorize>` → fatal: `400 bad_request`
-    with the sentence; redirect error: `200 {"redirectTo":"…"}`; valid:
-    `200 {"clientName":"<name or ''>","redirectHost":"<host of redirect_uri>"}`.
-  - `POST /oauth/consent` — JSON body ≤ 16 KiB, `Content-Type: application/json` required (else
-    `415 unsupported_media_type`), cross-site browser POSTs refused (`Sec-Fetch-Site`/`Origin`).
-    Body `{"query":"<location.search without ?>","decision":"allow"|"deny","token":"kan_ai_…"}`.
-    The query is validated as above (fatal → `400`; redirect error → `200 {redirectTo}`).
-    `deny` → `200 {"redirectTo":"<redirect_uri>?error=access_denied&state=…&iss=…"}`. `allow`: the
-    token must be well formed (§9.2) and belong to a stored AI connection; else `400 bad_request` with a
-    plain sentence. OK → `200 {"redirectTo":"<redirect_uri>?code=<code>&state=…&iss=<origin>"}`.
-    Too many pending codes (10 000) → `503 storage_unavailable`.
-  - The consent page first connects (§9.6 "Connect": a new AI connection with the boards the person
-    ticks) and then sends its token with `allow`. When the consent fails after a connection was made,
-    the browser disconnects it again.
-- **`POST /oauth/token`** (`application/x-www-form-urlencoded`, body ≤ 16 KiB):
-  `grant_type=authorization_code` (else `unsupported_grant_type`), `code` (single use: removed even
-  if a later check fails; unknown or expired → `invalid_grant`), `client_id` and `redirect_uri`
-  equal to the code's (else `invalid_grant`), `code_verifier` 43–128 chars of `[A-Za-z0-9-._~]`
-  (else `invalid_request`) with `b64u(SHA-256(verifier)) == code_challenge` (else
-  `invalid_grant`), `resource` checked as above. Success `200`, headers `Cache-Control: no-store`,
-  `Pragma: no-cache`: `{"access_token":"<kan_ai_…>","token_type":"Bearer"}` — the access token
-  **is the token of the AI connection itself**; no `refresh_token`, no `expires_in`, no `scope`.
-- The authorization code (32 random bytes, `b64u`) maps to that token **in memory only**,
-  expires after 60 s, single use; its bytes are zeroed when it is taken or expires.
-- `/mcp` without a valid credential returns `401` with
-  `WWW-Authenticate: Bearer resource_metadata="<origin>/.well-known/oauth-protected-resource"`.
-- The server never stores the token or a key it could read a board with. Disconnecting the AI connection
-  ends all access; revoking the `web` token of one room ends access to that room.
+  A token is valid only when the connection `c` exists, `Ks` opens the token, and its `W` opens `wrapped`. So
+  a new call token (§6.4) and the end of the connection end the sign-in at once, without a rule of their own.
+  `Ks` opens nothing without a token that the app has, and a token opens nothing without the server's file.
+- **`POST /oauth/token`** (`application/x-www-form-urlencoded`, body ≤ 16 KiB; parameters in the address do not
+  count). `grant_type`, `client_id` and the parameters named below at most once each, else `invalid_request`.
+  Another `grant_type` than these two → `unsupported_grant_type`. No `client_id`, `code` or `refresh_token` →
+  `invalid_request`. `resource` may be there several times, each as above, else `invalid_target`. Others, `scope`
+  too, are ignored. → `200 {"access_token","token_type":"Bearer","expires_in":3600,"refresh_token"}`.
+  - **`grant_type=authorization_code`** with `code` and `code_verifier`. The code is used up by the first
+    request that names it, also when that is refused, but not when it is refused for a reason of the
+    paragraph above or because `instance.db` cannot be used. Unknown, used or older than 60 s, or another
+    `client_id` → `invalid_grant`. `redirect_uri` may be missing (OAuth 2.1); when it is there it equals the return
+    address of the authorization request byte for byte, else `invalid_grant`. `code_verifier` has 43 to 128
+    characters of `[A-Za-z0-9._~-]`, else `invalid_request`, and `b64u(SHA-256(code_verifier)) = code_challenge`,
+    else `invalid_grant`. The connection must still exist with the same call token, else `invalid_grant`. The
+    sign-in gets a new `Ks` and a random `g` below 2^40, which ends the one before, and the pair has the step `g`.
+  - **`grant_type=refresh_token`** with `refresh_token`. Not valid, or another `client_id` →
+    `invalid_grant`, and nothing changes. Else its step `n` decides:
+    - `n > g`: the pair is used for the first time. `g` becomes `n`.
+    - `n = g`: nothing changes.
+    - `n = g − 1`: accepted for 10 minutes after the pair with the step `g` was first used, because the
+      parts of an app do not all learn of a new pair at once. The time is in memory: one that is missing
+      counts from the start of the server. While a newer step cannot be written (a full disk), `g` stays as it
+      is, and so the refresh token of the step `g` is accepted for that long. When the newer step is written at
+      last, its 10 minutes count from its real first use, so they can be over already.
+    - every other `n`: an old copy, which somebody else may have. The sign-in ends (`Ks` is deleted) →
+      `invalid_grant`. The connection and its boards stay, and the person signs in again.
+
+    An accepted refresh gives a pair with the step
+    - `g`, when `n = g − 1`, or when the server gave out the step `g` for the first time less than 10 minutes ago;
+    - `g + 1` in every other case, also when the server does not know the time. So the first refresh after an
+      exchange always gives `g + 1`: only a pair that a refresh gave out has a time. The time is in memory, and the
+      server forgets it at a restart. When the step `g + 1` was given out before, but 10 minutes or more ago, its
+      time starts again.
+
+    All pairs of one step are worth the same: parallel refreshes and an answer that got lost change nothing.
+    A step stays the newest for 10 minutes, because several servers of one app can refresh within a second:
+    the first with `n`, the second already with the answer to that, and then a slow one with `n` again. If each
+    answer went a step further, the slow one would be two steps back and look like a copy. The time counts from
+    giving out the step, not from its first use: a pair can lie unused for hours, and if the refresh token that
+    is then spent gave its own step again, a copy of it would stay as good as the newest one.
+  - **Reuse of an old refresh token ends the sign-in. It is not noticed when it happens within 10 minutes
+    after the newer pair was first used**, nor while the newest pair still has the step of the old one, because
+    the app refreshed twice within 10 minutes.
+  - **All parts of an app must share the newest pair.** A part that keeps a pair of its own ends the sign-in when
+    it is more than 10 minutes behind the others. So does a part that writes an older pair back over a newer one.
+    Two cases are rare enough to accept: two refreshes at the same moment exactly 10 minutes after the pair was
+    given out, when the answer with the lower step is stored last; and several servers that refresh within the
+    same second in which Kanished restarts.
+  - A refresh is no use of the AI connection (§6.6 "Expiry"); only a call to `/mcp` is.
+- **`invalid_grant` is only a definite answer**, because an app throws its sign-in away. When `instance.db`
+  cannot be used or written, and when the connection is over its 90 days but still in the file (the clock
+  can be wrong) → `503 temporarily_unavailable`, and a refresh has used up nothing. The total storage limit
+  does not count here.
+- **An access token at `/mcp`** (§11.2) works until its expiry, also after a newer pair was used. An expiry
+  more than 65 minutes ahead comes from a wrong clock and counts as expired. The 5 minutes over the hour are for a
+  clock that is set back a little after the token was made; the end of the hour is exact. The first use of a token with
+  `n > g` sets `g = n`, like a refresh; when that cannot be written, the call goes on.
+- **`401` of `/mcp`** has
+  `WWW-Authenticate: Bearer resource_metadata="<origin>/.well-known/oauth-protected-resource"`. For an access
+  token that is expired or not valid, and for a refresh token, `, error="invalid_token"` follows: the app
+  refreshes, or asks the person to sign in again.
+- **What stays in memory:** every answer of `/oauth/consent` and `/oauth/token`, errors too, has
+  `Connection: close`, for the reason of §11.2 rule 7. The bytes of a body and of keys are wiped. The texts
+  that are read from a form or from JSON, and the copies inside Go's crypto library, cannot be wiped, only
+  dropped.
 
 ## 13. Test vectors (`testdata/vectors/`)
 

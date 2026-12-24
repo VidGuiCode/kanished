@@ -202,14 +202,17 @@ func TestMCPChangedWhileBodyArrives(t *testing.T) {
 		b := newWebBoard(t, s, "edit")
 		return b, connectApp(t, s, b)
 	}
-	send := func(a *aiApp, meanwhile func()) *httptest.ResponseRecorder {
+	sendWith := func(a *aiApp, token string, meanwhile func()) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("POST", mcpPath, &heldBody{strings.NewReader(create), meanwhile})
-		req.Header.Set("Authorization", "Bearer "+a.token.String())
+		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json, text/event-stream")
 		rec := httptest.NewRecorder()
 		a.s.Handler().ServeHTTP(rec, req)
 		return rec
+	}
+	send := func(a *aiApp, meanwhile func()) *httptest.ResponseRecorder {
+		return sendWith(a, a.token.String(), meanwhile)
 	}
 	unchanged := func(t *testing.T, b *webBoard) {
 		t.Helper()
@@ -268,6 +271,53 @@ func TestMCPChangedWhileBodyArrives(t *testing.T) {
 		}), 503, "storage_unavailable")
 		unchanged(t, b)
 	})
+
+	// The same with the access token of an app that signed in.
+	for name, c := range map[string]struct {
+		meanwhile     func(t *testing.T, a *signedInApp, clock *fakeClock)
+		message, used string
+	}{
+		"signed in again":        {func(t *testing.T, a *signedInApp, _ *fakeClock) { a.signIn(t) }, mcpEndedSignIn, "2026-12-23"},
+		"a new token, signed in": {func(t *testing.T, a *signedInApp, _ *fakeClock) { a.newToken(t) }, mcpEndedSignIn, "2026-12-23"},
+		"disconnected, signed in": {func(t *testing.T, a *signedInApp, _ *fakeClock) {
+			if rec := sendJSON(t, a.s, "DELETE", aiPath, a.auth, nil); rec.Code != 204 {
+				t.Errorf("disconnect: %d", rec.Code)
+			}
+		}, mcpEndedSignIn, ""},
+		"the token expired": {func(_ *testing.T, _ *signedInApp, clock *fakeClock) { clock.add(time.Hour) }, mcpExpiredToken, "2026-12-23"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, clock := newRecordServer(t, io.Discard, nil)
+			b := newWebBoard(t, s, "edit")
+			app := newSignedInApp(t, s, b)
+			clock.add(11*time.Hour + 30*time.Minute) // half an hour before midnight
+			p := app.signIn(t)
+			// Room for one wrong token of the address and for two calls of the connection.
+			s.rl.mcp = limits.NewLimiter(config.RateLimit{N: 1, Per: 1000 * time.Hour}, limits.DefaultMaxKeys, s.now)
+			s.rl.token = limits.NewLimiter(config.RateLimit{N: 2, Per: 1000 * time.Hour}, limits.DefaultMaxKeys, s.now)
+			rec := sendWith(app.aiApp, p.AccessToken, func() {
+				clock.add(45 * time.Minute)
+				c.meanwhile(t, app, clock)
+			})
+			if msg := wantError(t, name, rec, 401, "unauthorized"); msg != c.message || rec.Header().Get("WWW-Authenticate") != signInAgain {
+				t.Errorf("%q %q", msg, rec.Header().Get("WWW-Authenticate"))
+			}
+			if day := app.lastUsed(t); day != c.used {
+				t.Errorf("last used %q, but the call after midnight was refused", day)
+			}
+			// The first look at the token was charged to the connection, the second to nobody.
+			if ok, _ := s.rl.mcp.Allow(s.clientKey(httptest.NewRequest("POST", mcpPath, nil))); !ok {
+				t.Error("the address paid for a token that was good when the request began")
+			}
+			if ok, _ := s.rl.token.Allow("ai:" + app.id); !ok {
+				t.Error("the connection paid twice")
+			}
+			if ok, _ := s.rl.token.Allow("ai:" + app.id); ok {
+				t.Error("the connection paid nothing")
+			}
+			unchanged(t, b)
+		})
+	}
 }
 
 // TestMCPHidesTheToken: neither the library with the tools nor the request that waits for its client has

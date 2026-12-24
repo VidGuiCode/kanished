@@ -20,10 +20,11 @@ import (
 	"github.com/VidGuiCode/kanished/internal/store"
 )
 
-// /mcp is the address of web AI apps (PROTOCOL.md §11.2). Every request brings the token of an AI
-// connection and is a call of its own: it opens the connection's list, runs at most one tool on one
-// board (mcp_room.go) and drops everything. A browser sends the token by itself for no page, so a page
-// on another site gains nothing here: there is no cookie, and no answer allows a foreign origin (CORS).
+// /mcp is the address of web AI apps (PROTOCOL.md §11.2). Every request brings a token of an AI
+// connection, its call token or the access token of an app that signed in (§12), and is a call of its
+// own: it opens the connection's list, runs at most one tool on one board (mcp_room.go) and drops
+// everything. A browser sends the token by itself for no page, so a page on another site gains nothing
+// here: there is no cookie, and no answer allows a foreign origin (CORS).
 
 const (
 	mcpPath = "/mcp"
@@ -41,7 +42,13 @@ const (
 	mcpRetiredToken = "Tokens that begin with kan_web_ are not used any more. Connect the AI app again in Kanished and give it the new token."
 	mcpBadToken     = "This is not the token of an AI app. Copy it again from Kanished."
 	mcpUnknownToken = "This token is not valid any more. The AI app was disconnected, got a new token or was not used for 90 days. Connect it again in Kanished."
+	mcpEndedSignIn  = "This sign-in is not valid any more. Connect the AI app again."
+	mcpExpiredToken = "This access token has expired. The AI app gets a new one with its refresh token."
+	mcpRefreshToken = "This is a refresh token. It is only for getting a new access token."
 )
+
+// errAccessExpired is the error of openBearer for an access token that is over its hour.
+var errAccessExpired = errors.New("the access token has expired")
 
 // mcpServerKey is the context key of the MCP server of a request.
 type mcpServerKey struct{}
@@ -85,8 +92,8 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request, sdk http.Hand
 // the whole body is there, so a slow client cannot make the server hold it. When ok is false, the
 // answer is written already. The caller calls release when the answer is sent.
 func (s *Server) runMCP(w http.ResponseWriter, r *http.Request, sdk http.Handler) (a *answer, release func(), ok bool) {
-	token, ok := s.authenticateMCP(w, r)
-	defer clear(token[:])
+	bearer, ok := s.authenticateMCP(w, r)
+	defer bearer.wipe()
 	// Nobody needs the header any more: the SDK hands the headers to the tools, and the request is in
 	// memory until its answer is sent.
 	r.Header.Del("Authorization")
@@ -104,16 +111,18 @@ func (s *Server) runMCP(w http.ResponseWriter, r *http.Request, sdk http.Handler
 		return nil, nil, false
 	}
 	// The client decides when its body ends. What a person changed until then counts.
-	rec, err := s.instance.UseAIConnection(r.Context(), token.Hash(), s.nowMillis())
-	if errors.Is(err, store.ErrRecordNotFound) {
-		s.writeMCPUnauthorized(w, r, mcpUnknownToken)
+	rec, wrapKey, err := s.openBearer(r.Context(), bearer)
+	defer clear(wrapKey[:])
+	if message := bearer.refusal(err); message != "" {
+		s.writeMCPUnauthorized(w, r, message, bearer.signedIn())
 		return nil, nil, false
 	}
 	if err != nil {
 		s.writeRecordError(w, aiConnectionRoute, err)
 		return nil, nil, false
 	}
-	call, err := s.openCall(token, rec)
+	call, err := s.openCall(wrapKey, rec)
+	clear(wrapKey[:])
 	if err != nil {
 		s.log.Error("mcp: the list of an AI connection does not open", "error", err)
 		httpx.WriteError(w, http.StatusInternalServerError, "internal", "internal server error")
@@ -141,64 +150,155 @@ func (s *Server) runMCP(w http.ResponseWriter, r *http.Request, sdk http.Handler
 }
 
 // authenticateMCP finds the AI connection of a request and charges its budget. It writes the error
-// response itself. The token and its hash never reach a log line or an error message.
-func (s *Server) authenticateMCP(w http.ResponseWriter, r *http.Request) (token crypto.AIToken, ok bool) {
+// response itself. No token and no hash of one ever reaches a log line or an error message.
+func (s *Server) authenticateMCP(w http.ResponseWriter, r *http.Request) (bearer mcpBearer, ok bool) {
 	header := r.Header.Values("Authorization")
 	if len(header) == 0 {
 		// How an app asks where to sign in: no attempt, so it costs nothing.
-		s.writeMCPUnauthorized(w, r, mcpNoToken)
-		return token, false
+		s.writeMCPUnauthorized(w, r, mcpNoToken, false)
+		return bearer, false
 	}
-	refuse := func(message string) {
-		if charge(w, s.rl.mcp, s.clientKey(r)) {
-			s.writeMCPUnauthorized(w, r, message)
-		}
-	}
-	token, problem := readAIToken(header[0])
+	bearer, problem := readMCPBearer(header[0])
 	if problem != "" {
-		refuse(problem)
-		return token, false
+		if charge(w, s.rl.mcp, s.clientKey(r)) {
+			s.writeMCPUnauthorized(w, r, problem, problem == mcpRefreshToken || problem == mcpEndedSignIn)
+		}
+		return bearer, false
 	}
 	if s.instance == nil {
 		httpx.WriteError(w, http.StatusServiceUnavailable, "storage_unavailable", recordsUnavailableMessage)
-		return token, false
+		return bearer, false
 	}
-	rec, err := s.instance.UseAIConnection(r.Context(), token.Hash(), s.nowMillis())
-	if errors.Is(err, store.ErrRecordNotFound) {
-		refuse(mcpUnknownToken)
-		return token, false
-	}
-	if err != nil {
+	rec, wrapKey, err := s.openBearer(r.Context(), bearer)
+	clear(wrapKey[:]) // the body comes first, and then everything is read again
+	message := bearer.refusal(err)
+	switch {
+	case message != "" && !errors.Is(err, errAccessExpired):
+		if charge(w, s.rl.mcp, s.clientKey(r)) {
+			s.writeMCPUnauthorized(w, r, message, bearer.signedIn())
+		}
+		return bearer, false
+	case err != nil && message == "":
 		s.writeRecordError(w, aiConnectionRoute, err)
-		return token, false
+		return bearer, false
 	}
-	return token, charge(w, s.rl.token, "ai:"+rec.ConnectionID)
+	// An expired token is a real one, so its connection pays and not the address, which many people share.
+	if !charge(w, s.rl.token, "ai:"+rec.ConnectionID) {
+		return bearer, false
+	}
+	if message != "" {
+		s.writeMCPUnauthorized(w, r, message, true)
+		return bearer, false
+	}
+	return bearer, true
 }
 
-// readAIToken reads the token of an AI connection from an Authorization header. problem is what to tell
-// the AI app when there is none.
-func readAIToken(header string) (token crypto.AIToken, problem string) {
+// mcpBearer is the token of a request to /mcp as its header has it. It says nothing about whether the token
+// is still good.
+type mcpBearer struct {
+	fixed  crypto.AIToken    // the call token T that a person gave the app
+	access crypto.OAuthToken // the access token of an app that signed in; no connection id: it is the other one
+}
+
+// signedIn reports whether the app got its token by signing in.
+func (b mcpBearer) signedIn() bool { return b.access.ConnectionID != "" }
+
+// wipe drops the token.
+func (b *mcpBearer) wipe() {
+	clear(b.fixed[:])
+	b.access = crypto.OAuthToken{}
+}
+
+// refusal says what to tell the AI app when err means that its token is not good, else "".
+func (b mcpBearer) refusal(err error) string {
+	switch {
+	case errors.Is(err, errAccessExpired):
+		return mcpExpiredToken
+	case !errors.Is(err, store.ErrRecordNotFound):
+		return ""
+	case b.signedIn():
+		return mcpEndedSignIn
+	}
+	return mcpUnknownToken
+}
+
+// readMCPBearer reads the token from an Authorization header. problem is what to tell the AI app when there
+// is none.
+func readMCPBearer(header string) (bearer mcpBearer, problem string) {
 	scheme, text, _ := strings.Cut(header, " ")
 	if !strings.EqualFold(scheme, "Bearer") {
-		return token, mcpBadToken
+		return bearer, mcpBadToken
 	}
 	text = strings.TrimSpace(text)
+	var err error
 	switch {
 	case strings.HasPrefix(text, "kan_local_"):
-		return token, mcpLocalToken
+		return bearer, mcpLocalToken
 	case strings.HasPrefix(text, "kan_web_"):
-		return token, mcpRetiredToken
+		return bearer, mcpRetiredToken
+	case strings.HasPrefix(text, "kan_or_"):
+		return bearer, mcpRefreshToken
+	case strings.HasPrefix(text, "kan_oa_"):
+		if bearer.access, err = crypto.ParseAccessToken(text); err != nil {
+			return bearer, mcpEndedSignIn
+		}
+		return bearer, ""
 	}
-	token, err := crypto.ParseAIToken(text)
-	if err != nil {
-		return token, mcpBadToken
+	if bearer.fixed, err = crypto.ParseAIToken(text); err != nil {
+		return bearer, mcpBadToken
 	}
-	return token, ""
+	return bearer, ""
 }
 
-// writeMCPUnauthorized answers 401 and says where to sign in (PROTOCOL.md §12).
-func (s *Server) writeMCPUnauthorized(w http.ResponseWriter, r *http.Request, message string) {
-	w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+s.publicOrigin(r)+`/.well-known/oauth-protected-resource"`)
+// openBearer finds the AI connection that a token opens now, notes the use and returns the wrap key W,
+// which the caller wipes. A token that opens none → store.ErrRecordNotFound; an access token that is over
+// its hour → errAccessExpired, with the connection it belongs to.
+func (s *Server) openBearer(ctx context.Context, bearer mcpBearer) (rec store.Record, wrapKey crypto.Key, err error) {
+	now := s.now()
+	if !bearer.signedIn() {
+		rec, err = s.instance.UseAIConnection(ctx, bearer.fixed.Hash(), now.UnixMilli())
+		if err != nil {
+			return store.Record{}, crypto.Key{}, err
+		}
+		wrapKey, err = bearer.fixed.WrapKey()
+		return rec, wrapKey, err
+	}
+	rec, at, err := s.instance.SignedInConnection(ctx, bearer.access.ConnectionID, now.UnixMilli())
+	defer clear(at.Key[:])
+	if err != nil {
+		return store.Record{}, crypto.Key{}, err
+	}
+	held, err := crypto.OpenAccessToken(at.Key, bearer.access)
+	defer clear(held.WrapKey[:])
+	if err != nil {
+		return store.Record{}, crypto.Key{}, store.ErrRecordNotFound
+	}
+	// Before the expiry: a token from before the connection got a new one is not good any more, however old
+	// it is, and the connection must not pay for it.
+	if !opensList(held.WrapKey, rec.ConnectionID, rec.Wrapped) {
+		return store.Record{}, crypto.Key{}, store.ErrRecordNotFound
+	}
+	// An expiry too far ahead comes from a clock that was wrong when the token was made.
+	if left := held.Expires - now.UnixMilli(); left <= 0 || left > (accessLife+clockBack).Milliseconds() {
+		return rec, crypto.Key{}, errAccessExpired
+	}
+	if held.Step > at.Step {
+		s.steps.note(rec.ConnectionID, held.Step, now) // before the file has the step, as in refreshPair
+	}
+	if s.instance.NoteSignInUse(ctx, rec, at, held.Step, now.UnixMilli()) {
+		s.steps.stored(rec.ConnectionID, held.Step)
+	}
+	return rec, held.WrapKey, nil
+}
+
+// writeMCPUnauthorized answers 401 and says where to sign in (PROTOCOL.md §12). invalidToken tells an app
+// that signed in to refresh its tokens or to sign in again.
+func (s *Server) writeMCPUnauthorized(w http.ResponseWriter, r *http.Request, message string, invalidToken bool) {
+	challenge := `Bearer resource_metadata="` + s.publicOrigin(r) + resourcePath + `"`
+	if invalidToken {
+		challenge += `, error="invalid_token"`
+	}
+	w.Header().Set("WWW-Authenticate", challenge)
 	httpx.WriteError(w, http.StatusUnauthorized, "unauthorized", message)
 }
 
@@ -235,14 +335,9 @@ type mcpCall struct {
 	giveBack     func() // gives back the place of the board that was opened; nil: none was
 }
 
-// openCall opens the list of an AI connection with the token of its app. Its errors hold nothing of
-// either.
-func (s *Server) openCall(token crypto.AIToken, rec store.Record) (*mcpCall, error) {
-	wrapKey, err := token.WrapKey()
+// openCall opens the list of an AI connection with its wrap key W. Its errors hold nothing of either.
+func (s *Server) openCall(wrapKey crypto.Key, rec store.Record) (*mcpCall, error) {
 	defer clear(wrapKey[:])
-	if err != nil {
-		return nil, err
-	}
 	listKey, err := crypto.OpenListKey(wrapKey, rec.ConnectionID, crypto.PurposeAIKey, rec.Wrapped)
 	defer clear(listKey[:])
 	if err != nil {

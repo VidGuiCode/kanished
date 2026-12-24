@@ -13,8 +13,9 @@ import (
 )
 
 var (
-	// tokenRe matches API tokens and the tokens of AI connections (kan_local_… / kan_web_… / kan_ai_…).
-	tokenRe = regexp.MustCompile(`kan_(local|web|ai)_[A-Za-z0-9_-]+`)
+	// tokenRe matches API tokens (kan_local_…, kan_web_…), the tokens of AI connections (kan_ai_…) and
+	// those of an app that signed in (kan_oa_…, kan_or_…).
+	tokenRe = regexp.MustCompile(`kan_(local|web|ai|oa|or)_[A-Za-z0-9_-]+`)
 	// authRe matches the value of an Authorization header, e.g. "Authorization: Bearer x".
 	authRe = regexp.MustCompile(`(?i)(Authorization:\s*(?:Bearer\s+)?)[^\s,;]+`)
 	// fragmentRe matches the fragment of an absolute URL, e.g. "https://host/r/abc#k=…".
@@ -39,8 +40,9 @@ const maxPath = 200
 const redacted = "[redacted]"
 
 // Redact replaces, in any string: API tokens and tokens of AI connections (kan_local_… / kan_web_… /
-// kan_ai_…), the value of an Authorization header, everything after the "#" of a URL and the secret
-// part of a room link or of the link with a personal code without a host, with "[redacted]".
+// kan_ai_… / kan_oa_… / kan_or_…), the value of an Authorization header, everything after the "#" of a
+// URL and the secret part of a room link or of the link with a personal code without a host, with
+// "[redacted]".
 func Redact(s string) string {
 	s = tokenRe.ReplaceAllString(s, redacted)
 	s = authRe.ReplaceAllString(s, "${1}"+redacted)

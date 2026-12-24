@@ -47,6 +47,7 @@ stable (add, do not renumber).
 - `internal/store` never sees plaintext or room keys; it stores bytes it cannot read.
 - Only `internal/mcp` on the `/mcp` path (with `internal/ailist` for the list of boards, driven by
   `internal/server/mcp.go` and `mcp_room.go`) and `internal/bridge` decrypt in Go. The HTTP API handlers never decrypt.
+  `internal/server/oauth_*.go` opens only tokens and, to check them, the list key of an AI connection.
 - `web/` TypeScript and `internal/crypto` + `internal/events` implement the same format; shared
   test vectors keep them equal.
 - No package imports `cmd/`. No cyclic imports. No global mutable state except the logger.
@@ -88,6 +89,13 @@ func (t AIToken) String() string; func (t AIToken) Hash() string; func (t AIToke
 type ManageSecret [32]byte                             // X, browsers only; Auth() ([]byte, error), OwnerKey() (Key, error)
 type Code [16]byte                                     // P, browsers only; ParseCode, String, Auth, ListKey
 func ValidConnectionID(s string) bool; func RecordID(auth []byte) string
+// oauth.go — the tokens of an AI app that signed in, PROTOCOL.md §12 (P3-08b). The key is the sign-in key of the connection.
+type OAuthToken struct{ ConnectionID string; … }       // a token as it came, still sealed: ParseAccessToken ("kan_oa_…"), ParseRefreshToken ("kan_or_…")
+type AccessToken struct{ WrapKey Key; Step, Expires int64 }         // Expires in ms
+type RefreshToken struct{ WrapKey Key; Step int64; Client [32]byte } // Client: SHA-256 of the client id
+func (a AccessToken) Seal(signInKey Key, connectionID string) (string, error); func OpenAccessToken(signInKey Key, t OAuthToken) (AccessToken, error)
+func (r RefreshToken) Seal(signInKey Key, connectionID string) (string, error); func OpenRefreshToken(signInKey Key, t OAuthToken) (RefreshToken, error)
+func NewSignInStep() (int64, error)                    // the random first step, below 2^40
 func SealListKey(k Key, connectionID, purpose string, listKey Key) (string, error) // purposes ai-key, ai-owner-key
 func OpenListKey(k Key, connectionID, purpose, blob string) (Key, error)
 func SealRecord(k Key, id, purpose string, text []byte) (string, error)            // purposes ai-list, my-boards; pads to 4096
@@ -192,9 +200,17 @@ func (in *Instance) ReplaceSecret(ctx context.Context, authHash string, ifVersio
 func (in *Instance) ReplaceCode(ctx context.Context, authHash string, ifVersion int64, newAuthHash, list string, now int64) (version int64, err error) // retires the old code
 func (in *Instance) DeleteRecord(ctx context.Context, kind RecordKind, authHash string, ifVersion, now int64) error // a person's code is retired; ifVersion 0 = any version
 func (in *Instance) UseAIConnection(ctx context.Context, tokenHash string, now int64) (Record, error) // for /mcp: by call token, sets LastUsedDay
+func (in *Instance) AIConnection(ctx context.Context, tokenHash string, now int64) (Record, error) // the same without a use, for the consent (P3-08b)
+// signin.go — the sign-in of an AI connection (P3-08b). The zero SignIn: nobody is signed in. ErrInstanceOld: the file could not be upgraded.
+type SignIn struct{ Key crypto.Key; Step int64 }
+type SignInState struct{ SignIn; Wrapped string; Expired bool }
+func (in *Instance) SignedInConnection(ctx context.Context, connectionID string, now int64) (Record, SignIn, error) // by connection id, no use noted
+func (in *Instance) SignInReady() error // why the file cannot hold a sign-in (ErrClosed, ErrInstanceOld), or nil; asked before a code is made or used up
+func (in *Instance) NoteSignInUse(ctx context.Context, rec Record, at SignIn, step, now int64) (ok bool) // sets LastUsedDay and a newer step; a failure is only logged, and ok is false
+func (in *Instance) ChangeSignIn(ctx context.Context, connectionID string, now int64, decide func(SignInState) (SignIn, error)) error // one transaction; the same state again writes nothing
 func (in *Instance) DeleteExpired(ctx context.Context, now int64) (deleted int64, err error) // the server runs it one hour after the start, then once a day
 func (in *Instance) Close() error
-var ErrRecordNotFound, ErrRecordRetired, ErrRecordExists, ErrRecordInUse, ErrRecordLimit, ErrInstanceDamaged, ErrInstanceNewer error
+var ErrRecordNotFound, ErrRecordRetired, ErrRecordExists, ErrRecordInUse, ErrRecordLimit, ErrInstanceDamaged, ErrInstanceNewer, ErrInstanceOld error
 // Phase 4 adds: AppendEvents (P4-09), ListRooms, SetInactivity (P4-01).
 
 // internal/limits — per-key token bucket and the client address rule (P3-12; P4-05/P4-06 add more)
@@ -207,7 +223,8 @@ func ClientIP(r *http.Request, trusted []netip.Prefix) netip.Addr // X-Forwarded
 func IsTrusted(a netip.Addr, trusted []netip.Prefix) bool
 func IPKey(a netip.Addr) string                           // IPv4 full address, IPv6 /64, zero address "invalid"
 // internal/server/ratelimit.go (P3-12): rateLimitIP middleware decided by route only (chargedByRoute: POST
-// /api/v1/rooms, /ai-connection and /my-boards strict; /.well-known/* and /oauth/* but the page a wide one of their own, P3-08a), chargeFailedAuth (called by authenticate on every failure), writeRateLimited (429 + Retry-After)
+// /api/v1/rooms, /ai-connection and /my-boards strict, and the two endpoints of the consent page too; /.well-known/* and the rest of /oauth/* a wide one of their own, but the page
+// and /oauth/token, which charges by what the request brings, P3-08), chargeFailedAuth (called by authenticate on every failure), writeRateLimited (429 + Retry-After)
 // allowCredential charges authenticated callers by token, link and address, or presence before the role check.
 // internal/limits.Budget (D-030): a total and a share per key, with or without waiting; used for the memory of
 // uploads (server/memory.go), snapshots being sent (server/api_events.go) and open streams (server/stream.go).
@@ -236,10 +253,14 @@ func (h *Hub) WithRoomLock(roomID string, fn func() error) error // per-room loc
 func (h *Hub) Subscribers(roomID string) int
 func (h *Hub) CloseAll()                                      // shutdown: closes every subscription
 //   Lifecycle (P3-01: NewLifecycle, Burn — the only delete path; P4-01: Touch, Meta, ExpiresAt), Toucher and Sweeper (P4-01)
-// internal/server — handlers in api_rooms.go, api_events.go, stream.go + presence.go (P2), api_links.go (P2-18), api_tokens.go (P3), api_records.go (P3-17), mcp.go + mcp_room.go (P3-07), oauth.go + oauth_client.go (P3-08a)
+// internal/server — handlers in api_rooms.go, api_events.go, stream.go + presence.go (P2), api_links.go (P2-18), api_tokens.go (P3), api_records.go (P3-17), mcp.go + mcp_room.go (P3-07), oauth.go + oauth_client.go (P3-08a), oauth_authorize.go + oauth_codes.go + oauth_token.go (P3-08b)
 // oauth.go: handleOAuth answers everything under /oauth/ and /.well-known/, also what does not exist there; writeOAuthError
 // has the error format of OAuth (D-017). oauth_client.go: oauthClient.id and parseClientID write and read a client id, which
 // contains the registration; checkReturnAddress holds the rules of PROTOCOL.md §12, for a registration and for every id that is read.
+// oauth_authorize.go: readAuthRequest checks an authorization request for the two endpoints of the consent page, authRequest.answer
+// makes the address that the app gets. oauth_codes.go: codeStore holds at most one code per AI connection and wipes it after 60 s.
+// oauth_token.go: exchangeCode and refreshPair decide inside Instance.ChangeSignIn; stepTimes remembers in memory when the step in the file and the next one were first used and when the last one was given out.
+// mcp.go: openBearer finds the connection and W for both kinds of token, before the body and again after it.
 // Server.SetInstance(in *store.Instance) (P3-17): cmd/kanished opens instance.db and hands it over; without one the routes
 // of the sealed records answer 503. Run deletes expired records one hour after the start and then once a day, and ends that before it returns.
 // api_records.go: recordRoute holds what differs between the two kinds; authenticateRecord checks the bearer before the
@@ -434,7 +455,9 @@ func (r *Room) Identity(ctx context.Context) (mcp.Identity, error) // rights fro
   lists and the hashes of retired codes (PROTOCOL.md §6.6). They hold no room id, name, address or exact
   time, and the server has no key to them. A damaged file, or one of a newer version, is never changed or
   replaced: the server logs it and serves the boards without it (D-033). It holds nothing about AI apps that
-  registered: their client id contains the registration (D-017).
+  registered: their client id contains the registration (D-017). For an app that signed in it holds one key and
+  one number per AI connection, which open nothing without the app's token (D-036). Version 2 of the file added
+  these two columns.
 - The daily counters of new rooms and new sealed records and the rate-limit buckets stay **in memory** and reset on
   restart; client IPs are never written to disk.
 - Never destructive migrations; each room file stores its schema version.

@@ -42,6 +42,7 @@ func ParseAIToken(s string) (AIToken, error) {
 		return AIToken{}, ErrBadToken
 	}
 	b, err := DecodeB64U(s[len(aiTokenPrefix):])
+	defer clear(b)
 	if err != nil || len(b) != len(AIToken{}) {
 		return AIToken{}, ErrBadToken
 	}
@@ -117,5 +118,6 @@ func deriveKey(secret []byte, salt, info string) (Key, error) {
 	if err != nil {
 		return Key{}, err
 	}
+	defer clear(b)
 	return KeyFromBytes(b)
 }

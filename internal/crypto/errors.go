@@ -23,8 +23,8 @@ var (
 	ErrDecrypt = errors.New("decryption failed")
 	// ErrBadLink is returned when a room link does not follow PROTOCOL.md §2.
 	ErrBadLink = errors.New("invalid link")
-	// ErrBadToken is returned when an API token string does not follow PROTOCOL.md §9, or an AI
-	// token string §9.2.
+	// ErrBadToken is returned when an API token string does not follow PROTOCOL.md §9, an AI token string
+	// §9.2, or an access or refresh token §12.
 	ErrBadToken = errors.New("invalid token")
 	// ErrBadCode is returned when a personal code does not follow PROTOCOL.md §9.3.
 	ErrBadCode = errors.New("invalid code")

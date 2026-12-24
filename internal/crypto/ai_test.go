@@ -60,7 +60,7 @@ func TestAIDerivedValuesDiffer(t *testing.T) {
 func TestSealedRecordsStayApart(t *testing.T) {
 	k, listKey := testKey1(), Key(seqBytes(0x20, 32))
 	ids := []string{B64U(seqBytes(0, 16)), B64U(seqBytes(1, 16))}
-	purposes := []string{PurposeAIKey, PurposeAIOwnerKey, PurposeAIList, PurposeMyBoards, PurposeEvent, PurposeSnapshot, PurposeTokenName, PurposePresence}
+	purposes := []string{PurposeAIKey, PurposeAIOwnerKey, PurposeAIList, PurposeMyBoards, PurposeOAuthAccess, PurposeOAuthRefresh, PurposeEvent, PurposeSnapshot, PurposeTokenName, PurposePresence}
 	text, err := padRecord(PurposeAIList, listKey[:])
 	if err != nil {
 		t.Fatal(err)

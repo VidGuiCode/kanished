@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"log/slog"
@@ -182,5 +183,96 @@ func TestNewInstanceOnFullDisk(t *testing.T) {
 			t.Fatal(err)
 		}
 		addRecord(t, openTestInstance(t, dir), MyBoards, day0)
+	})
+}
+
+// TestSignInOnFullDisk: nobody can sign in while the disk is full, but the sign-in that is there stays, and
+// what writes nothing works.
+func TestSignInOnFullDisk(t *testing.T) {
+	onFullDisk(t, func(t *testing.T, dir string) {
+		ctx := t.Context()
+		in := openTestInstance(t, dir)
+		_, rec := addRecord(t, in, AIConnections, day0)
+		change := func(to SignIn) error {
+			return in.ChangeSignIn(ctx, rec.ConnectionID, day0, func(SignInState) (SignIn, error) { return to, nil })
+		}
+		want := func(what string, want SignIn) {
+			t.Helper()
+			if _, got, err := in.SignedInConnection(ctx, rec.ConnectionID, day0); err != nil || got != want {
+				t.Errorf("%s: another sign-in is there, %v", what, err)
+			}
+		}
+		first := SignIn{Key: [32]byte{1}, Step: 7}
+		if err := change(first); err != nil {
+			t.Fatal(err)
+		}
+		if err := in.Close(); err != nil { // no space is left over in the -wal file
+			t.Fatal(err)
+		}
+		filler := fillDisk(t, dir)
+		in = openTestInstance(t, dir)
+		for what, to := range map[string]SignIn{"another sign-in": {Key: [32]byte{2}, Step: 9}, "the next step": {Key: first.Key, Step: 8}, "the end": {}} {
+			if err := change(to); !errors.Is(err, ErrStorageFull) {
+				t.Errorf("%s on a full disk: %v, want ErrStorageFull", what, err)
+			}
+			want(what, first)
+		}
+		if err := change(first); err != nil {
+			t.Errorf("no change on a full disk: %v", err)
+		}
+		if in.NoteSignInUse(ctx, rec, first, first.Step+1, day0) {
+			t.Error("the use of the next step was noted on a full disk")
+		}
+		want("after a use of the next step", first)
+		if err := os.Remove(filler); err != nil {
+			t.Fatal(err)
+		}
+		second := SignIn{Key: [32]byte{2}, Step: 9}
+		if err := change(second); err != nil {
+			t.Errorf("with space again: %v", err)
+		}
+		want("with space again", second)
+	})
+}
+
+// TestInstanceUpgradeOnFullDisk: a file of the version before sign-ins serves its records also when there is
+// no space to upgrade it, and the next start upgrades it.
+func TestInstanceUpgradeOnFullDisk(t *testing.T) {
+	onFullDisk(t, func(t *testing.T, dir string) {
+		ctx := t.Context()
+		recs := oldInstance(t, dir)
+		filler := fillDisk(t, dir)
+		var log bytes.Buffer
+		in, err := OpenInstance(ctx, dir, 100, day0, slog.New(slog.NewTextHandler(&log, nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v := fileVersion(t, in); v != 1 || !strings.Contains(log.String(), "could not be upgraded") {
+			t.Errorf("version %d, log %s", v, &log)
+		}
+		wantOldRecords(t, in, recs)
+		for _, rec := range recs[AIConnections] {
+			if _, err := in.UseAIConnection(ctx, rec.TokenHash, day0); err != nil {
+				t.Errorf("UseAIConnection: %v", err)
+			}
+			if _, _, err := in.SignedInConnection(ctx, rec.ConnectionID, day0); !errors.Is(err, ErrInstanceOld) {
+				t.Errorf("SignedInConnection: %v, want ErrInstanceOld", err)
+			}
+			if err := in.ChangeSignIn(ctx, rec.ConnectionID, day0, nil); !errors.Is(err, ErrInstanceOld) {
+				t.Errorf("ChangeSignIn: %v, want ErrInstanceOld", err)
+			}
+		}
+		if err := os.Remove(filler); err != nil {
+			t.Fatal(err)
+		}
+		addRecord(t, in, AIConnections, day0) // still version 1, and it takes changes again
+		if err := in.Close(); err != nil {
+			t.Fatal(err)
+		}
+		in = openTestInstance(t, dir)
+		if v := fileVersion(t, in); v != 2 {
+			t.Errorf("version %d after the next start", v)
+		}
+		wantOldRecords(t, in, recs)
 	})
 }
