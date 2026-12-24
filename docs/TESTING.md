@@ -211,7 +211,8 @@ A failing item becomes a fix line in PROGRESS.md above the OWNER box
 
 **Before you start**
 - Deploy the image from `main` on the VPS. Set `KANISHED_PUBLIC_URL=https://<your host>` in
-  docker-compose. The reverse proxy forwards `/mcp` and `/oauth/*` like every other path.
+  docker-compose. The reverse proxy forwards `/mcp`, `/oauth/*` and `/.well-known/oauth-*` like
+  every other path.
 - On the PC: the `kanished` binary built from `main` (`go build -o kanished.exe ./cmd/kanished`),
   on `PATH`. Claude Code installed. A claude.ai account that can add custom connectors.
 - Create a fresh room on the VPS called "Milestone 3" and keep its owner link open in a desktop

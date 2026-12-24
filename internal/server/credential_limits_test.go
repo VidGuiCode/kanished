@@ -8,14 +8,20 @@ import (
 
 	"github.com/VidGuiCode/kanished/internal/config"
 	"github.com/VidGuiCode/kanished/internal/crypto"
+	"github.com/VidGuiCode/kanished/internal/limits"
 	"github.com/VidGuiCode/kanished/internal/store"
 )
 
 func TestRouteClass(t *testing.T) {
-	for path, strict := range map[string]bool{
-		"/healthz": false, "/": false, "/app.js": false, "/api/v1/rooms": true, "/oauth/token": true, "/.well-known/oauth-authorization-server": true,
-		"/api/v1/rooms/id/events": false, "/api/v1/rooms/id/presence": false, "/mcp": false,
-		"/api/v1/ai-connection": true, "/api/v1/my-boards": true, "/api/v1/ai-connection/token": false, "/api/v1/my-boards/code": false,
+	s, _ := configuredServer(t, config.Default())
+	const free, strict, oauth = "free", "strict", "oauth"
+	names := map[*limits.Limiter]string{nil: free, s.rl.ip: strict, s.rl.oauth: oauth}
+	for path, want := range map[string]string{
+		"/healthz": free, "/": free, "/app.js": free, "/api/v1/rooms": strict,
+		"/api/v1/rooms/id/events": free, "/api/v1/rooms/id/presence": free, "/mcp": free,
+		"/api/v1/ai-connection": strict, "/api/v1/my-boards": strict, "/api/v1/ai-connection/token": free, "/api/v1/my-boards/code": free,
+		"/oauth/register": oauth, "/oauth/x": oauth, "/oauth/authorize": free, "/oauth": free,
+		"/.well-known/oauth-authorization-server": oauth, "/.well-known/x": oauth,
 	} {
 		method := "POST"
 		if path == "/healthz" || path == "/" || path == "/app.js" {
@@ -26,8 +32,8 @@ func TestRouteClass(t *testing.T) {
 			if header != "" {
 				r.Header.Set("Authorization", header)
 			}
-			if chargedByRoute(r) != strict {
-				t.Errorf("%s strict=%t", path, strict)
+			if got := names[s.rl.chargedByRoute(r)]; got != want {
+				t.Errorf("%s is charged as %q, want %q", path, got, want)
 			}
 		}
 	}
@@ -118,6 +124,41 @@ func TestAddressBudget(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestOAuthBudgetApart: OAuth and metadata need no credential, and any web page can send them from the
+// browser of a person. They must not use up what the links of that person need, nor the reverse.
+func TestOAuthBudgetApart(t *testing.T) {
+	const peer = "198.51.100.9:4000"
+	cfg := config.Default()
+	cfg.RateLimitAddress.N = 3
+	setup := func(t *testing.T) (oauth, board func() *httptest.ResponseRecorder) {
+		s, _ := configuredServer(t, cfg)
+		room, secrets := newTestRoom(t, s)
+		auth := "Authorization: Bearer " + bearer(secrets[store.RoleOwner])
+		return func() *httptest.ResponseRecorder { return reqFrom(s, "GET", "/.well-known/x", peer, "") },
+			func() *httptest.ResponseRecorder { return reqFrom(s, "GET", "/api/v1/rooms/"+room, peer, "", auth) }
+	}
+	t.Run("a board opens without the OAuth budget", func(t *testing.T) {
+		oauth, board := setup(t)
+		for range 3 {
+			oauth()
+		}
+		want429(t, oauth())
+		if rec := board(); rec.Code != 200 {
+			t.Errorf("the board: %d", rec.Code)
+		}
+	})
+	t.Run("an app finds the sign-in without the budget of links", func(t *testing.T) {
+		oauth, board := setup(t)
+		for range 3 {
+			board()
+		}
+		want429(t, board())
+		if rec := oauth(); rec.Code != 404 {
+			t.Errorf("OAuth: %d", rec.Code)
+		}
+	})
 }
 
 func TestFailedAuthLimited(t *testing.T) {

@@ -143,6 +143,29 @@ a dependency or changing an approach described here. Never delete an entry; mark
   proxy changes `Host` or does not send `X-Forwarded-Proto`. Without it the address depends on the
   request, so it goes only into the answer to that request and is never stored.
 
+### D-017 OAuth: the client id contains the registration, and the server keeps no clients
+- **Date:** 2026-12-24 · **Task:** P3-08a · **Status:** accepted
+- **Decision:** `POST /oauth/register` stores nothing. The client id is `kc1_` and the return addresses and
+  the name of the app as base64url JSON (PROTOCOL.md §12). Whoever reads one checks it like a registration.
+  Metadata, registration and unknown addresses under `/oauth/` and `/.well-known/` have a budget per address
+  of their own, as wide as `KANISHED_RATE_LIMIT_ADDRESS`. Errors of the OAuth endpoints have the format of
+  RFC 6749, not that of `httpx.WriteError`. A client id metadata document (a client id that is a web address) is not
+  supported.
+- **Reason:** registration needs no credential, and claude.ai registers again for every new connection. A
+  table of clients can be filled by anybody: with a limit, strangers push out the apps of others or block
+  new ones, and any rule for what goes first only moves the problem. An app that keeps its client id for
+  years would fail after its row is gone. An unsigned id is enough, because a made-up one says only what
+  anybody may register. The people who use one web AI app share its few addresses: with 60 requests a
+  minute, one person who connects again and again would stop the app for all of them. The budget that the use
+  of links needs is no place for these requests either: they need no credential, so any web page could use it
+  up from a person's browser and lock that person, and the whole network, out of the boards. OAuth clients read
+  only the RFC format. For metadata documents the server would have to fetch addresses that strangers name.
+- **Rejected:** a table in `instance.db` with a limit, whichever client leaves first; a signed id (a key to
+  keep, and nothing that it protects).
+- **Consequences:** a registration cannot be taken back, and there is no list of apps that registered. The
+  format of the id and the rules for return addresses are a promise: a change that refuses an old id
+  disconnects its app. An app with many long return addresses has a long id.
+
 ### D-018 Rooms-per-IP counters in memory
 
 Accepted 2026-12-11 for P4-05. Each successful room creation uses one slot in a sliding
@@ -166,7 +189,8 @@ compaction to delete old events and reclaim space. New events must fit the room 
   standard safe way to read a header that a client can forge; a header must not decide whether a
   request is limited (any client could send it to skip the limit).
 - **Consequences:** counters live in memory and reset on restart. P4-05 and P4-06 add their
-  budgets to `internal/limits`.
+  budgets to `internal/limits`. Since P3-08a OAuth and metadata have a wide address budget of their own
+  (D-017).
 
 ### D-021 Route-based rate-limit budgets
 - **Date:** 2026-12-12 · **Task:** P4-06 · **Status:** accepted
@@ -175,6 +199,8 @@ compaction to delete old events and reclaim space. New events must fit the room 
   budget. Link presence is separate. Static files and health checks are free.
 - **Reason:** A shared network can support a classroom. A fabricated authorization header
   cannot change the route's budget.
+- **Consequences:** Since P3-08a OAuth and metadata have a loose address budget of their own instead of
+  the strict one (D-017).
 
 ### D-026 Event data decoded with encoding/json/v2
 - **Date:** 2026-12-03 · **Task:** P2-FIX-01 · **Status:** accepted

@@ -6,7 +6,6 @@ import (
 	"math"
 	"net/http"
 	"net/netip"
-	"strings"
 	"sync"
 	"time"
 
@@ -18,17 +17,18 @@ import (
 // pruneInterval is how often the per-address limiter drops idle keys.
 const pruneInterval = time.Minute
 
-// Static files and health checks are free. Creation of rooms and sealed records, OAuth and metadata
-// use the strict address budget before dispatch. Room routes and the other routes of sealed records
-// require authentication: failures use the strict budget, accepted credentials have separate budgets.
+// Static files and health checks are free. Before dispatch, creation of rooms and sealed records use the
+// strict address budget (ip), OAuth and metadata a wide one of their own (oauth). Room routes and the other
+// routes of sealed records require authentication: failures use the strict budget, accepted credentials have
+// separate budgets.
 // /mcp does the same with a strict budget of its own (mcp): web AI apps share the addresses of their
 // provider, and a wrong token there must not lock those addresses out of the rest. token has the API
 // tokens and the AI connections, lists the calls of list_boards of a connection.
 type rateLimits struct {
-	ip, link, address, presence, token, mcp, lists *limits.Limiter
-	trusted                                        []netip.Prefix
-	warnMu                                         sync.Mutex
-	warnAt                                         time.Time // when the next proxy warning is due
+	ip, link, address, presence, token, mcp, oauth, lists *limits.Limiter
+	trusted                                               []netip.Prefix
+	warnMu                                                sync.Mutex
+	warnAt                                                time.Time // when the next proxy warning is due
 }
 
 // proxyWarnEvery is how often the log repeats that X-Forwarded-For is ignored.
@@ -45,13 +45,23 @@ func (l *rateLimits) warnDue(now time.Time) bool {
 	return true
 }
 
-// chargedByRoute reports whether the middleware charges a request. The decision is by route only,
-// never by a header (a client could send any header to skip the limit).
-func chargedByRoute(r *http.Request) bool {
+// chargedByRoute returns the budget that the middleware charges for a request, nil when it is free. The
+// decision is by route only, never by a header (a client could send any header to skip the limit).
+// OAuth and metadata are constant work and store nothing, and they come from the addresses that all
+// people with the same web AI app share: with the strict budget one person who connects again and again
+// would lock the others out. They do not use address, which the links need: any web page can send such
+// requests from the browser of a person, and would lock that person out of the boards.
+func (l *rateLimits) chargedByRoute(r *http.Request) *limits.Limiter {
 	p := r.URL.Path
-	return (r.Method == http.MethodPost && (p == "/api/v1/rooms" || p == "/api/v1/ai-connection" || p == "/api/v1/my-boards")) ||
-		strings.HasPrefix(p, "/oauth/") ||
-		strings.HasPrefix(p, "/.well-known/")
+	switch {
+	case r.Method == http.MethodPost && (p == "/api/v1/rooms" || p == "/api/v1/ai-connection" || p == "/api/v1/my-boards"):
+		return l.ip
+	case p == authorizePath: // a page of the web app
+		return nil
+	case isOAuthPath(p):
+		return l.oauth
+	}
+	return nil
 }
 
 // clientKey returns the limiter key of the request and logs, at most once per proxyWarnEvery, that
@@ -76,9 +86,13 @@ func (s *Server) clientKey(r *http.Request) string {
 // the client address is over its budget.
 func (s *Server) rateLimitIP(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if chargedByRoute(r) {
-			if ok, retry := s.rl.ip.Allow(s.clientKey(r)); !ok {
-				writeRateLimited(w, retry)
+		if budget := s.rl.chargedByRoute(r); budget != nil {
+			if ok, retry := budget.Allow(s.clientKey(r)); !ok {
+				if r.URL.Path == registerPath {
+					writeOAuthLimited(w, retry)
+				} else {
+					writeRateLimited(w, retry)
+				}
 				return
 			}
 		}
@@ -113,7 +127,7 @@ func (s *Server) pruneLimits(ctx context.Context, every time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			for _, budget := range []*limits.Limiter{s.rl.ip, s.rl.link, s.rl.address, s.rl.presence, s.rl.token, s.rl.mcp, s.rl.lists} {
+			for _, budget := range []*limits.Limiter{s.rl.ip, s.rl.link, s.rl.address, s.rl.presence, s.rl.token, s.rl.mcp, s.rl.oauth, s.rl.lists} {
 				budget.Prune()
 			}
 		}

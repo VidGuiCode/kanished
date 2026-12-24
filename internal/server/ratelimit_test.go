@@ -101,18 +101,26 @@ func TestRateLimitByRoute(t *testing.T) {
 		}
 		want429(t, reqFrom(s, "POST", "/api/v1/rooms", ip, "{}", "Authorization: Bearer x"))
 	})
-	t.Run("oauth and well-known share the budget", func(t *testing.T) {
-		s, _ := newLimitServer(t, nil, nil)
-		for _, p := range []string{"/oauth/x", "/.well-known/x", "/oauth/register", "/.well-known/oauth-authorization-server"} {
-			if rec := reqFrom(s, "GET", p, ip, ""); rec.Code == http.StatusTooManyRequests {
-				t.Fatalf("%s limited too early", p)
+	t.Run("oauth and well-known share a wide budget", func(t *testing.T) {
+		s, _ := newLimitServer(t, nil, nil) // strict: 5/min
+		for range 6 {
+			reqFrom(s, "POST", "/api/v1/rooms", ip, "{}")
+		}
+		want429(t, reqFrom(s, "POST", "/api/v1/rooms", ip, "{}"))
+		paths := []string{"/oauth/x", "/.well-known/x", "/oauth/register", "/.well-known/oauth-authorization-server"}
+		for i := range s.cfg.RateLimitAddress.N {
+			if rec := reqFrom(s, "GET", paths[i%len(paths)], ip, ""); rec.Code == http.StatusTooManyRequests {
+				t.Fatalf("request %d limited too early", i+1)
 			}
 		}
-		if rec := reqFrom(s, "POST", "/api/v1/rooms", ip, "{}"); rec.Code != http.StatusBadRequest {
-			t.Fatalf("5th charged request: %d", rec.Code)
-		}
 		want429(t, reqFrom(s, "GET", "/oauth/y", ip, ""))
-		want429(t, reqFrom(s, "GET", "/.well-known/y", ip, ""))
+		want429(t, reqFrom(s, "GET", "/.well-known/oauth-protected-resource", ip, ""))
+		if rec := reqFrom(s, "GET", "/oauth/authorize", ip, ""); rec.Code != http.StatusOK {
+			t.Fatalf("the page is limited: %d", rec.Code)
+		}
+		if rec := reqFrom(s, "GET", "/oauth/x", "198.51.100.10:4000", ""); rec.Code != http.StatusNotFound {
+			t.Fatalf("another address is limited: %d", rec.Code)
+		}
 	})
 	t.Run("not charged", func(t *testing.T) {
 		s, _ := newLimitServer(t, nil, nil)
@@ -253,18 +261,22 @@ func TestTrustedProxyChain(t *testing.T) {
 func TestPruneLimitsStops(t *testing.T) {
 	s, clock := newLimitServer(t, nil, nil)
 	reqFrom(s, "POST", "/api/v1/rooms", "198.51.100.9:4000", "{}")
+	reqFrom(s, "GET", "/oauth/x", "198.51.100.9:4000", "")
+	if s.rl.ip.Len() != 1 || s.rl.oauth.Len() != 1 {
+		t.Fatalf("keys before: %d and %d", s.rl.ip.Len(), s.rl.oauth.Len())
+	}
 	clock.add(time.Hour)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { s.pruneLimits(ctx, time.Millisecond); close(done) }()
 	deadline := time.Now().Add(5 * time.Second)
-	for s.rl.ip.Len() != 0 && time.Now().Before(deadline) {
+	for s.rl.ip.Len()+s.rl.oauth.Len() != 0 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
 	cancel()
 	<-done
-	if s.rl.ip.Len() != 0 {
-		t.Fatalf("idle key not pruned: %d", s.rl.ip.Len())
+	if s.rl.ip.Len()+s.rl.oauth.Len() != 0 {
+		t.Fatalf("idle keys not pruned: %d and %d", s.rl.ip.Len(), s.rl.oauth.Len())
 	}
 }
 

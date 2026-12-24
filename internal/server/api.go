@@ -172,11 +172,12 @@ func (s *Server) apiNotFound(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteError(w, http.StatusNotFound, "not_found", "not found")
 }
 
-// noStoreAPI sets Cache-Control: no-store on every /api/ and /mcp response. The MCP SDK replaces it with
-// "no-cache, no-transform" in the answers it writes.
+// noStoreAPI sets Cache-Control: no-store on every /api/, /mcp and /oauth/ response. The MCP SDK replaces
+// it with "no-cache, no-transform" in the answers it writes, serveFile with "no-cache" for the page
+// /oauth/authorize.
 func noStoreAPI(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == mcpPath {
+		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, oauthPrefix) || r.URL.Path == mcpPath {
 			w.Header().Set("Cache-Control", "no-store")
 		}
 		next.ServeHTTP(w, r)

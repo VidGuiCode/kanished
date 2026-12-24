@@ -755,7 +755,8 @@ still know it, only to say what to do instead. Nothing makes one any more.
 
 One AI connection lets one web AI app (claude.ai, for example) work on the boards a person chose. The
 person gives the app one token; boards are added and removed later without touching the app. The formats,
-the routes (§6.4), `/mcp` (§11.2) and the page (§9.6) are in the code; OAuth (§12) is not yet.
+the routes (§6.4), `/mcp` (§11.2) and the page (§9.6) are in the code; of OAuth (§12) only the metadata and
+the registration are.
 
 | Value | Made from | Held by |
 |---|---|---|
@@ -1140,13 +1141,13 @@ idempotent: browsers that merge the same lists in any order end with the same on
 | 403 | `record_limit_reached` | `KANISHED_MAX_RECORDS` sealed records of this kind exist (§6.6) |
 | 404 | `room_not_found` | unknown, burned or expired room |
 | 404 | `not_found` | other resources, also a sealed record that is unknown, deleted or expired (§6.6) (`no_snapshot` is not used: a missing snapshot is `200` with `blob: null`, §6.1) |
-| 405 | `method_not_allowed` | `HEAD` on the stream (§7); any method but `POST` on `/mcp`, with a valid token (§11.2) |
+| 405 | `method_not_allowed` | `HEAD` on the stream (§7); any method but `POST` on `/mcp`, with a valid token (§11.2); the wrong method for an address of §12 |
 | 409 | `conflict` | e.g. snapshot `upToSeq` greater than `lastSeq` or below the newest stored snapshot, or a link reset whose `version` is not the stored one + 1; a sealed record whose `ifVersion` is not the stored version, or a hash or connection id in use (§6.6; the message tells the two apart) |
 | 409 | `outdated_client` | a snapshot from an older format version (§4.6); message "This page is out of date. Reload to continue." |
 | 410 | `gone` | a personal code that was replaced or deleted (§6.5) |
 | 413 | `payload_too_large` | body or blob over its limit |
 | 415 | `unsupported_media_type` | `POST /oauth/consent` without `Content-Type: application/json` |
-| 429 | `rate_limited` | any rate or daily creation limit in DESIGN.md §Limits, new sealed records and new codes (§6.6), too many open streams (§7), or an upload over 8 KiB that finds no free memory, arrives too slowly while others need it, or gives way to an older one. `Retry-After` gives the seconds to wait |
+| 429 | `rate_limited` | any rate or daily creation limit in DESIGN.md §Limits, new sealed records and new codes (§6.6), too many open streams (§7), or an upload over 8 KiB that finds no free memory, arrives too slowly while others need it, or gives way to an older one. `Retry-After` gives the seconds to wait. `POST /oauth/register` has a form of its own (§12) |
 | 507 | `room_full` / `storage_full` | room size or total storage limit |
 | 500 | `internal` | anything else (message never contains details) |
 | 503 | `storage_unavailable` / `web_not_built` | the data folder, or `instance.db` (§6.6), cannot be used / the web app is missing in this build |
@@ -1297,21 +1298,54 @@ registration), P3-08b (consent endpoints, codes, token) and P3-08c (consent page
 public (PKCE, no client secret). OAuth endpoints answer errors in the RFC 6749 format
 `{"error":"<code>","error_description":"<sentence>"}`; the two consent endpoints (our own) use §10.
 
+- **Other addresses:** every other request under `/.well-known/` and `/oauth/` → `404 not_found`, and a
+  known address with another method → `405 method_not_allowed` with `Allow`, both as JSON in the form of
+  §10. Only `GET /oauth/authorize` is a page. An AI app tries several addresses, for example
+  `/.well-known/openid-configuration`, and must not take the web app for an answer. No answer has a CORS
+  header.
+- **Budgets:** the metadata, `/oauth/register` and the addresses that do not exist have a budget
+  per address of their own with the size of `KANISHED_RATE_LIMIT_ADDRESS`: all people with the same web AI app
+  share its addresses, and requests without a credential must not use up what links need. The page is free.
+  `429` of `/oauth/register` is
+  `{"error":"temporarily_unavailable","error_description":"…"}` with `Retry-After`; the others have the form
+  of §10.
 - **Metadata** (`Cache-Control: max-age=300`):
   - `GET /.well-known/oauth-protected-resource` and `GET /.well-known/oauth-protected-resource/mcp` →
     `{"resource":"<origin>/mcp","authorization_servers":["<origin>"],"bearer_methods_supported":["header"],"resource_name":"Kanished"}`
   - `GET /.well-known/oauth-authorization-server` →
-    `{"issuer":"<origin>","authorization_endpoint":"<origin>/oauth/authorize","token_endpoint":"<origin>/oauth/token","registration_endpoint":"<origin>/oauth/register","response_types_supported":["code"],"grant_types_supported":["authorization_code"],"code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"]}`
-- **`POST /oauth/register`** (RFC 7591, JSON, body ≤ 16 KiB): `redirect_uris` required, 1–5
-  strings, each ≤ 2 000 chars, no fragment, and one of: `https` with a host; `http` with host
-  `localhost`, `127.0.0.1` or `[::1]` (any port); a private-use scheme containing a `.`. Else
-  `400 invalid_redirect_uri`; bad JSON or missing field → `400 invalid_client_metadata`.
-  `client_name` optional (trimmed, cut to 100 code points); `token_endpoint_auth_method`,
-  `grant_types`, `response_types` accepted and ignored. → `201 {"client_id","client_id_issued_at"
+    `{"issuer":"<origin>","authorization_endpoint":"<origin>/oauth/authorize","token_endpoint":"<origin>/oauth/token","registration_endpoint":"<origin>/oauth/register","response_types_supported":["code"],"grant_types_supported":["authorization_code","refresh_token"],"code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"],"authorization_response_iss_parameter_supported":true}`
+  - There is no `scopes_supported`, and client id metadata documents are not announced: the server would have
+    to fetch addresses that strangers name.
+- **`POST /oauth/register`** (RFC 7591, JSON, body ≤ 16 KiB): `redirect_uris` required, 1–5 return
+  addresses that follow the rules below, else `400 invalid_redirect_uri`. Bad JSON, a missing or wrong
+  field or a larger body → `400 invalid_client_metadata`. `client_name` optional (trimmed, cut to 100 code
+  points); all other fields are ignored. → `201 {"client_id","client_id_issued_at"
   (seconds),"client_name","redirect_uris","token_endpoint_auth_method":"none",
-  "grant_types":["authorization_code"],"response_types":["code"]}`. Clients are kept in memory and
-  in `/data/instance.db` (client id, name, redirect URIs, creation time only; at most 5 000, the
-  oldest dropped first).
+  "grant_types":["authorization_code","refresh_token"],"response_types":["code"]}` with
+  `Cache-Control: no-store`.
+- **Return addresses:** all of one client together have at most 2 000 characters. Each has only printable
+  ASCII without spaces, no fragment (also no empty one), no user info, and no `code`, `state`, `iss` or
+  `error` in its query, which must be readable (no bad `%` escape, no `;`). It is one of:
+  - `https` with a host, or `http` with the host `localhost`, `127.0.0.1` or `[::1]`, written exactly so.
+    The host is a name of `[A-Za-z0-9._-]` or an IP address, never with `%` escapes. A host whose last part is
+    a number, decimal or `0x…`, must be an IPv4 address in the usual form `a.b.c.d`, because a browser reads
+    `2130706433` and `0x7f.1` as `127.0.0.1`. The port, when there is a `:`, is from 1 to 65535;
+  - a private-use scheme with a `.` in it (RFC 8252 §7.1), for example `com.example.app:/cb`.
+
+  A browser can still refuse an accepted address: broken `xn--` names and what follows a private-use scheme are
+  not checked. The consent page must handle that.
+- **Client id:** `kc1_` + `b64u` of the compact JSON `{"r":[<return addresses>],"n":"<client_name or ''>"}`,
+  the fields in this order, no character escaped that JSON does not require to be. **It contains the
+  registration, and the server stores nothing**: no limit of clients can be used up, none is ever forgotten,
+  and `instance.db` holds no client, name or return address. Whoever reads a client id decodes it, checks it
+  like a registration and makes it again; anything that does not give the same text is an unknown client. It is
+  no secret and not signed: a made-up one gives nothing that an open registration would not give.
+
+**Not in the code yet:** everything below in this section, except the address of the page and the `401` of
+`/mcp`. P3-08b replaces the rules for tokens, codes and `redirect_uri` that stand here: the app will get
+access tokens that expire and refresh tokens, as the metadata already says, and not the token of the AI
+connection.
+
 - **`GET /oauth/authorize`** — consent page served by the web app (SPA route). Its query is
   validated in this order: unknown `client_id` → **fatal** (no redirect); `redirect_uri` absent
   with exactly one registered URI → that one, else it must equal a registered URI byte for byte →

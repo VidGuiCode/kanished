@@ -138,6 +138,7 @@ func New(cfg config.Config, log *slog.Logger, webFS fs.FS, st *store.Store) *Ser
 		presence: limits.NewLimiter(cfg.RateLimitPresence, limits.DefaultMaxKeys, func() time.Time { return s.now() }),
 		token:    limits.NewLimiter(cfg.RateLimitToken, limits.DefaultMaxKeys, func() time.Time { return s.now() }),
 		mcp:      limits.NewLimiter(cfg.RateLimit, limits.DefaultMaxKeys, func() time.Time { return s.now() }),
+		oauth:    limits.NewLimiter(cfg.RateLimitAddress, limits.DefaultMaxKeys, func() time.Time { return s.now() }),
 		lists:    limits.NewLimiter(listBoardsRate, limits.DefaultMaxKeys, func() time.Time { return s.now() }),
 		trusted:  cfg.TrustedProxies,
 	}

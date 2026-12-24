@@ -41,10 +41,11 @@ services:
       # most AI connections, and most personal lists of boards, on this server
       # KANISHED_UNUSED_ROOM_TTL: 24h
       # KANISHED_RATE_LIMIT: 60/min
-      # strict per-address budget: room creation, OAuth, failed logins
+      # strict per-address budget: room creation, failed logins
       # KANISHED_RATE_LIMIT_TOKEN: 300/min
       # KANISHED_RATE_LIMIT_LINK: 600/min
       # KANISHED_RATE_LIMIT_ADDRESS: 600/min
+      # wide per-address budget: all use of links; the same again for AI apps that register to sign in
       # KANISHED_RATE_LIMIT_PRESENCE: 120/min
       # KANISHED_CREATE_PASSWORD: ""     # optional room-creation password (any letters, at most 256 bytes); never logged; joining rooms stays link-only; use a long password
     deploy:

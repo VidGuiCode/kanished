@@ -195,7 +195,6 @@ func (in *Instance) UseAIConnection(ctx context.Context, tokenHash string, now i
 func (in *Instance) DeleteExpired(ctx context.Context, now int64) (deleted int64, err error) // the server runs it one hour after the start, then once a day
 func (in *Instance) Close() error
 var ErrRecordNotFound, ErrRecordRetired, ErrRecordExists, ErrRecordInUse, ErrRecordLimit, ErrInstanceDamaged, ErrInstanceNewer error
-// Phase 3 adds: OAuthClient (P3-08a).
 // Phase 4 adds: AppendEvents (P4-09), ListRooms, SetInactivity (P4-01).
 
 // internal/limits — per-key token bucket and the client address rule (P3-12; P4-05/P4-06 add more)
@@ -207,8 +206,8 @@ func (l *Limiter) Prune() int                              // drops idle (full) 
 func ClientIP(r *http.Request, trusted []netip.Prefix) netip.Addr // X-Forwarded-For only from a trusted peer: rightmost untrusted entry
 func IsTrusted(a netip.Addr, trusted []netip.Prefix) bool
 func IPKey(a netip.Addr) string                           // IPv4 full address, IPv6 /64, zero address "invalid"
-// internal/server/ratelimit.go (P3-12): rateLimitIP middleware decided by route only (POST /api/v1/rooms,
-// /ai-connection and /my-boards, /oauth/*, /.well-known/*), chargeFailedAuth (called by authenticate on every failure), writeRateLimited (429 + Retry-After)
+// internal/server/ratelimit.go (P3-12): rateLimitIP middleware decided by route only (chargedByRoute: POST
+// /api/v1/rooms, /ai-connection and /my-boards strict; /.well-known/* and /oauth/* but the page a wide one of their own, P3-08a), chargeFailedAuth (called by authenticate on every failure), writeRateLimited (429 + Retry-After)
 // allowCredential charges authenticated callers by token, link and address, or presence before the role check.
 // internal/limits.Budget (D-030): a total and a share per key, with or without waiting; used for the memory of
 // uploads (server/memory.go), snapshots being sent (server/api_events.go) and open streams (server/stream.go).
@@ -237,7 +236,10 @@ func (h *Hub) WithRoomLock(roomID string, fn func() error) error // per-room loc
 func (h *Hub) Subscribers(roomID string) int
 func (h *Hub) CloseAll()                                      // shutdown: closes every subscription
 //   Lifecycle (P3-01: NewLifecycle, Burn — the only delete path; P4-01: Touch, Meta, ExpiresAt), Toucher and Sweeper (P4-01)
-// internal/server — handlers in api_rooms.go, api_events.go, stream.go + presence.go (P2), api_links.go (P2-18), api_tokens.go (P3), api_records.go (P3-17), mcp.go + mcp_room.go (P3-07), oauth.go (P3)
+// internal/server — handlers in api_rooms.go, api_events.go, stream.go + presence.go (P2), api_links.go (P2-18), api_tokens.go (P3), api_records.go (P3-17), mcp.go + mcp_room.go (P3-07), oauth.go + oauth_client.go (P3-08a)
+// oauth.go: handleOAuth answers everything under /oauth/ and /.well-known/, also what does not exist there; writeOAuthError
+// has the error format of OAuth (D-017). oauth_client.go: oauthClient.id and parseClientID write and read a client id, which
+// contains the registration; checkReturnAddress holds the rules of PROTOCOL.md §12, for a registration and for every id that is read.
 // Server.SetInstance(in *store.Instance) (P3-17): cmd/kanished opens instance.db and hands it over; without one the routes
 // of the sealed records answer 503. Run deletes expired records one hour after the start and then once a day, and ends that before it returns.
 // api_records.go: recordRoute holds what differs between the two kinds; authenticateRecord checks the bearer before the
@@ -431,8 +433,8 @@ func (r *Room) Identity(ctx context.Context) (mcp.Identity, error) // rights fro
 - `/data/instance.db` — the sealed records of AI connections and personal
   lists and the hashes of retired codes (PROTOCOL.md §6.6). They hold no room id, name, address or exact
   time, and the server has no key to them. A damaged file, or one of a newer version, is never changed or
-  replaced: the server logs it and serves the boards without it (D-033). P3-08a adds the OAuth client registrations (client id, name,
-  redirect URIs, creation time).
+  replaced: the server logs it and serves the boards without it (D-033). It holds nothing about AI apps that
+  registered: their client id contains the registration (D-017).
 - The daily counters of new rooms and new sealed records and the rate-limit buckets stay **in memory** and reset on
   restart; client IPs are never written to disk.
 - Never destructive migrations; each room file stores its schema version.
