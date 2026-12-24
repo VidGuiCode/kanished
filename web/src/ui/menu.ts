@@ -112,6 +112,24 @@ export function placeMenu(menu: HTMLElement, anchor: HTMLElement, align: MenuOpt
   menu.style.top = `${top + window.scrollY}px`;
 }
 
+// moveInMenu answers the arrow keys, Home and End in an open menu: the focus moves to another of its
+// buttons that can be pressed.
+export function moveInMenu(ev: KeyboardEvent, buttons: HTMLButtonElement[]): void {
+  const list = buttons.filter((b) => !b.disabled);
+  const at = list.indexOf(document.activeElement as HTMLButtonElement);
+  const last = list.length - 1;
+  const targets: Record<string, number | undefined> = {
+    ArrowDown: at < last ? at + 1 : 0,
+    ArrowUp: at > 0 ? at - 1 : last,
+    Home: 0,
+    End: last,
+  };
+  const to = targets[ev.key];
+  if (to === undefined) return;
+  ev.preventDefault();
+  list[to]?.focus();
+}
+
 // openMenu opens a menu under anchor. The anchor must have aria-haspopup="menu".
 export function openMenu(anchor: HTMLElement, items: MenuItem[], o: MenuOptions = {}): void {
   closeCurrent();
@@ -192,7 +210,6 @@ export function openMenu(anchor: HTMLElement, items: MenuItem[], o: MenuOptions 
   document.body.append(menu);
   if (o.sheet !== true) placeMenu(menu, anchor, o.align);
 
-  const enabled = () => buttons.filter((b) => !b.disabled);
   const onKeyDown = (ev: Event) => {
     if (dialogOpen()) return; // a question that came up over the menu has the keys
     const ke = ev as KeyboardEvent;
@@ -205,22 +222,7 @@ export function openMenu(anchor: HTMLElement, items: MenuItem[], o: MenuOptions 
       closeCurrent(); // the focus moves on by itself, into the page behind (P2-REVIEW)
       return;
     }
-    const list = enabled();
-    if (list.length === 0) return;
-    const idx = list.indexOf(document.activeElement as HTMLButtonElement);
-    if (ke.key === "ArrowDown") {
-      ke.preventDefault();
-      list[(idx + 1 + list.length) % list.length]?.focus();
-    } else if (ke.key === "ArrowUp") {
-      ke.preventDefault();
-      list[(idx - 1 + list.length) % list.length]?.focus();
-    } else if (ke.key === "Home") {
-      ke.preventDefault();
-      list[0]?.focus();
-    } else if (ke.key === "End") {
-      ke.preventDefault();
-      list[list.length - 1]?.focus();
-    }
+    moveInMenu(ke, buttons);
   };
   const onDocDown = (ev: Event) => {
     const t = ev.target as Node | null;
@@ -233,5 +235,5 @@ export function openMenu(anchor: HTMLElement, items: MenuItem[], o: MenuOptions 
   // resized window closes it (P2-FIX-53).
   const stopLayout = onLayoutChange(closeCurrent);
   current = { menu, scrim, anchor, onDocDown, onKeyDown, stopLayout, fallbackFocus: o.fallbackFocus, owner: topPanel() };
-  enabled()[0]?.focus();
+  buttons.find((b) => !b.disabled)?.focus();
 }

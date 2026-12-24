@@ -11,6 +11,7 @@ import type { RoomSession } from "../room/session";
 import { canEdit } from "../room/session";
 import { confirmDialog, promptDialog } from "../ui/dialog";
 import { h } from "../ui/dom";
+import { onEnter } from "../ui/keys";
 import { fieldError } from "../ui/field-error";
 import { focusKeySelector } from "../ui/focus-keep";
 import { renderLabelChip } from "../ui/label-chip";
@@ -204,12 +205,13 @@ function newLabelForm(
   const input = h("input", {
     type: "text",
     class: "label-name-input",
+    id: "label-name-input",
     "aria-label": "Label name",
     "data-focus-key": "label:new-name",
   });
-  (input as HTMLInputElement).value = draft.name;
+  input.value = draft.name;
   input.addEventListener("input", () => {
-    draft.name = (input as HTMLInputElement).value;
+    draft.name = input.value;
   });
   // Built from the draft on every render; typing in the name field clears it.
   const err = fieldError(draft, input);
@@ -257,18 +259,8 @@ function newLabelForm(
     });
   };
   create.addEventListener("click", submit);
-  input.addEventListener("keydown", (ev) => {
-    const ke = ev as KeyboardEvent;
-    if (ke.key === "Enter") {
-      ke.preventDefault();
-      submit();
-    }
-  });
-  const form = h("div", { class: "label-new panel-form" }, h("label", { class: "field-label", for: input.id || undefined }, "Label name"), input, err.el, radios, create);
-  if (input.id === "") input.id = "label-name-input";
-  const label = form.querySelector("label");
-  if (label !== null) label.setAttribute("for", input.id);
-  return form;
+  onEnter(input, submit);
+  return h("div", { class: "label-new panel-form" }, h("label", { class: "field-label", for: input.id }, "Label name"), input, err.el, radios, create);
 }
 
 // renameLabel asks for the new name and sends label.updated; the client checks the uniqueness the
@@ -287,14 +279,12 @@ async function renameLabel(
     maxCodePoints: MAX_LABEL_NAME,
     confirmLabel: "Save",
   });
-  if (name === null) return;
-  const t = trimAscii(name);
-  if (t === "" || codePoints(t) > MAX_LABEL_NAME || t === current) return;
-  const key = labelKey(t);
+  if (name === null || name === current) return;
+  const key = labelKey(name);
   for (const [id, l] of Object.entries(session.state.labels)) {
     if (id !== labelId && labelKey(l.name) === key) return; // the reducer ignores it too
   }
-  const res = await session.send(T_LABEL_UPDATED, { labelId, name: t });
+  const res = await session.send(T_LABEL_UPDATED, { labelId, name });
   if (!res.ok) {
     report(res.message);
     return;

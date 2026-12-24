@@ -67,7 +67,7 @@ test.describe("security properties in the browser", () => {
     await page.evaluate(() => localStorage.clear());
     await page.goto(`${url.origin}${url.pathname}`);
     await expect(page.locator(".problem-page h2")).toHaveText("This link has no key");
-    await expect(page.locator(".problem-page p")).toHaveText("Open this room with its whole link, including the part after #.");
+    await expect(page.locator(".problem-page p")).toHaveText("Open this room with its whole link, including the part after #. Or enter your personal code, if this room is in your list.");
 
     // Malformed fragment → the incomplete-link error.
     await page.goto(`${url.origin}${url.pathname}#k=xyz`);

@@ -65,8 +65,10 @@ test.describe("error pages, the start page and the Share dialog (P2-FIX-37)", ()
         name: "a link without its key",
         open: `${url.origin}${url.pathname}`,
         title: "This link has no key",
-        text: "Open this room with its whole link, including the part after #.",
+        text: "Open this room with its whole link, including the part after #. Or enter your personal code, if this room is in your list.",
         forget: true,
+        // The list behind a personal code can have the room (P3-21).
+        actions: ["Enter my code", "Back to start"],
       },
     ];
 
@@ -82,7 +84,7 @@ test.describe("error pages, the start page and the Share dialog (P2-FIX-37)", ()
       await expect(box.locator("p"), c.name).toHaveText([c.text]); // one sentence, not two
       // None of these passes by itself: no "Try again", and never a dead end.
       const buttons = box.locator(".problem-actions button");
-      await expect(buttons, c.name).toHaveText(["Back to start"]);
+      await expect(buttons, c.name).toHaveText(c.actions ?? ["Back to start"]);
       await expect(buttons.first(), c.name).toBeFocused({ timeout: T });
       // Nothing of the old plain boxes is left beside it.
       await expect(page.locator(".state-error, .state-empty"), c.name).toHaveCount(0);

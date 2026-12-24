@@ -67,7 +67,6 @@
   --accent-soft: #dcebdd;
   --accent-text: #154933;
   --accent-border: #8db39b;
-  --accent-glow: #164d39;
   --brand-spark: #ce622e;
 
   /* ---- Semantic states. -------------------------------------------------------------------- */
@@ -237,7 +236,6 @@
     --accent-soft: #203f30;
     --accent-text: #a5e0bb;
     --accent-border: #47745b;
-    --accent-glow: #94d4ad;
     --brand-spark: #ff9f69;
 
     --danger: #f28b82;

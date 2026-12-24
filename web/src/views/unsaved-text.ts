@@ -19,6 +19,7 @@ import {
 import type { BoardState, Card } from "../model/types";
 import type { Change } from "../room/change";
 import type { RoomSession } from "../room/session";
+import { copyText } from "../ui/copy";
 import { h } from "../ui/dom";
 import { clearCardDrafts, draftCards, draftFields, gaveUpDrafts, getDraft, setDraft, settleGivenUp } from "./card/drafts";
 
@@ -204,13 +205,10 @@ function renderText(item: UnsavedText): HTMLElement {
     note.textContent = "Press Ctrl+C to copy.";
   };
   copy.addEventListener("click", () => {
-    if (navigator.clipboard === undefined) {
-      byHand();
-      return;
-    }
-    navigator.clipboard.writeText(item.text).then(() => {
+    const copied = (): void => {
       note.textContent = "Copied.";
-    }, byHand);
+    };
+    copyText(item.text, copied, byHand);
   });
   return h("div", { class: "unsaved-text" }, h("span", { class: "field-label" }, item.label), field, h("div", { class: "unsaved-text-actions" }, copy, note));
 }

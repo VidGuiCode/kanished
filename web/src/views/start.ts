@@ -3,34 +3,24 @@
 // answers 403 create_password_required; the page then asks for it in a dialog (FR-LIMIT-05).
 import { ApiError } from "../api/client";
 import { errorCode, messageFor } from "../api/messages";
+import { codePoints, trimAscii } from "../model/validate";
 import { navigate } from "../router";
 import { RoomCreator } from "../room/create";
 import type { CreatedRoom } from "../room/create";
-import { clear, h } from "../ui/dom";
+import { clear, h, textButton } from "../ui/dom";
+import { onEnter } from "../ui/keys";
 import { announceAlert } from "../ui/announce";
 import { renderBrandMark } from "../ui/brand";
 import { openDialog } from "../ui/dialog";
 import { hasTouchKeyboard, isPhoneLayout, onLayoutChange } from "../ui/media";
 import { listRooms } from "../device/rooms";
+import { isPersonalCode } from "./code-text";
 import { renderDeviceRooms } from "./device-rooms";
 import { showCreatedRoom } from "./room";
 
 const MAX_ROOM_NAME = 100; // code points (PROTOCOL.md §4.3)
 const MAX_DISPLAY_NAME = 40;
-
-// asciiTrim removes leading/trailing ASCII whitespace (code units ≤ U+0020 and DEL).
-function asciiTrim(s: string): string {
-  let start = 0;
-  let end = s.length;
-  const ws = (c: number) => c <= 0x20 || c === 0x7f;
-  while (start < end && ws(s.charCodeAt(start))) start += 1;
-  while (end > start && ws(s.charCodeAt(end - 1))) end -= 1;
-  return s.slice(start, end);
-}
-
-function codePoints(s: string): number {
-  return Array.from(s).length;
-}
+const NOT_THE_CODE = "This is your personal code. This server asks for its own password.";
 
 // renderStartView renders the start page with the create-room form into root.
 export function renderStartView(root: HTMLElement): void {
@@ -97,12 +87,14 @@ export function renderStartView(root: HTMLElement): void {
   // screen, so a list with rooms stands above it: a known room opens with one tap (P2-FIX-54).
   const roomsSlot = h("div", {});
   const placeRooms = (phone: boolean): void => {
-    if (phone && listRooms().length > 0) form.before(roomsSlot);
-    else form.after(roomsSlot);
+    const above = phone && listRooms().length > 0;
+    // Only when it changes: a list that is put into the page again loses its focus.
+    if (above && form.previousSibling !== roomsSlot) form.before(roomsSlot);
+    else if (!above && form.nextSibling !== roomsSlot) form.after(roomsSlot);
   };
   placeRooms(isPhoneLayout());
   // Without its last room the list gives the place above the form back.
-  renderDeviceRooms(roomsSlot, { now: () => Date.now(), navigate, onRemoved: () => placeRooms(isPhoneLayout()) });
+  renderDeviceRooms(roomsSlot, { now: () => Date.now(), navigate, onChanged: () => placeRooms(isPhoneLayout()) });
   const stop = onLayoutChange((phone) => {
     if (roomsSlot.isConnected) placeRooms(phone);
     else stop(); // the page is gone
@@ -112,8 +104,8 @@ export function renderStartView(root: HTMLElement): void {
   let pending: { room: string; name: string; creator: RoomCreator } | null = null;
   async function onSubmit(): Promise<void> {
     if (submit.disabled || passwordDialog !== null) return;
-    const room = asciiTrim(roomName.value);
-    const name = asciiTrim(displayName.value);
+    const room = trimAscii(roomName.value);
+    const name = trimAscii(displayName.value);
     let firstInvalid: HTMLElement | null = null;
     const setErr = (input: HTMLElement, err: HTMLElement, msg: string | null) => {
       if (msg === null) {
@@ -184,8 +176,7 @@ export function renderStartView(root: HTMLElement): void {
   // leaving a dead message (P2-REVIEW).
   function showError(creator: RoomCreator, err: unknown): void {
     // Secondary (P2-FIX-28): "Create room" stays the form's one filled button.
-    const retry = h("button", { type: "button", class: "secondary-button" }, "Try again");
-    retry.addEventListener("click", () => {
+    const retry = textButton("Try again", "secondary-button", () => {
       if (submit.disabled || passwordDialog !== null) return;
       formError.style.display = "none";
       setBusy(true);
@@ -213,6 +204,7 @@ type PasswordDialog = { wrong: (message: string) => void; close: () => void };
 // openPasswordDialog asks for the room creation password (FR-LIMIT-05). message is the server's
 // sentence. "Create room" calls onSubmit with the exact typed value (no trimming); a wrong password
 // comes back through wrong(), which shows the message, clears the field and keeps the dialog open.
+// A password manager can fill the personal code here (FR-CODE-03): that is never sent.
 // Cancel and Escape close it without a request and call onClosed.
 function openPasswordDialog(
   message: string,
@@ -223,7 +215,7 @@ function openPasswordDialog(
     type: "password",
     id: "create-password",
     class: "dialog-input",
-    autocomplete: "off",
+    autocomplete: "new-password",
     "aria-describedby": "create-password-error",
   });
   // Plain text: the message is spoken once through announceAlert (P2-FIX-24).
@@ -252,14 +244,25 @@ function openPasswordDialog(
     dialog.close();
     finish();
   };
+  const wrong = (text: string): void => {
+    error.textContent = text;
+    error.style.display = "";
+    input.value = "";
+    input.setAttribute("aria-invalid", "true");
+    input.focus();
+    announceAlert(text);
+  };
+  const send = async (password: string): Promise<void> => {
+    if (await isPersonalCode(password)) wrong(NOT_THE_CODE);
+    else if (!closed) await onSubmit(password);
+  };
   let busy = false;
   const submit = (): void => {
     if (busy) return;
     busy = true;
     confirm.disabled = true;
     cancel.disabled = true;
-    const password = input.value;
-    void onSubmit(password).finally(() => {
+    void send(input.value).finally(() => {
       busy = false;
       confirm.disabled = false;
       cancel.disabled = false;
@@ -267,22 +270,7 @@ function openPasswordDialog(
   };
   cancel.addEventListener("click", close);
   confirm.addEventListener("click", submit);
-  input.addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter") {
-      ev.preventDefault();
-      submit();
-    }
-  });
+  onEnter(input, submit);
   input.addEventListener("input", () => input.removeAttribute("aria-invalid"));
-  return {
-    wrong: (text: string) => {
-      error.textContent = text;
-      error.style.display = "";
-      input.value = "";
-      input.setAttribute("aria-invalid", "true");
-      input.focus();
-      announceAlert(text);
-    },
-    close,
-  };
+  return { wrong, close };
 }

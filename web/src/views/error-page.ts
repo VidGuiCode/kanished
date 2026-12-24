@@ -7,7 +7,7 @@
 // cannot work either.
 import { messageFor } from "../api/messages";
 import { renderBrandMark } from "../ui/brand";
-import { h } from "../ui/dom";
+import { h, textButton } from "../ui/dom";
 
 export type ErrorPageOpts = {
   title: string;
@@ -26,7 +26,7 @@ export type ErrorPageOpts = {
 };
 
 // renderErrorPage builds the page and returns its box; the caller puts it into the page. The
-// first action takes the focus, so the way on is one key press away.
+// first action takes the focus, so the way on is one key press away; one that removes something never does.
 export function renderErrorPage(o: ErrorPageOpts): HTMLElement {
   const box = h("div", { class: o.className === undefined ? "problem-page" : `problem-page ${o.className}`, role: "alert" });
   box.append(
@@ -36,24 +36,16 @@ export function renderErrorPage(o: ErrorPageOpts): HTMLElement {
   );
   const actions = h("div", { class: "problem-actions" });
   if (o.onRetry !== undefined) {
-    const retry = h("button", { type: "button", class: "problem-retry secondary-button" }, "Try again");
-    const onRetry = o.onRetry;
-    retry.addEventListener("click", () => onRetry());
-    actions.append(retry);
+    const { onRetry } = o;
+    actions.append(textButton("Try again", "problem-retry secondary-button", () => onRetry()));
   }
   for (const action of o.actions ?? []) actions.append(action);
   if (o.onBack !== undefined) {
-    const onBack = o.onBack;
-    const back = h(
-      "button",
-      { type: "button", class: o.backClassName === undefined ? "problem-back secondary-button" : `problem-back secondary-button ${o.backClassName}` },
-      "Back to start",
-    );
-    back.addEventListener("click", () => onBack());
-    actions.append(back);
+    const { onBack, backClassName } = o;
+    actions.append(textButton("Back to start", `problem-back secondary-button${backClassName === undefined ? "" : ` ${backClassName}`}`, () => onBack()));
   }
   if (actions.childElementCount > 0) box.append(actions);
-  const first = actions.querySelector("button");
+  const first = actions.querySelector<HTMLElement>("button:not(.link-replaced-remove)");
   queueMicrotask(() => {
     if (o.keepFocus !== true && first !== null && first.isConnected) first.focus();
   });
@@ -84,10 +76,11 @@ export function roomProblem(code: string): RoomProblem {
 }
 
 // renderRoomProblem is the error page of a room that cannot be opened. onRetry is used only when
-// a retry can help; a caller that knows its failure stays leaves it out.
-export function renderRoomProblem(code: string, o: { onRetry?: () => void; onBack: () => void }): HTMLElement {
+// a retry can help; a caller that knows its failure stays leaves it out. actions as in ErrorPageOpts; more is a
+// sentence about them.
+export function renderRoomProblem(code: string, o: { onRetry?: () => void; more?: string; actions?: HTMLElement[]; onBack: () => void }): HTMLElement {
   const p = roomProblem(code);
-  return renderErrorPage({ title: p.title, text: p.text, onRetry: p.retry ? o.onRetry : undefined, onBack: o.onBack });
+  return renderErrorPage({ title: p.title, text: `${p.text}${o.more ?? ""}`, onRetry: p.retry ? o.onRetry : undefined, actions: o.actions, onBack: o.onBack });
 }
 
 // canEncrypt says whether this browser page may encrypt at all. A browser gives WebCrypto only to

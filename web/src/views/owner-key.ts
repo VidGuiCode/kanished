@@ -1,21 +1,30 @@
 // The owner-key dialog and reminder (P2-04, FR-ROOM-03): the owner can save the owner key at any
 // time — copy the owner link, scan a QR code on a phone, or download room-key.json (v2). Until one
-// of these succeeded, the board header reminds with the "Key not saved" chip (views/header.ts,
-// P2-FIX-39); this file holds the rule that says when. The key exists only in the page and in the
-// owner's own device record — never logged, never in an error or a URL query.
+// of these succeeded, or a saved personal code opens the room as well (FR-CODE), the board header
+// reminds with the "Key not saved" chip (views/header.ts, P2-FIX-39); this file holds the rule that
+// says when. The dialog offers one code for all boards first. The key exists only in the page and in
+// the owner's own device record — never logged, never in an error or a URL query.
+import { boardKept, codeState, isOnlyHere } from "../device/my-boards";
+import { getRoom } from "../device/rooms";
 import type { DeviceRoom } from "../device/rooms";
-import { copyHint, showCopied } from "../ui/copy";
-import { clear, h } from "../ui/dom";
+import { copyHint, copyText, showCopied } from "../ui/copy";
+import { h, textButton } from "../ui/dom";
 import { openDialog } from "../ui/dialog";
 import { downloadBlob } from "../ui/download";
-import { qrSvg } from "../ui/qr";
+import { qrToggle } from "../ui/qr-toggle";
+import { openSaveCode } from "./save-code";
 
 // shouldShowOwnerKeyReminder is the reminder's visibility rule (FR-ROOM-03): owner only, key not
 // saved, reminder not dismissed — `dismissed` is the in-page flag used when storage is blocked (no
 // record), where the × of the chip (a phone: "Not now" in the menu) hides it only for this page
-// view.
-export function shouldShowOwnerKeyReminder(role: string, device: DeviceRoom | null, dismissed: boolean): boolean {
-  if (role !== "owner" || dismissed) return false;
+// view. kept says whether the personal code keeps the board too (boardKept).
+export function shouldShowOwnerKeyReminder(
+  role: string,
+  device: DeviceRoom | null,
+  dismissed: boolean,
+  kept: ReturnType<typeof boardKept>,
+): boolean {
+  if (role !== "owner" || dismissed || kept !== "no") return false;
   if (device === null) return true; // storage blocked: still remind, but cannot persist "Not now"
   return device.ownerKeySaved !== true && device.ownerKeyReminderOff !== true;
 }
@@ -25,15 +34,28 @@ export function roomKeyJson(o: { host: string; roomId: string; ownerLink: string
   return JSON.stringify({ kanished: 2, host: o.host, roomId: o.roomId, owner: o.ownerLink }, null, 2) + "\n";
 }
 
+// codeOffer is the button that offers the personal code in place of this one key, or "" when that would not help
+// this board: the code is saved, the list has ended or cannot be read, or the board stays only here.
+function codeOffer(roomId: string): string {
+  const { state, saved, problem } = codeState();
+  if (getRoom(roomId)?.host !== location.origin || saved || state === "ended" || isOnlyHere(roomId)) return "";
+  if (state !== "off") return "Save your personal code";
+  return ["code_storage", "list_newer"].includes(problem?.code ?? "") ? "" : "Save one code for all your boards";
+}
+
 // openOwnerKeyDialog opens the "Owner key" dialog. Each successful action (copy, QR shown, download)
-// calls onSaved() exactly once.
+// calls onSaved() exactly once. onCodeClosed runs when the dialog of the personal code, which this one can open in
+// its place, has closed.
 export function openOwnerKeyDialog(o: {
   roomName: string;
   ownerLink: string;
   host: string;
   roomId: string;
   onSaved(): void;
+  onCodeClosed?(): void;
 }): void {
+  const isKept = boardKept(o.roomId) === "yes";
+  const offer = codeOffer(o.roomId);
   let saved = false;
   const markSaved = () => {
     if (saved) return;
@@ -41,7 +63,6 @@ export function openOwnerKeyDialog(o: {
     o.onSaved();
   };
 
-  const copy = h("button", { type: "button", class: "owner-key-copy" }, "Copy owner link");
   const copyNote = h("span", { class: "share-copy-note", role: "status" });
   // The link itself shows only when the browser refuses the clipboard: the person then copies it
   // from the selected field, as in the Share dialog. That is no proof of a copy, so onSaved is not
@@ -56,64 +77,47 @@ export function openOwnerKeyDialog(o: {
     linkField.select();
     copyNote.textContent = copyHint();
   };
-  copy.addEventListener("click", () => {
-    if (navigator.clipboard === undefined) {
-      copyByHand();
-      return;
-    }
-    void navigator.clipboard.writeText(o.ownerLink).then(
-      () => {
-        showCopied(copy, "Copy owner link");
-        copyNote.textContent = "";
-        markSaved();
-      },
-      copyByHand,
-    );
-  });
-
-  const qrToggle = h("button", { type: "button", class: "owner-key-qr-toggle" }, "Show QR code");
-  const qrBox = h("div", { class: "share-qr" });
-  qrBox.style.display = "none";
-  qrToggle.addEventListener("click", () => {
-    if (qrBox.style.display === "none") {
-      clear(qrBox);
-      // The line belongs to the code: it shows only while the code shows (P2-FIX-37).
-      qrBox.append(qrSvg(o.ownerLink), h("p", { class: "hint share-qr-note" }, "Scan to open this room as owner on your phone"));
-      qrBox.style.display = "";
-      qrToggle.textContent = "Hide QR code";
+  const copy = textButton("Copy owner link", "owner-key-copy", () => {
+    const copied = (): void => {
+      showCopied(copy, "Copy owner link");
+      copyNote.textContent = "";
       markSaved();
-    } else {
-      qrBox.style.display = "none";
-      qrToggle.textContent = "Show QR code";
-    }
+    };
+    copyText(o.ownerLink, copied, copyByHand);
   });
 
-  const download = h("button", { type: "button", class: "owner-key-download" }, "Download room-key.json");
-  download.addEventListener("click", () => {
+  // The line belongs to the code: it shows only while the code shows (P2-FIX-37).
+  const qr = qrToggle("owner-key-qr-toggle", o.ownerLink, { note: "Scan to open this room as owner on your phone", shown: markSaved });
+
+  const download = textButton("Download room-key.json", "owner-key-download", () => {
     downloadBlob("room-key.json", new Blob([roomKeyJson(o)], { type: "application/json" }));
+    showCopied(download, "Download room-key.json", "Downloaded");
     markSaved();
   });
 
-  const closeBtn = h("button", { type: "button", class: "dialog-cancel" }, "Close");
+  const closeBtn = textButton("Close", "dialog-cancel", () => dialog.close());
+  const codeBtn = textButton(offer, "owner-key-code", () => {
+    dialog.close();
+    openSaveCode({ onClosed: o.onCodeClosed });
+  });
+  const first = offer === "" ? closeBtn : codeBtn;
+  const where = isKept
+    ? "Your personal code keeps this key too."
+    : "It is stored only in this browser. Save it to manage the room from another device or after clearing this browser.";
   const body = h(
     "div",
     { class: "dialog-body owner-key-dialog" },
-    h(
-      "p",
-      {},
-      `This key makes you the owner of “${o.roomName}”: you can share it and reset its links. It is stored only in this browser. Save it to manage the room from another device or after clearing this browser.`,
-    ),
+    ...(offer === "" ? [] : [h("p", {}, "One personal code opens all your boards on any phone or computer."), codeBtn, h("h3", { class: "owner-key-or" }, "Or save only this board")]),
+    h("p", {}, `This key makes you the owner of “${o.roomName}”: you can share it and reset its links. ${where}`),
     h(
       "p",
       { class: "dialog-warning", role: "note" },
-      "If you lose the owner key, nobody can recover it.",
+      isKept ? "If you lose both this key and your personal code, nobody can recover it." : "If you lose the owner key, nobody can recover it.",
     ),
-    h("div", { class: "share-actions" }, copy, qrToggle, copyNote),
+    h("div", { class: "share-actions" }, copy, qr.button, download, copyNote),
     linkField,
-    qrBox,
-    h("div", { class: "share-actions" }, download),
+    qr.box,
     h("div", { class: "dialog-actions" }, closeBtn),
   );
-  const dialog = openDialog("Owner key", body, closeBtn, () => dialog.close());
-  closeBtn.addEventListener("click", () => dialog.close());
+  const dialog = openDialog("Owner key", body, first, () => dialog.close());
 }

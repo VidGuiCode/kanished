@@ -133,6 +133,12 @@ export type ApiClientOpts = {
   timeoutMs?: number;
 };
 
+// need ends the call when something is not as it must be: an argument, before anything is sent
+// (bad_request), or a part of the server's answer, which request reports as bad_response.
+function need(ok: boolean): asserts ok {
+  if (!ok) throw new ApiError(0, "bad_request", "invalid argument");
+}
+
 function isRecord(x: unknown): x is Record<string, unknown> {
   return typeof x === "object" && x !== null && !Array.isArray(x);
 }
@@ -218,8 +224,31 @@ function isHash(x: unknown): x is string {
 
 // readVersion reads the answer to every write of a sealed record.
 function readVersion(raw: unknown): { version: number } {
-  if (!isRecord(raw) || !isVersion(raw.version)) throw new Error("bad version");
+  need(isRecord(raw) && isVersion(raw.version));
   return { version: raw.version };
+}
+
+// parseJson parses a body, or returns undefined when it is no JSON.
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+// refusal is the error of an answer that is no success. Error bodies have the form
+// {"error":{"code","message"}} (PROTOCOL.md §10): the server message is a fixed text per code and
+// never contains secrets, but only the code is used by the UI.
+function refusal(res: Response, text: string): ApiError {
+  const raw = parseJson(text);
+  const e = isRecord(raw) && isRecord(raw.error) && isStr(raw.error.code) && isStr(raw.error.message) ? raw.error : null;
+  return new ApiError(
+    res.status,
+    e === null ? "bad_response" : (e.code as string),
+    e === null ? "unreadable error response" : (e.message as string),
+    retryAfterSeconds(res),
+  );
 }
 
 // readText reads the whole body as text and calls onPiece whenever a piece of it arrived.
@@ -261,23 +290,14 @@ export class ApiClient {
   // server's room creation password (FR-LIMIT-05); it goes into the body only when non-empty and is
   // sent unchanged (no trimming, no normalization).
   async createRoom(secretHashes: SecretHashes, linkVersion?: number, createPassword?: string): Promise<string> {
-    if (!isRecord(secretHashes) || !isStr(secretHashes.view) || !isStr(secretHashes.edit) || !isStr(secretHashes.owner)) {
-      throw new ApiError(0, "bad_request", "secretHashes must have view, edit and owner");
-    }
     // Same shape the server requires (PROTOCOL.md §2): 64 lowercase hex chars per hash.
-    for (const role of ["view", "edit", "owner"] as const) {
-      if (!/^[0-9a-f]{64}$/.test(secretHashes[role])) {
-        throw new ApiError(0, "bad_request", `secretHashes.${role} must be 64 lowercase hex characters`);
-      }
-    }
-    if (linkVersion !== undefined && (!Number.isInteger(linkVersion) || linkVersion < 0 || linkVersion > 1)) {
-      throw new ApiError(0, "bad_request", "linkVersion must be 0 or 1");
-    }
+    need(isRecord(secretHashes) && isHash(secretHashes.view) && isHash(secretHashes.edit) && isHash(secretHashes.owner));
+    need(linkVersion === undefined || linkVersion === 0 || linkVersion === 1);
     const body: Record<string, unknown> = { secretHashes };
     if (linkVersion !== undefined) body.linkVersion = linkVersion;
     if (typeof createPassword === "string" && createPassword !== "") body.createPassword = createPassword;
-    return this.request("POST", "/rooms", body, (s) => s === 201, (raw) => {
-      if (!isRecord(raw) || !isStr(raw.roomId)) throw new Error("bad roomId");
+    return this.request("POST", "/rooms", body, 201, (raw) => {
+      need(isRecord(raw) && isStr(raw.roomId));
       return raw.roomId;
     });
   }
@@ -285,8 +305,8 @@ export class ApiClient {
   // getRoom fetches the room info of roomId.
   async getRoom(roomId: string): Promise<RoomInfo> {
     this.checkRoomId(roomId);
-    return this.request("GET", `/rooms/${roomId}`, undefined, () => true, (raw) => {
-      if (!isRoomInfo(raw)) throw new Error("bad room info");
+    return this.request("GET", `/rooms/${roomId}`, undefined, null, (raw) => {
+      need(isRoomInfo(raw));
       return raw;
     });
   }
@@ -297,9 +317,9 @@ export class ApiClient {
   // 60 000 characters.
   async postEvent(roomId: string, body: { id: string; blob: string }): Promise<PostEventResult> {
     this.checkRoomId(roomId);
-    if (!isStr(body?.id) || !isStr(body?.blob)) throw new ApiError(0, "bad_request", "event needs id and blob");
-    return this.request("POST", `/rooms/${roomId}/events`, body, () => true, (raw, status) => {
-      if (!isRecord(raw) || !isNum(raw.seq) || !isNum(raw.ts)) throw new Error("bad post result");
+    need(isStr(body?.id) && isStr(body?.blob));
+    return this.request("POST", `/rooms/${roomId}/events`, body, null, (raw, status) => {
+      need(isRecord(raw) && isNum(raw.seq) && isNum(raw.ts));
       return { seq: raw.seq, ts: raw.ts, existed: status === 200 };
     }, { keepalive: true });
   }
@@ -307,12 +327,10 @@ export class ApiClient {
   // getEvents fetches up to limit events after seq `after`.
   async getEvents(roomId: string, after: number, limit = 500): Promise<EventsPage> {
     this.checkRoomId(roomId);
-    if (!Number.isInteger(after) || after < 0) throw new ApiError(0, "bad_request", "after must be a non-negative integer");
-    if (!Number.isInteger(limit) || limit < 1) throw new ApiError(0, "bad_request", "limit must be a positive integer");
+    need(Number.isInteger(after) && after >= 0 && Number.isInteger(limit) && limit >= 1);
     const q = `?after=${after}&limit=${limit}`;
-    return this.request("GET", `/rooms/${roomId}/events${q}`, undefined, () => true, (raw) => {
-      if (!isRecord(raw) || !Array.isArray(raw.events) || !isNum(raw.lastSeq)) throw new Error("bad events page");
-      if (!raw.events.every(isEnvelope)) throw new Error("bad envelope");
+    return this.request("GET", `/rooms/${roomId}/events${q}`, undefined, null, (raw) => {
+      need(isRecord(raw) && Array.isArray(raw.events) && raw.events.every(isEnvelope) && isNum(raw.lastSeq));
       return { events: raw.events as Envelope[], lastSeq: raw.lastSeq };
     });
   }
@@ -322,16 +340,14 @@ export class ApiClient {
   // when the newest one cannot be read (PROTOCOL.md §6.3).
   async getSnapshot(roomId: string, before?: number): Promise<SnapshotBody | null> {
     this.checkRoomId(roomId);
-    if (before !== undefined && (!Number.isInteger(before) || before < 1)) {
-      throw new ApiError(0, "bad_request", "before must be a positive integer");
-    }
+    need(before === undefined || (Number.isInteger(before) && before >= 1));
     const q = before === undefined ? "" : `?before=${before}`;
-    return this.request("GET", `/rooms/${roomId}/snapshot${q}`, undefined, () => true, (raw) => {
-      if (!isRecord(raw) || !isNum(raw.upToSeq) || !(raw.blob === null || isStr(raw.blob))) throw new Error("bad snapshot");
+    return this.request("GET", `/rooms/${roomId}/snapshot${q}`, undefined, null, (raw) => {
+      need(isRecord(raw) && isNum(raw.upToSeq) && (raw.blob === null || isStr(raw.blob)));
       if (raw.blob === null) return null;
-      const formatVersion = raw.formatVersion === undefined ? 1 : raw.formatVersion;
-      if (!Number.isInteger(formatVersion) || (formatVersion as number) < 1) throw new Error("bad snapshot");
-      return { upToSeq: raw.upToSeq, blob: raw.blob, formatVersion: formatVersion as number };
+      const formatVersion = raw.formatVersion ?? 1;
+      need(isNum(formatVersion) && Number.isInteger(formatVersion) && formatVersion >= 1);
+      return { upToSeq: raw.upToSeq, blob: raw.blob, formatVersion };
     });
   }
 
@@ -339,10 +355,8 @@ export class ApiClient {
   // server answers 204, or 409 outdated_client when this app is older than the server.
   async putSnapshot(roomId: string, body: { upToSeq: number; blob: string; formatVersion: number }): Promise<void> {
     this.checkRoomId(roomId);
-    if (!isRecord(body) || !isNum(body?.upToSeq) || !isStr(body?.blob) || !isNum(body?.formatVersion)) {
-      throw new ApiError(0, "bad_request", "snapshot needs upToSeq, blob and formatVersion");
-    }
-    await this.request("PUT", `/rooms/${roomId}/snapshot`, body, (s) => s === 204, () => undefined, this.upload());
+    need(isRecord(body) && isNum(body.upToSeq) && isStr(body.blob) && isNum(body.formatVersion));
+    await this.request("PUT", `/rooms/${roomId}/snapshot`, body, 204, () => undefined, this.upload());
   }
 
   // replaceLink resets the join (edit) or view link: it sends the hash of the next derived secret
@@ -350,22 +364,17 @@ export class ApiClient {
   // (PROTOCOL.md §2, §6.1). The secret itself never leaves the browser. Answers 204.
   async replaceLink(roomId: string, role: "view" | "edit", secretHash: string, version: number): Promise<void> {
     this.checkRoomId(roomId);
-    if (role !== "view" && role !== "edit") throw new ApiError(0, "bad_request", "only the view or join link can be reset");
-    if (!/^[0-9a-f]{64}$/.test(secretHash)) {
-      throw new ApiError(0, "bad_request", "secretHash must be 64 lowercase hex characters");
-    }
-    if (!Number.isInteger(version) || version < 1 || version > 1_000_000) {
-      throw new ApiError(0, "bad_request", "version must be between 1 and 1000000");
-    }
-    await this.request("POST", `/rooms/${roomId}/links/${role}`, { secretHash, version }, (s) => s === 204, () => undefined);
+    need(role === "view" || role === "edit");
+    need(isHash(secretHash) && Number.isInteger(version) && version >= 1 && version <= 1_000_000);
+    await this.request("POST", `/rooms/${roomId}/links/${role}`, { secretHash, version }, 204, () => undefined);
   }
 
   // listTokens fetches the room's active API tokens, oldest first (PROTOCOL.md §6.1). Only an
   // edit or owner link may call it.
   async listTokens(roomId: string): Promise<TokenInfo[]> {
     this.checkRoomId(roomId);
-    return this.request("GET", `/rooms/${roomId}/tokens`, undefined, (s) => s === 200, (raw) => {
-      if (!isRecord(raw) || !Array.isArray(raw.tokens) || !raw.tokens.every(isTokenInfo)) throw new Error("bad token list");
+    return this.request("GET", `/rooms/${roomId}/tokens`, undefined, 200, (raw) => {
+      need(isRecord(raw) && Array.isArray(raw.tokens) && raw.tokens.every(isTokenInfo));
       return raw.tokens as TokenInfo[];
     });
   }
@@ -378,15 +387,11 @@ export class ApiClient {
     body: { secretHash: string; kind: "local" | "web"; rights: "read" | "edit"; nameBlob: string },
   ): Promise<{ tokenId: string }> {
     this.checkRoomId(roomId);
-    if (!isRecord(body) || !isStr(body.secretHash) || !/^[0-9a-f]{64}$/.test(body.secretHash)) {
-      throw new ApiError(0, "bad_request", "secretHash must be 64 lowercase hex characters");
-    }
-    if (body.kind !== "local" && body.kind !== "web") throw new ApiError(0, "bad_request", "kind must be local or web");
-    if (body.rights !== "read" && body.rights !== "edit") throw new ApiError(0, "bad_request", "rights must be read or edit");
-    if (!isStr(body.nameBlob) || body.nameBlob === "") throw new ApiError(0, "bad_request", "token needs a nameBlob");
+    need(isRecord(body) && isHash(body.secretHash) && isStr(body.nameBlob) && body.nameBlob !== "");
+    need((body.kind === "local" || body.kind === "web") && (body.rights === "read" || body.rights === "edit"));
     const payload = { secretHash: body.secretHash, kind: body.kind, rights: body.rights, nameBlob: body.nameBlob };
-    return this.request("POST", `/rooms/${roomId}/tokens`, payload, (s) => s === 201, (raw) => {
-      if (!isRecord(raw) || !isStr(raw.tokenId) || !validShortId(raw.tokenId)) throw new Error("bad tokenId");
+    return this.request("POST", `/rooms/${roomId}/tokens`, payload, 201, (raw) => {
+      need(isRecord(raw) && isStr(raw.tokenId) && validShortId(raw.tokenId));
       return { tokenId: raw.tokenId };
     });
   }
@@ -394,17 +399,17 @@ export class ApiClient {
   // revokeToken revokes one API token: it stops working at once and its streams end. Answers 204.
   async revokeToken(roomId: string, tokenId: string): Promise<void> {
     this.checkRoomId(roomId);
-    if (!isStr(tokenId) || !validShortId(tokenId)) throw new ApiError(0, "bad_request", "invalid token id");
-    await this.request("DELETE", `/rooms/${roomId}/tokens/${tokenId}`, undefined, (s) => s === 204, () => undefined);
+    need(isStr(tokenId) && validShortId(tokenId));
+    await this.request("DELETE", `/rooms/${roomId}/tokens/${tokenId}`, undefined, 204, () => undefined);
   }
 
   // setTokenRights changes what a token of an AI connection may do on its board. It counts from the
   // token's next call. Only the owner link may do it. Answers 204.
   async setTokenRights(roomId: string, tokenId: string, rights: "read" | "edit"): Promise<void> {
     this.checkRoomId(roomId);
-    if (!isStr(tokenId) || !validShortId(tokenId)) throw new ApiError(0, "bad_request", "invalid token id");
-    if (rights !== "read" && rights !== "edit") throw new ApiError(0, "bad_request", "rights must be read or edit");
-    await this.request("PATCH", `/rooms/${roomId}/tokens/${tokenId}`, { rights }, (s) => s === 204, () => undefined);
+    need(isStr(tokenId) && validShortId(tokenId));
+    need(rights === "read" || rights === "edit");
+    await this.request("PATCH", `/rooms/${roomId}/tokens/${tokenId}`, { rights }, 204, () => undefined);
   }
 
   // The calls below are for one AI connection (PROTOCOL.md §6.4). The secret of the client is the
@@ -423,19 +428,17 @@ export class ApiClient {
     list: string;
   }): Promise<{ version: number }> {
     this.checkRoomId(body.room);
-    if (body.roomSecret.length !== 32) throw new ApiError(0, "bad_request", "roomSecret must be 32 bytes");
-    if (!validConnectionId(body.connectionId)) throw new ApiError(0, "bad_request", "invalid connection id");
-    this.checkSealed(body, "wrapped", "mine", "list");
-    this.checkHash(body.tokenHash);
+    need(body.roomSecret.length === 32 && validConnectionId(body.connectionId) && isHash(body.tokenHash));
+    need(isBlob(body.wrapped) && isBlob(body.mine) && isBlob(body.list));
     const { room, connectionId, tokenHash, wrapped, mine, list } = body;
     const payload = { room, roomSecret: b64u(body.roomSecret), connectionId, tokenHash, wrapped, mine, list };
-    return this.request("POST", "/ai-connection", payload, (s) => s === 201, readVersion);
+    return this.request("POST", "/ai-connection", payload, 201, readVersion);
   }
 
   // getAiConnection reads the connection. It does not count as a use of it.
   async getAiConnection(): Promise<AiConnectionInfo> {
-    return this.request("GET", "/ai-connection", undefined, (s) => s === 200, (raw) => {
-      if (!isAiConnectionInfo(raw)) throw new Error("bad connection");
+    return this.request("GET", "/ai-connection", undefined, 200, (raw) => {
+      need(isAiConnectionInfo(raw));
       return raw;
     });
   }
@@ -443,10 +446,9 @@ export class ApiClient {
   // replaceAiList stores a new list; ifVersion is the version it was made from (409 conflict when the
   // stored one is another).
   async replaceAiList(body: { ifVersion: number; list: string }): Promise<{ version: number }> {
-    this.checkVersion(body.ifVersion);
-    this.checkSealed(body, "list");
+    need(isVersion(body.ifVersion) && isBlob(body.list));
     const { ifVersion, list } = body;
-    return this.request("PUT", "/ai-connection", { ifVersion, list }, (s) => s === 200, readVersion);
+    return this.request("PUT", "/ai-connection", { ifVersion, list }, 200, readVersion);
   }
 
   // replaceAiToken gives the connection a new token: the old one stops at once.
@@ -457,22 +459,19 @@ export class ApiClient {
     mine: string;
     list: string;
   }): Promise<{ version: number }> {
-    this.checkVersion(body.ifVersion);
-    this.checkHash(body.tokenHash);
-    this.checkSealed(body, "wrapped", "mine", "list");
+    need(isVersion(body.ifVersion) && isHash(body.tokenHash));
+    need(isBlob(body.wrapped) && isBlob(body.mine) && isBlob(body.list));
     const { ifVersion, tokenHash, wrapped, mine, list } = body;
     const payload = { ifVersion, tokenHash, wrapped, mine, list };
-    return this.request("POST", "/ai-connection/token", payload, (s) => s === 200, readVersion);
+    return this.request("POST", "/ai-connection/token", payload, 200, readVersion);
   }
 
   // replaceAiSecret gives the connection a new secret for these calls; its token stays. The secret of
   // this client stops at once.
   async replaceAiSecret(body: { ifVersion: number; newAuthHash: string; mine: string }): Promise<{ version: number }> {
-    this.checkVersion(body.ifVersion);
-    this.checkHash(body.newAuthHash);
-    this.checkSealed(body, "mine");
+    need(isVersion(body.ifVersion) && isHash(body.newAuthHash) && isBlob(body.mine));
     const { ifVersion, newAuthHash, mine } = body;
-    return this.request("POST", "/ai-connection/secret", { ifVersion, newAuthHash, mine }, (s) => s === 200, readVersion);
+    return this.request("POST", "/ai-connection/secret", { ifVersion, newAuthHash, mine }, 200, readVersion);
   }
 
   // deleteAiConnection deletes the connection: its token stops at once. With ifVersion only when that
@@ -488,16 +487,15 @@ export class ApiClient {
   // server only checks them.
   async createMyBoards(body: { room: string; roomSecret: Uint8Array; list: string }): Promise<{ version: number }> {
     this.checkRoomId(body.room);
-    if (body.roomSecret.length !== 32) throw new ApiError(0, "bad_request", "roomSecret must be 32 bytes");
-    this.checkSealed(body, "list");
+    need(body.roomSecret.length === 32 && isBlob(body.list));
     const payload = { room: body.room, roomSecret: b64u(body.roomSecret), list: body.list };
-    return this.request("POST", "/my-boards", payload, (s) => s === 201, readVersion, this.upload());
+    return this.request("POST", "/my-boards", payload, 201, readVersion, this.upload());
   }
 
   // getMyBoards reads the list.
   async getMyBoards(): Promise<{ version: number; list: string }> {
-    return this.request("GET", "/my-boards", undefined, (s) => s === 200, (raw) => {
-      if (!isRecord(raw) || !isVersion(raw.version) || !isBlob(raw.list)) throw new Error("bad list");
+    return this.request("GET", "/my-boards", undefined, 200, (raw) => {
+      need(isRecord(raw) && isVersion(raw.version) && isBlob(raw.list));
       return { version: raw.version, list: raw.list };
     });
   }
@@ -505,20 +503,17 @@ export class ApiClient {
   // replaceMyBoards stores a new list; ifVersion is the version it was made from (409 conflict when the
   // stored one is another).
   async replaceMyBoards(body: { ifVersion: number; list: string }): Promise<{ version: number }> {
-    this.checkVersion(body.ifVersion);
-    this.checkSealed(body, "list");
+    need(isVersion(body.ifVersion) && isBlob(body.list));
     const { ifVersion, list } = body;
-    return this.request("PUT", "/my-boards", { ifVersion, list }, (s) => s === 200, readVersion, this.upload());
+    return this.request("PUT", "/my-boards", { ifVersion, list }, 200, readVersion, this.upload());
   }
 
   // replaceMyCode puts the list under a new personal code: list is sealed for the new one, and the code
   // of this client is refused from then on.
   async replaceMyCode(body: { ifVersion: number; newAuthHash: string; list: string }): Promise<{ version: number }> {
-    this.checkVersion(body.ifVersion);
-    this.checkHash(body.newAuthHash);
-    this.checkSealed(body, "list");
+    need(isVersion(body.ifVersion) && isHash(body.newAuthHash) && isBlob(body.list));
     const { ifVersion, newAuthHash, list } = body;
-    return this.request("POST", "/my-boards/code", { ifVersion, newAuthHash, list }, (s) => s === 200, readVersion, this.upload());
+    return this.request("POST", "/my-boards/code", { ifVersion, newAuthHash, list }, 200, readVersion, this.upload());
   }
 
   // deleteMyBoards deletes the list; its code is refused from then on. With ifVersion only when that is
@@ -534,46 +529,23 @@ export class ApiClient {
   // throws status 0, code "network".
   async openStream(roomId: string, after: number, signal: AbortSignal): Promise<Response> {
     this.checkRoomId(roomId);
-    if (!Number.isInteger(after) || after < 0) throw new ApiError(0, "bad_request", "after must be a non-negative integer");
-    const headers: Record<string, string> = { Accept: "text/event-stream" };
-    if (this.secret !== null) headers.Authorization = `Bearer ${b64u(this.secret)}`;
+    need(Number.isInteger(after) && after >= 0);
     let res: Response;
     try {
-      res = await this.fetchFn(`${this.baseUrl}/rooms/${roomId}/stream?after=${after}`, {
-        method: "GET",
-        headers,
-        credentials: "omit",
-        cache: "no-store",
-        referrerPolicy: "no-referrer",
-        redirect: "error",
-        signal,
-      });
+      res = await this.fetch(`/rooms/${roomId}/stream?after=${after}`, { method: "GET", headers: { Accept: "text/event-stream" }, signal });
     } catch {
       throw new ApiError(0, "network", "network request failed");
     }
     if (res.status === 200) return res;
-    // Parse the uniform JSON error body when possible (PROTOCOL.md §10).
-    let code = "bad_response";
-    let message = "unreadable error response";
-    const retryAfter = retryAfterSeconds(res);
-    try {
-      const raw: unknown = JSON.parse(await res.text());
-      if (isRecord(raw) && isRecord(raw.error) && isStr(raw.error.code) && isStr(raw.error.message)) {
-        code = raw.error.code;
-        message = raw.error.message;
-      }
-    } catch {
-      // keep the defaults
-    }
-    throw new ApiError(res.status, code, message, retryAfter);
+    throw refusal(res, await res.text().catch(() => ""));
   }
 
   // postPresence relays one encrypted presence blob to the room's open streams (PROTOCOL.md §7);
   // the server answers 204 and never stores it.
   async postPresence(roomId: string, blob: string): Promise<void> {
     this.checkRoomId(roomId);
-    if (!isStr(blob) || blob === "") throw new ApiError(0, "bad_request", "presence needs a blob");
-    await this.request("POST", `/rooms/${roomId}/presence`, { blob }, (s) => s === 204, () => undefined);
+    need(isStr(blob) && blob !== "");
+    await this.request("POST", `/rooms/${roomId}/presence`, { blob }, 204, () => undefined);
   }
 
   // withSecret returns a copy of this client that authenticates with the given access secret
@@ -590,9 +562,9 @@ export class ApiClient {
 
   // deleteRecord deletes the sealed record of this client.
   private async deleteRecord(path: string, ifVersion?: number): Promise<void> {
-    if (ifVersion !== undefined) this.checkVersion(ifVersion);
+    need(ifVersion === undefined || isVersion(ifVersion));
     const query = ifVersion === undefined ? "" : `?ifVersion=${ifVersion}`;
-    await this.request("DELETE", path + query, undefined, (s) => s === 204, () => undefined);
+    await this.request("DELETE", path + query, undefined, 204, () => undefined);
   }
 
   // upload are the options of a request with a large body.
@@ -601,27 +573,24 @@ export class ApiClient {
   }
 
   private checkRoomId(roomId: string): void {
-    if (!validRoomId(roomId)) throw new ApiError(0, "bad_request", "invalid room id");
+    need(validRoomId(roomId));
   }
 
-  private checkVersion(ifVersion: number): void {
-    if (!isVersion(ifVersion)) throw new ApiError(0, "bad_request", "ifVersion must be a whole number from 1");
+  // fetch sends one request with the credential of this client.
+  private fetch(path: string, init: RequestInit & { headers: Record<string, string> }): Promise<Response> {
+    if (this.secret !== null) init.headers.Authorization = `Bearer ${b64u(this.secret)}`;
+    return this.fetchFn(this.baseUrl + path, {
+      ...init,
+      credentials: "omit",
+      cache: "no-store",
+      referrerPolicy: "no-referrer",
+      redirect: "error",
+    });
   }
 
-  private checkHash(hash: string): void {
-    if (!isHash(hash)) throw new ApiError(0, "bad_request", "the hash must be 64 lowercase hex characters");
-  }
-
-  private checkSealed<K extends string>(body: Record<K, string>, ...names: K[]): void {
-    for (const name of names) {
-      if (!isBlob(body[name])) throw new ApiError(0, "bad_request", `${name} must be an encrypted blob`);
-    }
-  }
-
-  // request performs one HTTP request and decodes the answer. validate turns the parsed JSON
-  // into T or throws; a throw becomes bad_response. Error bodies of the form
-  // {"error":{"code","message"}} become ApiError(status, code, message) — the server message is
-  // a fixed text per code and never contains secrets, but only the code is used by the UI.
+  // request performs one HTTP request and decodes the answer. okStatus is the one status of a
+  // success, null for any 2xx. validate turns the parsed JSON (undefined for a 204) into T or throws;
+  // a throw becomes bad_response.
   // The timeout covers the body too: a response whose body stops arriving aborts as "timeout"
   // (P2-FIX-03b), but every piece that arrives starts the wait again, so a large snapshot on a slow
   // line is read to its end. opts.keepalive lets an event post finish while the tab closes;
@@ -630,12 +599,11 @@ export class ApiClient {
     method: string,
     path: string,
     body: unknown,
-    okStatus: (status: number) => boolean,
+    okStatus: number | null,
     validate: (raw: unknown, status: number) => T,
     opts: { keepalive?: boolean; timeoutMs?: number } = {},
   ): Promise<T> {
     const headers: Record<string, string> = {};
-    if (this.secret !== null) headers.Authorization = `Bearer ${b64u(this.secret)}`;
     let payload: string | undefined;
     if (body !== undefined) {
       headers["Content-Type"] = "application/json";
@@ -655,43 +623,24 @@ export class ApiClient {
     let res: Response;
     let text = "";
     try {
-      res = await this.fetchFn(this.baseUrl + path, {
+      res = await this.fetch(path, {
         method,
         headers,
         body: payload,
-        credentials: "omit",
-        cache: "no-store",
-        referrerPolicy: "no-referrer",
-        redirect: "error",
         signal: ctrl.signal,
         keepalive: opts.keepalive === true && payload !== undefined && payload.length <= 60_000,
       });
       if (res.status !== 204) text = await readText(res, wait);
     } catch {
-      clearTimeout(timer);
       if (timedOut) throw new ApiError(0, "timeout", "request timed out");
       throw new ApiError(0, "network", "network request failed");
+    } finally {
+      clearTimeout(timer);
     }
-    clearTimeout(timer);
-    if (res.status === 204) {
-      if (!okStatus(res.status)) throw new ApiError(res.status, "bad_response", "unexpected status");
-      return validate(undefined, res.status);
-    }
-    let raw: unknown;
-    try {
-      raw = JSON.parse(text);
-    } catch {
-      raw = undefined;
-    }
-    if (!res.ok) {
-      const retryAfter = retryAfterSeconds(res);
-      if (isRecord(raw) && isRecord(raw.error) && isStr(raw.error.code) && isStr(raw.error.message)) {
-        throw new ApiError(res.status, raw.error.code, raw.error.message, retryAfter);
-      }
-      throw new ApiError(res.status, "bad_response", "unreadable error response", retryAfter);
-    }
-    if (!okStatus(res.status)) throw new ApiError(res.status, "bad_response", "unexpected status");
-    if (raw === undefined) throw new ApiError(res.status, "bad_response", "response is not JSON");
+    if (!res.ok) throw refusal(res, text);
+    if (okStatus !== null && res.status !== okStatus) throw new ApiError(res.status, "bad_response", "unexpected status");
+    const raw = parseJson(text);
+    if (raw === undefined && res.status !== 204) throw new ApiError(res.status, "bad_response", "response is not JSON");
     try {
       return validate(raw, res.status);
     } catch {

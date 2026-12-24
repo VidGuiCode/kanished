@@ -1,7 +1,6 @@
 // The links section of the card panel (P2-11, FR-CARD-05): the card's links as safe anchors
 // (http and https only, PROTOCOL.md §4.3 "Link URL rule"), each with its host in muted text;
 // editable sessions add and delete links. Read-only sessions see the anchors without controls.
-import { announceAlert } from "../../ui/announce";
 import { h } from "../../ui/dom";
 import { fieldError } from "../../ui/field-error";
 import { isLinkUrl, linkHost } from "../../model/links";
@@ -11,6 +10,8 @@ import type { CardLink } from "../../model/types";
 import { newId } from "../../crypto/secrets";
 import type { CardSectionContext } from "./context";
 import { renderSection } from "./context";
+import { sectionSender } from "./send";
+import { onEnter, onEscape } from "../../ui/keys";
 import { focusAfterRender, onPanelClose, rerenderPanel } from "./panel-host";
 import { clearDraft, getDraft, setDraft } from "./drafts";
 
@@ -20,8 +21,8 @@ import { clearDraft, getDraft, setDraft } from "./drafts";
 // closes. What was typed into the two fields is a draft of the card in card/drafts.ts and
 // outlives the panel (P2-FIX-31).
 const formError = { message: "" };
-let sectionError: string | null = null;
 let stateCardId = "";
+const changes = sectionSender();
 // The add form stands behind an "Add link" button (P2-FIX-50): most cards have no links, and two
 // empty fields made every card longer. A card with a kept draft opens with the form.
 let formOpen = false;
@@ -32,7 +33,6 @@ const TITLE_FIELD = "link-title";
 // Closing the panel drops the messages (P2-FIX-04a); the typed text stays as a draft.
 onPanelClose(() => {
   formError.message = "";
-  sectionError = null;
   stateCardId = "";
 });
 
@@ -40,8 +40,8 @@ onPanelClose(() => {
 export function renderLinksSection(ctx: CardSectionContext): HTMLElement {
   if (stateCardId !== ctx.cardId) {
     stateCardId = ctx.cardId;
+    changes.reset();
     formError.message = "";
-    sectionError = null;
     formOpen = hasDraft(ctx);
   }
   const body: Node[] = [];
@@ -56,11 +56,7 @@ export function renderLinksSection(ctx: CardSectionContext): HTMLElement {
 
   if (ctx.editable) body.push(formOpen ? renderAddForm(ctx) : renderOpenButton(ctx));
 
-  if (sectionError !== null) {
-    body.push(h("p", { class: "field-error" }, sectionError));
-  }
-
-  return renderSection("Links", ...body);
+  return renderSection("Links", ...body, changes.errorLine());
 }
 
 function hasDraft(ctx: CardSectionContext): boolean {
@@ -111,7 +107,7 @@ function renderLink(ctx: CardSectionContext, l: CardLink): HTMLElement {
       "Delete",
     );
     del.addEventListener("click", () => {
-      void send(ctx, T_LINK_DELETED, { cardId: ctx.cardId, linkId: l.linkId });
+      void changes.send(ctx, T_LINK_DELETED, { cardId: ctx.cardId, linkId: l.linkId });
     });
     li.append(del);
   }
@@ -179,7 +175,7 @@ function renderAddForm(ctx: CardSectionContext): HTMLElement {
     title.value = "";
     clearDraft(ctx.session, ctx.cardId, URL_FIELD);
     clearDraft(ctx.session, ctx.cardId, TITLE_FIELD);
-    void send(ctx, T_LINK_ADDED, { cardId: ctx.cardId, linkId: newId(8), url: trimAscii(u), title: trimAscii(t) }, () => {
+    void changes.send(ctx, T_LINK_ADDED, { cardId: ctx.cardId, linkId: newId(8), url: trimAscii(u), title: trimAscii(t) }, () => {
       // A refused save gives both drafts back to the form (P2-FIX-04a).
       formOpen = true;
       if (getDraft(ctx.session, ctx.cardId, URL_FIELD) === undefined &&
@@ -196,19 +192,12 @@ function renderAddForm(ctx: CardSectionContext): HTMLElement {
     });
   };
   add.addEventListener("click", submit);
-  url.addEventListener("keydown", (ev) => {
-    if ((ev as KeyboardEvent).key === "Enter") submit();
-  });
-  title.addEventListener("keydown", (ev) => {
-    if ((ev as KeyboardEvent).key === "Enter") submit();
-  });
+  onEnter(url, submit);
+  onEnter(title, submit);
 
   // Escape leaves the form and not the card; what was typed stays as a draft, as in every editor of
   // the panel (P2-FIX-31).
-  form.addEventListener("keydown", (ev) => {
-    const ke = ev as KeyboardEvent;
-    if (ke.key !== "Escape" || ke.defaultPrevented) return;
-    ke.preventDefault();
+  onEscape(form, () => {
     formOpen = false;
     formError.message = "";
     focusAfterRender("links:open");
@@ -219,24 +208,4 @@ function renderAddForm(ctx: CardSectionContext): HTMLElement {
   form.append(url, title, err.el, add);
   if (aboutUrl()) url.after(err.el);
   return form;
-}
-
-// send posts one link event and keeps a refusal message for the section's error line. onRefused runs
-// first on a local refusal, so the section can put the drafts back before the re-render.
-async function send(
-  ctx: CardSectionContext,
-  type: string,
-  data: Record<string, unknown>,
-  onRefused?: () => void,
-): Promise<boolean> {
-  sectionError = null;
-  const res = await ctx.session.send(type, data);
-  if (!res.ok) {
-    onRefused?.();
-    sectionError = res.message;
-    announceAlert(res.message); // spoken once here; the line itself is plain text (P2-FIX-27)
-    rerenderPanel();
-    return false;
-  }
-  return true;
 }

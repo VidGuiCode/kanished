@@ -62,7 +62,7 @@ test.describe("start page and create room", () => {
     await expect(item.locator(".device-rooms-open")).toContainText(mark());
     await expect(item.locator(".role-badge")).toHaveText("Owner");
     await expect(item.locator(".device-rooms-opened")).toContainText("Opened just now");
-    await expect(page.locator(".device-rooms .hint")).toContainText("Anyone who uses this browser profile can open these rooms.");
+    await expect(page.locator(".device-rooms-list + .hint")).toContainText("Anyone who uses this browser profile can open these rooms.");
 
     // Clicking the room opens the board at /r/<roomId> (no fragment).
     await item.locator(".device-rooms-open").click();

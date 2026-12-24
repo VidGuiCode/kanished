@@ -12,9 +12,11 @@ import { canEdit, RoomSession } from "../room/session";
 import type { SendResult } from "../room/session";
 import type { CreatedRoom } from "../room/create";
 import { linkFromList } from "../device/code-sync";
+import { codeState } from "../device/my-boards";
 import { adoptLegacyMemberId, getRoom, newMemberId, roleRank, saveRoom, updateRoom } from "../device/rooms";
 import type { DeviceRoom } from "../device/rooms";
-import { clear, h } from "../ui/dom";
+import { closeAllDialogs } from "../ui/dialog";
+import { clear, h, textButton } from "../ui/dom";
 import { renderLoading } from "../ui/states";
 import { renderBoard } from "./board";
 import type { LeaveGuard } from "./board";
@@ -65,8 +67,10 @@ function showBoard(root: HTMLElement, content: HTMLElement, session: RoomSession
   });
 }
 
-// leaveRoom tears the current room view down: it bumps the open token (so a pending open gives up)
-// and runs the cleanup (which stops the session and closes the board's panels, menus and dialogs).
+// leaveRoom tears the current view down, whatever page it is: it bumps the open token (so a pending
+// open gives up), runs the cleanup of a room (which stops the session and closes the board's panels and
+// menus) and closes every dialog, because it asks about a page that is gone. The board and the API
+// tokens of one room are one view: going from one to the other closes nothing.
 export function leaveRoom(root: HTMLElement): void {
   shown.delete(root);
   guards.delete(root);
@@ -74,6 +78,7 @@ export function leaveRoom(root: HTMLElement): void {
   const cleanup = cleanups.get(root);
   cleanups.delete(root);
   cleanup?.();
+  closeAllDialogs();
 }
 
 // holdRoom is asked when the browser moved in its history (Back, Forward) or the address changed
@@ -129,6 +134,14 @@ export function renderRoomView(root: HTMLElement, href: string): void {
   openRoom(root, roomId, fragment);
 }
 
+// renderNoKey is the page of a room this device does not know. The list of a personal code can have it, so a
+// browser that uses no code offers to enter one.
+function renderNoKey(): HTMLElement {
+  const enter = textButton("Enter my code", "secondary-button", () => navigateWithoutReload("/my-boards"));
+  const ways = codeState().state === "on" ? {} : { more: " Or enter your personal code, if this room is in your list.", actions: [enter] };
+  return renderRoomProblem("no_key", { ...ways, onBack: backToStart });
+}
+
 // openRoom opens /r/<roomId> into root. With a fragment it parses the link; without one it uses
 // the stored record of this device, or shows the "This link has no key" page when there is none.
 export function openRoom(root: HTMLElement, roomId: string, fragment: string): void {
@@ -148,14 +161,11 @@ export function openRoom(root: HTMLElement, roomId: string, fragment: string): v
     // An address without the part after #, on a device that does not know the room (or whose
     // record of it cannot be read): the key is missing, and no retry brings it.
     rec = getRoom(roomId);
-    if (rec === null) {
-      root.append(renderRoomProblem("no_key", { onBack: backToStart }));
-      return;
-    }
     try {
+      if (rec === null) throw new Error("no record");
       link = parseLink(rec.link);
     } catch {
-      root.append(renderRoomProblem("no_key", { onBack: backToStart }));
+      root.append(renderNoKey());
       return;
     }
   }

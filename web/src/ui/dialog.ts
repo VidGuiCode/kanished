@@ -14,10 +14,13 @@
 //    closes, its dialogs are cancelled (ui/drawer.ts calls closeDialogsOf).
 //  - A question about something that cannot be undone starts on Cancel (confirmDialog with
 //    danger), so one Enter never deletes.
-import { h } from "./dom";
+import { h, textButton } from "./dom";
 import { refocus } from "./focus-keep";
+import { onEnter } from "./keys";
 import { leave } from "./motion";
 import { topPanel } from "./panels";
+import { closeNote } from "./toast";
+import { codePoints, trimAscii } from "../model/validate";
 
 // Every dialog gets a unique id prefix, so a second dialog on top of the first never repeats the
 // title, label or error ids (P2-FIX-05).
@@ -96,16 +99,16 @@ function onDocumentKeyDown(ev: KeyboardEvent): void {
   if (els.length === 0) return;
   ev.preventDefault();
   ev.stopPropagation();
-  const first = els[0] as HTMLElement;
-  const last = els[els.length - 1] as HTMLElement;
+  // The focus can be on a text that Tab does not reach (tabindex="-1", for a dialog that is read from its
+  // first sentence), so the next control is found by its place in the dialog, not by its number in the list.
   const active = document.activeElement;
-  if (ev.shiftKey) {
-    if (active === first || !top.dialog.contains(active)) last.focus();
-    else (els[(els.indexOf(active as HTMLElement) - 1 + els.length) % els.length] as HTMLElement).focus();
-  } else {
-    if (active === last || !top.dialog.contains(active)) first.focus();
-    else (els[(els.indexOf(active as HTMLElement) + 1) % els.length] as HTMLElement).focus();
-  }
+  const from = top.dialog.contains(active) ? active : null;
+  const beside = (where: number): HTMLElement[] =>
+    from === null ? [] : els.filter((el) => (from.compareDocumentPosition(el) & where) !== 0);
+  const next = ev.shiftKey
+    ? (beside(Node.DOCUMENT_POSITION_PRECEDING).pop() ?? els[els.length - 1])
+    : (beside(Node.DOCUMENT_POSITION_FOLLOWING)[0] ?? els[0]);
+  next?.focus();
 }
 
 // listen adds the two document listeners while a dialog is open and removes them with the last.
@@ -119,16 +122,18 @@ function listen(): void {
 
 // focusableOf lists what Tab may reach, in DOM order: buttons, inputs, selects, textareas, links
 // and tabindex elements (a select or a textarea used to be skipped, so the Move dialog's Position
-// list could not be reached, P2-FIX-05).
+// list could not be reached, P2-FIX-05). A hidden one cannot take the focus: Tab stayed in front of it for
+// ever (the link field of the owner-key dialog, P3-21).
 function focusableOf(dialog: HTMLElement): HTMLElement[] {
   const els = dialog.querySelectorAll<HTMLElement>("button, input, select, textarea, a[href], [tabindex]");
-  return Array.from(els).filter((el) => !el.hasAttribute("disabled") && el.tabIndex !== -1);
+  return Array.from(els).filter((el) => !el.hasAttribute("disabled") && el.tabIndex !== -1 && el.closest("[hidden]") === null);
 }
 
 // openDialog builds the overlay, moves focus in and keeps it there (the rule at the top of this
 // file). It returns the backdrop and a close() function that removes the overlay and restores
 // focus. Exported for the multi-action dialogs of Phase 2 (Share, Owner key), which build their
-// own body and buttons. initialFocus is the dialog's first useful control.
+// own body and buttons. initialFocus is the dialog's first useful control. A short message of before goes: on
+// a phone it would lie over the buttons of the dialog.
 export function openDialog(
   title: string,
   body: HTMLElement,
@@ -138,6 +143,7 @@ export function openDialog(
   backdrop: HTMLElement;
   close: () => void;
 } {
+  closeNote();
   const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   // The board rebuilds its buttons on every change, so the key finds the rebuilt opener when the
   // kept element is detached (P2-FIX-04b).
@@ -190,6 +196,30 @@ export function openDialog(
   return { backdrop: overlay, close };
 }
 
+// Answer is one button of a question: its text, its classes and what the question resolves with.
+export type Answer<T> = { label: string; look: string; value: T };
+
+// askDialog asks a question with a button for each answer. The first one is Cancel, which Escape gives
+// too; start is the button that has the focus first.
+export function askDialog<T>(o: {
+  title: string;
+  content: (HTMLElement | null)[];
+  answers: Answer<T>[];
+  start: number;
+  bodyClass?: string; // beside dialog-body
+  actionsClass?: string; // beside dialog-actions
+}): Promise<T> {
+  return new Promise((resolve) => {
+    const answer = (value: T): void => {
+      dialog.close();
+      resolve(value);
+    };
+    const buttons = o.answers.map((a) => textButton(a.label, a.look, () => answer(a.value)));
+    const body = h("div", { class: `dialog-body ${o.bodyClass ?? ""}`.trim() }, ...o.content, h("div", { class: `dialog-actions ${o.actionsClass ?? ""}`.trim() }, ...buttons));
+    const dialog = openDialog(o.title, body, () => buttons[o.start] ?? null, () => resolve((o.answers[0] as Answer<T>).value));
+  });
+}
+
 export type ConfirmOpts = {
   title: string;
   message: string;
@@ -203,23 +233,15 @@ export type ConfirmOpts = {
 // A question with `danger` is about something that cannot be undone: it starts with the focus on
 // Cancel, so Enter right after it opened changes nothing (P2-FIX-32).
 export function confirmDialog(opts: ConfirmOpts): Promise<boolean> {
-  return new Promise((resolve, reject) => {
-    const cancel = h("button", { type: "button", class: "dialog-cancel" }, opts.cancelLabel ?? "Cancel");
-    const confirm = h("button", { type: "button", class: opts.danger === true ? "dialog-confirm danger" : "dialog-confirm" }, opts.confirmLabel);
-    const body = h("div", { class: "dialog-body" }, h("p", {}, opts.message), h("div", { class: "dialog-actions" }, cancel, confirm));
-    let dialog: ReturnType<typeof openDialog>;
-    const done = (value: boolean) => {
-      dialog.close();
-      resolve(value);
-    };
-    try {
-      dialog = openDialog(opts.title, body, opts.danger === true ? cancel : confirm, () => done(false));
-    } catch (err) {
-      reject(err);
-      return;
-    }
-    cancel.addEventListener("click", () => done(false));
-    confirm.addEventListener("click", () => done(true));
+  const danger = opts.danger === true;
+  return askDialog({
+    title: opts.title,
+    content: [h("p", {}, opts.message)],
+    answers: [
+      { label: opts.cancelLabel ?? "Cancel", look: "dialog-cancel", value: false },
+      { label: opts.confirmLabel, look: danger ? "dialog-confirm danger" : "dialog-confirm", value: true },
+    ],
+    start: danger ? 0 : 1,
   });
 }
 
@@ -235,25 +257,19 @@ export type PromptOpts = {
   validate?: (value: string) => string | null;
   // An empty value resolves as "" instead of being refused (P2-13: "leave empty for no limit").
   allowEmpty?: boolean;
+  // send runs after the validation, while the dialog is still open: the message of a refusal stays in
+  // the dialog, null closes it.
+  send?: (value: string) => Promise<string | null>;
+  inputId?: string;
 };
-
-// asciiTrim removes leading and trailing ASCII whitespace (code units ≤ U+0020 and DEL).
-function asciiTrim(s: string): string {
-  let start = 0;
-  let end = s.length;
-  const isAsciiWs = (c: number) => c <= 0x20 || c === 0x7f;
-  while (start < end && isAsciiWs(s.charCodeAt(start))) start += 1;
-  while (end > start && isAsciiWs(s.charCodeAt(end - 1))) end -= 1;
-  return s.slice(start, end);
-}
 
 // promptDialog asks for a short text. It resolves the ASCII-trimmed value, or null on cancel or
 // Escape. An empty or too-long value is refused with an inline message and the dialog stays open.
 export function promptDialog(opts: PromptOpts): Promise<string | null> {
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve) => {
     // The label names the field and the error line is described by it, so a screen reader reads
     // the error with the field it belongs to (P2-FIX-05).
-    const inputId = `dialog-input-${++idSeq}`;
+    const inputId = opts.inputId ?? `dialog-input-${++idSeq}`;
     const errorId = `${inputId}-error`;
     const input = h("input", {
       type: "text",
@@ -283,43 +299,30 @@ export function promptDialog(opts: PromptOpts): Promise<string | null> {
       input.focus();
     };
     input.addEventListener("input", () => input.removeAttribute("aria-invalid"));
-    let dialog: ReturnType<typeof openDialog>;
     const done = (value: string | null) => {
       dialog.close();
       resolve(value);
     };
-    try {
-      dialog = openDialog(opts.title, body, input, () => done(null));
-    } catch (err) {
-      reject(err);
-      return;
-    }
-    const submit = () => {
-      const value = asciiTrim(input.value);
+    const dialog = openDialog(opts.title, body, input, () => done(null));
+    const submit = async (): Promise<void> => {
+      const value = trimAscii(input.value);
       if (value === "" && opts.allowEmpty !== true) {
         showError(opts.messages?.empty ?? "Please enter a text.");
         return;
       }
-      if (Array.from(value).length > opts.maxCodePoints) {
+      if (codePoints(value) > opts.maxCodePoints) {
         showError(opts.messages?.tooLong ?? "This is too long.");
         return;
       }
-      if (opts.validate !== undefined) {
-        const message = opts.validate(value);
-        if (message !== null) {
-          showError(message);
-          return;
-        }
+      const refused = opts.validate?.(value) ?? (await opts.send?.(value)) ?? null;
+      if (refused !== null) {
+        showError(refused);
+        return;
       }
       done(value);
     };
     cancel.addEventListener("click", () => done(null));
-    confirm.addEventListener("click", submit);
-    input.addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter") {
-        ev.preventDefault();
-        submit();
-      }
-    });
+    confirm.addEventListener("click", () => void submit());
+    onEnter(input, () => void submit());
   });
 }

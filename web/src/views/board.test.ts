@@ -11,6 +11,11 @@ import { closeAllPanels } from "../ui/panels";
 import { makeCard, makeFakeSession, makeState, stubMediaQuery, TEST_ROOM } from "../testutil/fakes";
 import { showToast } from "../ui/toast";
 import { formatLink } from "../crypto/link";
+import { b64u } from "../crypto/b64u";
+import type { MyBoards } from "../crypto/my-boards";
+import { changeCode, noteChange, readCode } from "../device/code";
+import type { CodeStore } from "../device/code";
+import { stopCode } from "../device/my-boards";
 import { getRoom, saveRoom } from "../device/rooms";
 import type { DeviceRoom } from "../device/rooms";
 import * as datesModule from "../model/dates";
@@ -628,6 +633,80 @@ describe("renderBoard header + device record (P2-04)", () => {
     expect(root.querySelector(".key-chip")).toBeNull();
     // Rename room and Save owner key are the owner's: an edit link's menu has neither.
     expect(roomMenuLabels(root)).toEqual(["People", "Labels", "Archived", "API tokens"]);
+  });
+
+  describe("with a personal code (P3-21)", () => {
+    const CODE = "7K3M-9QTX-ABCD-0011-5678-WXYZ-12FG";
+    const own = { host: location.origin, roomId: TEST_ROOM, key: new Uint8Array(32).fill(1), secret: new Uint8Array(32).fill(2) };
+    const empty: MyBoards = { v: 1, boards: [], gone: [], ai: [] };
+    const listed: MyBoards = { ...empty, boards: [{ r: TEST_ROOM, k: b64u(own.key), l: { owner: [1, b64u(own.secret)] } }] };
+    // use stores a code whose list has the board, as a sync leaves it, and tells the page.
+    const use = (over: Partial<CodeStore> = {}): void => {
+      changeCode((s) => void Object.assign(s, { code: CODE, saved: true, list: listed }, over));
+      noteChange();
+    };
+    function open(over: Partial<DeviceRoom> = {}) {
+      saveRoom(rec({ host: location.origin, link: formatLink(own), ...over }));
+      const root = document.createElement("div");
+      document.body.append(root);
+      const session = makeFakeSession(makeState(), "owner");
+      (session as unknown as { link: unknown }).link = own;
+      const close = renderBoard(root, session);
+      const chip = root.querySelector(".key-chip") as HTMLElement;
+      const meta = (): string | null => {
+        (root.querySelector(".room-menu-button") as HTMLElement).click();
+        const text = document.querySelector(".menu .menu-owner-key .menu-meta")?.textContent ?? null;
+        closeMenu();
+        return text;
+      };
+      return { root, close, shows: () => [!chip.hidden, meta()] };
+    }
+
+    it("the chip and the menu are quiet as long as a saved code keeps the board", () => {
+      const { shows } = open();
+      expect(shows()).toEqual([true, "Not saved"]);
+      use({ saved: false }); // nobody has the code
+      expect(shows()).toEqual([true, "Not saved"]);
+      use();
+      expect(shows()).toEqual([false, null]);
+      use({ only: [TEST_ROOM] });
+      expect(shows()).toEqual([true, "Not saved"]);
+      use({ only: [], list: empty }); // the next sync brings it into the list
+      expect(shows()).toEqual([false, null]);
+    });
+
+    it("comes back once when this browser stops using the code, also after the ×", async () => {
+      const { root, shows } = open();
+      (root.querySelector(".key-chip-dismiss") as HTMLElement).click();
+      expect(shows()).toEqual([false, "Not saved"]);
+      use();
+      const { id = "", code } = readCode() ?? {};
+      expect(await stopCode(id, { evenUnsent: true })).toEqual({ ok: true, used: code });
+      expect(shows()).toEqual([true, "Not saved"]);
+      (root.querySelector(".key-chip-dismiss") as HTMLElement).click();
+      noteChange();
+      expect(shows()).toEqual([false, "Not saved"]);
+    });
+
+    it("on a phone the dot and the name of the menu button follow", () => {
+      stubMediaQuery(true);
+      onTestFinished(() => void vi.unstubAllGlobals());
+      const { root } = open();
+      const button = root.querySelector(".header-menu-button") as HTMLElement;
+      const dot = root.querySelector(".header-menu-dot") as HTMLElement;
+      expect([button.getAttribute("aria-label"), dot.hidden]).toEqual(["Menu. Owner key not saved.", false]);
+      use();
+      expect([button.getAttribute("aria-label"), dot.hidden]).toEqual(["Menu", true]);
+    });
+
+    it("a board that is closed follows nothing any more", () => {
+      const { root, close } = open();
+      close();
+      const chip = root.querySelector(".key-chip") as HTMLElement | null;
+      const before = chip?.hidden;
+      use();
+      expect(chip?.hidden).toBe(before);
+    });
   });
 });
 

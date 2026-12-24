@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // Loaded once while the file is collected, outside any test's 5 s: the first boot() otherwise
 // transforms the whole app on a cold cache inside its test, which a busy machine pushed past the
 // timeout (P2-FIX-26). vi.resetModules() in a test re-runs the modules, not the transform.
@@ -15,6 +15,20 @@ async function boot(path: string): Promise<HTMLElement> {
   startRouter(root);
   return root;
 }
+
+// Every test starts a router of its own: the one of the test before must not hear the events any more.
+const heard: [string, EventListenerOrEventListenerObject][] = [];
+beforeEach(() => {
+  const add = window.addEventListener.bind(window);
+  vi.spyOn(window, "addEventListener").mockImplementation((type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) => {
+    if (type === "popstate" || type === "hashchange") heard.push([type, listener]);
+    add(type, listener, options);
+  });
+});
+afterEach(() => {
+  vi.mocked(window.addEventListener).mockRestore();
+  for (const [type, listener] of heard.splice(0)) window.removeEventListener(type, listener);
+});
 
 describe("router", () => {
   afterEach(() => {
@@ -53,8 +67,8 @@ describe("router", () => {
     // No fragment and no record on this device → the error page with a way back, no open attempt.
     const page = root.querySelector(".problem-page");
     expect(page?.querySelector("h2")?.textContent).toBe("This link has no key");
-    expect(page?.querySelector("p")?.textContent).toBe("Open this room with its whole link, including the part after #.");
-    expect(page?.querySelector("button")?.textContent).toBe("Back to start");
+    expect(page?.querySelector("p")?.textContent).toBe("Open this room with its whole link, including the part after #. Or enter your personal code, if this room is in your list.");
+    expect([...(page?.querySelectorAll("button") ?? [])].map((b) => b.textContent)).toEqual(["Enter my code", "Back to start"]);
   });
 
   it("renders the incomplete-link error for /r/<id> with a malformed fragment", async () => {
@@ -216,5 +230,148 @@ describe("router", () => {
     history.pushState(null, "", `/r/${ROOM}#k=x`);
     window.dispatchEvent(new HashChangeEvent("hashchange"));
     expect(root.querySelector(".problem-page h2")?.textContent).toBe("This link is incomplete");
+  });
+});
+
+describe("a link with a personal code (P3-21)", () => {
+  const CODE = "7K3M9QTXABCD00115678WXYZ12FG";
+  // start boots the app with the page /my-boards replaced by one that notes what it gets.
+  async function start(path: string): Promise<{ root: HTMLElement; calls: { link: string | null; href: string; requests: number }[]; fetches: ReturnType<typeof vi.fn> }> {
+    const calls: { link: string | null; href: string; requests: number }[] = [];
+    const fetches = vi.fn(async () => Promise.reject(new TypeError("no network in this test")));
+    vi.stubGlobal("fetch", fetches);
+    vi.doMock("./views/my-boards", () => ({
+      LINK_SEEN: "#",
+      renderMyBoards: (root: HTMLElement, o: { link: string | null }) => {
+        calls.push({ link: o.link, href: location.href, requests: fetches.mock.calls.length });
+        root.replaceChildren(document.createElement("article"));
+      },
+    }));
+    return { root: await boot(path), calls, fetches };
+  }
+  // go changes the address as a link in the same tab does: Chromium says it twice.
+  function go(path: string): void {
+    history.pushState(null, "", path);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  }
+  const clean = `${location.origin}/my-boards`;
+
+  afterEach(() => {
+    vi.doUnmock("./views/my-boards");
+    vi.doUnmock("./room/session");
+    vi.unstubAllGlobals();
+    document.body.replaceChildren();
+    localStorage.clear();
+    history.pushState(null, "", "/");
+  });
+
+  it.each([
+    ["/my-boards", null],
+    [`/my-boards#c=${CODE}`, CODE],
+    [`/my-boards/#c=${CODE}`, CODE],
+    [`/my-boards?fbclid=x#c=${CODE}`, CODE],
+    ["/my-boards?fbclid=x", null],
+    ["/my-boards#c=", ""],
+    [`/my-boards#x=${CODE}`, ""],
+    [`/my-boards%23c=${CODE}`, "#"], // this code went to the server
+    [`/my-boards/%2523c%253D${CODE}`, "#"],
+    [`/my-boards?fbclid=x%23c=${CODE}`, "#"],
+    ["/my-boards%23", ""],
+    [`/MY-BOARDS#c=${CODE}`, ""],
+  ])("%s: the address is clean before the page is built and before any request", async (path, link) => {
+    const length = history.length;
+    const { calls } = await start(path);
+    expect(calls).toEqual([{ link, href: clean, requests: 0 }]);
+    expect(location.href).toBe(clean);
+    expect(history.length).toBe(length + 1); // the entry of boot, and none of the router
+  });
+
+  it("other addresses keep their part after #", async () => {
+    const { calls } = await start("/#c=x");
+    expect([location.hash, calls]).toEqual(["#c=x", []]);
+  });
+
+  it("without HTTPS the code leaves the address too, also a second one", async () => {
+    vi.stubGlobal("crypto", { getRandomValues: () => new Uint8Array() });
+    const { root, calls } = await start(`/my-boards#c=${CODE}`);
+    expect([location.href, root.querySelector(".problem-page h2")?.textContent]).toEqual([clean, "Kanished needs HTTPS"]);
+    go(`/my-boards#c=${CODE}`);
+    expect([location.href, calls]).toEqual([clean, []]);
+    expect(root.querySelector(".problem-page h2")?.textContent).toBe("Kanished needs HTTPS");
+  });
+
+  it("a link opened while the page is open is taken once, and its question stays", async () => {
+    const { root, calls } = await start("/my-boards");
+    go(`/my-boards#c=${CODE}`);
+    expect(calls.map((c) => c.link)).toEqual([null, CODE]);
+    expect(location.href).toBe(clean);
+    const question = root.firstElementChild;
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+    expect(root.firstElementChild).toBe(question);
+    // Only the second event: some browser may leave the first one out.
+    history.pushState(null, "", `/my-boards#c=${CODE}`);
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+    expect(calls.map((c) => c.link)).toEqual([null, CODE, CODE]);
+  });
+
+  it("a link whose code went to the server says that a new code is needed", async () => {
+    const root = await boot(`/my-boards%23c=${CODE}`);
+    expect(root.querySelector(".problem-page h2")?.textContent).toBe("This link was changed on its way");
+    expect(root.querySelector(".problem-page p")?.textContent).toBe("The server may have seen your code. On your other device open “Your code”, then “Make a new code”. Enter the new code here.");
+    expect([location.href, root.textContent?.includes(CODE)]).toEqual([clean, false]);
+    expect([...root.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Enter my code", "Back to start"]);
+  });
+
+  it("a broken link says so, and offers to enter the code", async () => {
+    const root = await boot(`/my-boards#x=${CODE}`);
+    expect(root.querySelector(".problem-page h2")?.textContent).toBe("This link is incomplete");
+    expect(root.querySelector(".problem-page p")?.textContent).toBe("Scan it again, or enter the code.");
+    expect(root.textContent).not.toContain(CODE);
+    const buttons = [...root.querySelectorAll("button")];
+    expect(buttons.map((b) => b.textContent)).toEqual(["Enter my code", "Back to start"]);
+    buttons[0]?.click();
+    const input = root.querySelector<HTMLInputElement>(".code-input");
+    expect([input?.value, document.activeElement === input]).toEqual(["", true]);
+  });
+
+  it("a dialog closes with its page, and stays from the board to the API tokens and back", async () => {
+    const { makeFakeSession, makeState } = await import("./testutil/fakes");
+    const { formatLink } = await import("./crypto/link");
+    const link = { host: location.origin, roomId: ROOM, key: new Uint8Array(32).fill(1), secret: new Uint8Array(32).fill(2) };
+    const session = makeFakeSession(makeState(), "edit");
+    session.state.members["BBBBBBBBBBB"] = { name: "Ana", kind: "human" };
+    (session as unknown as { link: unknown }).link = link;
+    vi.doMock("./room/session", () => ({
+      RoomSession: { open: async () => session },
+      canEdit: (s: { role: string }) => s.role !== "view",
+      SessionError: class extends Error {},
+    }));
+    const { saveRoom } = await import("./device/rooms");
+    saveRoom({
+      roomId: ROOM, host: location.origin, link: formatLink(link), role: "edit", name: "Room", memberId: "BBBBBBBBBBB", memberName: "Ana",
+      joined: true, ownerKeySaved: true, ownerKeyReminderOff: true, addedAt: 1, lastOpenedAt: 2,
+    });
+    const { root } = await start("/my-boards");
+    const { confirmDialog } = await import("./ui/dialog");
+    const ask = (): Promise<boolean> => confirmDialog({ title: "Sure?", message: "m", confirmLabel: "Yes" });
+    const open = (): number => document.querySelectorAll("[role=dialog]").length;
+
+    const first = ask();
+    go("/");
+    await expect(first).resolves.toBe(false);
+    const second = ask();
+    go(`/r/${ROOM}`);
+    await expect(second).resolves.toBe(false);
+    await vi.waitFor(() => expect(root.querySelector(".board")).not.toBeNull());
+
+    const third = ask();
+    go(`/r/${ROOM}/tokens`);
+    expect([root.querySelector(".tokens-page") !== null, open()]).toEqual([true, 1]);
+    go(`/r/${ROOM}`);
+    expect([root.querySelector(".tokens-page"), open()]).toEqual([null, 1]);
+    go("/my-boards");
+    await expect(third).resolves.toBe(false);
+    expect(open()).toBe(0);
   });
 });

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { closeAllDialogs, closeDialogsOf, confirmDialog, openDialog, promptDialog } from "./dialog";
 import { h } from "./dom";
+import { showToast } from "./toast";
 
 // A test that leaves a dialog open would leak into the next one: close everything after each test.
 afterEach(() => {
@@ -14,6 +15,20 @@ function keydown(el: Element, key: string, shiftKey = false): void {
 function dialogEl(): HTMLElement | null {
   return document.querySelector(".dialog-backdrop .dialog");
 }
+
+it("a short message of before goes when a dialog opens, one of the dialog stays (P3-21)", () => {
+  showToast({ text: "2 boards are here now." });
+  openDialog("t", h("div", {}, h("button", {}, "Close")), () => null, () => undefined);
+  expect(document.querySelector(".toast")).toBeNull();
+  const close = showToast({ text: "Copied" });
+  expect(document.querySelector(".toast")).not.toBeNull();
+  close();
+  // One with a button stays: it can be the only way back to a text that was refused.
+  const closeAction = showToast({ text: "This room is full", action: { label: "Show text", onSelect: () => undefined } });
+  openDialog("t", h("div", {}, h("button", {}, "Close")), () => null, () => undefined);
+  expect(document.querySelector(".toast-action")?.textContent).toBe("Show text");
+  closeAction();
+});
 
 describe("confirmDialog", () => {
   it("resolves true on the confirm button and removes the dialog", async () => {
@@ -125,6 +140,37 @@ describe("confirmDialog", () => {
     expect(document.activeElement).toBe(select);
     keydown(overlay, "Tab", true); // Shift+Tab wraps to the last
     expect(document.activeElement).toBe(textarea);
+    dialog.close();
+  });
+
+  it("Tab and Shift+Tab go to the control beside a text that has the focus (P3-21)", () => {
+    const [one, two, three] = ["one", "two", "three"].map((text) => h("button", {}, text)) as HTMLElement[] as [HTMLElement, HTMLElement, HTMLElement];
+    const [top, middle, end] = ["top", "middle", "end"].map((text) => h("p", { tabindex: "-1" }, text)) as HTMLElement[] as [HTMLElement, HTMLElement, HTMLElement];
+    const dialog = openDialog("Code", h("div", {}, top, one, middle, two, three, end), top, () => {});
+    expect(document.activeElement).toBe(top);
+    const from = (el: HTMLElement, shift: boolean): Element | null => {
+      el.focus();
+      keydown(el, "Tab", shift);
+      return document.activeElement;
+    };
+    expect([from(top, false), from(middle, false), from(end, false)]).toEqual([one, two, one]);
+    expect([from(top, true), from(middle, true), from(end, true)]).toEqual([three, one, three]);
+    expect([from(one, false), from(three, false), from(one, true)]).toEqual([two, one, three]);
+    dialog.close();
+  });
+
+  it("Tab does not stop in front of a hidden control (P3-21)", () => {
+    const [one, hidden, two] = ["one", "hidden", "two"].map((text) => h("button", {}, text)) as HTMLElement[] as [HTMLElement, HTMLElement, HTMLElement];
+    const box = h("div", {}, hidden);
+    const dialog = openDialog("Key", h("div", {}, one, box, two), one, () => {});
+    keydown(one, "Tab");
+    expect(document.activeElement).toBe(hidden);
+    box.hidden = true;
+    one.focus();
+    keydown(one, "Tab");
+    expect(document.activeElement).toBe(two);
+    keydown(two, "Tab", true);
+    expect(document.activeElement).toBe(one);
     dialog.close();
   });
 

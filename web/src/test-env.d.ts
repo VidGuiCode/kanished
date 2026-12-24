@@ -10,3 +10,11 @@ declare module "node:fs" {
   export function readdirSync(path: URL): string[];
   export function statSync(path: URL): { isDirectory(): boolean };
 }
+
+declare module "node:worker_threads" {
+  export class Worker {
+    constructor(file: URL, options: { workerData: unknown });
+    once<T>(event: "message", listener: (value: T) => void): this;
+    once(event: "error", listener: (err: Error) => void): this;
+  }
+}

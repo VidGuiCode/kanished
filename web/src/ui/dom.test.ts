@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { clear, h } from "./dom";
+import { clear, h, textButton } from "./dom";
 
 describe("h", () => {
   it("creates the element and appends string children as text nodes", () => {
@@ -56,6 +56,19 @@ describe("h", () => {
     const el = h("p", null, "<b>x</b>");
     expect(el.querySelector("b")).toBeNull();
     expect(el.textContent).toBe("<b>x</b>");
+  });
+});
+
+describe("textButton", () => {
+  it("is a button that submits no form, with its look and its focus key only where it has them", () => {
+    const onClick = vi.fn();
+    const el = textButton("<b>Go", "secondary-button", onClick, "a:go");
+    const attrs = (b: HTMLElement): unknown => Object.fromEntries([...b.attributes].map((a) => [a.name, a.value]));
+    expect([el.tagName, el.textContent, el.children.length]).toEqual(["BUTTON", "<b>Go", 0]);
+    expect(attrs(el)).toEqual({ type: "button", class: "secondary-button", "data-focus-key": "a:go" });
+    el.click();
+    expect(onClick).toHaveBeenCalledTimes(1);
+    expect(attrs(textButton("Go", "", onClick))).toEqual({ type: "button" });
   });
 });
 

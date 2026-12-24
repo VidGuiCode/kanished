@@ -292,6 +292,57 @@ page can still change.
 - [ ] 19. `docker image ls` on the VPS → the kanished image is under 20 MB; `docker run --rm -i <image> mcp`
       → exits with "no token; pass --token or set KANISHED_TOKEN".
 
+#### One code for all your boards
+
+**L** is a browser on the laptop, **P** the phone. Use a private window or a fresh browser profile where an
+item says "fresh browser". The server takes 10 new lists a day from one address: when you repeat these items
+often on one day, it says so.
+
+- [ ] 20. **L**: create two rooms with the same name, "Team". The start page shows "Save one code for all your
+      boards" and under it "One code opens your boards on your phone and in any other browser. No sign-up."
+      Press it → a code of 7 groups with 4 characters each. "Copy code" is the green button. Press it → now
+      "Done" is the green one. Press that → the heading is now "My boards", with "Your code" beside it.
+- [ ] 21. **L**: open one "Team" → the chip "Key not saved" is not there. Room → "Save owner key" says that your
+      personal code keeps this key too.
+- [ ] 22. **L**: "Your code" → "Show my code" → "Show QR code". Scan it with the camera of **P** (once with an
+      iPhone, once with an Android phone if you have both) → "This code opens 2 boards." with both names, and
+      the address bar shows no code. A red box asks whether someone else sent you this link. Press "This is my
+      code" → "My boards" lists both.
+- [ ] 23. **P**: create a room "From the phone" → within 5 minutes, or at once after you switch to another tab on
+      **L** and back, **L** lists it. **L**: rename one "Team" → **P** shows the new name the same way.
+- [ ] 24. **L**: "Remove" at "From the phone" → the question says "Remove from all your devices?". Press "Cancel" →
+      nothing changes. Do it again with "Remove" → the board also leaves the list on **P**.
+- [ ] 25. **L**: copy the address of a board, then clear the site data of Kanished in the browser settings.
+      Open the address → "This link has no key" with "Enter my code". Type the code with one wrong character →
+      under the field "28 of 28 characters. At least one is wrong." Type it in small letters without dashes →
+      "It looks right."; "Show my boards" → "This is my code" → the boards are back.
+- [ ] 26. **P**: open the start page, turn the network off, use another app for a minute and come back (do not reload)
+      → the start page and "Your code" say that the server cannot be reached and that your boards are still in
+      this browser. The list on the start page is complete. Turn the network on again → the message goes away,
+      at the latest after "Try again".
+- [ ] 27. **L**: "Your code" → "Make a new code" → "Copy code" → "Use the new code". **P** says "Your list is
+      not on this server any more" after a reload and still lists and opens every board. "Enter my new code"
+      with the old code → "No saved list matches this code." With the new code → "My boards" is back.
+- [ ] 28. In a fresh browser create a room "Mine only". Then open the link behind the QR code of **L** there
+      (scan it, or type the code) → the page asks before anything changes. "Cancel" → only "Mine only" is
+      listed. Open it again, "This is my code" → a second question about "Mine only", without the red box. "Do
+      not add it" → its row says "Not in your list", and **L** never lists it.
+- [ ] 29. **P**: "Your code" → "Stop using it here" → a question without a red button → **P** keeps its
+      boards, **L** still says "My boards". **L**: "Your code" → "Delete my list" → **L** keeps its boards,
+      and the code opens nothing in a fresh browser. "Go on without a code" in a browser that still had the
+      code → the message about the list is gone.
+- [ ] 30. Password manager, in Chrome, Firefox and Safari: save a code there (Chrome has "Save in password
+      manager"; in the others copy it into a new entry). In Chrome also "Make a new code" → "Save in
+      password manager" → the last button says "I saved it", and "Use the new code" only after you pressed that;
+      leave with "Cancel" → "Keep the old code". Then "Enter my code" in the same browser → the
+      browser can fill it in. If your server asks for a password to create a room: in that browser, create a
+      room → the code is not filled into the password field.
+- [ ] 31. With a screen reader (VoiceOver on the iPhone, or NVDA on the PC): the dialog with the code reads
+      the code character by character; at 28 typed characters it says whether the code looks right; an error
+      under the field is read at once; the questions of item 28 are read with their choices.
+- [ ] 32. On the VPS, with the first two groups of your code, once with the dash and once without:
+      `docker compose logs kanished | grep -c -i -e "ABCD-EFGH" -e "ABCDEFGH" -e "#c="` → `0`.
+
 ### Phase 4 — v0.4 "Ephemeral and safe"
 
 Run on the VPS behind the reverse proxy, with the image built from `main`, a desktop browser, a

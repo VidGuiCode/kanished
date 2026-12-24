@@ -347,15 +347,6 @@ export function applyToDraft(next: BoardState, env: Envelope, payload: unknown):
   return true;
 }
 
-// advanceSeq returns the state with lastSeq moved to seq, for an event that could not be read.
-// It keeps the room limits. A seq <= state.lastSeq returns the same state: lastSeq never goes back.
-export function advanceSeq(state: BoardState, seq: number): BoardState {
-  if (seq <= state.lastSeq) return state;
-  const next = draftOf(state);
-  next.lastSeq = seq;
-  return next;
-}
-
 function applyRoomCreated(s: BoardState, env: Envelope, p: Payload): boolean {
   if (env.seq !== 1 || s.columns.length !== 0) return false;
   const cols = p.data.columns as Array<Record<string, unknown>>;

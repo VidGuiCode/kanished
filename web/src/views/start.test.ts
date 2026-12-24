@@ -18,8 +18,11 @@ const { showCreatedRoomMock } = vi.hoisted(() => ({ showCreatedRoomMock: vi.fn()
 vi.mock("./room", () => ({ showCreatedRoom: showCreatedRoomMock }));
 
 import { ApiError } from "../api/client";
+import { noteChange } from "../device/code";
 import { saveRoom } from "../device/rooms";
+import { formatCode, newCode } from "../crypto/code";
 import { formatLink } from "../crypto/link";
+import { waitUntil } from "../testutil/wait";
 import { renderStartView } from "./start";
 
 function fill(root: HTMLElement, room: string, name: string): { form: HTMLFormElement; submit: HTMLButtonElement } {
@@ -87,6 +90,21 @@ describe("renderStartView", () => {
     expect(order(root)).toEqual(["form", "rooms"]);
     change(true);
     expect(order(root)).toEqual(["rooms", "form"]);
+  });
+
+  it("on a phone the first board that a sync brings goes above the form, and what is being typed stays (P3-21)", () => {
+    layout(true);
+    const root = document.createElement("div");
+    document.body.append(root);
+    renderStartView(root);
+    expect(order(root)).toEqual(["form", "rooms"]);
+    const input = root.querySelector("#room-name") as HTMLInputElement;
+    input.focus();
+    input.value = "Kü";
+    rememberRoom();
+    noteChange();
+    expect(order(root)).toEqual(["rooms", "form"]);
+    expect([root.querySelectorAll(".device-rooms-item").length, document.activeElement, input.value]).toEqual([1, input, "Kü"]);
   });
 
   it("on a phone the form is first again when the last room is removed from the list (P2-FIX-54)", async () => {
@@ -282,7 +300,7 @@ describe("renderStartView", () => {
       expect(d?.textContent).toContain(NEEDED);
       const input = pwInput();
       expect(input?.type).toBe("password");
-      expect(input?.getAttribute("autocomplete")).toBe("off");
+      expect(input?.getAttribute("autocomplete")).toBe("new-password"); // not the saved personal code (P3-21)
       expect(d?.querySelector("label[for=create-password]")?.textContent).toBe("Room creation password");
       expect(document.activeElement).toBe(input);
       expect(button("Create room").className).toBe("dialog-confirm");
@@ -342,6 +360,40 @@ describe("renderStartView", () => {
       submitForm(root);
       await flush();
       expect(dialog()?.textContent).toContain(NEEDED);
+    });
+
+    it("the personal code is never sent as the password, however it is written (P3-21)", async () => {
+      await openWith403();
+      const code = await formatCode(newCode());
+      for (const text of [code, code.toLowerCase().replaceAll("-", " "), `${location.origin}/my-boards#c=${code}`]) {
+        const input = pwInput() as HTMLInputElement;
+        input.value = text;
+        button("Create room").click();
+        await waitUntil(() => !button("Create room").disabled, "the answer of the dialog");
+        expect(document.querySelector("#create-password-error")?.textContent).toBe("This is your personal code. This server asks for its own password.");
+        expect([input.value, input.getAttribute("aria-invalid"), document.activeElement === input]).toEqual(["", "true", true]);
+      }
+      expect(runMock).toHaveBeenCalledTimes(1);
+
+      // A password that only looks like a code is one.
+      runMock.mockResolvedValueOnce(created);
+      const typo = code.slice(0, -1) + (code.endsWith("0") ? "1" : "0");
+      (pwInput() as HTMLInputElement).value = typo;
+      button("Create room").click();
+      await waitUntil(() => dialog() === null, "the room");
+      expect(runMock.mock.calls[1]?.[0]).toBe(typo);
+    });
+
+    it("a dialog that is closed while its text is checked sends nothing (P3-21)", async () => {
+      await openWith403();
+      (pwInput() as HTMLInputElement).value = "7K3M9QTXABCD00115678WXYZ12FG";
+      const create = button("Create room");
+      create.click();
+      expect(create.disabled).toBe(true);
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(dialog()).toBeNull();
+      await waitUntil(() => !create.disabled, "the end of the check");
+      expect(runMock).toHaveBeenCalledTimes(1);
     });
 
     it("a network error after the password closes the dialog and shows Try again", async () => {

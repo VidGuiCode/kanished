@@ -8,12 +8,12 @@ import { errorCode, messageFor } from "../api/messages";
 import { ApiClient } from "../api/client";
 import { formatLink } from "../crypto/link";
 import { newId } from "../crypto/secrets";
+import { boardKept, watchMyBoards } from "../device/my-boards";
 import { getRoom, updateRoom } from "../device/rooms";
 import { navigate } from "../router";
 import { canEdit, RoomSession } from "../room/session";
 import { MAX_COLUMN_TITLE, T_COLUMN_CREATED } from "../model/types";
 import { clear, h } from "../ui/dom";
-import { draftErrorSlot, fieldError } from "../ui/field-error";
 import { captureFocus, focusKeySelector, focusOr, nothingFocused, rebuilding, restoreFocus } from "../ui/focus-keep";
 import { closeAllDialogs, confirmDialog, promptDialog } from "../ui/dialog";
 import { closeMenu } from "../ui/menu";
@@ -24,7 +24,7 @@ import { renderHold } from "../ui/render-hold";
 import { offlineBannerLines, renderOfflineBanner, renderSyncBanner, SYNC_BANNER_TEXT } from "../ui/states";
 import { renderRoomClosed } from "./room-closed";
 import { checkText } from "../ui/text";
-import { closeStaleColumnMenu, openColumnMenu, renderColumn } from "./column";
+import { closeForm, closeStaleColumnMenu, formError, openColumnMenu, renderColumn } from "./column";
 import type { ColumnCtx } from "./column";
 import { enableDrag } from "../ui/drag";
 import { captureBoard, celebrate, playBoard, prefersReducedMotion } from "../ui/motion";
@@ -68,6 +68,9 @@ type SaveStatus =
   | { kind: "error"; err: unknown; retry: () => void }
   | { kind: "notApplied" }
   | { kind: "info"; text: string };
+
+type Direction = "up" | "down" | "left" | "right";
+const ARROW_KEYS: Record<string, Direction | undefined> = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
 
 const NOT_APPLIED = "This change could not be applied.";
 
@@ -161,8 +164,8 @@ export function renderBoard(
       ownerKey:
         session.role === "owner"
           ? {
-              reminder: () => shouldShowOwnerKeyReminder(session.role, device, reminderDismissed),
-              saved: () => device !== null && device.ownerKeySaved === true,
+              reminder: () => shouldShowOwnerKeyReminder(session.role, device, reminderDismissed, boardKept(session.roomId)),
+              saved: () => device?.ownerKeySaved === true || boardKept(session.roomId) !== "no",
               open: () => {
                 openOwnerKeyDialog({
                   roomName: session.state.name === "" ? "Unnamed room" : session.state.name,
@@ -170,14 +173,14 @@ export function renderBoard(
                   host: session.link.host,
                   roomId: session.roomId,
                   onSaved: markOwnerKeySaved,
+                  // The chip that opened the dialog goes when the code is saved.
+                  onCodeClosed: () => (nothingFocused() ? boardHeader.menuButton().focus() : undefined),
                 });
               },
               dismiss: () => {
-                reminderDismissed = true;
-                if (device !== null) {
-                  device.ownerKeyReminderOff = true;
-                  updateRoom(session.roomId, { ownerKeyReminderOff: true }); // storage optional: failure ignored
-                }
+                // Storage is optional: without it the reminder is off for this page view.
+                reminderDismissed = !updateRoom(session.roomId, { ownerKeyReminderOff: true });
+                if (device !== null) device.ownerKeyReminderOff = true;
                 boardHeader.refresh();
               },
             }
@@ -187,6 +190,16 @@ export function renderBoard(
   // The header follows a layout change before everything else on the board: what closes on the same
   // change gives the focus to the menu button of the new layout (P2-FIX-53).
   const stopHeaderLayout = onLayoutChange(boardHeader.relayout);
+  // The personal code can keep the owner key too, and when this browser stops using the code the reminder
+  // comes back (device/my-boards.ts).
+  const stopCode = watchMyBoards(() => {
+    const now = getRoom(session.roomId);
+    if (device !== null && now !== null) {
+      device.ownerKeySaved ||= now.ownerKeySaved;
+      device.ownerKeyReminderOff = now.ownerKeyReminderOff;
+    }
+    boardHeader.refresh();
+  });
   // menuOpener is the control a panel or a page gives the focus back to: the header control that
   // has the focus now (a menu that closes puts the focus on its button first; the avatar stack
   // opens People itself), or else the menu button of the current layout.
@@ -226,7 +239,7 @@ export function renderBoard(
     tokensSlot.hidden = false;
     const api = o.tokensApi ?? new ApiClient({ secret: session.link.secret });
     // "Back to board" is a step in the address; the page closes when the address has changed.
-    const view = renderTokensView(tokensSlot, session, api, () => address.show("board"));
+    const view = renderTokensView(tokensSlot, session, api, () => address.show("board"), () => guard.leave(() => navigate("/my-boards")));
     tokensView = view;
     closeTokensPage = () => {
       closeTokensPage = null;
@@ -281,95 +294,38 @@ export function renderBoard(
   // opened it: the menu button, or the avatar stack for People. When the layout changed meanwhile
   // and hides that control, the menu button of the new layout takes it (P2-FIX-53).
 
+  // sidePanel gives the step that opens one of them. render builds the panel; it gets what to call
+  // when the panel closes and the control that has the focus back then.
+  const sidePanel = (closeButton: string, render: (onClose: () => void, opener: HTMLElement) => HTMLElement): (() => void) => {
+    let panel: HTMLElement | null = null;
+    return () => {
+      if (panel !== null) {
+        // Opening it again brings the panel to the front: the last panel in the DOM is on top
+        // (P2-FIX-05). A person cannot do it, because the header is inert under an open drawer
+        // (P2-FIX-30); the branch keeps a second call from code harmless.
+        raiseDrawer(panel);
+        panel.querySelector<HTMLElement>(closeButton)?.focus();
+        return;
+      }
+      const opener = menuOpener();
+      panel = render(() => {
+        panel = null;
+        focusOr(opener, boardHeader.menuButton);
+      }, opener);
+    };
+  };
   // The People panel (P2-08): it marks who is online (FR-LINK-06).
-  let peoplePanel: HTMLElement | null = null;
-  const openPeople = (): void => {
-    if (peoplePanel !== null) {
-      // Opening it again brings the panel to the front: the last panel in the DOM is on top
-      // (P2-FIX-05). A person cannot do it, because the header is inert under an open drawer
-      // (P2-FIX-30); the branch keeps a second call from code harmless.
-      raiseDrawer(peoplePanel);
-      peoplePanel.querySelector<HTMLElement>(".members-close")?.focus();
-      return;
-    }
-    const opener = menuOpener();
-    peoplePanel = renderMembersPanel(session, {
-      presence,
-      onClose: () => {
-        peoplePanel = null;
-        focusOr(opener, boardHeader.menuButton);
-      },
-    });
-  };
-
+  const openPeople = sidePanel(".members-close", (onClose) => renderMembersPanel(session, { presence, onClose }));
   // The label manager (P2-09); the card panel can open it too.
-  let labelsPanel: HTMLElement | null = null;
-  const openLabelManager = (): void => {
-    if (labelsPanel !== null) {
-      // Already open: bring it to the front and put the focus on its close button (P2-FIX-05).
-      raiseDrawer(labelsPanel);
-      labelsPanel.querySelector<HTMLElement>(".labels-close")?.focus();
-      return;
-    }
-    const opener = menuOpener();
-    labelsPanel = renderLabelManager(session, {
-      onClose: () => {
-        labelsPanel = null;
-        focusOr(opener, boardHeader.menuButton);
-      },
-    });
-  };
-
+  const openLabelManager = sidePanel(".labels-close", (onClose) => renderLabelManager(session, { onClose }));
   // The Archived panel (P2-13).
-  let archivedPanel: HTMLElement | null = null;
-  const openArchived = (): void => {
-    if (archivedPanel !== null) {
-      // Already open: bring it to the front and put the focus on its close button (P2-FIX-05).
-      raiseDrawer(archivedPanel);
-      archivedPanel.querySelector<HTMLElement>(".archived-close")?.focus();
-      return;
-    }
-    const opener = menuOpener();
-    archivedPanel = renderArchivedPanel(session, {
-      // A card deleted by someone else still reports it, and its labels still open the manager
-      // (P2-FIX-06).
-      openCard: (cardId) =>
-        openCardPanel(session, cardId, {
-          returnFocus: opener,
-          onCardGone: () => setStatus({ kind: "info", text: "This card was deleted." }),
-          onManageLabels: openLabelManager,
-        }),
-      onClose: () => {
-        archivedPanel = null;
-        focusOr(opener, boardHeader.menuButton);
-      },
-    });
-  };
-
+  const openArchived = sidePanel(".archived-close", (onClose, opener) =>
+    renderArchivedPanel(session, { openCard: (cardId) => openCard(cardId, opener), onClose }),
+  );
   // The room activity log (P2-15, FR-SYNC-05): an owner feature — only the owner's menu has it.
-  let activityPanel: HTMLElement | null = null;
-  const openActivity = (): void => {
-    if (activityPanel !== null) {
-      // Already open: bring it to the front and put the focus on its close button (P2-FIX-05).
-      raiseDrawer(activityPanel);
-      activityPanel.querySelector<HTMLElement>(".activity-close")?.focus();
-      return;
-    }
-    const opener = menuOpener();
-    activityPanel = renderActivityPanel(session, {
-      openCard: (cardId) =>
-        openCardPanel(session, cardId, {
-          returnFocus: opener,
-          onCardGone: () => setStatus({ kind: "info", text: "This card was deleted." }),
-          onManageLabels: openLabelManager,
-        }),
-      onClose: () => {
-        activityPanel = null;
-        focusOr(opener, boardHeader.menuButton);
-      },
-      now: () => Date.now(),
-    });
-  };
+  const openActivity = sidePanel(".activity-close", (onClose, opener) =>
+    renderActivityPanel(session, { openCard: (cardId) => openCard(cardId, opener), onClose, now: () => Date.now() }),
+  );
 
   let status: SaveStatus = { kind: "idle" };
   const forms = new Set<string>();
@@ -398,15 +354,19 @@ export function renderBoard(
     const finish = type === T_CARD_MOVED && typeof movedId === "string" &&
       session.state.columns.some((col) => col.done && col.columnId === data.columnId) &&
       session.state.columns.some((col) => !col.done && col.cards.includes(movedId));
+    // Every unexpected failure (not a SendResult refusal) shows plain words plus a retry with the
+    // same id.
+    const failed = (err: unknown): false => {
+      setStatus({ kind: "error", err, retry: () => void save(type, data, eventId) });
+      return false;
+    };
     awaitingSave = false;
     setStatus({ kind: "saving" });
     let res;
     try {
       res = await session.send(type, data, eventId);
     } catch (err) {
-      // Unexpected failure (not a SendResult refusal): plain words plus a retry with the same id.
-      setStatus({ kind: "error", err, retry: () => void save(type, data, eventId) });
-      return false;
+      return failed(err);
     }
     if (!res.ok) {
       if (res.code === "no_member") {
@@ -422,8 +382,7 @@ export function renderBoard(
             confirmLabel: "Continue",
           });
         } catch (err) {
-          setStatus({ kind: "error", err, retry: () => void save(type, data, eventId) });
-          return false;
+          return failed(err);
         }
         if (name === null) {
           setStatus({ kind: "info", text: "Changes need a name." });
@@ -432,8 +391,7 @@ export function renderBoard(
         try {
           await session.join(name);
         } catch (err) {
-          setStatus({ kind: "error", err, retry: () => void save(type, data, eventId) });
-          return false;
+          return failed(err);
         }
         return await save(type, data, eventId);
       }
@@ -628,6 +586,10 @@ export function renderBoard(
     return col.cards.filter((id) => id !== cardId && !session.state.cards[id]?.archived).length;
   };
 
+  // placeText names a place on the board for a screen reader: “Doing”, position 2 of 5.
+  const placeText = (pos: MovePosition, cardId: string): string =>
+    `“${columnTitleOf(pos.columnId)}”, position ${pos.index + 1} of ${columnRestCount(pos.columnId, cardId) + 1}.`;
+
   const applyPickupStyle = (): void => {
     if (picked === null) return;
     const el = main.querySelector(`.card-open[data-card-id="${picked.cardId}"]`);
@@ -657,7 +619,7 @@ export function renderBoard(
     if (card === undefined || now === null) return;
     const title = card.title;
     if (unchanged) {
-      announce(`Dropped “${title}” in “${columnTitleOf(p.pos.columnId)}”, position ${p.pos.index + 1} of ${columnRestCount(p.pos.columnId, p.cardId) + 1}.`);
+      announce(`Dropped “${title}” in ${placeText(p.pos, p.cardId)}`);
       return;
     }
     void (async () => {
@@ -675,7 +637,7 @@ export function renderBoard(
         columnId: p.pos.columnId,
         after: positionToAfter(session.state, p.cardId, p.pos),
       });
-      announce(`Dropped “${title}” in “${columnTitleOf(p.pos.columnId)}”, position ${p.pos.index + 1} of ${columnRestCount(p.pos.columnId, p.cardId) + 1}.`);
+      announce(`Dropped “${title}” in ${placeText(p.pos, p.cardId)}`);
     })();
   };
 
@@ -712,30 +674,25 @@ export function renderBoard(
   };
 
   // focusNeighbour moves the focus between card tiles without a mouse (P2-16).
-  const focusNeighbour = (btn: HTMLButtonElement, dir: "up" | "down" | "left" | "right"): void => {
+  const focusNeighbour = (btn: HTMLButtonElement, dir: Direction): void => {
+    const tilesOf = (el: Element | null | undefined): HTMLButtonElement[] => Array.from(el?.querySelectorAll<HTMLButtonElement>(".card-open") ?? []);
+    const own = btn.closest<HTMLElement>("section.column");
+    const at = tilesOf(own).indexOf(btn);
     if (dir === "up" || dir === "down") {
-      const tiles = Array.from(btn.closest("ol.cards")?.querySelectorAll<HTMLButtonElement>(".card-open") ?? []);
-      const i = tiles.indexOf(btn);
-      const next = dir === "up" ? tiles[i - 1] : tiles[i + 1];
-      next?.focus();
+      tilesOf(own)[at + (dir === "up" ? -1 : 1)]?.focus();
       return;
     }
     const sections = Array.from(main.querySelectorAll<HTMLElement>("section.column"));
-    const own = btn.closest("section.column");
-    let ci = sections.indexOf(own as HTMLElement);
     const step = dir === "left" ? -1 : 1;
-    const ownTiles = Array.from(own?.querySelectorAll<HTMLButtonElement>(".card-open") ?? []);
-    const idx = ownTiles.indexOf(btn);
-    while (ci + step >= 0 && ci + step < sections.length) {
-      ci += step;
-      const tiles = Array.from(sections[ci]?.querySelectorAll<HTMLButtonElement>(".card-open") ?? []);
+    for (let i = sections.indexOf(own as HTMLElement) + step; i >= 0 && i < sections.length; i += step) {
+      const tiles = tilesOf(sections[i]);
       if (tiles.length === 0) continue; // empty columns are skipped
-      tiles[Math.min(idx, tiles.length - 1)]?.focus();
+      tiles[Math.min(at, tiles.length - 1)]?.focus();
       return;
     }
   };
 
-  const handleArrow = (cardId: string, btn: HTMLButtonElement, dir: "up" | "down" | "left" | "right"): void => {
+  const handleArrow = (cardId: string, btn: HTMLButtonElement, dir: Direction): void => {
     if (picked === null) {
       focusNeighbour(btn, dir);
       return;
@@ -746,7 +703,7 @@ export function renderBoard(
     picked = { ...picked, pos: target };
     renderContent(); // the preview; the focus restore keeps the card focused, the style re-applies
     const title = session.state.cards[cardId]?.title ?? "";
-    announce(`“${title}”, “${columnTitleOf(target.columnId)}”, position ${target.index + 1} of ${columnRestCount(target.columnId, cardId) + 1}.`);
+    announce(`“${title}”, ${placeText(target, cardId)}`);
   };
 
   // One delegated keydown listener for the whole board (the tiles re-render often).
@@ -754,38 +711,21 @@ export function renderBoard(
     const ke = ev as KeyboardEvent;
     if (ke.defaultPrevented) return;
     const target = ke.target as HTMLElement | null;
-    const btn = target?.closest?.(".card-open") as HTMLButtonElement | null;
-    if (!(btn instanceof HTMLButtonElement)) {
-      if (ke.key === "Escape" && picked !== null) {
-        ke.preventDefault();
-        cancelPickup(false);
-      }
+    if (ke.key === "Escape" && picked !== null) {
+      ke.preventDefault();
+      cancelPickup(false);
       return;
     }
-    const cardId = btn.getAttribute("data-card-id") ?? "";
-    if (cardId === "") return;
-    switch (ke.key) {
-      case " ":
-      case "Spacebar": // old browsers
-        ke.preventDefault(); // Space would otherwise click the button and open the panel
-        handleSpace(cardId, btn);
-        return;
-      case "ArrowUp":
-      case "ArrowDown":
-      case "ArrowLeft":
-      case "ArrowRight": {
-        ke.preventDefault(); // the arrows would otherwise scroll the board
-        const dir: "up" | "down" | "left" | "right" =
-          ke.key === "ArrowUp" ? "up" : ke.key === "ArrowDown" ? "down" : ke.key === "ArrowLeft" ? "left" : "right";
-        handleArrow(cardId, btn, dir);
-        return;
-      }
-      case "Escape":
-        if (picked !== null) {
-          ke.preventDefault();
-          cancelPickup(false);
-        }
-        return;
+    const btn = target?.closest<HTMLButtonElement>(".card-open") ?? null;
+    if (btn === null) return;
+    const cardId = btn.dataset.cardId ?? "";
+    const dir = ARROW_KEYS[ke.key];
+    if (ke.key === " ") {
+      ke.preventDefault(); // Space would otherwise click the button and open the panel
+      handleSpace(cardId, btn);
+    } else if (dir !== undefined) {
+      ke.preventDefault(); // the arrows would otherwise scroll the board
+      handleArrow(cardId, btn, dir);
     }
   };
   main.addEventListener("keydown", onBoardKeydown);
@@ -862,18 +802,10 @@ export function renderBoard(
   // applyOffline toggles data-offline on the board and disables every edit control (card tiles
   // stay clickable so cards can still be viewed while offline); drag checks the flag too.
   function applyOffline(): void {
-    if (offline) {
-      main.setAttribute("data-offline", "true");
-      for (const el of main.querySelectorAll("button, input, textarea, select")) {
-        if (el.classList.contains("card")) continue;
-        (el as HTMLButtonElement).disabled = true;
-      }
-    } else {
-      main.removeAttribute("data-offline");
-      for (const el of main.querySelectorAll("button, input, textarea, select")) {
-        if (el.classList.contains("card")) continue;
-        (el as HTMLButtonElement).disabled = false;
-      }
+    if (offline) main.setAttribute("data-offline", "true");
+    else main.removeAttribute("data-offline");
+    for (const el of main.querySelectorAll<HTMLButtonElement>("button, input, textarea, select")) {
+      if (!el.classList.contains("card")) el.disabled = offline;
     }
   }
 
@@ -1004,11 +936,13 @@ export function renderBoard(
     showRefusal("The card is no longer on the board.", "above", null);
   }
 
-  // openCard opens a card that holds text given back; its editors open with that text.
-  function openCard(cardId: string): void {
+  // openCard opens a card that is not reached by its tile: from a side panel, or because it holds
+  // text given back (its editors open with that text). A card deleted by someone else still reports
+  // it, and its labels still open the manager (P2-FIX-06).
+  function openCard(cardId: string, returnFocus?: HTMLElement): void {
     openCardPanel(session, cardId, {
-      returnFocus: () => main.querySelector<HTMLElement>(focusKeySelector(`card:${cardId}`)),
-      onCardGone: () => setStatus({ kind: "info", text: "This card was deleted." }),
+      returnFocus: returnFocus ?? (() => main.querySelector<HTMLElement>(focusKeySelector(`card:${cardId}`))),
+      onCardGone: ctx.onCardGone,
       onManageLabels: openLabelManager,
     });
   }
@@ -1080,45 +1014,43 @@ export function renderBoard(
       st.append(message, retry);
     }
     const notes: string[] = [];
+    // note adds one note with the control that belongs to it, if any.
+    const note = (className: string, text: string, control?: HTMLButtonElement): void => {
+      notes.push(text);
+      st.append(h("span", { class: className }, text));
+      if (control !== undefined) st.append(control);
+    };
 
     // Unreadable-events note, dismissible.
     if (session.unreadable > 0 && !unreadableDismissed) {
-      const text = `Some data could not be read (${session.unreadable} changes).`;
-      notes.push(text);
-      const note = h("span", { class: "unreadable-note" }, text);
       const dismiss = h("button", { type: "button", class: "icon-button", "aria-label": "Dismiss" }, "×");
       dismiss.addEventListener("click", () => {
         unreadableDismissed = true;
         renderStatus();
       });
-      st.append(note, dismiss);
+      note("unreadable-note", `Some data could not be read (${session.unreadable} changes).`, dismiss);
     }
 
     // This page is older than the server's format version: it writes no snapshot any more and the
     // user reloads to get the current one (PROTOCOL.md §4.6). Not dismissible, and its own control.
     if (session.outdated) {
-      const text = "A new version of Kanished is available. Reload the page to see every change.";
-      notes.push(text);
       const reload = h("button", { type: "button", class: "retry-button" }, "Reload");
       reload.addEventListener("click", () => window.location.reload());
-      st.append(h("span", { class: "outdated-note" }, text), reload);
+      note("outdated-note", "A new version of Kanished is available. Reload the page to see every change.", reload);
     }
 
     // The board is too large for a snapshot, so the server cannot drop old changes and the room
     // fills up (PROTOCOL.md §6.3). Deleting cards is what helps, while it is still possible.
     if (session.snapshotTooLarge) {
-      const text = "This board is very large, so the room cannot clear its old changes. Delete cards you no longer need before the room is full.";
-      notes.push(text);
-      st.append(h("span", { class: "room-size-note" }, text));
+      note(
+        "room-size-note",
+        "This board is very large, so the room cannot clear its old changes. Delete cards you no longer need before the room is full.",
+      );
     }
 
     // History gap note: older events were compacted on the server and no snapshot covers them
     // (PROTOCOL.md §6.3).
-    if (session.historyGapFrom !== null) {
-      const text = `History before #${session.historyGapFrom} is not available.`;
-      notes.push(text);
-      st.append(h("span", { class: "history-gap-note" }, text));
-    }
+    if (session.historyGapFrom !== null) note("history-gap-note", `History before #${session.historyGapFrom} is not available.`);
 
     // "Saving…" and "Saved" fit the slot's fixed place. Anything longer (a refusal, an error with
     // its retry, a note) is marked, so the phone layout gives it a row of its own (P2-FIX-34).
@@ -1238,14 +1170,7 @@ export function renderBoard(
       });
       input.value = drafts.get(key) ?? "";
       // The message is kept with the drafts, so this rebuild on every change keeps it (P2-FIX-21).
-      const errorKey = `error:${key}`;
-      const err = fieldError(
-        draftErrorSlot(
-          () => drafts.get(errorKey) ?? "",
-          (message) => drafts.set(errorKey, message),
-        ),
-        input,
-      );
+      const err = formError(ctx, key, input);
       const add = h("button", { type: "button", class: "add-column-submit" }, "Add");
       const cancel = h("button", { type: "button", class: "add-column-cancel" }, "Cancel");
       const submit = () => {
@@ -1278,12 +1203,7 @@ export function renderBoard(
         });
       };
       add.addEventListener("click", submit);
-      cancel.addEventListener("click", () => {
-        forms.delete(key);
-        drafts.delete(key);
-        drafts.delete(errorKey);
-        renderContent();
-      });
+      cancel.addEventListener("click", () => closeForm(ctx, key));
       input.addEventListener("input", () => drafts.set(key, input.value));
       input.addEventListener("keydown", (ev) => {
         const ke = ev as KeyboardEvent;
@@ -1292,16 +1212,13 @@ export function renderBoard(
           submit();
         } else if (ke.key === "Escape") {
           ke.preventDefault();
-          forms.delete(key);
-          drafts.delete(key);
-          drafts.delete(errorKey);
-          renderContent();
+          closeForm(ctx, key);
         }
       });
       box.append(h("div", { class: "add-column-form" }, input, err.el, h("div", { class: "add-card-actions" }, add, cancel)));
       // Focus the field only when nothing else is focused (see the add-card form in column.ts).
       queueMicrotask(() => {
-        if (document.activeElement === document.body || document.activeElement === null) input.focus();
+        if (nothingFocused()) input.focus();
       });
     } else {
       const btn = h("button", { type: "button", class: "add-column-button", "data-focus-key": key }, "+ Add column");
@@ -1532,6 +1449,7 @@ export function renderBoard(
     closeTokensPage?.(); // a shown token leaves the page with the view
     boardHeader.destroy();
     stopHeaderLayout();
+    stopCode();
     stopLayout();
     stopTabsWatch?.();
     stopLanding();

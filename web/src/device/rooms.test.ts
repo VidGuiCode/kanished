@@ -65,6 +65,21 @@ describe("device/rooms", () => {
     expect(JSON.parse(localStorage.getItem("kanished.rooms.v1") ?? "[]")).toHaveLength(2);
   });
 
+  it("rooms with the same time go by their names, as a person counts", () => {
+    const ids = [ROOM_A, ROOM_B, "CQIDBAUGBwgJCgsMDQ4PEA"];
+    ["Prüfung 10", "Übung", "Prüfung 2"].forEach((name, i) => saveRoom(room({ roomId: ids[i], link: linkOf(ids[i] ?? ""), name })));
+    expect(listRooms().map((r) => r.name)).toEqual(["Prüfung 2", "Prüfung 10", "Übung"]);
+  });
+
+  it("a room that was not opened here yet counts from the time it was added", () => {
+    const ids = [ROOM_A, ROOM_B, "CQIDBAUGBwgJCgsMDQ4PEA"];
+    const add = (i: number, name: string, addedAt: number, lastOpenedAt: number): unknown => saveRoom(room({ roomId: ids[i], link: linkOf(ids[i] ?? ""), name, addedAt, lastOpenedAt }));
+    add(0, "Opened", 1, 2000);
+    add(1, "Old", 1000, 0);
+    add(2, "New", 3000, 0);
+    expect(listRooms().map((r) => r.name)).toEqual(["New", "Opened", "Old"]);
+  });
+
   it("cleans a broken character in a stored name, which is sent with the presence (P2-FIX-58)", () => {
     saveRoom(room({ name: "Board \ud83d", memberName: "Ana \ud83d" }));
     expect(getRoom(ROOM_A)).toMatchObject({ name: "Board \ufffd", memberName: "Ana \ufffd" });

@@ -51,4 +51,22 @@ describe("renderLinkReplaced", () => {
     expect(navigate).toHaveBeenCalledWith("/");
     expect(remove).not.toHaveBeenCalled();
   });
+
+  it("asks first when there is something to ask, and removes nothing after a no (P3-21)", async () => {
+    const root = document.createElement("div");
+    const navigate = vi.fn();
+    const remove = vi.fn();
+    const ask = vi.fn(() => Promise.resolve(false));
+    renderLinkReplaced(root, { roomName: "Küche", navigate, remove, removeLabel: "Remove from my boards", ask });
+    const button = root.querySelector(".link-replaced-remove") as HTMLElement;
+    expect(button.textContent).toBe("Remove from my boards");
+    button.click();
+    await Promise.resolve();
+    expect([ask.mock.calls.length, remove.mock.calls.length, navigate.mock.calls.length]).toEqual([1, 0, 0]);
+    ask.mockResolvedValue(true);
+    button.click();
+    await Promise.resolve();
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(navigate).toHaveBeenCalledWith("/");
+  });
 });

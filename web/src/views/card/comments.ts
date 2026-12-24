@@ -1,7 +1,6 @@
 // The comments section of the card panel (P2-07, FR-CARD-03/FR-CARD-13): a thread of Markdown
 // comments, oldest first, each with its author and time. Authors edit and delete their own
 // comments; the owner can delete any. Read-only sessions see the thread without controls.
-import { announceAlert } from "../../ui/announce";
 import { confirmDialog } from "../../ui/dialog";
 import { h } from "../../ui/dom";
 import { fieldError } from "../../ui/field-error";
@@ -14,6 +13,8 @@ import type { Comment } from "../../model/types";
 import { newId } from "../../crypto/secrets";
 import type { CardSectionContext } from "./context";
 import { renderSection } from "./context";
+import { sectionSender } from "./send";
+import { onEscape } from "../../ui/keys";
 import { focusAfterRender, onPanelClose, rerenderPanel } from "./panel-host";
 import { clearDraft, draftFields, getDraft, getDraftBase, renderDraftNote, setDraft } from "./drafts";
 import { askOverwrite, followStored, missesDraft, renderChangedNote, wouldOverwrite } from "./overwrite";
@@ -34,8 +35,8 @@ let edit: CommentEdit | null = null;
 // so a remote change never pulls it back while the user edits another field (P2-REVIEW).
 let focusEdit = false;
 const addError = { message: "" };
-let sectionError: string | null = null;
 let stateCardId = "";
+const changes = sectionSender();
 
 const ADD_FIELD = "comment-add";
 const EDIT_FIELD = "comment-edit:";
@@ -55,7 +56,6 @@ onPanelClose(() => {
   edit = null;
   focusEdit = false;
   addError.message = "";
-  sectionError = null;
   stateCardId = "";
 });
 
@@ -65,9 +65,9 @@ export function renderCommentsSection(ctx: CardSectionContext, now: () => number
   const comments = ctx.card.comments;
   if (stateCardId !== ctx.cardId) {
     stateCardId = ctx.cardId;
+    changes.reset();
     edit = null;
     addError.message = "";
-    sectionError = null;
     // The first render of a card: a comment that still holds unsaved text opens in its editor
     // again (the first one; the others give their text back when "Edit" is clicked). The draft of
     // a comment that is gone has no field to come back to.
@@ -119,7 +119,7 @@ export function renderCommentsSection(ctx: CardSectionContext, now: () => number
       ta.value = "";
       clearDraft(ctx.session, ctx.cardId, ADD_FIELD);
       const sent = text;
-      void send(ctx, T_COMMENT_ADDED, { cardId: ctx.cardId, commentId: newId(8), text }, () => {
+      void changes.send(ctx, T_COMMENT_ADDED, { cardId: ctx.cardId, commentId: newId(8), text }, () => {
         // A refused save gives the draft back to the field (P2-FIX-04a).
         if (getDraft(ctx.session, ctx.cardId, ADD_FIELD) === undefined) setDraft(ctx.session, ctx.cardId, ADD_FIELD, sent);
       }).then((ok) => {
@@ -144,11 +144,7 @@ export function renderCommentsSection(ctx: CardSectionContext, now: () => number
     body.push(h("div", { class: "comment-add panel-form" }, h("label", { class: "field-label", for: "comment-add-input" }, "Add a comment"), ta, err.el, add));
   }
 
-  const section = renderSection(`Comments (${comments.length})`, ...body);
-  if (sectionError !== null) {
-    section.append(h("p", { class: "field-error" }, sectionError));
-  }
-  return section;
+  return renderSection(`Comments (${comments.length})`, ...body, changes.errorLine());
 }
 
 // renderComment renders one comment: author, time, "(edited)", the Markdown body and, when
@@ -200,7 +196,7 @@ function renderComment(ctx: CardSectionContext, c: Comment, now: number): HTMLEl
       // The focus goes back to the comment's "Edit" button once the editor is gone (P2-FIX-31).
       focusAfterRender(editButtonKey(c.commentId));
       if (value !== stored && value !== mine.base) {
-        void send(ctx, T_COMMENT_EDITED, { cardId: ctx.cardId, commentId: c.commentId, text: value }, () => {
+        void changes.send(ctx, T_COMMENT_EDITED, { cardId: ctx.cardId, commentId: c.commentId, text: value }, () => {
           // A refused save gives the editor back with the typed text (P2-FIX-04a), and the focus,
           // since the Save button that had it is gone.
           setDraft(ctx.session, ctx.cardId, field, draft.value, draft.base);
@@ -232,12 +228,7 @@ function renderComment(ctx: CardSectionContext, c: Comment, now: number): HTMLEl
       }
     });
     // Escape anywhere in the editor (the text box, Save, Cancel) only leaves the editor.
-    li.addEventListener("keydown", (ev) => {
-      const ke = ev as KeyboardEvent;
-      if (ke.key !== "Escape" || ke.defaultPrevented) return;
-      ke.preventDefault();
-      leave(false);
-    });
+    onEscape(li, () => leave(false));
     li.append(ta, err.el);
     const takeStored = (): void => {
       clearDraft(ctx.session, ctx.cardId, field);
@@ -291,31 +282,11 @@ function renderComment(ctx: CardSectionContext, c: Comment, now: number): HTMLEl
         confirmLabel: "Delete comment",
         danger: true,
       }).then((ok) => {
-        if (ok) void send(ctx, T_COMMENT_DELETED, { cardId: ctx.cardId, commentId: c.commentId });
+        if (ok) void changes.send(ctx, T_COMMENT_DELETED, { cardId: ctx.cardId, commentId: c.commentId });
       });
     });
     actions.append(del);
     li.append(actions);
   }
   return li;
-}
-
-// send posts one comment event and keeps a refusal message for the section's error line. onRefused
-// runs first on a local refusal, so the section can put the draft back before the re-render.
-async function send(
-  ctx: CardSectionContext,
-  type: string,
-  data: Record<string, unknown>,
-  onRefused?: () => void,
-): Promise<boolean> {
-  sectionError = null;
-  const res = await ctx.session.send(type, data);
-  if (!res.ok) {
-    onRefused?.();
-    sectionError = res.message;
-    announceAlert(res.message); // spoken once here; the line itself is plain text (P2-FIX-27)
-    rerenderPanel();
-    return false;
-  }
-  return true;
 }

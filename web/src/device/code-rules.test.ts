@@ -312,7 +312,7 @@ describe("settleRooms", () => {
     const b = board({ view: [3, OLD], edit: [7, NEW] }, { m: [4, OTHER, "Eva"], n: [5, "Beta"] });
     expect(settle([], EMPTY, change(b)).rooms).toEqual([{
       ...room({ secret: NEW }), name: "Beta", memberId: OTHER, memberName: "Eva", joined: true,
-      ownerKeySaved: false, ownerKeyReminderOff: true, addedAt: 7, lastOpenedAt: 7,
+      ownerKeySaved: false, ownerKeyReminderOff: true, addedAt: 7, lastOpenedAt: 0, // nobody opened it here
     }]);
     const [viewer] = settle([], EMPTY, change({ ...b, l: { view: [3, OLD] } })).rooms;
     expect(viewer).toMatchObject({ role: "view", memberId: OTHER, memberName: "", joined: false });

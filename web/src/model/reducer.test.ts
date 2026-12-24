@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { advanceSeq, apply, applyToDraft, DEFAULT_LIMITS, draftOf, initialState, insertAfter, limitsOf, MAX_AUDIT, MAX_HISTORY_PER_CARD } from "./reducer";
+import { apply, applyToDraft, DEFAULT_LIMITS, draftOf, initialState, insertAfter, limitsOf, MAX_AUDIT, MAX_HISTORY_PER_CARD } from "./reducer";
 import { getOwn } from "./records";
 import type { BoardState, Envelope, Payload } from "./types";
 
@@ -295,14 +295,6 @@ describe("ids that are JavaScript prototype names (P2-FIX-02)", () => {
     noPrototype(s);
     s = applyOK(s, 6, payload("label.deleted", { labelId: "lab00000001" }));
     noPrototype(s);
-  });
-
-  it("advanceSeq keeps the limits and never goes back", () => {
-    const s = initialState({ maxCardsPerRoom: 5000 });
-    const next = advanceSeq(s, 3);
-    expect(limitsOf(next).maxCardsPerRoom).toBe(5000);
-    expect(next.lastSeq).toBe(3);
-    expect(advanceSeq(next, 2)).toBe(next);
   });
 });
 

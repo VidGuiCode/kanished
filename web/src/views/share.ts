@@ -19,10 +19,10 @@ import type { DeviceRole, DeviceRoom } from "../device/rooms";
 import type { RoomSession } from "../room/session";
 import { clear, h } from "../ui/dom";
 import { announce, announceAlert } from "../ui/announce";
-import { copyHint, showCopied } from "../ui/copy";
-import { openDialog } from "../ui/dialog";
+import { copyHint, copyText, showCopied } from "../ui/copy";
+import { askDialog, openDialog } from "../ui/dialog";
 import { isPhoneLayout } from "../ui/media";
-import { qrSvg } from "../ui/qr";
+import { qrToggle } from "../ui/qr-toggle";
 import { renderError, renderLoading } from "../ui/states";
 import { openOwnerKeyDialog } from "./owner-key";
 import { tokenName } from "./tokens";
@@ -108,43 +108,23 @@ export function aiAppsLine(names: string[]): string {
 // are the AI apps that stay connected; they are named. The TOKENS_NOT_CHECKED line stands there when
 // the list could not be read. Escape and Cancel answer "cancel".
 function askReset(role: "edit" | "view", old: OldToken[], apps: string[], checkFailed: boolean): Promise<ResetChoice> {
-  return new Promise((resolve, reject) => {
-    const cancel = h("button", { type: "button", class: "dialog-cancel" }, "Cancel");
-    const confirm = h(
-      "button",
-      { type: "button", class: "dialog-confirm danger" },
-      old.length > 0 ? "Reset and revoke these" : "Reset",
-    );
-    const actions = h("div", { class: "dialog-actions share-reset-actions" }, cancel);
-    const body = h("div", { class: "dialog-body" }, h("p", {}, RESET_CONFIRM));
-    let only: HTMLButtonElement | null = null;
-    if (old.length > 0) {
-      body.append(h("p", { class: "share-reset-tokens" }, oldTokensLine(old.map((t) => t.name))));
-      only = h("button", { type: "button", class: "share-reset-only secondary-button" }, "Reset only");
-      actions.append(only);
-    }
-    if (apps.length > 0) body.append(h("p", { class: "share-reset-apps" }, aiAppsLine(apps)));
-    if (checkFailed) {
-      body.append(h("p", { class: "share-reset-unchecked" }, TOKENS_NOT_CHECKED));
-    }
-    actions.append(confirm);
-    body.append(actions);
-    let dialog: ReturnType<typeof openDialog>;
-    const done = (choice: ResetChoice): void => {
-      dialog.close();
-      resolve(choice);
-    };
-    try {
-      // A reset disconnects everyone who holds the link, so the question starts on Cancel
-      // (P2-FIX-32).
-      dialog = openDialog(`Reset the ${role === "edit" ? "join link" : "view link"}?`, body, cancel, () => done("cancel"));
-    } catch (err) {
-      reject(err);
-      return;
-    }
-    cancel.addEventListener("click", () => done("cancel"));
-    only?.addEventListener("click", () => done("reset"));
-    confirm.addEventListener("click", () => done(old.length > 0 ? "revoke" : "reset"));
+  const some = old.length > 0;
+  return askDialog<ResetChoice>({
+    actionsClass: "share-reset-actions",
+    title: `Reset the ${role === "edit" ? "join link" : "view link"}?`,
+    content: [
+      h("p", {}, RESET_CONFIRM),
+      some ? h("p", { class: "share-reset-tokens" }, oldTokensLine(old.map((t) => t.name))) : null,
+      apps.length > 0 ? h("p", { class: "share-reset-apps" }, aiAppsLine(apps)) : null,
+      checkFailed ? h("p", { class: "share-reset-unchecked" }, TOKENS_NOT_CHECKED) : null,
+    ],
+    answers: [
+      { label: "Cancel", look: "dialog-cancel", value: "cancel" },
+      ...(some ? [{ label: "Reset only", look: "share-reset-only secondary-button", value: "reset" as const }] : []),
+      { label: some ? "Reset and revoke these" : "Reset", look: "dialog-confirm danger", value: some ? "revoke" : "reset" },
+    ],
+    // A reset disconnects everyone who holds the link, so the question starts on Cancel (P2-FIX-32).
+    start: 0,
   });
 }
 
@@ -600,12 +580,7 @@ export async function openShareDialog(
       tokens = before?.tokens ?? [];
     }
     if (!body.isConnected) return null; // the dialog was closed meanwhile
-    let choice: ResetChoice;
-    try {
-      choice = await askReset(role, tokens, apps, !tokensRead);
-    } catch {
-      choice = "cancel";
-    }
+    const choice = await askReset(role, tokens, apps, !tokensRead);
     if (choice === "cancel") return null; // an earlier answer stays, with its "Try again"
     return {
       linkVersion,
@@ -837,24 +812,17 @@ export async function openShareDialog(
     input.addEventListener("focus", () => input.select());
     const copy = h("button", { type: "button", class: "share-copy" }, "Copy");
     const note = h("span", { class: "share-copy-note", role: "status" });
+    const byHand = (): void => {
+      input.focus();
+      input.select();
+      note.textContent = copyHint();
+    };
     copy.addEventListener("click", () => {
-      if (navigator.clipboard === undefined) {
-        input.focus();
-        input.select();
-        note.textContent = copyHint();
-        return;
-      }
-      void navigator.clipboard.writeText(link).then(
-        () => {
-          showCopied(copy, "Copy");
-          note.textContent = "";
-        },
-        () => {
-          input.focus();
-          input.select();
-          note.textContent = copyHint();
-        },
-      );
+      const copied = (): void => {
+        showCopied(copy, "Copy");
+        note.textContent = "";
+      };
+      copyText(link, copied, byHand);
     });
     // On a phone the link mostly goes into another app: the phone's own share sheet (P2-FIX-54).
     let native: HTMLButtonElement | null = null;
@@ -868,21 +836,8 @@ export async function openShareDialog(
         });
       });
     }
-    const qrToggle = h("button", { type: "button", class: "share-qr-toggle" }, "Show QR code");
-    const qrBox = h("div", { class: "share-qr" });
-    qrBox.style.display = "none";
-    qrToggle.addEventListener("click", () => {
-      if (qrBox.style.display === "none") {
-        clear(qrBox);
-        qrBox.append(qrSvg(link)); // fixed black on white in both themes (ui/qr.ts)
-        qrBox.style.display = "";
-        qrToggle.textContent = "Hide QR code";
-      } else {
-        qrBox.style.display = "none";
-        qrToggle.textContent = "Show QR code";
-      }
-    });
-    row.append(input, h("div", { class: "share-actions" }, native, copy, qrToggle, note), qrBox);
+    const qr = qrToggle("share-qr-toggle", link);
+    row.append(input, h("div", { class: "share-actions" }, native, copy, qr.button, note), qr.box);
     addReset();
     return row;
   }

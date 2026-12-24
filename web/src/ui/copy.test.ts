@@ -13,6 +13,14 @@ describe("copyHint (P2-FIX-54)", () => {
     expect(copyHint()).toBe(text);
   });
 
+  it("names what is selected on a touch screen (P3-21)", () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: true }));
+    expect(copyHint("code")).toBe("The code is selected. Touch and hold it, then choose Copy.");
+    expect(copyHint("link")).toBe("The link is selected. Touch and hold it, then choose Copy.");
+    vi.stubGlobal("matchMedia", () => ({ matches: false }));
+    expect(copyHint("code")).toBe("Press Ctrl+C to copy.");
+  });
+
   it("without matchMedia it is the desktop line", () => {
     vi.stubGlobal("matchMedia", undefined);
     expect(copyHint()).toBe("Press Ctrl+C to copy.");
@@ -36,5 +44,7 @@ describe("showCopied (P2-FIX-54)", () => {
     vi.advanceTimersByTime(500);
     expect(button.textContent).toBe("Copy");
     expect(button.querySelector(".icon")).toBeNull();
+    showCopied(button, "Download file", "Downloaded");
+    expect(button.textContent).toBe("Downloaded");
   });
 });

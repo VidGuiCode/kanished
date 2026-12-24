@@ -25,7 +25,7 @@ export interface DeviceRoom {
   ownerKeySaved: boolean; // owner copied, scanned or downloaded the owner key (P2-04)
   ownerKeyReminderOff: boolean; // owner dismissed the reminder (P2-04)
   addedAt: number; // ms
-  lastOpenedAt: number; // ms
+  lastOpenedAt: number; // ms; 0: it came with a list and was not opened here yet
 }
 
 export const ROOMS_KEY = "kanished.rooms.v1";
@@ -133,10 +133,18 @@ function readAll(): DeviceRoom[] {
   return out;
 }
 
-// listRooms returns the stored rooms, lastOpenedAt descending; [] on any error.
+// compareNames is the order in which a person looks for a name: "Board 2" before "Board 10".
+export function compareNames(a: string, b: string): number {
+  return a.localeCompare(b, undefined, { numeric: true });
+}
+
+// listRooms returns the stored rooms, the one opened last first; [] on any error. One that was not opened yet
+// counts from the time it was put into the list, so that a new board of another device is not at the end.
 export function listRooms(): DeviceRoom[] {
   try {
-    return readAll().sort((a, b) => b.lastOpenedAt - a.lastOpenedAt);
+    // Boards that came with a list can all have the same time.
+    const time = (r: DeviceRoom): number => r.lastOpenedAt || r.addedAt;
+    return readAll().sort((a, b) => time(b) - time(a) || compareNames(a.name, b.name));
   } catch {
     return [];
   }

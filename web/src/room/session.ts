@@ -14,7 +14,7 @@ import { messageFor } from "../api/messages";
 import { checkCanCreate } from "../model/limits";
 import type { BoardLimits } from "../model/limits";
 import { decodeUtf8 } from "../model/json";
-import { advanceSeq, apply, applyToDraft, DEFAULT_LIMITS, draftOf, initialState } from "../model/reducer";
+import { apply, applyToDraft, DEFAULT_LIMITS, draftOf, initialState } from "../model/reducer";
 import { decryptEnvelope, encryptPayload, isFutureEvent, validatePayload } from "../model/codec";
 import { wellFormed } from "../model/json";
 import { FORMAT_VERSION } from "../model/format";
@@ -193,7 +193,6 @@ export class RoomSession {
   private _snapshotTooLarge = false;
   private _historyGapFrom: number | null = null;
   private _snapshotFailed = false;
-  private snapshotDecryptFailed = false;
   private snapshotDecrypted = false;
   private readonly listeners = new Set<(e: SessionEvent) => void>();
   private sendChain: Promise<unknown> = Promise.resolve();
@@ -585,14 +584,13 @@ export class RoomSession {
     this.presenceSender?.stop();
     this.presenceSender = null;
     this.queue.stop();
-    if (this.syncTimer !== null) {
-      clearTimeout(this.syncTimer);
-      this.syncTimer = null;
-    }
-    for (const id of Object.keys(this.confirmTimers)) {
-      clearTimeout(this.confirmTimers[id]);
-      delete this.confirmTimers[id];
-    }
+    this.clearSyncTimer();
+    for (const id of Object.keys(this.confirmTimers)) this.clearConfirmTimer(id);
+  }
+
+  private clearSyncTimer(): void {
+    if (this.syncTimer !== null) clearTimeout(this.syncTimer);
+    this.syncTimer = null;
   }
 
   // enqueue runs task after every earlier task on the apply chain. A failure rejects the returned
@@ -645,20 +643,27 @@ export class RoomSession {
         last = markOf(env);
         fetched += 1;
         seen.set(env.id, env.seq);
-        try {
-          const payload = await decryptEnvelope(this.key, this.roomId, env);
-          applyRecording(state, env, payload, details, ignored);
-        } catch (err) {
-          if (err instanceof CryptoError && err.code === "decrypt") decryptFails += 1;
-          unreadable += 1;
-          state.lastSeq = Math.max(state.lastSeq, env.seq);
-          this.onUnreadable(err);
-        }
+        const failure = await this.applyStored(state, env, details, ignored);
+        if (failure !== null) unreadable += 1;
+        if (failure instanceof CryptoError && failure.code === "decrypt") decryptFails += 1;
       }
       if (page.events.length === 0 || cur >= page.lastSeq) break;
       after = cur > start ? cur - 1 : cur; // a page with nothing new is not asked for again
     }
     return { state, cursor: cur, lastMark: last, fetched, decryptFails, unreadable, gapFrom: gap, details, ignored, seen };
+  }
+
+  // applyStored applies one event of the log to a draft. It returns null, or why the event could not
+  // be read; lastSeq moves on then too, and the board shows "Some data could not be read".
+  private async applyStored(draft: BoardState, env: Envelope, details: Map<number, EntryDetail>, ignored: string[]): Promise<unknown> {
+    try {
+      applyRecording(draft, env, await decryptEnvelope(this.key, this.roomId, env), details, ignored);
+      return null;
+    } catch (err) {
+      draft.lastSeq = Math.max(draft.lastSeq, env.seq);
+      this.onUnreadable(err);
+      return err;
+    }
   }
 
   // loadNow is load inside the apply chain: applies the fetched events, confirms the own events
@@ -709,19 +714,9 @@ export class RoomSession {
       return;
     }
     const ignored: string[] = [];
-    try {
-      const payload = await decryptEnvelope(this.key, this.roomId, env);
-      if (env.seq <= this.lastSeq) return; // a reload moved past it while decrypting
-      const next = draftOf(this._confirmed);
-      applyRecording(next, env, payload, this.confirmedDetails, ignored);
-      this._confirmed = next;
-    } catch (err) {
-      if (env.seq <= this.lastSeq) return;
-      // Undecryptable: count it, show "Some data could not be read", still advance lastSeq.
-      this._unreadable += 1;
-      this._confirmed = advanceSeq(this._confirmed, env.seq);
-      this.onUnreadable(err);
-    }
+    const next = draftOf(this._confirmed);
+    if ((await this.applyStored(next, env, this.confirmedDetails, ignored)) !== null) this._unreadable += 1;
+    this._confirmed = next;
     this.cursor = Math.max(this.cursor, env.seq);
     this.lastMark = markOf(env);
     this.settle(ignored, new Map([[env.id, env.seq]]));
@@ -787,14 +782,7 @@ export class RoomSession {
       const ignored: string[] = [];
       const seen = new Map<string, number>();
       for (const env of newer) {
-        try {
-          const payload = await decryptEnvelope(this.key, this.roomId, env);
-          applyRecording(next, env, payload, this.confirmedDetails, ignored);
-        } catch (err) {
-          this._unreadable += 1;
-          next.lastSeq = env.seq;
-          this.onUnreadable(err);
-        }
+        if ((await this.applyStored(next, env, this.confirmedDetails, ignored)) !== null) this._unreadable += 1;
         seen.set(env.id, env.seq);
       }
       const newest = newer.at(-1);
@@ -937,42 +925,35 @@ export class RoomSession {
   // the session outdated when a snapshot comes from a newer format version. When the newest
   // snapshot does not decrypt or parse, the snapshot behind it is tried once.
   private async loadSnapshot(): Promise<{ state: BoardState; upToSeq: number } | null> {
-    const snap = await this.api.getSnapshot(this.roomId);
-    if (snap === null) return null;
-    this.snapshotSeen = true;
-    if (snap.formatVersion > FORMAT_VERSION) {
-      // A newer app wrote it: this page cannot read it and an older snapshot would not be better.
+    let before: number | undefined;
+    for (let tries = 0; tries < 2; tries++) {
+      const snap = await this.api.getSnapshot(this.roomId, before);
+      if (snap === null) return null;
+      this.snapshotSeen = true;
+      if (snap.formatVersion > FORMAT_VERSION) {
+        // A newer app wrote it: this page cannot read it and an older snapshot would not be better.
+        this._snapshotFailed = true;
+        this.markOutdated();
+        return null;
+      }
+      const state = await this.readSnapshot(snap);
+      if (state !== null) return { state, upToSeq: snap.upToSeq };
       this._snapshotFailed = true;
-      this.markOutdated();
-      return null;
+      before = snap.upToSeq;
     }
-    const newest = await this.readSnapshot(snap);
-    if (newest !== null) return newest;
-    // Unreadable newest snapshot: try the one behind it, once.
-    const older = await this.api.getSnapshot(this.roomId, snap.upToSeq);
-    if (older === null) return null;
-    this.snapshotSeen = true;
-    if (older.formatVersion > FORMAT_VERSION) {
-      this.markOutdated();
-      return null;
-    }
-    return this.readSnapshot(older);
+    return null;
   }
 
   // readSnapshot decrypts and parses one snapshot body into a board state, or null when it does
   // not decrypt, does not parse or does not cover its own position. A successful decrypt proves
   // the key matches the room, so it is recorded even when parsing then fails.
-  private async readSnapshot(snap: SnapshotBody): Promise<{ state: BoardState; upToSeq: number } | null> {
+  private async readSnapshot(snap: SnapshotBody): Promise<BoardState | null> {
     try {
       const plaintext = await aeadOpen(this.key, this.roomId, "snapshot", snap.blob);
       this.snapshotDecrypted = true;
       const parsed = parseSnapshotState(decodeUtf8(plaintext), this.limits);
-      if (parsed !== null && parsed.lastSeq === snap.upToSeq) return { state: parsed, upToSeq: snap.upToSeq };
-      this._snapshotFailed = true;
-      return null;
-    } catch (err) {
-      this._snapshotFailed = true;
-      if (err instanceof CryptoError && err.code === "decrypt") this.snapshotDecryptFailed = true;
+      return parsed?.lastSeq === snap.upToSeq ? parsed : null;
+    } catch {
       return null;
     }
   }
@@ -1103,10 +1084,7 @@ export class RoomSession {
 
   // sync is retrySync for any task of the apply chain that catches up.
   private sync(catchUp: () => Promise<void>): Promise<void> {
-    if (this.syncTimer !== null) {
-      clearTimeout(this.syncTimer);
-      this.syncTimer = null;
-    }
+    this.clearSyncTimer();
     if (this.stopped) return Promise.resolve();
     return this.enqueue(catchUp).then(
       () => {
@@ -1153,20 +1131,7 @@ export class RoomSession {
   private fatal(code: string): void {
     if (this.stopped) return;
     this._fatalCode = code;
-    this.stopped = true;
-    this.stream?.stop();
-    this.stream = null;
-    this.presenceSender?.stop();
-    this.presenceSender = null;
-    this.queue.stop();
-    if (this.syncTimer !== null) {
-      clearTimeout(this.syncTimer);
-      this.syncTimer = null;
-    }
-    for (const id of Object.keys(this.confirmTimers)) {
-      clearTimeout(this.confirmTimers[id]);
-      delete this.confirmTimers[id];
-    }
+    this.stop();
     this.emit({ kind: "fatal", code });
   }
 
@@ -1245,52 +1210,51 @@ export class RoomSession {
     return run;
   }
 
+  // refuse is the answer to a change that is not taken: a stable code and plain words.
+  private refuse(code: string, message = messageFor(code)): SendResult {
+    return { ok: false, code, message };
+  }
+
   // refusedAsStopped is the answer to a send after the session ended: the queue sends nothing any
   // more, so taking the change would only make it look saved. The caller keeps the text.
   private refusedAsStopped(): SendResult {
-    const code = this._fatalCode ?? "closed";
-    return { ok: false, code, message: messageFor(code) };
+    return this.refuse(this._fatalCode ?? "closed");
   }
 
   private async doSend(type: string, data: Record<string, unknown>, replaced: Record<string, string>, eventId?: string): Promise<SendResult> {
     if (this.stopped) return this.refusedAsStopped();
-    if (this._info.role === "view") return { ok: false, code: "forbidden", message: "This link is view-only." };
-    if (this._status === "offline") {
-      return { ok: false, code: "offline", message: "You are offline. Changes are paused until the connection returns." };
-    }
+    if (this._info.role === "view") return this.refuse("forbidden", "This link is view-only.");
+    if (this._status === "offline") return this.refuse("offline", "You are offline. Changes are paused until the connection returns.");
     let by = this._memberId;
     if (by === null) {
       // member.joined may be the first event of a fresh device: it carries its own member id.
       if (type === T_MEMBER_JOINED && typeof data.memberId === "string") by = data.memberId;
-      else return { ok: false, code: "no_member", message: messageFor("no_member") };
+      else return this.refuse("no_member");
     }
     const payload: Payload = { v: 1, type, by, at: this.now(), data };
     const v = validatePayload(payload);
-    if (!v.ok) return { ok: false, code: "bad_request", message: "This change is not valid." };
+    if (!v.ok) return this.refuse("bad_request", "This change is not valid.");
     const id = eventId ?? newId(16);
     // Optimistic check: would the reducer apply it on the displayed state?
     const env = this.pendingEnvelope(id, payload, this.queue.items().length);
-    if (!apply(this._displayed, env, payload).applied) {
-      return { ok: false, code: "ignored", message: "This change is not possible right now." };
-    }
+    if (!apply(this._displayed, env, payload).applied) return this.refuse("ignored", "This change is not possible right now.");
     let blob: string;
     try {
       blob = await encryptPayload(this.key, this.roomId, v.payload);
     } catch {
-      this.emit({ kind: "rejected", message: "Some data could not be encrypted." });
-      return { ok: false, code: "encrypt", message: "Some data could not be encrypted." };
+      const message = "Some data could not be encrypted.";
+      this.emit({ kind: "rejected", message });
+      return this.refuse("encrypt", message);
     }
     // The server would refuse it after the form let go of the text; here the form still keeps it.
-    if (blob.length > MAX_EVENT_BLOB) {
-      return { ok: false, code: "payload_too_large", message: messageFor("payload_too_large") };
-    }
+    if (blob.length > MAX_EVENT_BLOB) return this.refuse("payload_too_large");
     if (this.stopped) return this.refusedAsStopped(); // it ended while the change was encrypted
     // Another submission or an incoming event may have taken the last slot since the UI
     // checked. Include pending changes and leave no await between this check and enqueue.
     if (type === T_CARD_CREATED || type === T_COLUMN_CREATED) {
       const kind = type === T_CARD_CREATED ? "card" : "column";
       const message = checkCanCreate(this._displayed, this.limits, kind);
-      if (message !== null) return { ok: false, code: `${kind}_limit`, message };
+      if (message !== null) return this.refuse(`${kind}_limit`, message);
     }
     const earlier = this.queue.items().map((x) => ({ type: x.payload.type, data: x.payload.data, seen: x.seen }));
     const seen = seenTexts(replaced, { type, data }, earlier);

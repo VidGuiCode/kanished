@@ -83,15 +83,28 @@ describe("openRoom / renderRoomView", () => {
     expect(openMock).not.toHaveBeenCalled();
   });
 
-  it("no fragment and no record → 'This link has no key' with Back to start", () => {
+  it("no fragment and no record → 'This link has no key' with Enter my code (P3-21) and Back to start", () => {
     const root = document.createElement("div");
     openRoom(root, TEST_ROOM, "");
     expect(root.querySelector(".problem-page h2")?.textContent).toBe("This link has no key");
-    expect(root.querySelector(".problem-page p")?.textContent).toBe("Open this room with its whole link, including the part after #.");
-    expect(root.querySelector(".problem-actions button")?.textContent).toBe("Back to start");
-    expect(root.querySelector(".problem-actions button")?.className).toBe("problem-back secondary-button"); // P2-FIX-28
+    expect(root.querySelector(".problem-page p")?.textContent).toBe("Open this room with its whole link, including the part after #. Or enter your personal code, if this room is in your list.");
+    const buttons = [...root.querySelectorAll<HTMLButtonElement>(".problem-actions button")];
+    expect(buttons.map((b) => b.textContent)).toEqual(["Enter my code", "Back to start"]);
+    expect(buttons[1]?.className).toBe("problem-back secondary-button"); // P2-FIX-28
     expect(root.querySelector(".problem-retry")).toBeNull();
     expect(openMock).not.toHaveBeenCalled();
+    buttons[0]?.click();
+    expect(location.pathname).toBe("/my-boards");
+  });
+
+  it("with a code in use the page of a room without its key offers no code (P3-21)", () => {
+    const empty = { v: 1, boards: [], gone: [], ai: [] };
+    const store = { v: 1, id: "a", code: "7K3M-9QTX-ABCD-0011-5678-WXYZ-12FG", saved: true, list: empty, todo: empty, only: [] };
+    localStorage.setItem("kanished.code.v1", JSON.stringify(store));
+    const root = document.createElement("div");
+    openRoom(root, TEST_ROOM, "");
+    expect([...root.querySelectorAll(".problem-actions button")].map((b) => b.textContent)).toEqual(["Back to start"]);
+    expect(root.querySelector(".problem-page p")?.textContent).toBe("Open this room with its whole link, including the part after #.");
   });
 
   it("no fragment but a record → opens with the stored link", async () => {
@@ -984,7 +997,7 @@ describe("a room with a personal code in this browser", () => {
   it.each([["the board", true], ["the name prompt", false]])("a link that is reset over %s: the page offers the one of the list that works", async (_, joined) => {
     const root = await closedPage(joined, joined ? "typed" : "");
     await flush();
-    expect(document.activeElement).toBe(root.querySelector(".link-replaced-remove"));
+    expect(document.activeElement).toBe(root.querySelector(".link-replaced-back")); // not the button that removes
     const focus = vi.spyOn(HTMLElement.prototype, "focus");
     await waitUntil(() => offered(root) !== null, "the offer");
     expect(root.querySelector(".link-replaced")).toBeNull();

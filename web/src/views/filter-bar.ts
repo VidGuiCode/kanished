@@ -7,7 +7,7 @@
 import { memberIdsSorted } from "./members";
 import { sortedLabels } from "../model/labels";
 import { memberLabel } from "../model/derived";
-import { activeFilterCount } from "../model/filter";
+import { activeFilterCount, emptyFilter } from "../model/filter";
 import type { BlockedFilter, CardFilter, CardSort, DueFilter } from "../model/filter";
 import type { BoardState, LabelColor, Priority } from "../model/types";
 import type { RoomSession } from "../room/session";
@@ -15,7 +15,7 @@ import { announce } from "../ui/announce";
 import { clear, h } from "../ui/dom";
 import { openDrawer } from "../ui/drawer";
 import { captureFocus, focusOr, restoreFocus } from "../ui/focus-keep";
-import { placeMenu } from "../ui/menu";
+import { moveInMenu, placeMenu } from "../ui/menu";
 import { layerAbove, registerPanel } from "../ui/panels";
 import { renderLabelChip } from "../ui/label-chip";
 import { isPhoneLayout, onLayoutChange } from "../ui/media";
@@ -33,6 +33,8 @@ const BLOCKED_OPTIONS: { value: BlockedFilter; label: string }[] = [
   { value: "blocked", label: "Blocked" },
   { value: "unblocked", label: "Not blocked" },
 ];
+
+export const SORT_LABELS: Record<CardSort, string> = { manual: "Manual order", priority: "Priority", due: "Due date" };
 
 type MenuKind = "assignee" | "label" | "priority" | "due" | "blocked";
 const KINDS: [MenuKind, string][] = [
@@ -72,14 +74,7 @@ export function renderFilterBar(
 } {
   const barId = `filter-bar-${String(++barSeq)}`;
   let state = session.state;
-  const filter: CardFilter = {
-    text: o.initial.filter.text,
-    assignees: [...o.initial.filter.assignees],
-    labels: [...o.initial.filter.labels],
-    priorities: [...o.initial.filter.priorities],
-    due: o.initial.filter.due,
-    blocked: o.initial.filter.blocked,
-  };
+  const filter = structuredClone(o.initial.filter); // changed in place; the board gets copies
   let sort: CardSort = o.initial.sort;
   const fallbackFocus = o.fallbackFocus ?? ((): HTMLElement => search);
   // The open filter sheet of the phone layout, or null.
@@ -130,15 +125,8 @@ export function renderFilterBar(
   el.append(groups);
 
   const sortSelect = h("select", { class: "filter-sort-select", "aria-label": "Sort cards" });
-  for (const [value, label] of [
-    ["manual", "Manual order"],
-    ["priority", "Priority"],
-    ["due", "Due date"],
-  ] as [CardSort, string][]) {
-    const opt = h("option", { value }, label);
-    if (value === sort) opt.selected = true;
-    sortSelect.append(opt);
-  }
+  for (const [value, label] of Object.entries(SORT_LABELS)) sortSelect.append(h("option", { value }, label));
+  sortSelect.value = sort;
   sortSelect.addEventListener("change", () => {
     sort = sortSelect.value as CardSort;
     commit();
@@ -149,12 +137,7 @@ export function renderFilterBar(
   const clearBtn = h("button", { type: "button", class: "filter-clear" }, "Clear filters");
   // resetFilter empties the filter but keeps the sort (OQ-04 decision).
   const resetFilter = (): void => {
-    filter.text = "";
-    filter.assignees = [];
-    filter.labels = [];
-    filter.priorities = [];
-    filter.due = "any";
-    filter.blocked = "any";
+    Object.assign(filter, emptyFilter());
     search.value = "";
     window.clearTimeout(debounce);
     commit();
@@ -200,101 +183,51 @@ export function renderFilterBar(
     label: string;
     chip?: boolean; // label entries render a chip next to the name
     checked: () => boolean;
-    onToggle: () => void; // checkbox entries: toggle, keep the menu open
-    onPick: () => void; // radio entries: set the value and close
+    pick: () => void; // a checkbox entry toggles its value, a radio entry sets it
   };
+
+  // anyOf makes the checkbox entries of a filter that holds a list: values are pairs of value and label.
+  function anyOf(field: "assignees" | "labels" | "priorities", values: [string, string][], chip = false): Entry[] {
+    const list = (): string[] => filter[field];
+    return values.map(([value, label]) => ({
+      value,
+      label,
+      chip,
+      checked: () => list().includes(value),
+      pick: () => {
+        const i = list().indexOf(value);
+        if (i >= 0) list().splice(i, 1);
+        else list().push(value);
+      },
+    }));
+  }
+
+  // oneOf makes the radio entries of a filter that holds one value.
+  function oneOf<K extends "due" | "blocked">(field: K, options: { value: CardFilter[K]; label: string }[]): Entry[] {
+    return options.map(({ value, label }) => ({
+      value,
+      label,
+      checked: () => filter[field] === value,
+      pick: () => {
+        filter[field] = value;
+      },
+    }));
+  }
 
   function entries(kind: MenuKind): { multi: boolean; list: Entry[]; empty?: string } {
     switch (kind) {
-      case "assignee":
-        return {
-          multi: true,
-          list: [
-            {
-              value: "none",
-              label: "Unassigned",
-              checked: () => filter.assignees.includes("none"),
-              onToggle: () => toggleIn(filter.assignees, "none"),
-              onPick: () => {},
-            },
-            {
-              value: "ai",
-              label: "Any agent (@ai)",
-              checked: () => filter.assignees.includes("ai"),
-              onToggle: () => toggleIn(filter.assignees, "ai"),
-              onPick: () => {},
-            },
-            ...memberIdsSorted(session).map((id): Entry => {
-              return {
-                value: id,
-                label: memberLabel(state, id, session.isRevoked),
-                checked: () => filter.assignees.includes(id),
-                onToggle: () => toggleIn(filter.assignees, id),
-                onPick: () => {},
-              };
-            }),
-          ],
-        };
-      case "label": {
-        const labels = sortedLabels(state);
-        if (labels.length === 0) return { multi: true, list: [], empty: "No labels yet." };
-        return {
-          multi: true,
-          list: labels.map((l): Entry => {
-            return {
-              value: l.labelId,
-              label: l.name,
-              chip: true,
-              checked: () => filter.labels.includes(l.labelId),
-              onToggle: () => toggleIn(filter.labels, l.labelId),
-              onPick: () => {},
-            };
-          }),
-        };
+      case "assignee": {
+        const members = memberIdsSorted(session).map((id): [string, string] => [id, memberLabel(state, id, session.isRevoked)]);
+        return { multi: true, list: anyOf("assignees", [["none", "Unassigned"], ["ai", "Any agent (@ai)"], ...members]) };
       }
+      case "label":
+        return { multi: true, list: anyOf("labels", sortedLabels(state).map((l) => [l.labelId, l.name]), true), empty: "No labels yet." };
       case "priority":
-        return {
-          multi: true,
-          list: PRIORITY_ORDER.map((p): Entry => {
-            return {
-              value: p,
-              label: p[0]!.toUpperCase() + p.slice(1),
-              checked: () => filter.priorities.includes(p),
-              onToggle: () => toggleIn(filter.priorities, p),
-              onPick: () => {},
-            };
-          }),
-        };
+        return { multi: true, list: anyOf("priorities", PRIORITY_ORDER.map((p) => [p, p[0]!.toUpperCase() + p.slice(1)])) };
       case "due":
-        return {
-          multi: false,
-          list: DUE_OPTIONS.map((d): Entry => {
-            return {
-              value: d.value,
-              label: d.label,
-              checked: () => filter.due === d.value,
-              onToggle: () => {},
-              onPick: () => {
-                filter.due = d.value;
-              },
-            };
-          }),
-        };
+        return { multi: false, list: oneOf("due", DUE_OPTIONS) };
       case "blocked":
-        return {
-          multi: false,
-          list: BLOCKED_OPTIONS.map((b): Entry => {
-            return {
-              value: b.value,
-              label: b.label,
-              checked: () => filter.blocked === b.value,
-              onToggle: () => {},
-              onPick: () => {
-                filter.blocked = b.value;
-              },
-            };
-          }),
-        };
+        return { multi: false, list: oneOf("blocked", BLOCKED_OPTIONS) };
     }
   }
 
@@ -344,19 +277,12 @@ export function renderFilterBar(
           e.chip === true ? renderLabelChip({ name: e.label, color: labelColorOf(e.value) }) : h("span", { class: "menu-label" }, e.label),
         );
         b.setAttribute("aria-checked", String(e.checked()));
-        if (multi) {
-          b.addEventListener("click", () => {
-            e.onToggle();
-            b.setAttribute("aria-checked", String(e.checked()));
-            commit();
-          });
-        } else {
-          b.addEventListener("click", () => {
-            e.onPick();
-            closeMenu();
-            commit();
-          });
-        }
+        b.addEventListener("click", () => {
+          e.pick();
+          if (multi) b.setAttribute("aria-checked", String(e.checked()));
+          else closeMenu();
+          commit();
+        });
         itemButtons.push(b);
         popup.append(b);
       }
@@ -391,22 +317,7 @@ export function renderFilterBar(
         closeMenu(); // the focus is on the filter's button again and moves on from there
         return;
       }
-      const enabled = itemButtons.filter((b) => !b.disabled);
-      if (enabled.length === 0) return;
-      const idx = enabled.indexOf(document.activeElement as HTMLButtonElement);
-      if (ke.key === "ArrowDown") {
-        ke.preventDefault();
-        enabled[(idx + 1 + enabled.length) % enabled.length]?.focus();
-      } else if (ke.key === "ArrowUp") {
-        ke.preventDefault();
-        enabled[(idx - 1 + enabled.length) % enabled.length]?.focus();
-      } else if (ke.key === "Home") {
-        ke.preventDefault();
-        enabled[0]?.focus();
-      } else if (ke.key === "End") {
-        ke.preventDefault();
-        enabled[enabled.length - 1]?.focus();
-      }
+      moveInMenu(ke, itemButtons);
     };
     document.addEventListener("pointerdown", onDocDown, true);
     document.addEventListener("keydown", onKeyDown, true);
@@ -494,9 +405,9 @@ export function renderFilterBar(
               e.chip === true ? renderLabelChip({ name: e.label, color: labelColorOf(e.value) }) : e.label,
             );
             b.addEventListener("click", () => {
-              if (g.multi) e.onToggle();
-              else if (e.checked()) g.list.find((x) => x.value === "any")?.onPick();
-              else e.onPick();
+              // A pressed chip of one value goes back to "Any".
+              const entry = !g.multi && e.checked() ? g.list.find((x) => x.value === "any") : e;
+              entry?.pick();
               commit();
             });
             chips.push({ button: b, checked: e.checked });
@@ -550,40 +461,27 @@ export function renderFilterBar(
     return state.labels[labelId]?.color ?? "gray";
   }
 
-  function toggleIn(list: string[], value: string): void {
-    const i = list.indexOf(value);
-    if (i >= 0) list.splice(i, 1);
-    else list.push(value);
-  }
-
   // commit tells the board about the new state and refreshes the bar's own labels.
   function commit(): void {
-    o.onChange({
-      filter: {
-        text: filter.text,
-        assignees: [...filter.assignees],
-        labels: [...filter.labels],
-        priorities: [...filter.priorities],
-        due: filter.due,
-        blocked: filter.blocked,
-      },
-      sort,
-    });
+    o.onChange({ filter: structuredClone(filter), sort });
     refresh();
   }
 
   function refresh(): void {
-    const set = (kind: MenuKind, label: string, n: number): void => {
+    const counts: Record<MenuKind, number> = {
+      assignee: filter.assignees.length,
+      label: filter.labels.length,
+      priority: filter.priorities.length,
+      due: filter.due === "any" ? 0 : 1,
+      blocked: filter.blocked === "any" ? 0 : 1,
+    };
+    for (const [kind, label] of KINDS) {
+      const n = counts[kind];
       const b = buttons.get(kind);
-      if (b === undefined) return;
+      if (b === undefined) continue;
       b.textContent = n > 0 ? `${label} (${n})` : label;
       b.classList.toggle("is-active", n > 0);
-    };
-    set("assignee", "Assignee", filter.assignees.length);
-    set("label", "Label", filter.labels.length);
-    set("priority", "Priority", filter.priorities.length);
-    set("due", "Due", filter.due === "any" ? 0 : 1);
-    set("blocked", "Blocked", filter.blocked === "any" ? 0 : 1);
+    }
     const count = activeFilterCount(filter);
     const active = count > 0;
     clearBtn.style.display = active ? "" : "none";

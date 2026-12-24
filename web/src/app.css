@@ -6,6 +6,11 @@
   box-sizing: border-box;
 }
 
+/* The hidden attribute wins over the display of every class. */
+[hidden] {
+  display: none !important;
+}
+
 body {
   margin: 0;
   background: var(--bg);
@@ -50,7 +55,6 @@ a {
   max-width: 100rem;
   margin: 0 auto;
   padding-block: 1.75rem 0.75rem;
-  box-sizing: border-box;
   /* The page is as high as the window, and the board takes what the bars above it leave: a banner
      or a filter line never pushes "Add card" out of the window (P2-FIX-50). */
   display: flex;
@@ -74,10 +78,10 @@ a {
 /* Shared button states. Reserve the forest fill for the primary action. */
 button {
   --b-ink: var(--accent-fg);
-  --b-ink-hover: var(--accent-fg);
+  --b-ink-hover: var(--b-ink);
   --b-fill: var(--accent);
   --b-fill-hover: var(--accent-hover);
-  --b-fill-down: var(--accent);
+  --b-fill-down: var(--b-fill);
   --b-shadow: var(--elev-accent);
   --b-shadow-hover: 0 3px 8px var(--sh-2);
   --b-shadow-down: inset 0 2px 5px color-mix(in srgb, var(--shadow-ink) 50%, transparent);
@@ -125,14 +129,15 @@ button {
 button:active:not(:disabled),
 button[aria-expanded="true"]:not(:disabled) {
   background-color: var(--b-fill-down);
-  background-image: none;
   color: var(--b-ink-hover);
   box-shadow: var(--b-shadow-down);
   translate: none;
   transition-timing-function: var(--ease-press);
 }
 
-button:disabled {
+/* The second kind keeps the focus while something runs (P3-21). */
+button:disabled,
+:is(.my-boards, .save-code, .code-notice) button[aria-disabled="true"] {
   opacity: 0.5;
   cursor: default;
   box-shadow: var(--b-shadow-off);
@@ -157,7 +162,6 @@ textarea {
    shadow; :where() keeps the rule weightless, so the rule of a single field can still set its own
    size and spacing. A field's own rule sets no colour and no border. */
 :where(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
-  box-sizing: border-box;
   border: 1px solid var(--border-control);
   border-radius: var(--radius);
   background: var(--field);
@@ -172,8 +176,6 @@ textarea {
 }
 
 :where(input:not([type="checkbox"]):not([type="radio"]), select, textarea):focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 0;
   border-color: var(--focus);
 }
 
@@ -186,16 +188,28 @@ textarea {
   opacity: 1;
 }
 
+/* These fields are as wide as the place they are in. */
+.dialog-input,
+.add-card-input,
+.add-column-input,
+.link-url-input,
+.link-title-input,
+.dep-filter,
+.archived-search,
+.label-name-input,
+.token-name-input,
+.owner-key-code {
+  width: 100%;
+}
+
 /* A tick box is a small well; ticked, it is a piece of green paper with a tick. A radio button is
    the same thing in a circle with a dot. */
 input[type="checkbox"],
 input[type="radio"] {
-  -webkit-appearance: none;
   appearance: none;
   flex: none;
   display: inline-grid;
   place-content: center;
-  box-sizing: border-box;
   width: 1.125rem;
   height: 1.125rem;
   margin: 0;
@@ -260,7 +274,6 @@ input[type="radio"]:disabled {
 .filter-menu-button,
 .filter-clear {
   --b-ink: var(--text);
-  --b-ink-hover: var(--text);
   --b-fill: var(--bg-raised);
   --b-fill-hover: var(--bg-raised);
   --b-fill-down: var(--bg-raised-2);
@@ -298,7 +311,6 @@ input[type="radio"]:disabled {
    filled red button is for the last step only, the confirm button of a dialog. */
 .danger-button {
   --b-ink: var(--danger);
-  --b-ink-hover: var(--danger);
   --b-fill: transparent;
   --b-fill-hover: var(--danger-soft);
   --b-fill-down: var(--danger-soft);
@@ -311,13 +323,10 @@ input[type="radio"]:disabled {
 
 .dialog-confirm.danger {
   --b-ink: var(--danger-fg);
-  --b-ink-hover: var(--danger-fg);
   --b-fill: var(--danger);
   --b-fill-hover: var(--danger);
-  --b-fill-down: var(--danger);
   --b-shadow: var(--elev-1);
   --b-shadow-hover: var(--elev-2);
-  --b-shadow-down: inset 0 2px 5px color-mix(in srgb, var(--shadow-ink) 50%, transparent);
 }
 
 /* A button that reads as a part of a text or a list (a card's name, a room's name): no material
@@ -330,7 +339,6 @@ input[type="radio"]:disabled {
   --b-ink-hover: var(--accent-text);
   --b-fill: transparent;
   --b-fill-hover: transparent;
-  --b-fill-down: transparent;
   --b-shadow: none;
   --b-shadow-hover: none;
   --b-shadow-down: none;
@@ -367,7 +375,10 @@ input[type="radio"]:disabled {
 }
 
 /* compact-button is the small size for buttons inside a section or a list row. */
-.compact-button {
+.compact-button,
+.device-rooms-remove,
+.retry-button,
+.share-actions button {
   --b-height: 1.875rem;
   border-radius: var(--radius-sm);
   padding: 0.25rem 0.625rem;
@@ -393,7 +404,8 @@ p {
 .archived-banner p,
 .msg-bar p,
 .state-error p,
-.dialog-warning p {
+.dialog-warning p,
+.code-notice p {
   color: inherit;
 }
 
@@ -416,7 +428,6 @@ p {
 /* Brand mark (P2-FIX-17): coloured exclusively through theme.css tokens. A place that shows the
    mark on a coloured ground sets --mark to the ink of that ground. */
 .brand-mark {
-  display: inline-block;
   flex-shrink: 0;
 }
 
@@ -451,7 +462,6 @@ p {
 /* On the start page the mark is the app icon: a square of green paper with the mark in its ink. */
 .start-brand .brand-mark {
   --mark: var(--accent-fg);
-  box-sizing: border-box;
   width: 3.25rem;
   height: 3.25rem;
   padding: 0.6875rem;
@@ -462,22 +472,20 @@ p {
 
 .start-brand h1 {
   margin: 0;
+  color: var(--accent-text);
   font-family: var(--font-display);
-  font-size: var(--text-3xl);
-  font-weight: 700;
-  letter-spacing: -0.03em;
+  font-size: 2.5rem;
+  letter-spacing: -0.035em;
   line-height: 1;
 }
 
 .join-brand h1 {
-  font-size: var(--text-2xl);
   line-height: var(--leading-tight);
   overflow-wrap: anywhere;
 }
 
 .start-lead {
   margin: 0 0 1.75rem;
-  color: var(--muted);
   font-size: var(--text-lg);
   line-height: 1.5;
   max-width: 44ch;
@@ -498,19 +506,12 @@ p {
   --b-height: 2.75rem;
   width: 100%;
   margin-top: 1.375rem;
-  border-radius: var(--radius);
   font-size: var(--text-lg);
 }
 
 /* A small landscape printed in three inks under the introduction. The hills
    are clipped by the bottom rule, leaving the form clear of decoration. */
-#app:has(.start-form) .start-brand h1 {
-  font-size: 2.5rem;
-  color: var(--accent-text);
-  letter-spacing: -0.035em;
-}
-
-#app:has(.start-form) .start-lead::after {
+.start-lead::after {
   content: "";
   display: block;
   height: 5rem;
@@ -524,12 +525,12 @@ p {
 }
 
 @media (min-width: 840px) {
-  #app:has(.start-form) .start-brand h1 {
+  .start-brand h1 {
     font-size: 3rem;
   }
 
   @media (min-width: 1024px) {
-    #app:has(.start-form) .start-brand h1 {
+    .start-brand h1 {
       font-size: 4rem;
     }
   }
@@ -543,18 +544,18 @@ p {
     padding: var(--space-6);
   }
 
-  #app:has(.start-form) .start-brand {
+  .start-brand {
     align-self: end;
   }
 
-  #app:has(.start-form) .start-lead {
+  .start-lead {
     grid-area: 2 / 1;
     margin: 0;
     font-size: 1.125rem;
     line-height: 1.6;
   }
 
-  #app:has(.start-form) .start-lead::after {
+  .start-lead::after {
     height: 7rem;
     margin-top: var(--space-6);
   }
@@ -574,11 +575,11 @@ p {
    this device above it, starts near the top. The landscape is a strip, and it gives way to the
    rooms when there are any. */
 @media (max-width: 640px) {
-  #app:has(.start-form) .start-brand {
+  .start-brand {
     margin-bottom: 0.75rem;
   }
 
-  #app:has(.start-form) .start-brand h1 {
+  .start-brand h1 {
     font-size: var(--text-3xl);
   }
 
@@ -594,7 +595,7 @@ p {
     font-size: var(--text-md);
   }
 
-  #app:has(.start-form) .start-lead::after {
+  .start-lead::after {
     --sun: 0.625rem;
     height: 2.25rem;
     margin-top: var(--space-3);
@@ -635,10 +636,6 @@ p {
 
 .state-error button {
   margin-top: var(--space);
-}
-
-.state-note {
-  color: var(--muted);
 }
 
 .banner-offline {
@@ -708,29 +705,9 @@ p {
   resize: vertical;
 }
 
-.unsaved-text-actions {
-  display: flex;
-  align-items: center;
-  gap: calc(var(--space) / 2);
-}
-
 .board[data-offline="true"] .card {
   /* Card tiles stay clickable while offline: viewing works, editing is disabled. */
   opacity: 0.85;
-}
-
-ul.columns {
-  list-style: none;
-  padding: 0;
-  display: flex;
-  gap: var(--space);
-}
-
-ul.columns li {
-  background: color-mix(in srgb, var(--surface) 78%, transparent);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--elev-well);
-  padding: var(--space);
 }
 
 /* Dialogs: a sheet of paper over a dim (P2-FIX-38). The dim fades in and the dialog grows the last
@@ -749,7 +726,6 @@ ul.columns li {
 .dialog {
   animation: pop-in var(--dur-2) var(--ease-out);
   background: var(--glass-bg-strong);
-  color: var(--text);
   border: 1px solid var(--glass-border);
   border-radius: var(--radius-2xl);
   padding: 1.5rem;
@@ -769,7 +745,6 @@ ul.columns li {
   margin-top: 0;
   font-family: var(--font-display);
   font-size: var(--text-xl);
-  font-weight: var(--weight-strong);
   letter-spacing: var(--tracking-tight);
   line-height: var(--leading-tight);
   overflow-wrap: anywhere; /* a title without a space still wraps (P2-FIX-33) */
@@ -780,7 +755,6 @@ ul.columns li {
    not fit. */
 .dialog :is(input, select, textarea) {
   max-width: 100%;
-  box-sizing: border-box;
 }
 
 .dialog-actions {
@@ -797,11 +771,6 @@ ul.columns li {
   margin-bottom: calc(var(--space) / 2);
   font-size: 0.85rem;
   font-weight: 600;
-}
-
-.dialog-input {
-  width: 100%;
-  font: inherit;
 }
 
 .dialog-error {
@@ -826,8 +795,6 @@ form input {
   width: 100%;
   min-height: 2.75rem;
   margin-top: 0.375rem;
-  border-radius: var(--radius);
-  font: inherit;
   font-size: var(--text-lg);
 }
 
@@ -861,15 +828,41 @@ form button[type="submit"] {
   margin-top: 2.25rem;
 }
 
+/* Alone in its mark, the button has two round ends. */
+.key-chip-open:only-child {
+  border-radius: var(--radius-pill);
+  padding-right: 0.625rem;
+}
+
+.device-rooms-all {
+  width: 100%;
+  margin-top: 0.625rem;
+}
+
 .device-rooms h2 {
   margin: 0 0 0.625rem;
   font-family: var(--font-display);
   font-size: var(--text-xl);
-  font-weight: var(--weight-strong);
   color: var(--muted);
 }
 
-.device-rooms-list {
+/* With a personal code in use: the heading, the way to the page of the code, and what is not saved. */
+.device-rooms-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  margin-bottom: 0.625rem;
+}
+
+.device-rooms-head > h2 {
+  margin: 0 auto 0 0;
+}
+
+.device-rooms-list,
+.token-list,
+.code-rows,
+.code-names {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -883,7 +876,8 @@ form button[type="submit"] {
   align-items: center;
   gap: 0.25rem 0.625rem;
   flex-wrap: wrap;
-  padding: 0.625rem 0.625rem 0.625rem 1rem;
+  position: relative;
+  padding: 0.625rem 6.5rem 0.625rem 1rem;
 }
 
 .device-rooms-item + .device-rooms-item {
@@ -898,8 +892,10 @@ form button[type="submit"] {
   text-align: left;
 }
 
-.device-rooms-open:hover:not(:disabled) {
-  text-decoration: underline;
+@media (hover: hover) {
+  .device-rooms-open:hover:not(:disabled) {
+    text-decoration: underline;
+  }
 }
 
 .device-rooms-opened {
@@ -908,16 +904,11 @@ form button[type="submit"] {
   font-variant-numeric: tabular-nums;
 }
 
+/* In a place of its own: after a long name the rest of the row takes a second line. */
 .device-rooms-remove {
-  --b-height: 1.875rem;
-  margin-left: auto;
-  border-radius: var(--radius-sm);
-  padding: 0.25rem 0.625rem;
-  font-size: var(--text-sm);
-}
-
-.device-rooms-blocked {
-  color: var(--muted);
+  position: absolute;
+  inset: 0 0.625rem 0 auto;
+  margin: auto 0;
 }
 
 /* On a phone a room is two lines with Remove beside them (P2-FIX-54): the name, which is as wide
@@ -927,6 +918,7 @@ form button[type="submit"] {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
     gap: 0 0.5rem;
+    padding-right: 0.625rem;
   }
 
   .device-rooms-open {
@@ -935,7 +927,20 @@ form button[type="submit"] {
   }
 
   .device-rooms-remove {
+    position: static;
     grid-area: 1 / 3 / 3;
+  }
+
+  .device-rooms-alone {
+    grid-column: 1 / 3;
+    justify-self: start;
+    margin: 0.375rem 0 0.25rem;
+  }
+
+  /* The bar of a board hides its mark on a phone. */
+  .device-rooms-head > .key-chip {
+    display: inline-flex;
+    height: auto;
   }
 }
 
@@ -951,10 +956,8 @@ form button[type="submit"] {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  box-sizing: border-box;
   min-height: 1.375rem;
   padding: 0 7px;
-  border: 0;
   border-radius: 7px;
   box-shadow: inset 0 1px 0 var(--hl-1), inset 0 0 0 1px color-mix(in srgb, currentColor 18%, transparent);
   font-size: var(--text-xs);
@@ -965,7 +968,6 @@ form button[type="submit"] {
 
 .role-badge {
   background: color-mix(in srgb, var(--text) 8%, transparent);
-  color: var(--text);
 }
 
 .role-badge.role-owner {
@@ -1019,14 +1021,8 @@ form button[type="submit"] {
   margin-top: 0.625rem;
 }
 
-.share-actions button {
-  --b-height: 1.875rem;
-  border-radius: var(--radius-sm);
-  padding: 0.25rem 0.625rem;
-  font-size: var(--text-sm);
-}
-
 .share-copy-note {
+  margin: 0;
   color: var(--muted);
   font-size: 0.85rem;
 }
@@ -1050,6 +1046,14 @@ form button[type="submit"] {
   min-width: 8.5rem;
 }
 
+/* Between the one code for all boards and the key of this one. */
+.owner-key-or {
+  margin: 1.25rem 0 0;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--border);
+  font-size: var(--text-md);
+}
+
 .share-actions .icon {
   margin-right: 0.375rem;
   vertical-align: -1px;
@@ -1070,13 +1074,27 @@ form button[type="submit"] {
 /* The QR code stays black on white in both themes (P2-19a): the tokens have the same value in
    each theme block. CSS fills override the presentation attributes ui/qr.ts sets, which keep the
    downloaded SVG readable on its own. */
+.share-qr {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+}
+
 .share-qr svg {
-  max-width: 240px;
+  width: 100%;
+  max-width: 15rem;
   height: auto;
-  display: block;
   margin-top: var(--space);
+  border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--qr-bg);
+}
+
+/* With its line and the buttons above it, the code can be seen whole on a phone. */
+@media (max-width: 640px) {
+  .share-qr svg {
+    max-width: 13rem;
+  }
 }
 
 .share-qr svg rect {
@@ -1100,7 +1118,6 @@ form button[type="submit"] {
 }
 
 .share-reset-note {
-  color: var(--muted);
   font-size: 0.9rem;
   margin: 0 0 calc(var(--space) / 2);
 }
@@ -1135,15 +1152,12 @@ form button[type="submit"] {
 .problem-brand h1 {
   margin: 0;
   font-size: var(--text-md);
-  font-weight: var(--weight-strong);
-  color: var(--muted);
 }
 
 .problem-page h2 {
   margin: 0 0 0.5rem;
   font-family: var(--font-display);
   font-size: var(--text-2xl);
-  font-weight: var(--weight-strong);
   letter-spacing: var(--tracking-tight);
   line-height: var(--leading-tight);
   overflow-wrap: anywhere;
@@ -1165,7 +1179,6 @@ form button[type="submit"] {
   box-shadow: inset 0 1px 0 var(--hl-1), inset 0 0 0 1px color-mix(in srgb, currentColor 18%, transparent);
   font-family: var(--font-sans);
   font-size: var(--text-xl);
-  font-weight: 700;
   letter-spacing: 0;
   line-height: 1;
 }
@@ -1180,11 +1193,6 @@ form button[type="submit"] {
   gap: 0.5rem;
   flex-wrap: wrap;
   margin-top: 1.5rem;
-}
-
-/* The line under an owner key's QR code. */
-.share-qr-note {
-  margin: calc(var(--space) / 2) 0 0;
 }
 
 .dialog-warning {
@@ -1204,11 +1212,7 @@ form button[type="submit"] {
 }
 
 .retry-button {
-  --b-height: 1.875rem;
   margin-left: var(--space);
-  border-radius: var(--radius-sm);
-  padding: 0.25rem 0.625rem;
-  font-size: var(--text-sm);
 }
 
 .unreadable-note {
@@ -1263,7 +1267,6 @@ form button[type="submit"] {
   --paper-edge: var(--note-yellow-edge);
   padding: 0.5rem;
   max-height: 100%;
-  box-sizing: border-box;
   display: flex;
   flex-direction: column;
 }
@@ -1290,16 +1293,14 @@ form button[type="submit"] {
 .column-title {
   margin: 0;
   font-size: var(--text-lg);
-  font-weight: var(--weight-semibold);
+  font-weight: 600;
   letter-spacing: var(--tracking-tight);
   line-height: 1.5;
-  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-
 
 /* The count stands right after the title, in quiet ink. The title takes the width it needs, so
    the count and the Done tag follow it and the column menu is pushed to the end of the row. */
@@ -1311,7 +1312,6 @@ form button[type="submit"] {
   padding: 0 6px;
   border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--text) 7%, transparent);
-  color: var(--text);
   font-size: var(--text-xs);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -1333,7 +1333,6 @@ form button[type="submit"] {
   min-width: 0;
   border-radius: var(--radius-sm);
   padding: 0.25rem 0.5rem;
-  font: inherit;
   font-weight: 600;
 }
 
@@ -1394,10 +1393,8 @@ form button[type="submit"] {
   --note-edge: var(--paper-edge, var(--note-yellow-edge));
   --fold: 0.75rem;
   --b-ink: var(--text);
-  --b-ink-hover: var(--text);
   --b-fill: var(--note);
   --b-fill-hover: var(--note);
-  --b-fill-down: var(--note);
   --b-shadow: inset 0 0 0 1px var(--note-edge), 0 1px 2px var(--sh-1);
   --b-shadow-hover: inset 0 0 0 1px var(--note-edge), 0 4px 12px -2px var(--sh-2);
   --b-shadow-down: inset 0 0 0 1px var(--note-edge);
@@ -1409,8 +1406,6 @@ form button[type="submit"] {
   text-align: left;
   border-radius: var(--radius-lg) var(--radius-lg) 0 var(--radius-lg);
   padding: 0.75rem 0.875rem;
-  font: inherit;
-  font-size: var(--text-md);
   font-weight: 400;
   line-height: 1.35;
 }
@@ -1523,7 +1518,6 @@ form button[type="submit"] {
 }
 
 .card-title {
-  color: var(--text);
   line-height: 1.4;
   display: -webkit-box;
   -webkit-line-clamp: 3;
@@ -1606,7 +1600,6 @@ form button[type="submit"] {
 }
 
 .empty-note {
-  color: var(--muted);
   font-size: var(--text-sm);
   text-align: center;
   margin: 0;
@@ -1619,7 +1612,6 @@ form button[type="submit"] {
 .add-column-button {
   flex: none;
   width: 100%;
-  border-radius: var(--radius);
 }
 
 .add-column-button {
@@ -1629,13 +1621,6 @@ form button[type="submit"] {
 
 .column > .add-card {
   margin-top: 0.25rem;
-}
-
-.add-card-input,
-.add-column-input {
-  width: 100%;
-  font: inherit;
-  font-size: var(--text-md);
 }
 
 /* The open form is a piece of paper like the card it makes (P2-FIX-50). */
@@ -1679,7 +1664,6 @@ form button[type="submit"] {
   gap: 2px;
   min-width: 12rem;
   max-width: min(24rem, calc(100vw - 1rem));
-  box-sizing: border-box;
   overflow-y: auto;
   overscroll-behavior: contain;
   transform-origin: top;
@@ -1688,7 +1672,6 @@ form button[type="submit"] {
 
 .menu-item {
   --b-ink: var(--text);
-  --b-ink-hover: var(--text);
   --b-fill: transparent;
   --b-fill-hover: color-mix(in srgb, var(--text) 8%, transparent);
   --b-fill-down: color-mix(in srgb, var(--text) 14%, transparent);
@@ -1701,7 +1684,6 @@ form button[type="submit"] {
   gap: 0.625rem;
   border-radius: var(--radius-sm);
   padding: 0.375rem 0.625rem;
-  font-size: var(--text-md);
   font-weight: 500;
   text-align: left;
 }
@@ -1722,7 +1704,6 @@ form button[type="submit"] {
 
 .menu-item.danger {
   --b-ink: var(--danger);
-  --b-ink-hover: var(--danger);
   --b-fill-hover: var(--danger-soft);
   --b-fill-down: var(--danger-soft);
 }
@@ -1812,7 +1793,6 @@ form button[type="submit"] {
   border-radius: var(--radius-sm);
   padding: 0 0.5rem;
   font-size: var(--text-sm);
-  font-weight: 600;
 }
 
 /* A heading of the card with its action at the end of the line. */
@@ -1825,10 +1805,6 @@ form button[type="submit"] {
   margin: var(--space-4) -0.5rem calc(var(--space) / 4) 0;
 }
 
-.card-section-head > h3 {
-  margin: 0;
-}
-
 .card-section > .card-section-head {
   margin-top: 0;
 }
@@ -1837,7 +1813,6 @@ form button[type="submit"] {
   margin: 0;
   font-family: var(--font-display);
   font-size: var(--text-xl);
-  font-weight: var(--weight-strong);
   letter-spacing: var(--tracking-tight);
   line-height: var(--leading-tight);
   overflow-wrap: anywhere;
@@ -1852,7 +1827,6 @@ form button[type="submit"] {
 .card-panel-column {
   min-width: 0;
   margin: 0;
-  color: var(--muted);
   font-size: var(--text-sm);
   overflow-wrap: anywhere;
 }
@@ -1872,7 +1846,6 @@ button.card-panel-column {
 
 /* The arrow of a button that opens something points up while it is open. */
 .quiet-button > svg {
-  flex: none;
   transition: rotate var(--dur-2) var(--ease-out);
 }
 
@@ -1920,9 +1893,7 @@ button.card-panel-column {
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   background: var(--surface);
-  color: var(--text);
   font-size: 0.85rem;
-  font-weight: 400;
 }
 
 .changed-note-text {
@@ -1942,21 +1913,11 @@ button.card-panel-column {
   align-items: center;
   gap: calc(var(--space) / 2);
   margin: calc(var(--space) / 2) 0 0;
-  color: var(--muted);
   font-size: 0.85rem;
 }
 
 /* Move to…, Archive and Delete card (P2-FIX-23): one row with the normal gap; the action that
    cannot be undone stands apart on the right. */
-.card-panel-footer {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  border-top: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
-  margin-top: var(--space-4);
-  padding-top: var(--space-4);
-}
-
 .card-panel-delete {
   margin-left: auto;
 }
@@ -1993,10 +1954,6 @@ button.card-panel-column {
   color: var(--muted);
 }
 
-.md a {
-  color: var(--accent-text);
-}
-
 .md ul,
 .md ol {
   padding-left: 1.5rem;
@@ -2011,8 +1968,9 @@ button.card-panel-column {
 
   .board {
     scroll-snap-type: x mandatory;
+    /* A column is as wide as the board, so it snaps to the board's own edge. */
+    scroll-padding-left: 0;
     width: 100%;
-    scroll-padding-left: var(--space);
     padding-left: env(safe-area-inset-left);
     padding-right: env(safe-area-inset-right);
   }
@@ -2028,32 +1986,11 @@ button.card-panel-column {
      The desktop proportions (P2-FIX-16) do not apply here: no minimum, no maximum. */
   .column,
   .add-column {
-    flex: 0 0 calc(100vw - 2 * var(--space));
-    width: calc(100vw - 2 * var(--space));
     min-width: 0;
     max-width: none;
-    box-sizing: border-box;
     scroll-snap-align: start;
-  }
-
-  /* On a phone the 44×44 px actions button sits on the right edge of editable cards: reserve
-     matching right padding and minimum height so titles and badges never overlap it (P2-FIX-17). */
-  .card-item:has(.card-actions) .card {
-    padding-right: 3.25rem;
-    min-height: 3.25rem;
-  }
-
-  .card-item:has(.card-actions) .card-title {
-    margin-right: 0;
-  }
-
-  .card-actions {
-    --b-ink: var(--text);
-    top: 0.25rem;
-    right: 0.25rem;
-    width: 44px;
-    height: 44px;
-    opacity: 1;
+    flex: 0 0 calc(100vw - 1rem);
+    width: calc(100vw - 1rem);
   }
 
   /* The column switcher: a tab per column, horizontally scrollable (P2-19b). It is the second
@@ -2081,7 +2018,6 @@ button.card-panel-column {
     align-items: center;
     max-width: min(15rem, 70vw);
     gap: 0.3rem;
-    min-height: 44px;
     padding: 0.45rem 0.75rem;
     --b-ink: var(--muted);
     --b-ink-hover: var(--text);
@@ -2092,9 +2028,6 @@ button.card-panel-column {
     --b-shadow-hover: none;
     --b-shadow-down: none;
     --b-lift: 0px;
-    border-radius: var(--radius);
-    font-size: var(--text-md);
-    font-weight: 600;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
@@ -2112,9 +2045,6 @@ button.card-panel-column {
 
   /* The tick of a done column, in the colour the Done tag of the column header has. */
   .column-tab-done {
-    flex: none;
-    width: 0.875rem;
-    height: 0.875rem;
     color: var(--success);
   }
 
@@ -2141,7 +2071,6 @@ button.card-panel-column {
     position: fixed;
     inset: 0;
     z-index: var(--layer-panel);
-    box-sizing: border-box;
     display: flex;
     flex-direction: column;
     gap: var(--space);
@@ -2224,24 +2153,15 @@ button.card-panel-column {
     max-width: 100%; /* as much of the name as fits: a finger has no tooltip for a cut one */
   }
 
-  /* Text fields and selects are touch targets too: at least 44 px high (P2-FIX-24, PRD §7). */
-  input:not([type="checkbox"]):not([type="radio"]),
-  select,
-  textarea {
-    min-height: 44px;
-  }
-
   /* The card panel as a full-screen sheet with a sticky top bar (P2-19b). A sheet that covers
      the whole screen floats over nothing, so it is solid and does not blur (P2-FIX-38). */
   .card-panel-sheet {
     inset: 0;
     width: auto;
-    height: auto;
     max-width: none;
     border: 0;
     border-radius: 0;
     background: var(--glass-solid);
-    box-sizing: border-box;
     padding: 0 var(--space) calc(var(--space) + env(safe-area-inset-bottom));
   }
 
@@ -2250,7 +2170,6 @@ button.card-panel-column {
   .card-panel-sheet.is-leaving,
   .side-panel.is-leaving {
     border-radius: var(--radius-2xl) var(--radius-2xl) 0 0;
-    box-shadow: var(--elev-4);
   }
 
   .card-panel-sheet .card-panel-top {
@@ -2285,12 +2204,6 @@ button.card-panel-column {
   .card-panel-sheet .card-panel-heading {
     align-items: center;
     margin-top: var(--space-2);
-  }
-
-  /* While someone types, the keyboard takes half of the screen: the row with Move, Archive and
-     Delete goes back to the end of the card, so the field keeps what is left. */
-  .card-panel-sheet:has(textarea:focus, input:is([type="text"], [type="url"], [type="search"], :not([type])):focus) .card-panel-footer {
-    position: static;
   }
 
   .card-panel-desc-input {
@@ -2338,6 +2251,8 @@ button.card-panel-column {
     min-width: 44px;
   }
 
+  /* The 44×44 px actions button sits on the right edge of editable cards: matching right padding and
+     a minimum height, so titles and badges never overlap it (P2-FIX-17). */
   .card-item:has(.card-actions) .card {
     padding-right: 3.25rem;
     min-height: 3.25rem;
@@ -2427,11 +2342,6 @@ button.card-panel-column {
   padding-top: var(--space-4);
 }
 
-.card-section h3 {
-  margin: 0 0 calc(var(--space) / 2);
-  font-size: 1rem;
-}
-
 /* The button that opens a section's picker keeps a small distance from the list above it. */
 .label-manage {
   margin-top: calc(var(--space) / 2);
@@ -2441,14 +2351,12 @@ button.card-panel-column {
   display: flex;
   align-items: center;
   gap: var(--space);
-  color: var(--muted);
   font-size: 0.85rem;
-  margin: 0 0 calc(var(--space) / 2);
+  margin: 0;
 }
 
 /* The progress bar is a thin well with a green fill. */
 .checklist-bar {
-  -webkit-appearance: none;
   appearance: none;
   flex: 1 1 auto;
   min-width: 0;
@@ -2528,20 +2436,12 @@ button.card-panel-column {
   overflow-wrap: anywhere;
 }
 
-.checklist-item-actions {
-  display: flex;
-  gap: calc(var(--space) / 2);
-  flex-wrap: wrap;
-  margin-bottom: calc(var(--space) / 2);
-}
-
 /* An item being edited stacks (P2-FIX-24): the text box over the whole width, then the error line
    and Save / Cancel below it. */
 .checklist-item.is-editing {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  flex-wrap: nowrap;
   gap: calc(var(--space) / 2);
   /* The text box is as wide as the section: the row gives up its tint and the room around it. */
   margin: 0;
@@ -2549,8 +2449,10 @@ button.card-panel-column {
   background: none;
 }
 
-.checklist-item.is-editing .checklist-item-actions {
-  margin-bottom: 0;
+.checklist-item-actions {
+  display: flex;
+  gap: calc(var(--space) / 2);
+  flex-wrap: wrap;
 }
 
 .checklist-item.is-editing .checklist-edit-input {
@@ -2570,9 +2472,7 @@ button.card-panel-column {
 
 .checklist-add-input,
 .checklist-edit-input {
-  flex: 1;
   min-width: 0;
-  font: inherit;
 }
 
 .checklist-edit-input {
@@ -2640,7 +2540,6 @@ button.card-panel-column {
   --bar-3: currentColor;
 }
 
-.card-priority.priority-low { background: var(--priority-low-bg); color: var(--priority-low-fg); }
 .card-priority.priority-medium { background: var(--priority-medium-bg); color: var(--priority-medium-fg); }
 .card-priority.priority-high { background: var(--priority-high-bg); color: var(--priority-high-fg); }
 .card-priority.priority-urgent { background: var(--priority-urgent-bg); color: var(--priority-urgent-fg); }
@@ -2712,10 +2611,13 @@ button.card-panel-column {
 
 /* Links section and the link count badge on the tile (P2-11). Anchors open in a new tab with
    rel="noopener noreferrer nofollow" (FR-CARD-05). */
-.link-list {
+.link-list,
+.dep-list,
+.comment-list,
+.labels-list {
   list-style: none;
-  padding: 0;
   margin: 0;
+  padding: 0;
   display: grid;
   gap: calc(var(--space) / 2);
 }
@@ -2753,23 +2655,10 @@ button.card-panel-column {
   margin-top: calc(var(--space) / 2);
 }
 
-.link-url-input,
-.link-title-input {
-  width: 100%;
-}
-
 /* Dependencies section, the "Blocked" tile badge and the Done column tag (P2-12). */
 .card-blocked-badge {
   background: var(--danger-soft);
   color: var(--danger);
-}
-
-.dep-list {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-  display: grid;
-  gap: calc(var(--space) / 2);
 }
 
 .dep-item {
@@ -2813,10 +2702,6 @@ button.card-panel-column {
   gap: calc(var(--space) / 2);
 }
 
-.dep-filter {
-  width: 100%;
-}
-
 .dep-options {
   list-style: none;
   padding: 0;
@@ -2835,7 +2720,6 @@ button.card-panel-column {
   gap: calc(var(--space) / 2);
   padding: calc(var(--space) / 4) calc(var(--space) / 2);
   border-radius: var(--radius);
-  color: var(--text);
   cursor: pointer;
   text-align: left;
   overflow-wrap: anywhere;
@@ -2880,21 +2764,6 @@ button.card-panel-column {
 /* The Archived panel and the card panel's archive bits (P2-13). */
 .archived-panel {
   width: 22rem;
-}
-
-.archived-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space);
-}
-
-.archived-head h2 {
-  margin: 0;
-}
-
-.archived-search {
-  width: 100%;
 }
 
 .archived-list {
@@ -2965,14 +2834,6 @@ button.card-panel-column {
   margin: 0;
 }
 
-.comment-list {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-  display: grid;
-  gap: calc(var(--space) / 2);
-}
-
 .comment {
   border-radius: var(--radius-lg);
   background: var(--bg-raised);
@@ -3006,19 +2867,6 @@ button.card-panel-column {
 .comment-meta {
   margin: 0;
   font-size: 0.85rem;
-  color: var(--muted);
-}
-
-.comment-time {
-  font-size: 0.85rem;
-}
-
-.comment-edited {
-  color: var(--muted);
-}
-
-.comment-text {
-  margin: 0;
 }
 
 .comment-actions {
@@ -3037,7 +2885,6 @@ button.card-panel-column {
 .comment-edit-input {
   display: block;
   width: 100%;
-  font: inherit;
   resize: vertical;
 }
 
@@ -3093,16 +2940,7 @@ button.card-panel-column {
 
 .members-panel {
   width: 24rem;
-}
-
-.members-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-
-.members-head h2 {
-  margin: 0;
+  --ring: var(--glass-solid);
 }
 
 .members-list {
@@ -3159,7 +2997,12 @@ button.card-panel-column {
   gap: calc(var(--space) / 4);
 }
 
-.assignee-row {
+.assignee-row,
+.assignee-option,
+.label-option,
+.unsaved-text-actions,
+.token-once-field,
+.token-snippet-copy {
   display: flex;
   align-items: center;
   gap: calc(var(--space) / 2);
@@ -3181,17 +3024,10 @@ button.card-panel-column {
   gap: calc(var(--space) / 4);
 }
 
-.assignee-option {
-  display: flex;
-  align-items: center;
-  gap: calc(var(--space) / 2);
-}
-
 /* Label chips, the label manager and the labels section (P2-09). Colour by data-color, theme
    tokens in theme.css; the name is always shown — colour is never the only signal. */
 .label-chip {
   display: inline-block;
-  box-sizing: border-box;
   height: 1.375rem;
   padding: 0 8px;
   border-radius: var(--radius-pill);
@@ -3233,24 +3069,6 @@ button.card-panel-column {
   width: 24rem;
 }
 
-.labels-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-
-.labels-head h2 {
-  margin: 0;
-}
-
-.labels-list {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-  display: grid;
-  gap: calc(var(--space) / 2);
-}
-
 /* One label per line on every screen (P2-FIX-54): chip and count at the left, the button of the
    row's menu at the right. The open colour dots take the next line. */
 .label-row {
@@ -3278,13 +3096,6 @@ button.card-panel-column {
 .label-new {
   border-top: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
   padding-top: var(--space);
-}
-
-/* The name of a new label is a field like the others in the panels (P2-FIX-27): same border, fill
-   and font as the link and comment fields, not the browser's own box. */
-.label-name-input {
-  width: 100%;
-  font: inherit;
 }
 
 .label-colour-group {
@@ -3324,10 +3135,8 @@ button.card-panel-column {
 .label-dot {
   width: 1.4rem;
   height: 1.4rem;
-  box-sizing: border-box;
   border-radius: 50%;
-  border: 2px solid var(--label-gray-fg);
-  background: var(--label-gray-bg);
+  border: 2px solid;
 }
 
 .label-swatch input {
@@ -3336,7 +3145,6 @@ button.card-panel-column {
   width: 100%;
   height: 100%;
   opacity: 0;
-  margin: 0;
 }
 
 .label-swatch:has(input:checked) .label-dot {
@@ -3379,12 +3187,6 @@ button.card-panel-column {
 .swatch-purple { background: var(--label-purple-bg); border-color: var(--label-purple-fg); }
 .swatch-pink { background: var(--label-pink-bg); border-color: var(--label-pink-fg); }
 
-.label-option {
-  display: flex;
-  align-items: center;
-  gap: calc(var(--space) / 2);
-}
-
 /* Filter bar and sorting (P2-14). The bar wraps at any width (360 px included); the dedicated
    phone layout comes with P2-19. Its controls align with the columns' left edge and take one
    slim line, so the columns begin sooner (P2-FIX-16). */
@@ -3400,7 +3202,6 @@ button.card-panel-column {
   flex: 1 1 11rem;
   min-width: 9rem;
   max-width: 24rem;
-  font: inherit;
 }
 
 /* The filter buttons are paper (the list near the top of this file). A filter that is on has the
@@ -3414,6 +3215,7 @@ button.card-panel-column {
    buttons in a row were the loudest thing on the board. */
 .filter-bar:not(.is-phone) .filter-menu-button:not(.is-active) {
   --b-ink: var(--muted);
+  --b-ink-hover: var(--text);
   --b-fill: transparent;
   --b-fill-hover: color-mix(in srgb, var(--text) 7%, transparent);
   --b-fill-down: color-mix(in srgb, var(--text) 11%, transparent);
@@ -3443,7 +3245,6 @@ button.card-panel-column {
 
 .filter-menu-button.is-active {
   --b-ink: var(--accent-text);
-  --b-ink-hover: var(--accent-text);
   --b-fill: var(--accent-soft);
   --b-fill-hover: var(--accent-soft);
   --b-fill-down: var(--accent-soft);
@@ -3457,7 +3258,6 @@ button.card-panel-column {
    because no count beside it says that it is on (P2-FIX-53). */
 .filter-chip[aria-pressed="true"] {
   --b-ink: var(--accent-text);
-  --b-ink-hover: var(--accent-text);
   --b-fill: var(--accent-soft);
   --b-fill-hover: var(--accent-soft);
   --b-fill-down: var(--accent-soft);
@@ -3474,11 +3274,6 @@ button.card-panel-column {
   gap: 0.5rem;
   color: var(--muted);
   font-size: var(--text-sm);
-}
-
-/* The filter bar's slot is hidden with the hidden attribute while the API tokens page is open. */
-.filter-slot[hidden] {
-  display: none;
 }
 
 /* On a phone the bar has no row of its own (P2-FIX-39): "Filters" and "Sort" are in the header's
@@ -3502,18 +3297,14 @@ button.card-panel-column {
 
 .filter-clear {
   --b-ink: var(--danger);
-  --b-ink-hover: var(--danger);
 }
 
 .filter-status {
   color: var(--muted);
-  font-size: 0.875rem;
 }
 
 .filter-note {
-  margin: 0 0 calc(var(--space) / 2);
-  color: var(--muted);
-  font-size: 0.875rem;
+  margin: 0;
 }
 
 /* The sort line with its "Reset" (P2-FIX-53): beside the note, at the right edge on a phone. */
@@ -3522,10 +3313,6 @@ button.card-panel-column {
   align-items: center;
   gap: calc(var(--space) / 2);
   margin: 0 0 calc(var(--space) / 2);
-}
-
-.sort-bar .filter-note {
-  margin: 0;
 }
 
 .sort-reset {
@@ -3574,7 +3361,6 @@ button.card-panel-column {
 
 .history-line,
 .activity-line {
-  font-size: 0.875rem;
   line-height: 1.4;
 }
 
@@ -3601,37 +3387,20 @@ button.card-panel-column {
 }
 
 .history-time,
-.activity-time {
-  color: var(--muted);
-  font-size: 0.875rem;
-}
-
+.activity-time,
 .history-via,
 .activity-via {
   color: var(--muted);
-  font-size: 0.875rem;
 }
 
 .history-note,
 .activity-note {
-  color: var(--muted);
   font-size: 0.8rem;
   margin: 0;
 }
 
 .activity-panel {
   width: 24rem;
-}
-
-.activity-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space);
-}
-
-.activity-head h2 {
-  margin: 0;
 }
 
 /* A card's name in a line is text first: it has the ink of the line and turns green under the
@@ -3657,11 +3426,25 @@ button.card-panel-column {
   align-content: start;
 }
 
-/* The heading of a side panel. */
+/* The head of a side panel: its heading and Close. */
+.members-head,
+.labels-head,
+.archived-head,
+.activity-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.archived-head,
+.activity-head {
+  gap: var(--space);
+}
+
 .side-panel h2 {
+  margin: 0;
   font-family: var(--font-display);
   font-size: var(--text-xl);
-  font-weight: var(--weight-strong);
   letter-spacing: var(--tracking-tight);
   line-height: var(--leading-tight);
 }
@@ -3701,6 +3484,7 @@ button.card-panel-column {
    app blurs what is behind it (P2-FIX-49): the layers are opaque, and a blur nobody sees still
    costs a phone every frame of an animation. The dim fades in, the drawer slides in. The rule at
    the end of this file turns both animations off for "reduce motion". */
+.menu-scrim,
 .drawer-backdrop {
   position: fixed;
   inset: 0;
@@ -3773,12 +3557,7 @@ button.card-panel-column {
 
 /* The API tokens page (P3-02): a view inside the room, below the board header. One calm column:
    the head, one line of what tokens are, the form (or the token that is shown once), the list. The
-   board behind it is hidden with the hidden attribute, which the board's display: flex would
-   otherwise override. */
-.board[hidden] {
-  display: none;
-}
-
+   board behind it is hidden with the hidden attribute. */
 .tokens-page {
   max-width: 44rem;
   margin: 0 auto;
@@ -3794,11 +3573,11 @@ button.card-panel-column {
   flex-wrap: wrap;
 }
 
-.tokens-title {
+.tokens-title,
+.my-boards h2 {
   margin: 0;
   font-family: var(--font-display);
   font-size: var(--text-2xl);
-  font-weight: var(--weight-strong);
   letter-spacing: var(--tracking-tight);
   line-height: var(--leading-tight);
 }
@@ -3806,7 +3585,11 @@ button.card-panel-column {
 /* The headings take the focus when the page opens and when the token appears, so a screen reader
    says where it is; they are not controls and show no ring. */
 .tokens-title:focus,
-.token-once-title:focus {
+.token-once-title:focus,
+.ai-title:focus,
+.ai-form .token-form-title:focus,
+.save-code > p:focus,
+:is(.my-boards, .device-rooms) h2:focus {
   outline: none;
 }
 
@@ -3819,10 +3602,6 @@ button.card-panel-column {
 .tokens-local {
   display: grid;
   gap: var(--space);
-}
-
-.tokens-local[hidden] {
-  display: none;
 }
 
 /* The one recommended way (P3-FIX-03): a calm note between the lead and the form. */
@@ -3893,10 +3672,6 @@ button.card-panel-column {
   margin-bottom: calc(var(--space) / -2);
 }
 
-.token-name-input {
-  width: 100%;
-}
-
 .token-choice {
   border: 0;
   margin: 0;
@@ -3946,12 +3721,6 @@ button.card-panel-column {
   color: var(--text);
 }
 
-.token-once-field {
-  display: flex;
-  align-items: center;
-  gap: calc(var(--space) / 2);
-}
-
 .token-once-field .token-value {
   flex: 1 1 auto;
   min-width: 0;
@@ -3999,7 +3768,6 @@ button.card-panel-column {
   border-radius: var(--radius);
   background: var(--field);
   box-shadow: var(--elev-well);
-  color: var(--text);
   font-family: var(--font-mono);
   font-size: 0.8rem;
   line-height: 1.5;
@@ -4057,12 +3825,6 @@ p.token-snippet-steps {
   font-size: var(--text-sm);
 }
 
-.token-snippet-copy {
-  display: flex;
-  align-items: center;
-  gap: calc(var(--space) / 2);
-}
-
 .token-once-foot {
   margin: 0;
 }
@@ -4075,18 +3837,13 @@ p.token-snippet-steps {
 .fold > summary {
   padding: 0.6rem 0;
   font-size: var(--text-md);
-  font-weight: var(--weight-semibold);
+  font-weight: 600;
   cursor: pointer;
   border-radius: var(--radius-sm);
 }
 
 .fold > summary::marker {
   color: var(--muted);
-}
-
-.fold > summary:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
 }
 
 .fold-body {
@@ -4114,7 +3871,6 @@ p.token-snippet-steps {
   margin-bottom: var(--space-4);
 }
 
-.ai-home[hidden],
 .ai-start-note:empty,
 .ai-left-slot:empty,
 .ai-step:empty,
@@ -4126,11 +3882,6 @@ p.token-snippet-steps {
 .ai-title {
   margin: 0;
   font-size: var(--text-lg);
-}
-
-.ai-title:focus,
-.ai-form .token-form-title:focus {
-  outline: none;
 }
 
 .ai-trade-off {
@@ -4252,8 +4003,7 @@ p.token-snippet-steps {
 .ai-row-name {
   flex: 999 1 auto; /* beside the box it takes all the room; alone in its line it leaves the box its own */
   min-width: 0;
-  font-size: var(--text-md);
-  font-weight: var(--weight-medium);
+  font-weight: 500;
   overflow-wrap: anywhere;
 }
 
@@ -4289,21 +4039,17 @@ p.token-snippet-steps {
 .ai-others-count {
   margin-left: 0.25rem;
   color: var(--muted);
-  font-weight: var(--weight-regular);
+  font-weight: 400;
 }
 
 .ai-warning,
-.ai-left {
+.ai-left,
+.code-notice {
   margin: 0;
   padding: calc(var(--space) * 0.75) var(--space);
   border-radius: var(--radius);
   background: var(--warning-bg);
   color: var(--warning-fg);
-  font-size: var(--text-md);
-}
-
-.ai-warning[hidden] {
-  display: none;
 }
 
 .ai-left {
@@ -4317,16 +4063,8 @@ p.token-snippet-steps {
 }
 
 /* The list: one row per token, the facts on the left, Revoke on the right. */
-.token-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  border-radius: var(--radius-xl);
-  background: var(--bg-raised);
-  box-shadow: var(--elev-1);
-}
-
-.token-row {
+.token-row,
+.code-row {
   display: flex;
   align-items: center;
   gap: var(--space);
@@ -4348,10 +4086,6 @@ p.token-snippet-steps {
 .token-row-name {
   font-weight: 600;
   overflow-wrap: anywhere;
-}
-
-.token-row-facts {
-  font-size: 0.875rem;
 }
 
 /* Created and last used sit side by side and go below each other where the row is narrow. */
@@ -4390,9 +4124,7 @@ p.token-snippet-steps {
 
 @media (max-width: 640px), (pointer: coarse) {
   .fold > summary {
-    display: list-item;
     min-height: 44px;
-    box-sizing: border-box;
     padding: 0.75rem 0;
   }
 }
@@ -4446,12 +4178,10 @@ p.token-snippet-steps {
   position: absolute;
   width: 1px;
   height: 1px;
-  padding: 0;
   margin: -1px;
   overflow: hidden;
   clip: rect(0 0 0 0);
   white-space: nowrap;
-  border: 0;
 }
 
 /* The skip link waits above the page, moved up by its own height, so no edge of it shows until
@@ -4511,10 +4241,7 @@ p.token-snippet-steps {
      a small box does not do this job: Chrome on Android gives a tap on the label to the nearest
      control (web/e2e/phone.spec.ts taps the edges of the area). */
   .checklist-item input[type="checkbox"] {
-    -webkit-appearance: none;
-    appearance: none;
     display: inline-block;
-    box-sizing: border-box;
     width: 44px;
     height: 44px;
     margin: 0 0 0 -12px;
@@ -4529,15 +4256,12 @@ p.token-snippet-steps {
   }
 
   .checklist-item input[type="checkbox"]:checked {
-    border-color: transparent;
     background: var(--accent) padding-box;
-    box-shadow: none;
   }
 
   /* The tick mark; a browser that draws nothing here still shows the filled box. It replaces the
      two-border tick of the small box (the rule near the top of this file). */
   .checklist-item input[type="checkbox"]:checked::before {
-    content: "";
     display: block;
     width: 100%;
     height: 100%;
@@ -4545,14 +4269,6 @@ p.token-snippet-steps {
     transform: none;
     background: var(--accent-fg);
     clip-path: polygon(14% 50%, 26% 38%, 42% 54%, 74% 20%, 86% 32%, 42% 80%);
-  }
-
-  .checklist-item input[type="checkbox"]:disabled {
-    opacity: 0.55;
-  }
-
-  .checklist-item {
-    column-gap: 0;
   }
 
   .checklist-text {
@@ -4564,6 +4280,7 @@ p.token-snippet-steps {
     margin: 0;
     padding: 0;
     align-items: center;
+    column-gap: 0;
   }
 
   .checklist-item-menu {
@@ -4599,7 +4316,6 @@ p.token-snippet-steps {
   display: grid;
   grid-template-columns: 1rem minmax(0, 1fr);
   column-gap: 0.5rem;
-  align-items: center;
   justify-items: start;
 }
 
@@ -4658,7 +4374,6 @@ p.token-snippet-steps {
   bottom: calc(1.25rem + env(safe-area-inset-bottom));
   transform: translateX(-50%);
   z-index: var(--layer-toast);
-  box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: 0.625rem;
@@ -4666,15 +4381,12 @@ p.token-snippet-steps {
   max-width: min(30rem, calc(100vw - 1.5rem));
   padding: 0.375rem 0.875rem;
   background: var(--glass-bg-strong);
-  color: var(--text);
   border: 1px solid var(--glass-border);
   border-radius: var(--radius-lg);
   box-shadow: var(--elev-3);
-  font-size: var(--text-md);
   font-weight: 500;
   animation: toast-in var(--dur-2) var(--ease-out);
 }
-
 
 /* On a phone an open card fills the window. The toast stays above the card's footer, so that Move
    to…, Archive and Delete card are free right after a move (P2-FIX-52). */
@@ -4705,7 +4417,6 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
   flex: none;
   margin-right: -0.5rem;
   padding: 0 0.625rem;
-  font-weight: 600;
 }
 
 @keyframes toast-in {
@@ -4740,7 +4451,6 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
   gap: 0.625rem;
   flex-wrap: wrap;
   min-height: 3.5rem;
-  box-sizing: border-box;
   padding: 0.5rem 0.625rem 0.5rem 0.5rem;
   margin-bottom: 0.875rem;
   border: 1px solid var(--glass-border);
@@ -4748,7 +4458,6 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
   background: var(--glass-bg);
   box-shadow: 0 1px 2px var(--sh-1), 0 6px 20px -8px var(--sh-2);
 }
-
 
 .board-header:has(.board-usage:not(:empty)) {
   flex-wrap: wrap;
@@ -4780,7 +4489,6 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
 /* The right group keeps its width; a long room name is cut, never the controls. Only where it is
    wider than the bar (very large text) it wraps. */
 .board-header-right {
-  flex: 0 1 auto;
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
@@ -4827,7 +4535,6 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
   white-space: nowrap;
   font-family: var(--font-display);
   font-size: var(--text-xl);
-  font-weight: var(--weight-strong);
   letter-spacing: var(--tracking-tight);
 }
 
@@ -4841,7 +4548,6 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
 .dot-ember {
   position: relative;
   flex: none;
-  display: inline-block;
   width: 8px;
   height: 8px;
   border-radius: 50%;
@@ -4891,10 +4597,6 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
   color: var(--warning-fg);
   box-shadow: inset 0 1px 0 var(--hl-1), inset 0 0 0 1px color-mix(in srgb, currentColor 20%, transparent);
   transition: box-shadow var(--dur-1) var(--ease-out);
-}
-
-.key-chip[hidden] {
-  display: none;
 }
 
 .key-chip:hover {
@@ -5059,7 +4761,6 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  color: var(--text);
 }
 
 .board-header .share-button {
@@ -5074,13 +4775,6 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
-}
-
-.room-menu-button[hidden],
-.header-menu-button[hidden],
-.header-menu-dot[hidden],
-.header-tabs[hidden] {
-  display: none;
 }
 
 /* The phone's menu button: three lines, and the ember dot while the owner key is not saved. */
@@ -5159,7 +4853,6 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
 }
 
 .menu-meta {
-  flex: 0 1 auto;
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
@@ -5168,7 +4861,6 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
   text-align: right;
   color: var(--muted);
   font-size: var(--text-sm);
-  font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
 
@@ -5206,12 +4898,7 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
 /* The sheet of a phone (ui/menu.ts, sheet): the menu comes up from the bottom of the screen, the
    page behind it is dimmed. Rows are 48 px. */
 .menu-scrim {
-  position: fixed;
-  inset: 0;
   z-index: var(--layer-menu);
-  background: color-mix(in srgb, var(--scrim) 26%, transparent);
-  touch-action: none;
-  animation: drawer-fade-in var(--dur-3) var(--ease-out);
 }
 
 .menu.menu-sheet {
@@ -5223,14 +4910,11 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
   min-width: 0;
   max-width: none;
   max-height: calc(100vh - 4.5rem);
-  overflow-y: auto;
   padding: 0.5rem 0.5rem 0.625rem;
   border-radius: var(--radius-2xl);
-  background: var(--glass-bg-strong);
   box-shadow: var(--elev-4);
   animation: sheet-in var(--dur-3) var(--ease-out);
 }
-
 
 /* The small bar at the top of a sheet: it says "this came up from the bottom". The strip around it
    is as wide as the sheet, for a finger that pulls it down (ui/sheet-drag.ts); without
@@ -5281,6 +4965,7 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
 
 .menu-sheet .menu-side {
   margin-left: auto;
+  --b-height: 3rem;
 }
 
 .menu-sheet .menu-head {
@@ -5288,22 +4973,13 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
   touch-action: none; /* it pulls the sheet down (ui/sheet-drag.ts) */
 }
 
-.menu-sheet .menu-side {
-  --b-height: 3rem;
-}
-
 /* The People panel marks who is online (FR-LINK-06): the dot on the avatar and the word. */
-.members-panel {
-  --ring: var(--glass-solid);
-}
-
 .member-online {
   flex: none;
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
   color: var(--accent-text);
-  font-size: var(--text-xs);
   font-weight: 600;
 }
 
@@ -5312,13 +4988,7 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
      it, Share and the menu button — and the column tabs as the second row of the same bar. The
      two groups give their items to one grid, so the save status can stand under the name. */
   #app:has(main.board) {
-    margin: 0 auto;
     padding: 0.5rem;
-  }
-
-  /* A column is as wide as the board, so it snaps to the board's own edge. */
-  .board {
-    scroll-padding-left: 0;
   }
 
   .board-header {
@@ -5333,7 +5003,6 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
       "usage usage usage usage"
       "tabs tabs tabs tabs";
     grid-template-rows: auto 0.9rem;
-    align-items: center;
     column-gap: 0.375rem;
     row-gap: 0;
     min-height: 0;
@@ -5480,17 +5149,8 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
   /* One column fills the screen and its name, its count and its menu are in the bar, so the
      column has no header and no tray of its own: the cards lie on the canvas and the first one
      starts right under the bar. The header comes back while the column is renamed. */
-  .column,
-  .add-column {
-    flex: 0 0 calc(100vw - 1rem);
-    width: calc(100vw - 1rem);
-  }
-
   .column {
     padding: 0;
-    background: none;
-    box-shadow: none;
-    border-radius: 0;
   }
 
   .column-header:not(:has(.column-rename)) {
@@ -5503,7 +5163,6 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
     margin-top: 0;
     padding-top: 0.375rem;
   }
-
 }
 /* Card panel consistency (P2-FIX-35). */
 
@@ -5529,7 +5188,6 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
   border-radius: var(--radius-sm);
   padding: 0 0.55rem;
   font-size: 0.8rem;
-  font-weight: 600;
 }
 
 .remove-button:focus-visible {
@@ -5540,7 +5198,6 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
 
 @media (hover: hover) {
   .remove-button:hover:not(:disabled) {
-    background: var(--danger-soft);
     color: var(--danger);
     border-color: var(--danger);
   }
@@ -5553,13 +5210,8 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
   font-family: var(--font-display);
   margin: 0 0 calc(var(--space) / 2);
   font-size: 1rem;
-  font-weight: var(--weight-strong);
   letter-spacing: var(--tracking-tight);
   line-height: 1.3;
-}
-
-.card-panel > h3 {
-  margin-top: var(--space);
 }
 
 .md h1,
@@ -5570,9 +5222,7 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
 .md h6 {
   margin: var(--space) 0 calc(var(--space) / 4);
   font-size: 0.875rem;
-  font-weight: 700;
   line-height: 1.3;
-  color: var(--text);
 }
 
 .md h1 {
@@ -5686,7 +5336,6 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
 .card-section:has(> .checklist-progress) > .checklist-progress {
   flex: 1 1 0;
   min-width: 0;
-  margin: 0;
 }
 
 .card-section:has(> .checklist-progress) > .checklist-items {
@@ -5707,6 +5356,10 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
 }
 
 .card-panel-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  border-top: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
   position: sticky;
   /* A sticky box stops at the inner edge of the drawer's padding, so it is told to go on to the
      drawer's own edge. */
@@ -5754,16 +5407,12 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
   }
 
   .card-panel-sheet .card-panel-footer {
-    gap: var(--space);
     margin: var(--space-4) calc(-1 * var(--space)) calc(-1 * (var(--space) + env(safe-area-inset-bottom)));
     bottom: calc(-1 * (var(--space) + env(safe-area-inset-bottom)));
     padding: var(--space) var(--space) calc(var(--space) + env(safe-area-inset-bottom));
     border-radius: 0;
-  }
-
-  /* The three buttons share one row at 360 px, also where the system font is wider. */
-  .card-panel-sheet .card-panel-footer {
-    column-gap: var(--space-2);
+    /* The three buttons share one row at 360 px, also where the system font is wider. */
+    gap: var(--space) var(--space-2);
   }
 
   .card-panel-sheet .card-panel-footer > button {
@@ -5779,7 +5428,6 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
   *::after {
     transition: none !important;
     animation: none !important;
-    scroll-behavior: auto !important;
     translate: none !important;
   }
 }
@@ -5850,9 +5498,257 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
     right: 0.25rem;
     bottom: 0.25rem;
   }
+}
 
+/* While someone types, the keyboard takes half of the screen: the row with Move, Archive and Delete
+   goes back to the end of the card, so the field keeps what is left. */
+@media (max-width: 640px), (max-height: 500px) and (pointer: coarse) {
   .card-panel:has(textarea:focus, input:is([type="text"], [type="url"], [type="search"], :not([type])):focus) .card-panel-footer {
     position: static;
+  }
+}
+
+/* The field for a personal code (P3-21): what is typed, and under it the code as it is read. A group of
+   four never breaks. */
+.code-input,
+.code-preview,
+.code-box {
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--text-lg);
+  line-height: 1.5;
+}
+
+.code-input {
+  width: 100%;
+}
+
+.code-field > .field-label {
+  margin: 0 0 0.3rem;
+}
+
+.code-preview {
+  margin: 0.625rem 0 0;
+  font-size: var(--text-md);
+}
+
+.code-hint {
+  color: var(--muted);
+  font-family: inherit;
+}
+
+:is(.code-preview, .code-box) > span {
+  white-space: nowrap;
+}
+
+.code-count {
+  font-variant-numeric: tabular-nums;
+}
+
+.code-count.is-right {
+  color: var(--success);
+}
+
+.code-count.is-wrong {
+  color: var(--danger);
+}
+
+/* The code itself (views/save-code.ts), a well like a field: a click selects all of it. */
+.code-box {
+  margin: 0;
+  padding: 0.75rem;
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  background: var(--field);
+  font-size: 1.25rem;
+  text-align: center;
+  -webkit-user-select: all;
+  user-select: all;
+}
+
+.save-code {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space);
+}
+
+.save-code > :is(p, .dialog-actions) {
+  margin: 0;
+}
+
+.save-code h3 {
+  margin: 0.25rem 0 0.5rem;
+  font-size: var(--text-md);
+}
+
+/* The ways to keep the code stand in two columns, with very large text in one; the first one of an odd number has
+   a line for itself. */
+.save-code .share-actions {
+  display: grid;
+  align-items: stretch;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(8rem, 40%)), 1fr));
+}
+
+.save-code .share-actions > :first-child:nth-last-child(odd) {
+  grid-column: 1 / -1;
+}
+
+.save-code .share-copy-note:not(:empty) {
+  margin-top: 0.625rem;
+}
+
+.save-code .share-actions button {
+  --b-height: 2.25rem;
+}
+
+/* The page of the personal code: one column on the page itself, with a paper list, a paper form or the names
+   in it, so that nothing is a box in a box. */
+.my-boards {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.my-boards > button {
+  justify-self: start;
+}
+
+.my-boards > :is(p, form) {
+  margin: 0;
+}
+
+.my-boards > :is(p, div):empty,
+.code-above:empty {
+  display: none;
+}
+
+/* A long heading takes a second line, and the way back stays beside it until the text is very large. */
+.code-head > h2 {
+  flex: 1 1 9rem;
+}
+
+.token-form > .code-actions {
+  margin-top: var(--space-4);
+}
+
+.token-form > .code-actions > button {
+  margin-top: 0;
+}
+
+/* What leaves the code stands behind a line. */
+.code-row:nth-last-child(2) {
+  border-top: 1px solid var(--border);
+}
+
+.code-lead {
+  font-size: var(--text-lg);
+}
+
+.code-unsaved {
+  display: flex;
+  align-items: baseline;
+  gap: 0.625rem;
+  color: var(--text);
+}
+
+.code-notice {
+  display: grid;
+  gap: 0.625rem;
+  justify-items: start;
+}
+
+.code-notice > p {
+  margin: 0;
+}
+
+.code-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+/* The same parts around the list of the start page. */
+.device-rooms > .code-actions {
+  margin-top: var(--space-4);
+}
+
+.device-rooms > .code-above {
+  margin: var(--space-4) 0;
+}
+
+.code-choices,
+.code-above {
+  display: grid;
+  gap: var(--space-4);
+}
+
+/* The buttons are as wide as the widest, and what each does stands beside it. */
+.code-choices {
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+}
+
+.code-choices > div {
+  display: contents;
+}
+
+.code-choices button {
+  grid-column: 1;
+}
+
+:is(.code-row, .code-choices) .hint {
+  margin: 0;
+}
+
+/* The end fades for as long as more names follow: this piece of the paper stands over them, and below the last
+   one it is the space at the end. */
+.code-names {
+  max-height: 15.25rem;
+  padding: 1rem 1rem 0;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--text) 24%, transparent) transparent;
+}
+
+.code-names::after {
+  content: "";
+  position: sticky;
+  bottom: 0;
+  display: block;
+  height: 1rem;
+  background: linear-gradient(transparent, var(--bg-raised));
+  box-shadow: inset 0 -1px var(--edge-1); /* the edge of the paper goes on below it */
+}
+
+.code-names > li + li {
+  margin-top: 0.375rem;
+}
+
+@media (max-width: 640px) {
+  .my-boards > button,
+  .code-row > button,
+  .code-choices button,
+  .code-actions > button,
+  .problem-actions > button {
+    width: 100%;
+  }
+
+  .code-choices {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .code-choices > div {
+    display: grid;
+    gap: calc(var(--space) / 2);
+  }
+
+  /* With large text two buttons do not fit beside each other. */
+  .dialog-actions {
+    flex-wrap: wrap;
+  }
+
+  .save-code .dialog-actions > button {
+    flex: 1 1 auto;
   }
 }
 
@@ -5875,5 +5771,14 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
 @media (max-width: 15rem) {
   .card-panel-sheet .card-panel-footer {
     position: static;
+  }
+
+  /* "Remove" stands beside the name alone, so that the date has the whole line. */
+  .device-rooms-remove {
+    grid-row: 1;
+  }
+
+  .device-rooms-opened {
+    grid-column: 2 / 4;
   }
 }

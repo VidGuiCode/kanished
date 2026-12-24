@@ -93,16 +93,10 @@ export function openMoveDialog(session: RoomSession, cardId: string): Promise<vo
       h("div", { class: "dialog-actions" }, cancel, move),
     );
 
-    let dialog: ReturnType<typeof openDialog> | null = null;
-    const finish = (): void => {
-      resolve();
-    };
-    dialog = openDialog(`Move “${card.title}”`, body, colSelect, () => {
-      finish(); // Escape: nothing sent
-    });
+    const dialog = openDialog(`Move “${card.title}”`, body, colSelect, resolve); // Escape: nothing sent
     cancel.addEventListener("click", () => {
-      dialog?.close();
-      finish();
+      dialog.close();
+      resolve();
     });
     move.addEventListener("click", () => {
       const columnId = colSelect.value;
@@ -131,39 +125,33 @@ export function openMoveDialog(session: RoomSession, cardId: string): Promise<vo
         posSelect.focus();
         return;
       }
-      dialog?.close(); // before any confirm dialog, which needs the dialog slot
+      dialog.close(); // before any confirm dialog, which needs the dialog slot
       void (async () => {
         if (from === null) {
           showToast({ text: "This card is no longer on the board.", alert: true });
-          finish();
           return;
         }
         if (from.columnId === columnId && afterOf(columnId, position) === currentAfter()) {
           announce("Nothing to move.");
-          finish();
           return;
         }
         // FR-BOARD-08: going over the target column's limit needs the user's confirm first.
         if (!(await confirmColumnLimit(session.state, columnId, cardId))) {
           announce("Move cancelled.");
-          finish();
           return;
         }
         if (saysOtherColumn(session, columnId, title)) {
-          finish();
           return;
         }
         const after = afterOf(columnId, position); // again: the question can have been open for long
         if (after === undefined) {
           showToast({ text: `${goneText(session, position)} The card was not moved.`, alert: true });
-          finish();
           return;
         }
         const res = await session.send(T_CARD_MOVED, { cardId, columnId, after });
         if (res.ok) sayMoved(session, cardId, columnId, from.columnId !== columnId);
         else showToast({ text: res.message, alert: true });
-        finish();
-      })();
+      })().then(resolve);
     });
   });
 }

@@ -56,7 +56,7 @@ export interface ColumnCtx {
 // formError builds the error line of the inline form `key`. Its message is kept with the board's
 // form drafts, so the board's rebuild on every change does not drop it (P2-FIX-21); typing in the
 // field clears it, and so does closing the form.
-function formError(ctx: ColumnCtx, key: string, field: HTMLElement): FieldError {
+export function formError(ctx: ColumnCtx, key: string, field: HTMLElement): FieldError {
   const store = `error:${key}`;
   return fieldError(
     draftErrorSlot(
@@ -65,6 +65,14 @@ function formError(ctx: ColumnCtx, key: string, field: HTMLElement): FieldError 
     ),
     field,
   );
+}
+
+// closeForm closes the inline form `key` and gives up what was typed in it.
+export function closeForm(ctx: ColumnCtx, key: string): void {
+  ctx.setFormOpen(key, false);
+  ctx.setDraft(key, "");
+  ctx.setDraft(`error:${key}`, "");
+  ctx.rerender();
 }
 
 // renameEdit is the open rename of a column. Its text, the name it started from and the name the
@@ -108,36 +116,26 @@ export function columnMenuItems(ctx: ColumnCtx, col: Column): MenuItem[] {
   const index = ctx.state.columns.findIndex((c) => c.columnId === col.columnId);
   const last = index === ctx.state.columns.length - 1;
   const only = ctx.state.columns.length === 1;
-  // Move left / Move right are hidden at the board edges (P2-16); each announces its result.
-  const moveAnnounce = (toIndex: number): void => {
-    announce(`Moved column “${col.title}” to position ${toIndex + 1} of ${ctx.state.columns.length}.`);
-  };
   const items: MenuItem[] = [
     {
       label: "Rename",
       onSelect: () => startRename(ctx, col),
     },
   ];
-  if (index > 0) {
+  // Move left / Move right are hidden at the board edges (P2-16); each announces its result.
+  // after is the place in the row of the column it goes behind, -1 for the first place.
+  const move = (label: string, after: number, to: number): void => {
     items.push({
-      label: "Move left",
+      label,
       onSelect: () => {
-        const after = index >= 2 ? (ctx.state.columns[index - 2]?.columnId ?? null) : null;
-        void ctx.save(T_COLUMN_MOVED, { columnId: col.columnId, after }, newId(16));
-        moveAnnounce(index - 1);
+        const afterId = ctx.state.columns[after]?.columnId ?? null;
+        void ctx.save(T_COLUMN_MOVED, { columnId: col.columnId, after: afterId }, newId(16));
+        announce(`Moved column “${col.title}” to position ${to + 1} of ${ctx.state.columns.length}.`);
       },
     });
-  }
-  if (!last) {
-    items.push({
-      label: "Move right",
-      onSelect: () => {
-        const after = ctx.state.columns[index + 1]?.columnId ?? null;
-        void ctx.save(T_COLUMN_MOVED, { columnId: col.columnId, after }, newId(16));
-        moveAnnounce(index + 1);
-      },
-    });
-  }
+  };
+  if (index > 0) move("Move left", index - 2, index - 1);
+  if (!last) move("Move right", index + 1, index + 1);
   items.push(
     {
       label: "Done column",
@@ -213,6 +211,11 @@ function quickMoves(ctx: ColumnCtx, cardId: string): MenuItem[] {
   return columnChoices(ctx.session, cardId)
     .filter((c) => c.checked !== true)
     .map(({ label, onSelect }) => ({ label: `Move to ${label}`, icon: "move", onSelect }));
+}
+
+// countOf counts in words: "1 card", "2 cards".
+function countOf(n: number, what: string): string {
+  return `${n} ${what}${n === 1 ? "" : "s"}`;
 }
 
 // The add-card form that has added a card since it was opened (its form key).
@@ -335,10 +338,7 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
         commit(true);
       } else if (ke.key === "Escape") {
         ke.preventDefault();
-        err.clear();
-        ctx.setFormOpen(renameKey, false);
-        ctx.setDraft(renameKey, "");
-        ctx.rerender();
+        closeForm(ctx, renameKey);
       }
     });
     // A rebuild that removes this node is not the user leaving the field (D-027).
@@ -372,8 +372,8 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
       class: `column-count${full ? " is-full" : ""}`,
       "aria-label":
         col.limit === null
-          ? `${col.cards.length} card${col.cards.length === 1 ? "" : "s"}`
-          : `${col.cards.length} of ${col.limit} card${col.limit === 1 ? "" : "s"}${full ? ", column is full" : ""}`,
+          ? countOf(col.cards.length, "card")
+          : `${col.cards.length} of ${countOf(col.limit, "card")}${full ? ", column is full" : ""}`,
     },
     col.limit === null ? String(col.cards.length) : `${col.cards.length} / ${col.limit}`,
   );
@@ -436,27 +436,9 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
       );
       meta.append(badge);
     }
-    // Comment count badge on the tile (P2-07).
-    if (card.comments.length > 0) {
-      meta.append(
-        h(
-          "span",
-          { class: "card-comment-badge", "aria-label": `${card.comments.length} comment${card.comments.length === 1 ? "" : "s"}` },
-          renderIcon("comment"),
-          String(card.comments.length),
-        ),
-      );
-    }
-    // Link count badge on the tile (P2-11).
-    if (card.links.length > 0) {
-      meta.append(
-        h(
-          "span",
-          { class: "card-link-badge", "aria-label": `${card.links.length} link${card.links.length === 1 ? "" : "s"}` },
-          renderIcon("link"),
-          String(card.links.length),
-        ),
-      );
+    // The counts of comments (P2-07) and links (P2-11).
+    for (const [what, n] of [["comment", card.comments.length], ["link", card.links.length]] as const) {
+      if (n > 0) meta.append(h("span", { class: `card-${what}-badge`, "aria-label": countOf(n, what) }, renderIcon(what), String(n)));
     }
     // "Blocked" badge on the tile (P2-12): text, never colour only; N = the active blockers.
     if (isBlocked(ctx.state, cardId)) {
@@ -464,7 +446,7 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
       meta.append(
         h(
           "span",
-          { class: "card-blocked-badge", "aria-label": `Blocked by ${active} card${active === 1 ? "" : "s"}` },
+          { class: "card-blocked-badge", "aria-label": `Blocked by ${countOf(active, "card")}` },
           renderIcon("blocked"),
           "Blocked",
         ),
@@ -488,13 +470,11 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
     if (card.dueDate !== null) {
       const overdue = isOverdue(ctx.state, cardId, ctx.today);
       const due = formatDueDate(card.dueDate, ctx.today);
-      if (overdue) {
-        meta.append(
-          h("span", { class: "card-due is-overdue", "aria-label": `Overdue, due ${due}` }, `Overdue · ${due}`),
-        );
-      } else {
-        meta.append(h("span", { class: "card-due" }, `Due ${due}`));
-      }
+      meta.append(
+        overdue
+          ? h("span", { class: "card-due is-overdue", "aria-label": `Overdue, due ${due}` }, `Overdue · ${due}`)
+          : h("span", { class: "card-due" }, `Due ${due}`),
+      );
     }
     // Assignee avatars on the tile (P2-08): up to 3, then "+N"; the group names everyone.
     if (card.assignees.length > 0) {
@@ -510,14 +490,21 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
     }
     if (meta.childElementCount > 0) btn.append(meta);
     // The tile is rebuilt on every change, so the panel resolves its focus target when it closes
-    // (P2-FIX-04a).
-    btn.addEventListener("click", () =>
+    // (P2-FIX-04a): the first of the keys that is still on the page.
+    const open = (...focusKeys: string[]): void => {
       openCardPanel(ctx.session, cardId, {
-        returnFocus: () => document.querySelector<HTMLElement>(focusKeySelector(`card:${cardId}`)),
+        returnFocus: () => {
+          for (const key of focusKeys) {
+            const el = document.querySelector<HTMLElement>(focusKeySelector(key));
+            if (el !== null) return el;
+          }
+          return null;
+        },
         onCardGone: ctx.onCardGone,
         onManageLabels: ctx.onManageLabels,
-      }),
-    );
+      });
+    };
+    btn.addEventListener("click", () => open(`card:${cardId}`));
     li.append(btn);
     // The tile's actions menu (P2-16): Open, Move to…, Archive — keyboard reachable.
     if (canEdit(ctx.session)) {
@@ -538,15 +525,8 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
           {
             label: "Open",
             icon: phone ? "pencil" : undefined,
-            onSelect: () =>
-              openCardPanel(ctx.session, cardId, {
-                // Back to the tile's actions menu, or the tile itself when the menu is gone.
-                returnFocus: () =>
-                  document.querySelector<HTMLElement>(focusKeySelector(`card-actions:${cardId}`)) ??
-                  document.querySelector<HTMLElement>(focusKeySelector(`card:${cardId}`)),
-                onCardGone: ctx.onCardGone,
-                onManageLabels: ctx.onManageLabels,
-              }),
+            // Back to the tile's actions menu, or the tile itself when the menu is gone.
+            onSelect: () => open(`card-actions:${cardId}`, `card:${cardId}`),
           },
           // On a phone a card cannot be dragged past the screen's edge in one move, so the sheet has
           // a row for each other column of a small board (P2-FIX-50).
@@ -654,12 +634,7 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
         })().finally(() => { add.disabled = false; });
       };
       add.addEventListener("click", submit);
-      cancel.addEventListener("click", () => {
-        err.clear();
-        ctx.setFormOpen(addKey, false);
-        ctx.setDraft(addKey, "");
-        ctx.rerender();
-      });
+      cancel.addEventListener("click", () => closeForm(ctx, addKey));
       ta.addEventListener("input", () => {
         ctx.setDraft(addKey, ta.value);
         cancel.textContent = leaveWord();
@@ -671,10 +646,7 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
           submit();
         } else if (ke.key === "Escape") {
           ke.preventDefault();
-          err.clear();
-          ctx.setFormOpen(addKey, false);
-          ctx.setDraft(addKey, "");
-          ctx.rerender();
+          closeForm(ctx, addKey);
         }
       });
       section.append(
@@ -683,7 +655,7 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
       // Focus the field only when nothing else is focused: a re-render while the user works
       // elsewhere (the card panel, another column) must not steal the focus.
       queueMicrotask(() => {
-        if (document.activeElement === document.body || document.activeElement === null) ta.focus();
+        if (nothingFocused()) ta.focus();
       });
     } else {
       const addBtn = h(

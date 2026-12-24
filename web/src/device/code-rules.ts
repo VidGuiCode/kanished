@@ -394,7 +394,7 @@ function roomOf(board: MyBoard): DeviceRoom[] {
     ownerKeySaved: false,
     ownerKeyReminderOff: true,
     addedAt: link.at,
-    lastOpenedAt: link.at,
+    lastOpenedAt: 0,
   };
   return [follow(room, board)];
 }

@@ -53,12 +53,12 @@ const texts: Record<string, string> = {
   browser_storage: "This browser cannot save your AI apps. Allow this site to save data and try again.",
   list_newer: "Your list was saved by a newer version of Kanished. Reload this page.",
   // The list of the person's boards behind a personal code (device/my-boards.ts).
-  bad_code: "This is not a complete code. Check it for typing mistakes.",
-  code_unknown: "This code opens no list on this server. It was replaced or deleted, not used for a year, or belongs to another server.",
+  bad_code: "At least one character is wrong. Compare it with the code you saved.",
+  code_unknown: "No saved list matches this code. It was deleted, replaced by a new code, or not used for a year. Or it belongs to another server.",
   code_ended: "Your list is not on this server any more. It was deleted, replaced by a new code, or not used for a year.",
   code_no_board: "Create or open a board first.",
-  code_only_here: "Your boards here are only on this device. Add them to your list first.",
-  code_off: "This browser does not use a code any more. Reload this page.",
+  code_only_here: "Your boards here are not in your list. Add them to your list first.",
+  code_off: "This browser does not use a code any more.",
   code_changed: "This browser uses another code now. Look at this page again.",
   code_pending: "Your last code is still being saved. Try again in a moment.",
   code_not_saved: "Your new code could not be saved. Make a new one.",
@@ -66,8 +66,8 @@ const texts: Record<string, string> = {
   code_busy: "Another tab is updating your boards right now. Try again in a moment.",
   code_storage: "This browser cannot save your boards. Allow this site to save data and try again.",
   list_full: "Your list is full. Remove a board from it to save again.",
-  ai_only_here: "This board is only on this device, but this AI app is in your list. Add the board to your list first.",
-  ai_board_here: "An AI app in this list can open a board that is only on this device. Close the board for the AI app first, then enter the code again.",
+  ai_only_here: "This AI app is in your list, but this board is not. Add the board to your list first.",
+  ai_board_here: "An AI app in this list can open a board of this browser that is not in the list. Close the board for the AI app first, then enter the code again.",
 };
 
 // messageFor returns the plain-words text of an error code; unknown codes get the fallback.

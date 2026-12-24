@@ -29,7 +29,8 @@ LibreBoard (taken), OpenEmber (robotics framework), Kan.bn / Kanzo / AgentBoard 
   button shows, at any time, the links you may give out, with Copy and a QR code: the owner sees
   the join and view links, a member the join link, a viewer the view link.
 - **Only the owner key needs a backup.** The owner link is the owner key. The board reminds the
-  owner to save it (copy, QR code to open it on a phone, or `room-key.json`) until it is saved.
+  owner to save it (copy, QR code to open it on a phone, or `room-key.json`) until it is saved, or until
+  the person's own code (below) keeps it.
   The join and view secrets are derived from the owner secret with a link version, so the owner key
   alone shows every link again on any device; resetting a link moves it to the next version. They
   are not stored inside the room: viewers hold the room key and could read them.
@@ -39,7 +40,7 @@ LibreBoard (taken), OpenEmber (robotics framework), Kan.bn / Kanzo / AgentBoard 
 - **Losing all links = unrecoverable by design.** The room then expires at its timer, so "lost"
   means "unreachable, then deleted", never "leaked forever".
 - **This device remembers.** Browsers store created/joined rooms in localStorage ("rooms on this
-  device"), so the same browser gets back in without the link.
+  device"; "My boards" with a personal code), so the same browser gets back in without the link.
 - **One code for all boards (optional, P3-20 and P3-21).** A person can save one personal code: 28
   generated characters, never chosen. It opens the list of their boards on any other browser or phone,
   and boards added or removed later follow. The browser encrypts the list; the server stores it with a
@@ -48,6 +49,9 @@ LibreBoard (taken), OpenEmber (robotics framework), Kan.bn / Kanzo / AgentBoard 
   nobody needs it to create or join a board, nobody can restore a lost one, and whoever has the code can
   open every board in the list. Each browser keeps its own copy, so a lost, old or deleted list never
   takes a board away. A list that is not used for 365 days deletes itself.
+  A code can also arrive by a link or a QR code, perhaps from somebody else. So the page first says how many
+  boards it opens, and nothing changes before an answer. Boards that are already in the browser join the list only
+  after a second question. Removing a board asks first, and says whether it leaves this browser or every device.
 
 ## End-to-end encryption (always on, in the MVP)
 

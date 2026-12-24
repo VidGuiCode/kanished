@@ -9,7 +9,7 @@ export type Child = Node | string | number | null | undefined | false;
 // "on" maps event names to listeners. Attribute names starting with "on" (other than "on" itself)
 // and the HTML-injection attributes throw a TypeError.
 export type Attrs = {
-  class?: string;
+  class?: string | null;
   text?: string;
   on?: Partial<Record<keyof HTMLElementEventMap, EventListener>>;
   [name: string]: unknown;
@@ -62,6 +62,11 @@ export function h<K extends keyof HTMLElementTagNameMap>(
     }
   }
   return el;
+}
+
+// textButton creates a button with a text. look: its classes, "" for the filled one. key: see ui/focus-keep.ts.
+export function textButton(text: string, look: string, click: EventListener, key?: string): HTMLButtonElement {
+  return h("button", { type: "button", class: look === "" ? null : look, "data-focus-key": key, on: { click } }, text);
 }
 
 // clear removes all children of el.

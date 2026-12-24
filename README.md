@@ -18,7 +18,10 @@ cannot read your boards — unless the owner opens a room to a web AI app, and t
 - **Rooms, not accounts.** Create a room and start on the board at once — the room is remembered
   on this device. Share the join link from **Share** (it is derived from your owner key) — a
   teammate picks a display name and is on the board instantly. No signup, ever. Back up only the
-  owner key.
+  owner key, or save one code for all your boards.
+- **One code for all your boards, if you want it.** Save one personal code, enter or scan it on your
+  phone or in another browser, and the same boards are there. It needs no name and no email, and the
+  server cannot read the list. Whoever has the code can open the boards, and nobody can restore a lost one.
 - **End-to-end encrypted, always.** The room key lives only in the link (after the `#`), so it
   never reaches the server. The server stores and relays only encrypted data. Whoever runs it
   cannot read your boards — unless the owner opens a room to a web AI app, and then the room shows it.

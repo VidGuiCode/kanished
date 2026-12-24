@@ -21,7 +21,7 @@ import { changeAiStore, dropNewSecrets, keepNewSecrets, planNewSecrets, readAiSt
 import { changeCode, forgetCode, noteChange, readCode, staysHere, useOf } from "./code";
 import type { CodeStore } from "./code";
 import {
-  afterLost, applyTodo, doubts, EMPTY, joinAi, joinCopy, linkInUse, missing, noteInto, ownDoubts, ROLES, sendingOf, settleRooms,
+  afterLost, applyTodo, compareForCode, doubts, EMPTY, joinAi, joinCopy, linkInUse, missing, noteInto, ownDoubts, ROLES, sendingOf, settleRooms,
 } from "./code-rules";
 import type { Works } from "./code-rules";
 import { DeviceError } from "./errors";
@@ -199,6 +199,7 @@ async function findList(api: ApiClient, s: CodeStore): Promise<FoundOnServer | n
   quietly(dropNewSecrets);
   changeCode((x) => {
     if (x.code !== code || x.next !== next) return;
+    remindOfOwnerKeys(x);
     x.ended = true;
     dropNext(x);
     delete x.code;
@@ -285,6 +286,16 @@ function refuseNext(next: string, why: string): void {
     dropNext(x);
     if (x.code !== undefined) x.refused = why;
   });
+}
+
+// remindOfOwnerKeys brings the reminder to save the owner key back for the boards whose owner link this
+// browser had in the list of s, before it stops using that list: nothing else keeps them now. It comes back
+// once, also where it was dismissed; the person can dismiss it again. A board that stays on this device never
+// relied on the list, so its reminder stays as it is. Storage that refuses the change stops nothing.
+export function remindOfOwnerKeys(s: CodeStore): void {
+  const relied = (r: DeviceRoom): boolean =>
+    r.host === location.origin && r.role === "owner" && !r.ownerKeySaved && !s.only.includes(r.roomId) && compareForCode(s.list, r) === "shared";
+  changeRooms((rooms) => rooms.map((r) => (relied(r) ? { ...r, ownerKeyReminderOff: false } : r)));
 }
 
 // settle makes the rooms, the AI apps and the copy of this browser follow a list. sent are the changes
@@ -554,16 +565,10 @@ export async function linkFromList(failed: Link, api = new ApiClient()): Promise
 // refused one.
 export function removeFailed(failed: Link): boolean {
   const { roomId } = failed;
-  const secret = b64u(failed.secret);
   const room = getRoom(roomId);
   if (room === null) return true;
-  if (b64u(parseLink(room.link).secret) !== secret) return false;
-  let links: string[] = [];
-  quietly(() => {
-    const l = readCode()?.list.boards.find((b) => b.r === roomId)?.l ?? {};
-    if (l.owner?.[1] !== secret) links = ROLES.map((role) => l[role]?.[1] ?? "");
-  });
-  if (links.every((link) => link === "" || link === secret || deadLinks.has(link))) removeRoom(roomId);
+  if (b64u(parseLink(room.link).secret) !== b64u(failed.secret)) return false;
+  if (!hasOtherLink(failed)) removeRoom(roomId);
   else if (changeRooms((rooms) => rooms.filter((r) => r.roomId !== roomId))) {
     quietly(() => changeCode((s) => {
       s.only = s.only.filter((id) => id !== roomId);
@@ -573,4 +578,16 @@ export function removeFailed(failed: Link): boolean {
     noteChange();
   }
   return true;
+}
+
+// hasOtherLink reports whether the list has another link of a board than the refused one, which no page knows as
+// refused: then removeFailed takes the board off no other device.
+export function hasOtherLink(failed: Link): boolean {
+  const secret = b64u(failed.secret);
+  let links: string[] = [];
+  quietly(() => {
+    const l = readCode()?.list.boards.find((b) => b.r === failed.roomId)?.l ?? {};
+    if (l.owner?.[1] !== secret) links = ROLES.map((role) => l[role]?.[1] ?? "");
+  });
+  return links.some((link) => link !== "" && link !== secret && !deadLinks.has(link));
 }

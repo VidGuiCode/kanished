@@ -26,9 +26,10 @@ import { codePoints, trimAscii } from "../model/validate";
 import type { RoomSession } from "../room/session";
 import { announce, announceAlert } from "../ui/announce";
 import { confirmDialog } from "../ui/dialog";
-import { clear, h } from "../ui/dom";
+import { clear, h, textButton } from "../ui/dom";
 import { fieldError } from "../ui/field-error";
 import { focusOr, nothingFocused } from "../ui/focus-keep";
+import { onEnter, onEscape } from "../ui/keys";
 import { renderEmpty, renderError, renderLoading } from "../ui/states";
 import { formatDateTime } from "../ui/time";
 import { renderAiAccess } from "./ai-access";
@@ -142,8 +143,8 @@ export type TokensView = {
 };
 
 // renderTokensView renders the API tokens page into root and returns its cleanup function. onBack
-// is "Back to board".
-export function renderTokensView(root: HTMLElement, session: RoomSession, api: ApiClient, onBack: () => void): TokensView {
+// is "Back to board"; onCode opens the page of the personal code.
+export function renderTokensView(root: HTMLElement, session: RoomSession, api: ApiClient, onBack: () => void, onCode?: () => void): TokensView {
   clear(root);
   const id = `tokens-${++viewSeq}`;
   let closed = false;
@@ -152,8 +153,7 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
   const key = (): Promise<CryptoKey> => (roomKey ??= importKey(session.link.key));
 
   const title = h("h2", { id: `${id}-title`, class: "tokens-title", tabindex: "-1" }, "API tokens");
-  const back = h("button", { type: "button", class: "tokens-back secondary-button" }, "Back to board");
-  back.addEventListener("click", () => leave());
+  const back = textButton("Back to board", "tokens-back secondary-button", () => leave());
   const memberSlot = h("div", { class: "tokens-member-slot" });
   const createSlot = h("div", { class: "tokens-create-slot" });
   const listSlot = h("div", { class: "tokens-list-slot" });
@@ -186,6 +186,7 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
     listSlot,
   );
   const ai = renderAiAccess(session, {
+    onCode,
     onStep: (active) => {
       local.hidden = active;
       lead.hidden = active;
@@ -206,11 +207,7 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
   root.append(page);
   // Escape leaves the page like "Back to board". A dialog, a menu and a side panel take the key
   // before it gets here, and they are not inside the page.
-  page.addEventListener("keydown", (ev) => {
-    if (ev.key !== "Escape" || ev.defaultPrevented) return;
-    ev.preventDefault();
-    leave();
-  });
+  onEscape(page, () => leave());
 
   // ---- The create form -------------------------------------------------------------------------
   const nameInput = h("input", { type: "text", id: `${id}-name`, class: "token-name-input", autocomplete: "off" });
@@ -284,20 +281,14 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
     void loadList(false);
   };
   create.addEventListener("click", () => void submit());
-  nameInput.addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter") {
-      ev.preventDefault();
-      void submit();
-    }
-  });
+  onEnter(nameInput, () => void submit());
   createSlot.append(form);
 
   // showMemberRetry shows the one case where a token exists without its board member: the member
   // event was refused. Retry sends the same event again; a second token is never created.
   function showMemberRetry(addMember: () => Promise<boolean>): void {
     clear(memberSlot);
-    const retry = h("button", { type: "button", class: "token-member-retry secondary-button compact-button" }, "Retry");
-    retry.addEventListener("click", () => {
+    const retry = textButton("Retry", "token-member-retry secondary-button compact-button", () => {
       retry.disabled = true;
       void addMember().then((ok) => {
         if (closed) return;
@@ -345,24 +336,19 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
       confirmLabel: "Leave",
       cancelLabel: shown ? "Go back to the token" : "Stay",
       danger: true, // starts on "Go back to the token": one Enter loses nothing
-    }).then(
-      (yes) => {
-        asking = false;
-        if (closed) return;
-        if (!yes) {
-          if (ai.holds() === "token") ai.focusToken();
-          else once?.focusCopy();
-          return;
-        }
-        givenUp = creating;
-        endOnce();
-        ai.giveUp();
-        then();
-      },
-      () => {
-        asking = false;
-      },
-    );
+    }).then((yes) => {
+      asking = false;
+      if (closed) return;
+      if (!yes) {
+        if (ai.holds() === "token") ai.focusToken();
+        else once?.focusCopy();
+        return;
+      }
+      givenUp = creating;
+      endOnce();
+      ai.giveUp();
+      then();
+    });
   }
 
   // showOnce replaces the form with the "Copy your token now" panel until Done is pressed.
@@ -444,8 +430,7 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
           revoke.disabled = false;
           revoke.textContent = "Revoke";
           const message = rateLimitText(err) ?? messageFor(errorCode(err));
-          const retry = h("button", { type: "button", class: "retry-button" }, "Try again");
-          retry.addEventListener("click", () => void doRevoke());
+          const retry = textButton("Try again", "retry-button", () => void doRevoke());
           problem.append(h("span", { class: "state-error-inline" }, message), retry);
           announceAlert(message);
           return;

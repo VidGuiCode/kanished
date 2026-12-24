@@ -3,14 +3,14 @@
 // by title and refuses cycle candidates, and the read-only "Blocks" list. Read-only sessions see
 // the lists without controls.
 import { wellFormed } from "../../model/json";
-import { announceAlert } from "../../ui/announce";
 import { h } from "../../ui/dom";
 import { blockers, blocking, wouldCreateCycle } from "../../model/dependencies";
 import { T_DEPENDENCY_ADDED, T_DEPENDENCY_REMOVED } from "../../model/types";
-import type { BoardState } from "../../model/types";
+import type { BoardState, Card } from "../../model/types";
 import { openRelatedCard } from "../card-panel";
 import type { CardSectionContext } from "./context";
-import { renderSection, withAction } from "./context";
+import { cardSection, renderSection, withAction } from "./context";
+import { sectionSender } from "./send";
 import { onPanelClose, rerenderPanel } from "./panel-host";
 
 // The panel is the only place dependencies are edited and there is at most one panel
@@ -19,6 +19,9 @@ import { onPanelClose, rerenderPanel } from "./panel-host";
 let pickerOpen = false;
 let filter = "";
 let stateCardId = "";
+// changes sends the blocker events and keeps the last refusal, which the section shows as an error
+// line (P2-FIX-06: every refused save is visible).
+const changes = sectionSender();
 // activeId is the card whose option the arrow keys moved to (null: none). It is the card and not
 // its place, because the list changes with the board: when that card leaves the list, nothing is
 // chosen, and Enter never adds the card that took its place. The focus stays in the filter
@@ -26,26 +29,22 @@ let stateCardId = "";
 let activeId: string | null = null;
 // optionsTop is how far the option list is scrolled: every rebuild of the panel makes a new list.
 let optionsTop = 0;
-// sectionError is the last refusal of a blocker event; the section shows it as an error line
-// (P2-FIX-06, AGENTS.md hard rule 4: every refused save is visible).
-let sectionError: string | null = null;
 
 // Closing the panel closes the picker and drops its filter (P2-FIX-04a).
 onPanelClose(() => {
   pickerOpen = false;
   filter = "";
   activeId = null;
-  sectionError = null;
 });
 
 // renderDependenciesSection renders the blocker list, the picker (editable) and the Blocks list.
 export function renderDependenciesSection(ctx: CardSectionContext): HTMLElement {
   if (stateCardId !== ctx.cardId) {
     stateCardId = ctx.cardId;
+    changes.reset();
     pickerOpen = false;
     filter = "";
     activeId = null;
-    sectionError = null;
   }
   const body: Node[] = [];
   let action: HTMLElement | null = null;
@@ -55,7 +54,8 @@ export function renderDependenciesSection(ctx: CardSectionContext): HTMLElement 
   }
   const list = h("ul", { class: "dep-list" });
   for (const b of blockers(ctx.state, ctx.cardId)) {
-    list.append(renderBlockerRow(ctx, b));
+    const card = ctx.state.cards[b.cardId];
+    if (card !== undefined) list.append(renderBlockerRow(ctx, card, b));
   }
   body.push(list);
 
@@ -73,7 +73,7 @@ export function renderDependenciesSection(ctx: CardSectionContext): HTMLElement 
       optionsTop = 0;
       rerenderPanel();
       if (pickerOpen) {
-        sectionRoot()?.querySelector<HTMLInputElement>(".dep-filter")?.focus();
+        cardSection("blocked-by")?.querySelector<HTMLInputElement>(".dep-filter")?.focus();
       } else {
         toggleInDom()?.focus();
       }
@@ -94,22 +94,13 @@ export function renderDependenciesSection(ctx: CardSectionContext): HTMLElement 
     body.push(blocksList);
   }
 
-  if (sectionError !== null) {
-    body.push(h("p", { class: "field-error" }, sectionError));
-  }
-  return withAction(renderSection("Blocked by", ...body), action);
+  return withAction(renderSection("Blocked by", ...body, changes.errorLine()), action);
 }
 
 // renderBlockerRow renders one blocker: a button with its title (opens that card's panel), its
 // column, and the note when it no longer blocks; editable sessions get a Remove button.
-function renderBlockerRow(ctx: CardSectionContext, b: { cardId: string; active: boolean }): HTMLElement {
+function renderBlockerRow(ctx: CardSectionContext, card: Card, b: { cardId: string; active: boolean }): HTMLElement {
   const li = h("li", { class: "dep-item" });
-  const card = ctx.state.cards[b.cardId];
-  if (card === undefined) {
-    // A deleted blocker cannot be in state (card.deleted removes it), but be safe.
-    li.append(h("span", { class: "dep-text" }, "Unknown card"));
-    return li;
-  }
   const btn = cardButton(ctx, b.cardId, "dep-blocker");
   li.append(btn);
   li.append(h("span", { class: "dep-column" }, columnTitle(ctx.state, card.columnId)));
@@ -126,7 +117,7 @@ function renderBlockerRow(ctx: CardSectionContext, b: { cardId: string; active: 
       "data-focus-key": `deps:remove:${b.cardId}`,
     }, "Remove");
     remove.addEventListener("click", () => {
-      void send(ctx, T_DEPENDENCY_REMOVED, { cardId: ctx.cardId, blockedBy: b.cardId });
+      void changes.send(ctx, T_DEPENDENCY_REMOVED, { cardId: ctx.cardId, blockedBy: b.cardId });
     });
     li.append(remove);
   }
@@ -250,25 +241,11 @@ function renderOptions(ctx: CardSectionContext, matches: string[], active: numbe
   return out;
 }
 
-// send posts one blocker event and keeps a refusal message for the section's error line (P2-FIX-06),
-// the same way the links section does.
-async function send(ctx: CardSectionContext, type: string, data: Record<string, unknown>): Promise<boolean> {
-  sectionError = null;
-  const res = await ctx.session.send(type, data);
-  if (!res.ok) {
-    sectionError = res.message;
-    announceAlert(res.message); // spoken once here; the line itself is plain text (P2-FIX-27)
-    rerenderPanel();
-    return false;
-  }
-  return true;
-}
-
 // addBlocker adds the card as a blocker and closes the picker; a cycle candidate is refused here
 // too, so a click or an Enter can never send one.
 function addBlocker(ctx: CardSectionContext, id: string): void {
   if (id === "" || wouldCreateCycle(ctx.state, ctx.cardId, id)) return;
-  void send(ctx, T_DEPENDENCY_ADDED, { cardId: ctx.cardId, blockedBy: id });
+  void changes.send(ctx, T_DEPENDENCY_ADDED, { cardId: ctx.cardId, blockedBy: id });
   closePicker();
 }
 
@@ -310,11 +287,7 @@ function stepActive(ctx: CardSectionContext, matches: string[], delta: number): 
 }
 
 function toggleInDom(): HTMLElement | null {
-  return sectionRoot()?.querySelector<HTMLElement>('[data-focus-key="deps:toggle"]') ?? null;
-}
-
-function sectionRoot(): HTMLElement | null {
-  return document.querySelector('.card-panel section[aria-labelledby="card-section-blocked-by"]');
+  return cardSection("blocked-by")?.querySelector<HTMLElement>('[data-focus-key="deps:toggle"]') ?? null;
 }
 
 // columnTitle returns the column's title, "" when the column no longer exists.

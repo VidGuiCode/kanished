@@ -304,14 +304,7 @@ export class EventStream {
 
   private fatal(code: string): void {
     if (!this.running) return;
-    this.running = false;
-    this.clearBackoff();
-    this.clearOfflineTimer();
-    this.clearWatchdog();
-    this.ctrl?.abort();
-    this.ctrl = null;
-    window.removeEventListener("offline", this.onWindowOffline);
-    window.removeEventListener("online", this.onWindowOnline);
+    this.stop();
     this.onFatal(code);
   }
 

@@ -791,7 +791,7 @@ the routes (§6.4), `/mcp` (§11.2) and the page (§9.6) are in the code; OAuth 
 ### 9.3 Personal code and the person's list
 
 A person can save one code that opens the list of their boards on every browser. The formats are in the
-code since P3-16; the browser keeps the list in step from P3-20 on, the screens come with P3-21.
+code since P3-16; the browser keeps the list in step since P3-20, and the screens are there since P3-21.
 
 - `P` = 16 random bytes. **Code** = Crockford base32 (`0123456789ABCDEFGHJKMNPQRSTVWXYZ`, 5 bits per
   character, highest bit first) of 140 bits: the 128 bits of `P`, then the first 12 bits of
@@ -912,8 +912,9 @@ idempotent: browsers that merge the same lists in any order end with the same on
   the time 0: they count only in a list that has none, because a removal took them out with the board.
 - A board that comes from the list becomes a room of this device: `host` = this origin; link and role = the
   link in use; `name` = `n`; member = `m`, else a new member id, an empty name and `joined: false` (with a view
-  link only the id is taken); `addedAt` and `lastOpenedAt` = the `at` of the link in use;
-  `ownerKeySaved: false`, `ownerKeyReminderOff: true`.
+  link only the id is taken); `addedAt` = the `at` of the link in use; `lastOpenedAt` = 0, until the board is
+  opened here: the start page says "Not opened here yet" and orders it by `addedAt`; `ownerKeySaved: false`,
+  `ownerKeyReminderOff: true`.
 - A room the device already has: the room key never changes, so an entry with another `k` is ignored on this
   device. Link and role are replaced only by a link of the list with a role that is not lower, after
   `GET /rooms/{id}` with its secret worked and named just that role, unless the present link was refused. An owner
@@ -963,6 +964,10 @@ idempotent: browsers that merge the same lists in any order end with the same on
   too does not count. The board leaves `only`, the list gets `[at, ""]`
   for the refused link when that is of the higher role, and the next sync brings the board back with the other link.
   Otherwise, and when the refused link is the owner link of the list, it is a removal like any other.
+- **The browser asks before a board leaves the list** (P3-21): "Remove from all your devices?" when the removal
+  goes to the list, "Remove from this device?" when it changes this browser only (no code in use, a room in `only`,
+  a room of another server). When another tab changes which of the two is true while the question is open, it asks
+  again. The page of a refused link asks only in the first case.
 
 ### 9.6 Order of steps in the browser (added by P3-19 to P3-21)
 
@@ -1026,8 +1031,8 @@ idempotent: browsers that merge the same lists in any order end with the same on
 
 - **A page acts only on the list it shows.** Another tab can have entered another code since. Saying that the
   code was saved, adding the boards of this device, deleting the list and stopping compare the `id` that the page
-  showed, the last three while they hold the lock, and a new code that is shown but not sent belongs to one `id`.
-  Another `id` changes nothing: "This browser uses another code now. Look at this page again."
+  showed, the last three while they hold the lock. A new code belongs to one `id` and to the code that it is to
+  replace. When it is another one by now, nothing changes: "This browser uses another code now. Look at this page again."
 - **First code:** the browser stores the code as `next`, makes the list with `POST /my-boards`, and only then
   shows the code, so that a second device finds the boards at once. The proof is a link of one of its boards in
   the list, the person's own boards first, at most 5. After a lost answer, a `409` or a closed tab a `GET` with
@@ -1036,12 +1041,19 @@ idempotent: browsers that merge the same lists in any order end with the same on
   not saved. Until the person copied, downloaded or confirmed the code, the app
   reminds them. A first code that is given up before that, for example in another tab, can leave a list on the
   server whose code nobody has; it expires after 365 days.
-- **New code in place of one in use:** show it; after it was copied, downloaded or confirmed: store it as
-  `next`, sync, then `POST /my-boards/code` with the list sealed for the new code (its key and its record
-  id). Until the server confirmed it the old code is the one in use. No answer or `429`: every later sync tries
-  again. After a `429`, which can last a day, the same sync writes the list under the old code, so the other
-  devices go on. Another refusal: the new code is dropped, and the app says that it does not work. Trying again
-  goes on with the same code; when a sync has put it into use meanwhile, that is a success.
+- **New code in place of one in use:** show it; after it was copied, downloaded or confirmed (the password manager and
+  copying by hand are no proof: the person says then that it is saved): store it as `next`, sync, then
+  `POST /my-boards/code` with the list sealed for the new code (its key and its record id). Until the server confirmed it
+  the old code is the one in use. No answer or `429`: every later sync tries again. After a `429`, which can last a
+  day, the same sync writes the list under the old code, so the other devices go on. Another refusal: the new code is
+  dropped, and the app says that it does not work. Trying again goes on with the same code. A refused one is forgotten
+  when the person closes the dialog; one that waits is not: the page and every sync go on with it. When a sync has put
+  it into use meanwhile, that is a success. A new code takes the place only of the code that was in use when it was
+  made: when another new one waits or works meanwhile, the page gives this one up and says that it will not work.
+  A known limit: when the first request gets no answer, the second one is refused, and the first one still
+  arrives after that, the new code works although the app has said that it does not. The next sync then says that
+  the list is not on the server any more. The boards stay in this browser, and the new code, when the person still
+  has it, opens the list.
 - **New `X` after a new code:** before that request the browser stores a step `new-secret` with a new `X`
   for every active AI connection of the list, except one that the person removed here (it is in `only`); when it
   cannot, the code is not changed. Once the new code is
@@ -1054,12 +1066,15 @@ idempotent: browsers that merge the same lists in any order end with the same on
   those of an earlier new code that is in use (`due`): whoever has the replaced one can know the `X` before.
 - **Enter a code:** at most one code per browser. "This code opens N boards." with three choices, none
   chosen in advance: **This is my code** (kept; boards added later join the list), **Only copy the boards**
-  (nothing is kept or uploaded), **Cancel**. When the code came by a link the page also says "Whoever sent
-  you this link can open every board that joins this list." When another code is there already: it is no
-  longer used here; two lists are never merged.
+  (nothing is kept or uploaded), **Cancel**. When the code came by a link the page also says "Did
+  someone else send you this link? Then do not choose “This is my code”: they could open every board you add to
+  it." When another code is there already: it is no longer used here; two lists are never merged. The page says so,
+  and when another tab took a code into use since, it asks again before anything changes. When the code that it
+  named is not in use any more, there is nothing to ask again.
 - The choice goes by the list as it is at that moment, not as the page showed it: the browser reads it again while
   it holds both locks (below). When it cannot, nothing changes. The same when another tab took a third code into
-  use after the changes of the old list were sent.
+  use after the changes of the old list were sent, or when the first code of this browser came into use meanwhile: the
+  person can have saved it in another tab.
 - After **This is my code**, all rooms and AI connections of this device that are not in the list go into
   `only`, also a room for which this device has a higher role than the list. When the list has another link in use
   of the same or a lower role, the browser asks whether its own still works, unless that is an owner link; if not,
@@ -1073,7 +1088,8 @@ idempotent: browsers that merge the same lists in any order end with the same on
   closed is no reason. All this waits for an AI operation that runs in another tab (`kanished.ai`, then
   `kanished.code`), because that one can open a room for such a connection. A refused code changes nothing,
   except that a connection this browser has too takes over a newer `X` that worked, so that the room can be
-  closed here. A second question asks whether they join the list; "no" leaves them on this device, "yes" also
+  closed here. A second question names them and asks whether they join the list; "no" leaves them on this device.
+  "Yes" is for just the rooms and connections that it named: what went into `only` since stays there. It also
   wins over a `gone` and over a removal of this browser that is not sent yet. After "yes" the browser syncs and then
   looks whether the boards and the AI connections have a place in the list together; when one of both fails,
   nothing changes. After that they are changes like any other: an upload that fails is tried again by every sync.
@@ -1082,19 +1098,29 @@ idempotent: browsers that merge the same lists in any order end with the same on
 - Once the new code is stored, it is the one in use, also when the browser cannot save the rooms or the sync after
   it fails: every later sync tries again, and the page says why.
 - **Entering the code that is in use** is only a sync, also when another tab entered it after this page asked.
-- **Leaving a code** (another code, or stop using it here): what is not in the list yet is sent first. When
-  that fails, the browser asks before it goes on, also when another tab changed something at the last moment. The
-  boards stay in this browser. What is true for the AI connections of the old list after that:
+- **Leaving a code** (another code, or stop using it here): what is not in the list yet is sent first. When that
+  fails, the browser asks before it goes on, also when another tab changed something at the last moment. When a new
+  code was waiting, the message at the end begins with which of the two codes works, because this browser forgets
+  both; when nobody knows it, or the list has ended, the message does not mention them. The boards stay in this
+  browser. What is true for the AI connections of the old list after that:
   - After a change to a second code they are in `only` here, but the first list still has them: whoever has the
     first code can open a room that is opened to one of them later.
   - One that is disconnected just while the code is left may not be marked `off` in the old list: other browsers
     with that code say that they cannot manage it, although it has ended.
   - When the person goes on while a new code of the old list is not finished, one can keep an `X` that the
     replaced code knew, until it is disconnected.
-- **Delete my list:** `DELETE /my-boards`; the boards stay in this browser.
+- **Delete my list:** the browser syncs first, so that a board or a better link that only the list has comes into
+  this browser. When that fails, nothing is deleted. Then `DELETE /my-boards`; the boards stay in this browser. A
+  list that the server does not have for the code is only forgotten, and the page does not say that it was deleted but
+  the text for a list that is gone (below): another device can have given it a new code. The same when the answer to
+  the first `DELETE` got lost and the second one finds no list, because nobody knows which of the two ended it.
+- **The reminder to save an owner key comes back** when a browser leaves a code, deletes the list or learns that it
+  ended: `ownerKeyReminderOff` becomes `false` once for each room of this device whose owner link the list had, with
+  `ownerKeySaved: false`. Until then the code opened that room as well; now the browser relies on its own copy. A
+  room in `only` keeps its setting.
 - **`404` or `410` for the code in use:** stop syncing, keep all boards, never `POST` by itself. "Your list is
   not on this server any more. It was deleted, replaced by a new code, or not used for a year." with "Enter my
-  new code" and "Save my boards with a new code". An old code is never used again. What is in `only` does not go
+  new code", "Save my boards with a new code" and "Go on without a code", which only forgets the old list. An old code is never used again. What is in `only` does not go
   into that new list. When nothing else is left, the browser says so ("Add them to your list first."); adding
   them sends nothing then, and the next new code takes them along. The new list starts from what is on this
   device: nothing that only the old list had goes into it. A removal or a new name that was not sent before the

@@ -25,7 +25,6 @@ import { EMPTY, linkInUse } from "./code-rules";
 import { forgetAnswers, linkFromList } from "./code-sync";
 import {
   boardKept,
-  cancelNewCode,
   codeState,
   copyBoards,
   createCode,
@@ -35,6 +34,7 @@ import {
   lookUpCode,
   markCodeSaved,
   prepareNewCode,
+  sentCode,
   shownCode,
   startMyBoards,
   stopCode,
@@ -43,7 +43,7 @@ import {
   useNewCode,
   watchMyBoards,
 } from "./my-boards";
-import type { FoundList } from "./my-boards";
+import type { CodeState, FoundList, NewCode } from "./my-boards";
 import { changeRooms, getRoom, listRooms, removeRoom, ROOMS_KEY, saveRoom, updateRoom } from "./rooms";
 import type { DeviceRole, DeviceRoom } from "./rooms";
 
@@ -96,7 +96,6 @@ beforeEach(() => {
 });
 afterEach(() => {
   current = null;
-  cancelNewCode();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -124,6 +123,13 @@ const during = (request: RegExp, work: () => Promise<unknown>): void => {
     server.before = () => {};
     await work();
   };
+};
+// prepare makes a new code that can take the place of the one in use.
+const prepare = async (): Promise<NewCode> => {
+  const got = await prepareNewCode();
+  if (!got.ok) throw new Error(got.code);
+  const { id: list, old, code } = got;
+  return { id: list, old, code };
 };
 // asked returns the requests that work makes.
 async function asked(work: () => Promise<unknown>): Promise<string[]> {
@@ -232,6 +238,8 @@ async function known(a: MyAi): Promise<void> {
   const connectionId = a.c;
   server.records.set(await hashSecret(await aiAuth(fromB64u(a.x[1]))), { connectionId, version: 1, tokenHash: a.c, wrapped: "AAAA", mine: "AAAA", list: "AAAA", lastUsedDay: null });
 }
+// appNames are the AI apps that stay in this browser while a code is in use.
+const appNames = (): string[] => codeState().onlyHere.apps.map((a) => a.name);
 const appsHere = (): string[] => readAiStore().ai.filter((a) => a.off !== true).map((a) => a.c).sort();
 
 // failWrites makes this browser refuse to write one key, as a full storage does.
@@ -796,7 +804,7 @@ describe("links", () => {
         await must(sync());
       } else await enter(code);
       expect([isOnlyHere(C), getRoom(C)?.role, secretHere(C)]).toEqual([false, "view", works(C, "view")]);
-      await must(joinDeviceBoards(codeState().id, server.client()));
+      await must(joinDeviceBoards(codeState(), server.client()));
       await must(sync());
     });
     expect((await listOf(code)).boards.find((b) => b.r === C)?.l).toEqual({ view: [expect.any(Number), works(C, "view")] });
@@ -1059,6 +1067,14 @@ describe("the page that says that a link was replaced", () => {
     renderRoomClosed(root, { code: "unauthorized", link, roomName, navigate: (path) => void opened.push(path), onRetry: () => {} });
     return root.querySelector(".link-replaced-remove") as HTMLElement;
   }
+  // yes answers the question that comes first when the board leaves the list, and so every device.
+  async function yes(): Promise<void> {
+    await waitUntil(() => document.querySelector(".dialog-confirm") !== null, "the question");
+    expect(document.querySelector(".dialog h2")?.textContent).toBe("Remove from all your devices?");
+    (document.querySelector(".dialog-confirm") as HTMLElement).click();
+    await Promise.resolve();
+    await Promise.resolve();
+  }
   const failed = (roomId: string, secret: string) =>
     linkFromList({ host: location.origin, roomId, key: KEY, secret: fromB64u(secret) }, server.client());
   beforeEach(() => void opened.splice(0));
@@ -1150,6 +1166,7 @@ describe("the page that says that a link was replaced", () => {
     await on(tablet, async () => {
       expect(await failed(B, old[B] ?? "")).toBeNull();
       page(B, old[B] ?? "").click();
+      await yes();
       await must(sync());
       expect([here(), opened]).toEqual([[A], ["/", "/", "/"]]);
     });
@@ -1188,7 +1205,11 @@ describe("the page that says that a link was replaced", () => {
     await reset(C, "view");
     await on(laptop, async () => {
       expect(await failed(C, old)).toBeNull();
-      expect(await asked(async () => page(C, old, how === "open" ? "Garden" : undefined).click())).toEqual([]);
+      const remove = async (): Promise<void> => {
+        page(C, old, how === "open" ? "Garden" : undefined).click();
+        await yes();
+      };
+      expect(await asked(remove)).toEqual([]);
       await must(sync());
       await must(sync());
       expect([here(), codeState().waiting]).toEqual([[A, B], 0]);
@@ -1247,6 +1268,7 @@ describe("the page that says that a link was replaced", () => {
       open(C);
       await must(sync());
       page(C, works(C, "owner"), "Garden").click();
+      await yes();
       await must(sync());
       expect(here()).toEqual([A, B]);
     });
@@ -1497,26 +1519,19 @@ describe("the first code", () => {
 });
 
 describe("a new code", () => {
-  const prepare = async (): Promise<string> => {
-    const got = await prepareNewCode();
-    if (!got.ok) throw new Error(got.code);
-    return got.code;
-  };
-  const use = () => useNewCode(server.client());
+  const use = (made: NewCode) => useNewCode(made, server.client());
 
   it("is shown first, and takes the place of the old one only when the person saved it", async () => {
     const old = await pair();
     await on(laptop, async () => {
       const before = read();
       const first = await prepare();
-      expect(await prepare()).toBe(first); // the same while it is shown
-      cancelNewCode();
-      expect(await use()).toMatchObject({ ok: false });
+      expect(await asked(async () => expect((await prepare()).code).not.toBe(first.code))).toEqual([]); // each time another one
       expect(read()).toEqual(before);
-      const code = await prepare();
-      expect(code).not.toBe(first);
+      const made = await prepare();
+      const { code } = made;
       open(C); // sent with it
-      await must(use());
+      await must(use(made));
       expect([shownCode(), codeState().saved, codeState().changing, codeState().waiting]).toEqual([code, true, false, 0]);
       expect(await listed(code)).toEqual([A, B, C]);
     });
@@ -1532,9 +1547,10 @@ describe("a new code", () => {
   it.each<Fault>(["lost", "late", "short", "down", { status: 502, code: "bad_response", done: true }])("ends with one code that works when the answer does not arrive: %j", async (fault) => {
     await pair();
     await on(laptop, async () => {
-      const code = await prepare();
+      const made = await prepare();
+      const { code } = made;
       breakOnce(/POST/, fault);
-      await must(use());
+      await must(use(made));
       await server.arrive();
       expect(shownCode()).toBe(code);
       await must(sync());
@@ -1545,16 +1561,18 @@ describe("a new code", () => {
   it.each<Fault>(["closed", "closed-late"])("a tab closed in the request (%j): the next visit finishes it", async (fault) => {
     await pair();
     await on(laptop, async () => {
-      const code = await prepare();
+      const made = await prepare();
+      const { code } = made;
       breakOnce(/POST/, fault);
       const closed = new Promise<void>((done) => (server.onClosed = done));
-      void use();
+      void use(made);
       await closed;
       laptop.locks.closeTab();
       expect(codeState()).toMatchObject({ state: "on", changing: true });
+      expect([shownCode() === code, sentCode()]).toEqual([false, code]); // the page can show both
       open(C);
       await must(sync());
-      expect([shownCode(), codeState().changing]).toEqual([code, false]);
+      expect([shownCode(), sentCode(), codeState().changing]).toEqual([code, null, false]);
       expect(await listed(code)).toEqual([A, B, C]);
     });
   });
@@ -1562,14 +1580,15 @@ describe("a new code", () => {
   it("that has to wait keeps the old one working, and every sync tries again", async () => {
     const old = await pair();
     await on(laptop, async () => {
-      const code = await prepare();
+      const made = await prepare();
+      const { code } = made;
       breakOn(/POST/, { status: 429, code: "rate_limited", retryAfter: 60 });
-      expect(await use()).toMatchObject({ ok: false, code: "rate_limited", retryAfter: 60 });
+      expect(await use(made)).toMatchObject({ ok: false, code: "rate_limited", retryAfter: 60 });
       expect([shownCode(), codeState().changing, codeState().refused]).toEqual([old, true, null]);
       expect(await prepareNewCode()).toMatchObject({ ok: false, code: "code_pending" });
       await on(phone, () => must(sync()));
       heal();
-      await must(use());
+      await must(use(made));
       expect(shownCode()).toBe(code);
     });
   });
@@ -1577,10 +1596,11 @@ describe("a new code", () => {
   it("that has to wait a day does not hold up the list", async () => {
     const old = await pair();
     await on(laptop, async () => {
-      const code = await prepare();
+      const made = await prepare();
+      const { code } = made;
       breakOn(/POST/, { status: 429, code: "rate_limited", retryAfter: 86_000 });
       open(C);
-      expect(await use()).toMatchObject({ ok: false, code: "rate_limited", retryAfter: 86_000 });
+      expect(await use(made)).toMatchObject({ ok: false, code: "rate_limited", retryAfter: 86_000 });
       expect([shownCode(), boardKept(C)]).toEqual([old, "yes"]);
       expect(codeState()).toMatchObject({ changing: true, waiting: 1, problem: { code: "rate_limited" } });
       await on(phone, async () => {
@@ -1604,70 +1624,82 @@ describe("a new code", () => {
     });
   });
 
-  it("of this tab is not used while another one from another tab waits", async () => {
+  it("is not used while another one from another tab waits, nor after that one took the place of the old one", async () => {
     await pair();
     await on(laptop, async () => {
       const mine = await prepare();
       const theirs = await formatCode(newCode());
       changeCode((s) => (s.next = theirs));
-      expect(await asked(async () => expect(await use()).toMatchObject({ ok: false, code: "code_pending" }))).toEqual([]);
+      expect(await asked(async () => expect(await use(mine)).toMatchObject({ ok: false, code: "code_pending" }))).toEqual([]);
       await must(sync());
       expect(shownCode()).toBe(theirs);
-      await must(use()); // the person has saved this one last
-      expect(shownCode()).toBe(mine);
+      expect(await asked(async () => expect(await use(mine)).toMatchObject({ ok: false, code: "code_changed" }))).toEqual([]);
+      expect([shownCode(), codeState().changing]).toEqual([theirs, false]);
 
-      // The other tab put one into use while this one was sent: this one is not offered again.
-      const gone = await prepare();
+      // The other tab puts one into use while this one is sent.
+      const late = await prepare();
+      const third = await formatCode(newCode());
       during(/GET/, async () => changeCode((s) => {
-        s.code = theirs;
+        s.code = third;
         delete s.next;
       }));
-      expect(await use()).toMatchObject({ ok: false, code: "code_pending" });
-      expect(await prepare()).not.toBe(gone);
+      expect((await use(late)).ok).toBe(false);
+      expect(await use(late)).toMatchObject({ ok: false, code: "code_changed" });
+      expect(readCode()).toMatchObject({ code: third });
+      expect(readCode()?.next).toBeUndefined();
     });
   });
 
   it("that the server refused is used again when the person tries again", async () => {
     await pair();
     await on(laptop, async () => {
-      const code = await prepare();
+      const made = await prepare();
       breakOnce(/POST/, { status: 507, code: "storage_full" });
-      expect(await use()).toMatchObject({ ok: false, code: "storage_full" });
-      await must(use());
-      expect(shownCode()).toBe(code);
+      expect(await use(made)).toMatchObject({ ok: false, code: "storage_full" });
+      await must(use(made));
+      expect(shownCode()).toBe(made.code);
+    });
+  });
 
-      // Not after the person cancelled it.
-      await prepare();
-      breakOnce(/POST/, { status: 507, code: "storage_full" });
-      expect(await use()).toMatchObject({ ok: false, code: "storage_full" });
-      cancelNewCode();
-      expect(await use()).toMatchObject({ ok: false, code: "code_changed" });
-      expect(shownCode()).toBe(code);
+  it("that waits for the lock is the one that is sent, also when the person makes another one meanwhile", async () => {
+    await pair();
+    await on(laptop, async () => {
+      const first = await prepare();
+      let sent: Promise<unknown> = Promise.resolve();
+      let second = first;
+      during(/GET/, async () => {
+        sent = use(first);
+        second = await prepare();
+      });
+      await must(sync()); // it has the lock
+      expect([await sent, shownCode(), second.code === first.code]).toEqual([{ ok: true }, first.code, false]);
+      expect(await use(second)).toMatchObject({ ok: false, code: "code_changed" });
+      expect(shownCode()).toBe(first.code);
     });
   });
 
   it("another try while a sync has just put it into use says that it worked", async () => {
     await pair();
     await on(laptop, async () => {
-      const code = await prepare();
+      const made = await prepare();
       server.fault = () => "down";
-      expect(await use()).toMatchObject({ ok: false, code: "network" });
+      expect(await use(made)).toMatchObject({ ok: false, code: "network" });
       heal();
       let again: Promise<unknown> = Promise.resolve();
-      during(/GET/, async () => void (again = use()));
+      during(/GET/, async () => void (again = use(made)));
       await must(sync());
       expect(await again).toEqual({ ok: true });
-      expect([shownCode(), codeState().changing]).toEqual([code, false]);
-      expect(await use()).toEqual({ ok: true });
+      expect([shownCode(), codeState().changing]).toEqual([made.code, false]);
+      expect(await use(made)).toEqual({ ok: true });
 
       // A second press while the first one runs.
       const next = await prepare();
-      during(/POST/, async () => void (again = use()));
-      await must(use());
-      expect([await again, shownCode()]).toEqual([{ ok: true }, next]);
+      during(/POST/, async () => void (again = use(next)));
+      await must(use(next));
+      expect([await again, shownCode()]).toEqual([{ ok: true }, next.code]);
       // Another tab put another code in its place since.
-      changeCode((s) => (s.code = code));
-      expect(await use()).toMatchObject({ ok: false, code: "code_changed" });
+      changeCode((s) => (s.code = "X"));
+      expect(await use(next)).toMatchObject({ ok: false, code: "code_changed" });
     });
   });
 
@@ -1675,13 +1707,15 @@ describe("a new code", () => {
     await pair();
     await on(laptop, async () => {
       for (const how of ["takes", "refuses"]) {
-        const code = await prepare();
-        server.fault = () => "down";
-        expect(await use()).toMatchObject({ ok: false, code: "network" });
-        cancelNewCode(); // the memory of the page goes with it
+        const { code } = await prepare().then(async (made) => {
+          server.fault = () => "down";
+          expect(await use(made)).toMatchObject({ ok: false, code: "network" });
+          return made;
+        });
+        const page = { id: codeState().id, old: shownCode() ?? "", code: sentCode() ?? "" }; // all that is left
         heal();
         if (how === "refuses") breakOnce(/POST/, { status: 507, code: "storage_full" });
-        const [first, again] = await Promise.all([sync(), use()]);
+        const [first, again] = await Promise.all([sync(), use(page)]);
         expect([first.ok, again]).toEqual([how === "takes", { ok: true }]);
         expect([shownCode(), codeState().changing]).toEqual([code, false]);
       }
@@ -1691,51 +1725,48 @@ describe("a new code", () => {
   it("another try after a sync found that the server refuses it sends the same code", async () => {
     await pair();
     await on(laptop, async () => {
-      const code = await prepare();
+      const made = await prepare();
+      const { code } = made;
       server.fault = () => "down";
-      expect(await use()).toMatchObject({ ok: false, code: "network" });
+      expect(await use(made)).toMatchObject({ ok: false, code: "network" });
       breakOnce(/POST/, { status: 507, code: "storage_full" });
       expect(await sync()).toMatchObject({ ok: false, code: "storage_full" });
       expect([codeState().changing, codeState().refused]).not.toEqual([false, null]);
-      await must(use());
+      await must(use(made));
       expect(shownCode()).toBe(code);
     });
   });
 
-  it("another try for a refused code of another tab is no success in the tab that made the one in use", async () => {
+  it("a retired one is never sent again, and a refused one of another tab says nothing about the one in use", async () => {
     await pair();
     await on(laptop, async () => {
       const mine = await prepare();
-      await must(use());
-      // The same browser, another page: it has its own memory.
-      vi.resetModules();
-      const other = await import("./my-boards");
-      const { FakeServer: Theirs } = await import("../testutil/ai-server");
-      const theirClient = (): never => Theirs.prototype.client.call(server) as never;
-      expect((await other.prepareNewCode()).ok).toBe(true);
+      await must(use(mine));
+      const theirs = await prepare();
       breakOnce(/POST/, { status: 507, code: "storage_full" });
-      expect(await other.useNewCode(theirClient())).toMatchObject({ ok: false, code: "storage_full" });
-      expect(await asked(async () => expect(await use()).toMatchObject({ ok: false, code: "code_changed" }))).toEqual([]);
-      expect([shownCode(), codeState().refused]).toEqual([mine, expect.any(String)]);
-      await must(other.useNewCode(theirClient())); // the tab that has it
+      expect(await use(theirs)).toMatchObject({ ok: false, code: "storage_full" });
+      expect(await asked(async () => expect(await use(mine)).toEqual({ ok: true }))).toEqual([]); // it works
+      expect([shownCode(), codeState().refused]).toEqual([mine.code, expect.any(String)]);
+      await must(use(theirs)); // the tab that has it
       expect(codeState().refused).toBeNull();
+      expect(await asked(async () => expect(await use(mine)).toMatchObject({ ok: false, code: "code_changed" }))).toEqual([]);
+      expect([shownCode(), codeState().changing]).toEqual([theirs.code, false]);
     });
   });
 
   it("that the server refuses is dropped, and codeState says that it does not work", async () => {
     const old = await pair();
     await on(laptop, async () => {
-      await prepare();
       breakOn(/POST/, { status: 400, code: "bad_request" });
-      expect(await use()).toMatchObject({ ok: false, code: "bad_request" });
+      expect(await use(await prepare())).toMatchObject({ ok: false, code: "bad_request" });
       expect([shownCode(), codeState().changing, codeState().refused]).toEqual([old, false, "The server did not accept this request."]);
       heal();
       open(C);
       await must(sync());
       expect(await listed(old)).toEqual([A, B, C]);
-      const code = await prepare();
-      await must(use());
-      expect([shownCode(), codeState().refused]).toEqual([code, null]);
+      const made = await prepare();
+      await must(use(made));
+      expect([shownCode(), codeState().refused]).toEqual([made.code, null]);
     });
   });
 
@@ -1746,16 +1777,14 @@ describe("a new code", () => {
       addApp(app(1), A);
       await known(app(1));
       await must(sync());
-      await prepare();
       breakOn(/POST/, { status: 507, code: "storage_full" });
-      expect(await use()).toMatchObject({ ok: false, code: "storage_full" });
+      expect(await use(await prepare())).toMatchObject({ ok: false, code: "storage_full" });
       expect([steps(), codeState().waiting]).toEqual([[], 0]);
       heal();
       expect(await asked(() => must(sync()))).toEqual(["GET /my-boards"]);
 
-      await prepare();
       breakOn(/POST/, { status: 429, code: "rate_limited" });
-      expect(await use()).toMatchObject({ ok: false, code: "rate_limited" });
+      expect(await use(await prepare())).toMatchObject({ ok: false, code: "rate_limited" });
       expect(steps()).toEqual(["new-secret"]);
     });
     heal();
@@ -1769,13 +1798,10 @@ describe("a new code", () => {
   it("made on two devices at once: one wins, the other keeps its boards", async () => {
     await pair();
     await on(laptop, async () => {
-      await prepare();
       during(/POST/, () => on(phone, async () => {
-        cancelNewCode(); // each browser has its own memory
-        await prepare();
-        await must(use());
+        await must(use(await prepare()));
       }));
-      expect(await use()).toMatchObject({ ok: false, code: "code_ended" });
+      expect(await use(await prepare())).toMatchObject({ ok: false, code: "code_ended" });
       expect([codeState().state, here()]).toEqual(["ended", [A, B]]);
     });
     expect(server.lists.size).toBe(1);
@@ -1842,10 +1868,10 @@ describe("a list that the server does not have any more", () => {
     await on(tablet, async () => {
       expect(await sync()).toMatchObject({ ok: false, code: "code_ended" });
       expect(await createCode(server.client())).toMatchObject({
-        ok: false, code: "code_only_here", message: "Your boards here are only on this device. Add them to your list first.",
+        ok: false, code: "code_only_here", message: "Your boards here are not in your list. Add them to your list first.",
       });
       expect([codeState().state, isOnlyHere(C)]).toEqual(["ended", true]);
-      expect(await asked(async () => expect(await joinDeviceBoards(codeState().id, server.client())).toEqual({ ok: true }))).toEqual([]);
+      expect(await asked(async () => expect(await joinDeviceBoards(codeState(), server.client())).toEqual({ ok: true }))).toEqual([]);
       expect([codeState().state, isOnlyHere(C)]).toEqual(["ended", false]);
       await must(createCode(server.client()));
       expect(await listed(shownCode())).toContain(C);
@@ -1874,7 +1900,7 @@ describe("a list that the server does not have any more", () => {
       open(B, "owner");
       addApp(app(1), A);
       await enter(code);
-      await must(joinDeviceBoards(codeState().id, server.client()));
+      await must(joinDeviceBoards(codeState(), server.client()));
       changeCode((s) => (s.only = [B, app(1).c])); // as after a removal of what the list has too
       removeRoom(B);
       changeAiStore((s) => (s.ai = []));
@@ -1896,9 +1922,9 @@ describe("a list that the server does not have any more", () => {
   it("why a new code was refused is no news any more", async () => {
     await pair();
     await on(laptop, async () => {
-      await prepareNewCode();
+      const made = await prepare();
       breakOn(/POST/, { status: 403, code: "forbidden" });
-      expect((await useNewCode(server.client())).ok).toBe(false);
+      expect((await useNewCode(made, server.client())).ok).toBe(false);
       expect(codeState().refused).not.toBeNull();
       heal();
       server.lists.clear();
@@ -1950,7 +1976,7 @@ describe("entering a code", () => {
       await must(sync());
       expect(await listed(code)).toEqual([A, B, D]);
 
-      await must(joinDeviceBoards(codeState().id, server.client()));
+      await must(joinDeviceBoards(codeState(), server.client()));
       expect(await listed(code)).toEqual([A, B, C, D]);
       expect(codeState().onlyHere).toEqual({ boards: [], apps: [] });
     });
@@ -1971,7 +1997,7 @@ describe("entering a code", () => {
       open(A);
       await enter(code);
       expect([here(), codeState().onlyHere.boards.length]).toEqual([[A, B], 1]);
-      await must(joinDeviceBoards(codeState().id, server.client()));
+      await must(joinDeviceBoards(codeState(), server.client()));
       expect(here()).toEqual([A, B]);
     });
     await calm();
@@ -1986,7 +2012,7 @@ describe("entering a code", () => {
       await enter(code);
       expect([getRoom(B)?.role, isOnlyHere(B)]).toEqual(["owner", true]);
       expect((await listOf(code)).boards.find((b) => b.r === B)?.l.owner).toBeUndefined();
-      await must(joinDeviceBoards(codeState().id, server.client()));
+      await must(joinDeviceBoards(codeState(), server.client()));
       expect((await listOf(code)).boards.find((b) => b.r === B)?.l.owner?.[1]).toBe(works(B, "owner"));
     });
   });
@@ -2033,7 +2059,7 @@ describe("entering a code", () => {
       open(C);
       const found = await look(code); // two tabs show the same question
       await must(useCode(found, { evenUnsent: false }, server.client()));
-      await must(joinDeviceBoards(codeState().id, server.client()));
+      await must(joinDeviceBoards(codeState(), server.client()));
       const { id: list } = codeState();
       expect(await asked(() => must(useCode(found, { evenUnsent: false }, server.client())))).toEqual(["GET /my-boards"]);
       expect(codeState()).toMatchObject({ id: list, waiting: 0, onlyHere: { boards: [], apps: [] } });
@@ -2161,7 +2187,7 @@ describe("entering a code", () => {
     const code = await pair();
     await on(laptop, async () => {
       const found = await on(new Device(), () => look(code));
-      const join = () => joinDeviceBoards(codeState().id, server.client());
+      const join = (shown = codeState()) => joinDeviceBoards(shown, server.client());
       removeRoom(A);
       await must(copyBoards(found));
       breakOn(/PUT/, { status: 503, code: "storage_unavailable" });
@@ -2172,14 +2198,15 @@ describe("entering a code", () => {
       await must(join());
       expect([here(), isOnlyHere(A), await listed(code)]).toEqual([[A, B], false, [A, B]]);
 
-      // Removed and copied in another tab, while the second yes sends what waits.
+      // Removed and copied in another tab, while the second yes, of a page that still names it, sends what waits.
       open(C);
+      const shown = { ...codeState(), onlyHere: { boards: [{ id: A, name: "" }], apps: [] } };
       let copied: Promise<unknown> = Promise.resolve();
       during(/PUT/, async () => {
         removeRoom(A);
         copied = copyBoards(found);
       });
-      await must(join());
+      await must(join(shown));
       expect(await copied).toEqual({ ok: true });
       expect([here(), isOnlyHere(A), await listed(code)]).toEqual([[A, B, C], false, [A, B, C]]);
     });
@@ -2246,7 +2273,7 @@ describe("entering a code", () => {
       during(/PUT/, async () => open(C));
       await must(sync());
       expect([readCode()?.only, readCode()?.todo.boards.map((b) => b.r)]).toEqual([[], [C]]);
-      await must(joinDeviceBoards(codeState().id, server.client()));
+      await must(joinDeviceBoards(codeState(), server.client()));
       expect(codeState()).toMatchObject({ state: "on", waiting: 0, problem: null });
       expect([isOnlyHere(C), await listed(code)]).toEqual([false, [A, B, C]]);
 
@@ -2262,7 +2289,7 @@ describe("entering a code", () => {
       heal();
       // Were it in both all the same, the second yes would not list it twice.
       changeCode((s) => (s.only = [C]));
-      await must(joinDeviceBoards(codeState().id, server.client()));
+      await must(joinDeviceBoards(codeState(), server.client()));
       expect([codeState().waiting, await listed(code)]).toEqual([0, [A, B, C]]);
     });
   });
@@ -2305,7 +2332,7 @@ describe("entering a code", () => {
       const before = getRoom(A);
       await must(useCode(found, { evenUnsent: false }, server.client()));
       expect([getRoom(A), isOnlyHere(A), await listed(code)]).toEqual([before, true, [B]]);
-      await must(joinDeviceBoards(codeState().id, server.client()));
+      await must(joinDeviceBoards(codeState(), server.client()));
     });
     await whole(A);
     // Opened again by its link, and removed before that is in the list.
@@ -2342,6 +2369,30 @@ describe("entering a code", () => {
     });
   });
 
+  it("the second yes takes only what the question named, not what stays here since", async () => {
+    const code = await pair();
+    await on(laptop, async () => {
+      open(C);
+      addApp(app(1), C);
+      changeCode((s) => Object.assign(s, { only: [C, app(1).c], todo: EMPTY }));
+      const shown = codeState();
+      expect(shown.onlyHere).toEqual({ boards: [{ id: C, name: getRoom(C)?.name }], apps: [{ id: app(1).c, name: "App 1" }] });
+      // Another tab copies a board and an app stays here, while the question is open or the yes sends what waits.
+      await makeRoom(id(5));
+      open(D);
+      addApp(app(2), A);
+      changeCode((s) => Object.assign(s, { only: [...s.only, D, app(2).c], todo: EMPTY }));
+      during(/GET .my-boards/, async () => {
+        open(id(5));
+        changeCode((s) => Object.assign(s, { only: [...s.only, id(5)], todo: EMPTY }));
+      });
+      await must(joinDeviceBoards(shown, server.client()));
+      expect([codeState().onlyHere.boards.map((b) => b.id).sort(), appNames()]).toEqual([[D, id(5)], ["App 2"]]);
+      await must(sync());
+    });
+    expect([await listed(code), (await listOf(code)).ai.map((a) => a.c)]).toEqual([[A, B, C], [app(1).c]]);
+  });
+
   it("the second yes changes nothing when the list has no place", async () => {
     const code = await pair();
     const list = await listOf(code);
@@ -2352,7 +2403,7 @@ describe("entering a code", () => {
       open(C);
       await enter(code);
       const before = read();
-      expect(await joinDeviceBoards(codeState().id, server.client())).toMatchObject({ ok: false, code: "list_full" });
+      expect(await joinDeviceBoards(codeState(), server.client())).toMatchObject({ ok: false, code: "list_full" });
       expect(read()).toEqual(before);
     });
   });
@@ -2364,9 +2415,9 @@ describe("entering a code", () => {
       addApp(app(30), C);
       await known(app(30));
       await enter(code);
-      const join = () => joinDeviceBoards(codeState().id, server.client());
+      const join = () => joinDeviceBoards(codeState(), server.client());
       const isUntouched = (): void => {
-        expect(codeState()).toMatchObject({ waiting: 0, onlyHere: { boards: [{ id: C }], apps: ["App 30"] } });
+        expect(codeState()).toMatchObject({ waiting: 0, onlyHere: { boards: [{ id: C }], apps: [{ id: app(30).c, name: "App 30" }] } });
       };
       const list = await listOf(code);
       server.fault = () => "down";
@@ -2392,7 +2443,7 @@ describe("entering a code", () => {
       open(C);
       await enter(code);
       breakOn(/PUT/, { status: 507, code: "storage_full" });
-      expect(await joinDeviceBoards(codeState().id, server.client())).toEqual({ ok: true });
+      expect(await joinDeviceBoards(codeState(), server.client())).toEqual({ ok: true });
       expect(codeState()).toMatchObject({ waiting: 1, onlyHere: { boards: [] }, problem: { code: "storage_full" } });
       heal();
       await must(sync());
@@ -2406,8 +2457,9 @@ describe("entering a code", () => {
       open(C);
       await must(createCode(server.client()));
       const found = await look(code);
+      const used = shownCode();
       failWrites(key, from);
-      expect(await useCode(found, { evenUnsent: false }, server.client())).toEqual({ ok: true });
+      expect(await useCode(found, { evenUnsent: false }, server.client())).toEqual({ ok: true, used });
       expect([shownCode(), codeState().problem?.code]).toEqual([code, "code_storage"]);
       vi.restoreAllMocks();
       await must(sync());
@@ -2452,7 +2504,7 @@ describe("entering a code", () => {
       removeRoom(B);
       await must(sync());
       expect(here()).toEqual([A]);
-      await must(joinDeviceBoards(codeState().id, server.client()));
+      await must(joinDeviceBoards(codeState(), server.client()));
       expect(here()).toEqual([A]);
     });
     expect(await listed(code)).toEqual([A, B]);
@@ -2460,6 +2512,94 @@ describe("entering a code", () => {
 });
 
 // Two tabs of one browser have the same storage. A page that still shows the first list has its id.
+describe("the reminder to save the owner key", () => {
+  // off is what the person or the list said about each owner board of this device.
+  const off = (): Record<string, boolean> =>
+    Object.fromEntries(listRooms().filter((r) => r.role === "owner").map((r) => [r.roomId, r.ownerKeyReminderOff]));
+  // ready gives the phone board A from the list, C and D that stay here (D with its reminder on), and an owner
+  // link of B whose key was saved. It returns the id of the list.
+  async function ready(): Promise<string> {
+    await pair();
+    await on(laptop, async () => {
+      open(B);
+      await must(sync());
+    });
+    await on(phone, async () => {
+      await must(sync());
+      open(C);
+      open(D);
+      updateRoom(C, { ownerKeyReminderOff: true });
+      updateRoom(B, { ownerKeySaved: true });
+      changeCode((s) => Object.assign(s, { only: [C, D], todo: EMPTY }));
+      expect(off()).toEqual({ [A]: true, [B]: true, [C]: true, [D]: false });
+    });
+    return on(phone, () => codeState().id);
+  }
+  const back = (): Record<string, boolean> => ({ [A]: false, [B]: true, [C]: true, [D]: false });
+
+  it.each([
+    ["stopped", (list: string) => stopCode(list, { evenUnsent: false }, server.client())],
+    ["deleted", (list: string) => deleteList(list, server.client())],
+  ])("comes back when the code is %s, only for a board that the list kept", async (_, leave) => {
+    const list = await ready();
+    await on(phone, async () => {
+      await must(leave(list));
+      expect([codeState().state, off()]).toEqual(["off", back()]);
+    });
+  });
+
+  it("comes back once when the list has ended, and a dismissed one stays away", async () => {
+    const list = await ready();
+    server.lists.clear();
+    await on(phone, async () => {
+      expect(await sync()).toMatchObject({ code: "code_ended" });
+      expect(off()).toEqual(back());
+      updateRoom(A, { ownerKeyReminderOff: true });
+      expect(await sync()).toMatchObject({ code: "code_ended" });
+      await must(stopCode(list, { evenUnsent: false }, server.client()));
+      expect(off()[A]).toBe(true);
+    });
+  });
+
+  it("comes back when another person's list takes the place of the own one", async () => {
+    await ready();
+    const other = new Device();
+    const room = id(9);
+    await makeRoom(room);
+    const theirs = await on(other, async () => {
+      open(room);
+      await must(createCode(server.client()));
+      return shownCode() ?? "";
+    });
+    await on(phone, async () => {
+      await enter(theirs);
+      expect(isOnlyHere(A)).toBe(true);
+      expect(off()).toEqual({ ...back(), [room]: true });
+    });
+  });
+
+  it("stays away for a failed sync and for a new code of the same list", async () => {
+    await ready();
+    await on(phone, async () => {
+      breakOn(/my-boards/, "down");
+      expect((await sync()).ok).toBe(false);
+      expect([codeState().problem?.code, boardKept(A), off()[A]]).toEqual(["network", "yes", true]);
+      heal();
+      await must(useNewCode(await prepare(), server.client()));
+      expect([boardKept(A), off()[A]]).toEqual(["yes", true]);
+    });
+  });
+
+  it("storage that refuses the rooms does not keep the code in use", async () => {
+    const list = await ready();
+    await on(phone, async () => {
+      failWrites(ROOMS_KEY);
+      await must(stopCode(list, { evenUnsent: false }, server.client()));
+      expect([codeState().state, here().length, off()[A]]).toEqual(["off", 4, true]);
+    });
+  });
+});
+
 describe("a page that shows another list than the one in use", () => {
   const client = () => server.client();
   const CHANGED_TEXT = "This browser uses another code now. Look at this page again.";
@@ -2467,30 +2607,30 @@ describe("a page that shows another list than the one in use", () => {
 
   // twoLists: the laptop has the first code, its own board D only here and an app. The second code belongs
   // to somebody else and opens C.
-  async function twoLists(): Promise<{ first: string; second: string; page: string }> {
+  async function twoLists(): Promise<{ first: string; second: string; page: string; shown: CodeState }> {
     const first = await pair();
     const second = await on(new Device(), async () => {
       open(C);
       await must(createCode(client()));
       return shownCode() ?? "";
     });
-    const page = await on(laptop, async () => {
+    const shown = await on(laptop, async () => {
       addApp(app(1), A);
       await must(sync());
       open(D);
       changeCode((s) => Object.assign(s, { only: [D], todo: EMPTY }));
-      return codeState().id;
+      return codeState();
     });
-    return { first, second, page };
+    return { first, second, page: shown.id, shown };
   }
   const lists = async (...codes: string[]): Promise<string[][]> => Promise.all(codes.map(listed));
 
   it("the second yes for the first list sends nothing to the second one", async () => {
-    const { first, second, page } = await twoLists();
+    const { first, second, shown } = await twoLists();
     await on(laptop, async () => {
       await enter(second);
       const before = read();
-      expect(await asked(async () => expect(await joinDeviceBoards(page, client())).toEqual(changed))).toEqual([]);
+      expect(await asked(async () => expect(await joinDeviceBoards(shown, client())).toEqual(changed))).toEqual([]);
       expect(read()).toEqual(before);
       await must(sync());
       expect(codeState().onlyHere.boards.map((b) => b.id).sort()).toEqual([A, B, D]);
@@ -2499,13 +2639,13 @@ describe("a page that shows another list than the one in use", () => {
   });
 
   it("the same while the second code is being entered: what waits for it does nothing", async () => {
-    const { first, second, page } = await twoLists();
+    const { first, second, page, shown } = await twoLists();
     await on(laptop, async () => {
       const found = await look(second);
       const waiting: Promise<unknown>[] = [];
       during(/GET .my-boards/, async () => { // the first code is synced once more
         during(/GET .my-boards/, async () => { // now the second one is read under the lock
-          for (const work of [joinDeviceBoards, deleteList]) waiting.push(work(page, client()));
+          waiting.push(joinDeviceBoards(shown, client()), deleteList(page, client()));
         });
       });
       await must(useCode(found, { evenUnsent: true }, client()));
@@ -2528,6 +2668,30 @@ describe("a page that shows another list than the one in use", () => {
       // One that the other tab stopped using has nothing to lose.
       changeCode((s) => (s.id = page));
       during(/GET .my-boards/, async () => localStorage.removeItem(CODE_KEY));
+      await must(useCode(found, { evenUnsent: false }, client()));
+      expect(shownCode()).toBe(second);
+    });
+  });
+
+  it("a code is not entered over a first one that another tab brought into use and saved meanwhile", async () => {
+    const { second } = await twoLists();
+    await on(new Device(), async () => {
+      open(C);
+      breakOn(/POST .my-boards/, "down");
+      expect((await createCode(client())).ok).toBe(false);
+      heal();
+      const found = await look(second);
+      const { id: list, state } = codeState();
+      expect(state).toBe("pending");
+      let entering: Promise<unknown> = Promise.resolve();
+      // The other tab has the lock and makes the list. The person saves the code there.
+      during(/POST .my-boards/, async () => void (entering = useCode(found, { evenUnsent: false }, client())));
+      await must(sync());
+      const first = shownCode();
+      expect([markCodeSaved(list), first === second]).toEqual([{ ok: true }, false]);
+      expect(await entering).toEqual(changed);
+      expect([shownCode(), codeState().id, codeState().saved]).toEqual([first, list, true]);
+      // The person sees it now, and can say yes again.
       await must(useCode(found, { evenUnsent: false }, client()));
       expect(shownCode()).toBe(second);
     });
@@ -2565,20 +2729,18 @@ describe("a page that shows another list than the one in use", () => {
   it("a new code that was shown for the first list is never used for the second one", async () => {
     const { first, second } = await twoLists();
     await on(laptop, async () => {
-      const shown = await prepareNewCode();
+      const shown = await prepare();
       await enter(second);
-      expect(await useNewCode(client())).toEqual(changed);
-      const again = await prepareNewCode();
-      expect([shown.ok, again.ok, again.ok && shown.ok && again.code !== shown.code]).toEqual([true, true, true]);
+      expect(await asked(async () => expect(await useNewCode(shown, client())).toEqual(changed))).toEqual([]);
       await enter(first);
-      const third = await prepareNewCode();
-      expect(third.ok && again.ok && third.code !== again.code).toBe(true);
+      expect(await asked(async () => expect(await useNewCode(shown, client())).toEqual(changed))).toEqual([]);
+      const third = await prepare();
       // Another list is in use before the page has the answer.
       during(/POST .my-boards.code/, async () => changeCode((s) => {
         Object.assign(s, { id: "another", code: second, list: EMPTY, todo: EMPTY, only: [A, B, D, app(1).c] });
         delete s.next;
       }));
-      expect(await useNewCode(client())).toEqual(changed);
+      expect(await useNewCode(third, client())).toEqual(changed);
     });
     expect(await listed(second)).toEqual([C]);
   });
@@ -2586,7 +2748,8 @@ describe("a page that shows another list than the one in use", () => {
   it("a new code that waits for the first list is not tried again for the second one", async () => {
     await pair();
     await on(laptop, async () => {
-      changeCode((s) => (s.next = s.code)); // sent before the page was loaded
+      const made = await prepare();
+      changeCode((s) => (s.next = made.code)); // sent before the page was loaded
       const request = laptop.locks.request.bind(laptop.locks);
       vi.spyOn(laptop.locks, "request").mockImplementationOnce((...args) => {
         changeCode((s) => {
@@ -2595,7 +2758,7 @@ describe("a page that shows another list than the one in use", () => {
         });
         return request(...args);
       });
-      expect(await asked(async () => expect(await useNewCode(server.client())).toMatchObject({ ok: false, code: "code_changed" }))).toEqual([]);
+      expect(await asked(async () => expect(await useNewCode(made, server.client())).toMatchObject({ ok: false, code: "code_changed" }))).toEqual([]);
       expect(readCode()?.next).toBeUndefined();
     });
   });
@@ -2603,8 +2766,7 @@ describe("a page that shows another list than the one in use", () => {
   it("the id stays with a new code for the same list, and another list has another one", async () => {
     const { second, page } = await twoLists();
     await on(laptop, async () => {
-      await prepareNewCode();
-      await must(useNewCode(client()));
+      await must(useNewCode(await prepare(), client()));
       expect(codeState().id).toBe(page);
       server.lists.delete((await keys(shownCode() ?? "")).hash);
       await sync();
@@ -2617,14 +2779,14 @@ describe("a page that shows another list than the one in use", () => {
   });
 
   it("a code that another tab stopped using is said as that, not as one that is being saved", async () => {
-    const { first, page } = await twoLists();
+    const { first, page, shown } = await twoLists();
     await on(laptop, async () => {
-      await prepareNewCode();
+      const made = await prepare();
       await must(stopCode(page, { evenUnsent: false }, client()));
       expect(codeState()).toMatchObject({ id: "", state: "off" });
-      const off = { ok: false, code: "code_off", message: "This browser does not use a code any more. Reload this page." };
+      const off = { ok: false, code: "code_off", message: "This browser does not use a code any more." };
       expect(markCodeSaved(page)).toEqual(off);
-      const work = [prepareNewCode, () => useNewCode(client()), () => joinDeviceBoards(page, client()), () => deleteList(page, client()), () => stopCode(page, { evenUnsent: false }, client())];
+      const work = [prepareNewCode, () => useNewCode(made, client()), () => joinDeviceBoards(shown, client()), () => deleteList(page, client()), () => stopCode(page, { evenUnsent: false }, client())];
       expect(await asked(async () => {
         for (const one of work) expect(await one()).toEqual(off);
       })).toEqual([]);
@@ -2661,12 +2823,12 @@ describe("AI apps in the list", () => {
       addApp(app(2, { off: true }));
       const start = server.sent.length;
       await enter(code);
-      expect(codeState().onlyHere).toEqual({ boards: [], apps: ["App 1"] });
+      expect(codeState().onlyHere).toEqual({ boards: [], apps: [{ id: app(1).c, name: "App 1" }] });
       expect((await listOf(code)).ai).toEqual([]);
       expect(server.sent.slice(start).filter((t) => t.includes("PUT"))).toEqual([]);
-      await must(joinDeviceBoards(codeState().id, server.client()));
+      await must(joinDeviceBoards(codeState(), server.client()));
       expect((await listOf(code)).ai).toEqual([app(1)]);
-      expect(codeState().onlyHere.apps).toEqual([]);
+      expect(appNames()).toEqual([]);
     });
   });
 
@@ -2679,7 +2841,7 @@ describe("AI apps in the list", () => {
       addApp(app(2), A);
       await must(sync());
       expect((await listOf(code)).ai).toEqual([app(2)]);
-      expect(codeState().onlyHere.apps).toEqual(["App 1"]);
+      expect(appNames()).toEqual(["App 1"]);
       expect(appsHere()).toEqual([app(1).c, app(2).c]);
     });
   });
@@ -2849,8 +3011,8 @@ describe("AI apps in the list", () => {
     const next = await on(laptop, async () => {
       end(1);
       addApp(app(21), A); // 20 entries, and one place is free
-      await prepareNewCode();
-      await must(useNewCode(server.client()));
+      const made = await prepare();
+      await must(useNewCode(made, server.client()));
       return shownCode() ?? "";
     });
     await on(phone, async () => {
@@ -2858,13 +3020,13 @@ describe("AI apps in the list", () => {
       await known(app(40));
       expect(await sync()).toMatchObject({ code: "code_ended" });
       await enter(next);
-      expect(codeState().onlyHere.apps).toEqual(["App 1", "App 40"]);
+      expect(appNames()).toEqual(["App 1", "App 40"]);
       breakOn(/GET .ai-connection/, "down");
-      expect(await joinDeviceBoards(codeState().id, server.client())).toMatchObject({ ok: false, code: "network" });
-      expect(codeState().onlyHere.apps).toEqual(["App 1", "App 40"]);
+      expect(await joinDeviceBoards(codeState(), server.client())).toMatchObject({ ok: false, code: "network" });
+      expect(appNames()).toEqual(["App 1", "App 40"]);
       heal();
-      await must(joinDeviceBoards(codeState().id, server.client()));
-      expect(codeState().onlyHere.apps).toEqual(["App 1"]);
+      await must(joinDeviceBoards(codeState(), server.client()));
+      expect(appNames()).toEqual(["App 1"]);
     });
     const list = await listOf(next);
     expect(list.ai.map((a) => a.c)).not.toContain(app(1).c);
@@ -2890,8 +3052,8 @@ describe("AI apps in the list", () => {
       changeCode((s) => Object.assign(s, { only: [app(40).c], list: { ...s.list, ai: twenty() } }));
       server.lists.clear();
       expect(await sync()).toMatchObject({ code: "code_ended" });
-      expect(await asked(() => must(joinDeviceBoards(codeState().id, server.client())))).toEqual([]);
-      expect(codeState().onlyHere.apps).toEqual([]);
+      expect(await asked(() => must(joinDeviceBoards(codeState(), server.client())))).toEqual([]);
+      expect(appNames()).toEqual([]);
     });
   });
 
@@ -2972,10 +3134,9 @@ describe("AI apps on two browsers", () => {
     return { code, c, token };
   }
   async function newCodeOnLaptop(): Promise<string> {
-    const got = await prepareNewCode();
-    if (!got.ok) throw new Error(got.code);
-    await must(useNewCode(client()));
-    return got.code;
+    const made = await prepare();
+    await must(useNewCode(made, client()));
+    return made.code;
   }
   // behind leaves the phone with the new code and the old secret of the app: the laptop replaced it after
   // the phone read the list.
@@ -3109,12 +3270,12 @@ describe("AI apps on two browsers", () => {
   it("a new code is not used when the new secrets cannot be planned", async () => {
     const { c } = await connected();
     await on(laptop, async () => {
-      const got = await prepareNewCode();
+      const made = await prepare();
       const before = shownCode();
       failWrites("kanished.ai.v1");
-      expect(await useNewCode(client())).toMatchObject({ ok: false, code: "browser_storage" });
+      expect(await useNewCode(made, client())).toMatchObject({ ok: false, code: "browser_storage" });
       vi.restoreAllMocks();
-      expect([got.ok, shownCode(), stepsOf("new-secret")]).toEqual([true, before, 0]);
+      expect([shownCode(), stepsOf("new-secret")]).toEqual([before, 0]);
       expect(await readAiApp(c, client())).toMatchObject({ app: { gone: false } });
     });
   });
@@ -3190,9 +3351,9 @@ describe("AI apps on two browsers", () => {
   it("an app that the server does not know, while a new code waits for its answer: said after one try", async () => {
     const { c } = await connected();
     await on(laptop, async () => {
-      await prepareNewCode();
+      const made = await prepare();
       breakOn(/POST .my-boards.code/, { status: 429, code: "rate_limited" });
-      expect(await useNewCode(client())).toMatchObject({ ok: false, code: "rate_limited" });
+      expect(await useNewCode(made, client())).toMatchObject({ ok: false, code: "rate_limited" });
       server.records.clear();
       // The list was read under the old code, and it has no other secret: the answer is sure.
       expect(await readAiApp(c, client())).toMatchObject({ ok: true, app: { gone: true } });
@@ -3270,11 +3431,11 @@ describe("AI apps on two browsers", () => {
       await must(stopCode(codeState().id, { evenUnsent: false }, client()));
       open(C, "owner", "Private");
       await enter(code);
-      expect(codeState().onlyHere.apps).toEqual(["Claude"]);
+      expect(appNames()).toEqual(["Claude"]);
     });
     await on(phone, async () => {
       await enter(code);
-      await must(joinDeviceBoards(codeState().id, client()));
+      await must(joinDeviceBoards(codeState(), client()));
     });
     return { code, c, token };
   }
@@ -3306,8 +3467,8 @@ describe("AI apps on two browsers", () => {
     const { code } = await joinedByPhone();
     await on(laptop, async () => {
       localStorage.setItem("kanished.ai.v1", JSON.stringify({ v: 2 }));
-      await prepareNewCode();
-      expect(await useNewCode(client())).toMatchObject({ ok: false, code: "list_newer" });
+      const made = await prepare();
+      expect(await useNewCode(made, client())).toMatchObject({ ok: false, code: "list_newer" });
       expect(shownCode()).toBe(code);
     });
   });
@@ -3359,8 +3520,8 @@ describe("AI apps on two browsers", () => {
       expect(await disconnectAiApp(c, client(), true)).toMatchObject({ ok: true, gone: true });
       await must(sync());
       await must(sync());
-      expect([listAiApps(), codeState().onlyHere.apps]).toEqual([{ ok: true, apps: [] }, []]);
-      await must(joinDeviceBoards(codeState().id, client()));
+      expect([listAiApps(), appNames()]).toEqual([{ ok: true, apps: [] }, []]);
+      await must(joinDeviceBoards(codeState(), client()));
       expect(listAiApps()).toEqual({ ok: true, apps: [] });
     });
     expect(await isOff(code, c)).toBe(false);
@@ -3434,16 +3595,16 @@ describe("AI apps on two browsers", () => {
   it("while a new code waits, the apps keep their secrets, and a disconnect goes on", async () => {
     const { code, c, token } = await connected();
     await on(laptop, async () => {
-      const got = await prepareNewCode();
+      const made = await prepare();
       breakOn(/POST .my-boards.code/, { status: 429, code: "rate_limited", retryAfter: 86_000 });
-      expect(await useNewCode(client())).toMatchObject({ ok: false, code: "rate_limited" });
+      expect(await useNewCode(made, client())).toMatchObject({ ok: false, code: "rate_limited" });
       const old = secretOf(c);
       expect(await asked(() => must(sync()))).toEqual(["GET /my-boards", "POST /my-boards/code"]);
       expect([stepsOf("new-secret"), secretOf(c), await knows(old)]).toEqual([1, old, true]);
       expect((await listOf(code)).ai.map((a) => a.x[1])).toEqual([old]);
       heal();
       await must(sync());
-      expect(shownCode()).toBe(got.ok && got.code);
+      expect(shownCode()).toBe(made.code);
       expect([await knows(old), await knows(secretOf(c)), await asApp(token)]).toEqual([false, true, [A]]);
       expect((await listOf(shownCode())).ai.map((a) => a.x[1])).toEqual([secretOf(c)]);
     });
@@ -3452,9 +3613,9 @@ describe("AI apps on two browsers", () => {
     await on(laptop, async () => {
       breakOn(/DELETE .ai-connection/, { status: 503, code: "storage_unavailable" });
       expect(await disconnectAiApp(next.c, client())).toMatchObject({ ok: true, later: true });
-      await prepareNewCode();
+      const made = await prepare();
       breakOn(/POST .my-boards.code/, { status: 429, code: "rate_limited", retryAfter: 86_000 });
-      expect(await useNewCode(client())).toMatchObject({ ok: false, code: "rate_limited" });
+      expect(await useNewCode(made, client())).toMatchObject({ ok: false, code: "rate_limited" });
       await must(sync());
       expect([codeState().changing, await isOff(next.code, next.c), stepsOf("disconnect")]).toEqual([true, true, 0]);
     });
@@ -3473,14 +3634,14 @@ describe("AI apps on two browsers", () => {
       if (!own.ok) throw new Error(own.code);
       await must(sync());
       expect((await listOf(code)).ai.map((a) => a.c)).toEqual([c]);
-      expect(codeState().onlyHere.apps).toEqual(["Own"]);
+      expect(appNames()).toEqual(["Own"]);
       open(D);
       changeCode((s) => Object.assign(s, { only: [...s.only, D], todo: EMPTY }));
       await must(setAiBoard(own.id, D, "read", client()));
       // Only a board that stays here makes the browser look into the list.
       expect(await asked(() => must(setAiBoard(own.id, A, "read", client())))).not.toContain("GET /my-boards");
       // The second yes takes both along.
-      await must(joinDeviceBoards(codeState().id, client()));
+      await must(joinDeviceBoards(codeState(), client()));
       expect((await listOf(code)).ai.map((a) => a.c).sort()).toEqual([c, own.id].sort());
       await must(setAiBoard(c, C, "read", client()));
     });
@@ -3521,7 +3682,7 @@ describe("AI apps on two browsers", () => {
       changeCode((s) => Object.assign(s, { only: [C, D], todo: EMPTY }));
       const own = await connectAiApp({ name: "Own", boards: [{ roomId: C, access: "read" }] }, client());
       if (!own.ok) throw new Error(own.code);
-      expect([codeState().onlyHere.apps, codeState().waiting]).toEqual([["Own"], 0]);
+      expect([appNames(), codeState().waiting]).toEqual([["Own"], 0]);
       await must(setAiBoard(own.id, D, "read", client()));
       // An app from before, that only the board says something about.
       addApp(app(1), C);
@@ -3530,16 +3691,16 @@ describe("AI apps on two browsers", () => {
       during(/PUT .my-boards/, async () => void removeRoom(C));
       await must(sync());
       expect((await listOf(code)).ai.map((a) => a.c)).toEqual([c]);
-      expect(codeState().onlyHere.apps.sort()).toEqual(["App 1", "Own"]);
+      expect(appNames().sort()).toEqual(["App 1", "Own"]);
     });
   });
 
   it("a secret for a new code that is given up is forgotten, but not one that the server may have or others may know", async () => {
     const { c, token } = await connected();
     const wait = async (): Promise<void> => {
-      await prepareNewCode();
+      const made = await prepare();
       breakOn(/POST .my-boards.code/, { status: 429, code: "rate_limited", retryAfter: 86_000 });
-      expect(await useNewCode(client())).toMatchObject({ ok: false, code: "rate_limited" });
+      expect(await useNewCode(made, client())).toMatchObject({ ok: false, code: "rate_limited" });
       expect(stepsOf("new-secret")).toBe(1);
     };
     const stop = () => stopCode(codeState().id, { evenUnsent: true }, client());
@@ -3568,8 +3729,8 @@ describe("AI apps on two browsers", () => {
       expect([await knows(old), secretOf(c), stepsOf("new-secret")]).toEqual([false, old, 1]);
       heal();
       breakOn(/my-boards/, "down"); // so that the new code waits and the step does not end before
-      await prepareNewCode();
-      await useNewCode(client());
+      const made = await prepare();
+      await useNewCode(made, client());
       await must(stop());
       heal();
       expect(stepsOf("new-secret")).toBe(1);
@@ -3654,9 +3815,9 @@ describe("AI apps on two browsers", () => {
       breakOn(/ai-connection/, "down");
       await newCodeOnLaptop();
       expect(stepsOf("new-secret")).toBe(1);
-      const got = await prepareNewCode();
+      const made = await prepare();
       breakOn(/POST .my-boards|ai-connection/, { status: 507, code: "storage_full" });
-      expect([got.ok, await useNewCode(client())]).toMatchObject([true, { ok: false, code: "storage_full" }]);
+      expect(await useNewCode(made, client())).toMatchObject({ ok: false, code: "storage_full" });
       expect([stepsOf("new-secret"), codeState().waiting]).toEqual([1, 1]);
       heal();
       await must(sync());
@@ -3799,6 +3960,82 @@ describe("leaving", () => {
     });
   });
 
+  it("deleting takes a board that only the list has into this browser first; when that fails, the list stays", async () => {
+    const code = await pair();
+    await on(phone, async () => {
+      open(C);
+      await must(sync());
+    });
+    phone.stored = []; // the phone is lost
+    await on(laptop, async () => {
+      const list = codeState().id;
+      expect(here()).toEqual([A, B]);
+      breakOn(/GET .my-boards/, { status: 503, code: "storage_unavailable" });
+      expect(await deleteList(list, server.client())).toMatchObject({ ok: false, code: "storage_unavailable" });
+      heal();
+      failWrites(ROOMS_KEY);
+      expect(await deleteList(list, server.client())).toMatchObject({ ok: false, code: "code_storage" });
+      vi.restoreAllMocks();
+      expect([codeState().state, here(), await listed(code)]).toEqual(["on", [A, B], [A, B, C]]);
+      await must(deleteList(list, server.client()));
+      expect([codeState().state, here(), server.lists.size]).toEqual(["off", [A, B, C], 0]);
+      expect(getRoom(C)).toMatchObject({ role: "owner", link: linkOf(C, "owner") });
+    });
+  });
+
+  it("deleting a list that another device deleted already stops the code here", async () => {
+    await pair();
+    await on(phone, () => must(deleteList(codeState().id, server.client())));
+    await on(laptop, async () => {
+      expect(await deleteList(codeState().id, server.client())).toEqual({ ok: true, gone: true });
+      expect([codeState().state, codeState().problem, here()]).toEqual(["off", null, [A, B]]);
+    });
+  });
+
+  it("deleting without an answer says that nobody knows, and stays a problem until a sync works or the code is another one", async () => {
+    await pair();
+    const later: Fault = { status: 429, code: "rate_limited", retryAfter: 60 };
+    await on(laptop, async () => {
+      const remove = () => deleteList(codeState().id, server.client());
+      // The second try, too, says nothing about the first one.
+      for (const second of ["down", later, { status: 502, code: "bad_response" }] as Fault[]) {
+        let first = true;
+        server.fault = (r) => {
+          if (!r.startsWith("DELETE")) return undefined;
+          const fault = first ? "down" : second;
+          first = false;
+          return fault;
+        };
+        const got = await remove();
+        expect(got).toMatchObject({ ok: false, unsure: true });
+        expect([codeState().state, codeState().problem?.code]).toEqual(["on", !got.ok && got.code]);
+        heal();
+        await must(sync());
+        expect(codeState().problem).toBeNull();
+      }
+      // A clear no is no doubt, and neither is a deletion that was never sent.
+      breakOn(/DELETE/, later);
+      expect(await remove()).toEqual(expect.not.objectContaining({ unsure: true }));
+      expect(codeState().problem).toBeNull();
+      breakOn(/GET/, "down");
+      expect(await remove()).toEqual(expect.not.objectContaining({ unsure: true }));
+      expect(codeState().problem?.code).toBe("network");
+    });
+  });
+
+  it("a problem of one list or code is none of the one that another tab took into use", async () => {
+    await pair();
+    await on(laptop, async () => {
+      server.fault = () => "down";
+      for (const change of [(s: CodeStore) => void (s.id = "another"), (s: CodeStore) => void (s.code = "X")]) {
+        await sync();
+        expect(codeState().problem?.code).toBe("network");
+        changeCode(change);
+        expect(codeState().problem).toBeNull();
+      }
+    });
+  });
+
   it("deleting that fails keeps the code, and a new code without an answer is deleted too", async () => {
     await pair();
     await on(laptop, async () => {
@@ -3806,9 +4043,9 @@ describe("leaving", () => {
       expect(await deleteList(codeState().id, server.client())).toMatchObject({ ok: false, code: "network" });
       expect(codeState().state).toBe("on");
       heal();
-      await prepareNewCode();
+      const made = await prepare();
       server.fault = (r, n) => (r.startsWith("POST") ? "lost" : r.startsWith("GET") && n > server.requests.lastIndexOf("POST /my-boards/code") && server.requests.includes("POST /my-boards/code") ? "down" : undefined);
-      expect(await useNewCode(server.client())).toMatchObject({ ok: false, code: "network" });
+      expect(await useNewCode(made, server.client())).toMatchObject({ ok: false, code: "network" });
       expect(codeState().changing).toBe(true);
       heal();
       await must(deleteList(codeState().id, server.client()));
@@ -3828,8 +4065,8 @@ describe("what a request and this browser hold", () => {
       const manage = (): string => (real.ok ? (readAiStore().ai.find((a) => a.c === real.id)?.x[1] ?? "") : "");
       const oldManage = manage();
       await must(sync());
-      await prepareNewCode();
-      await must(useNewCode(server.client()));
+      const made = await prepare();
+      await must(useNewCode(made, server.client()));
       const second = shownCode() ?? "";
       const q = await parseCode(second);
       server.fault = () => ({ status: 500, code: "internal", message: "boom" });
@@ -3987,9 +4224,9 @@ describe("startMyBoards", () => {
   });
 
   it("a new code that has to wait a day does not stop it", async () => {
-    await prepareNewCode();
+    const made = await prepare();
     server.fault = (r) => (r.startsWith("POST") ? { status: 429, code: "rate_limited", retryAfter: 86_000 } : undefined);
-    expect((await useNewCode(server.client())).ok).toBe(false);
+    expect((await useNewCode(made, server.client())).ok).toBe(false);
     start();
     expect(await tick(0)).toBe(2);
     open(C);

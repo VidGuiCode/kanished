@@ -10,6 +10,7 @@ import { promisify } from "node:util";
 import { expect, type Locator, type Page, type Request } from "@playwright/test";
 import { b64u } from "../src/crypto/b64u";
 import { parseAiToken } from "../src/crypto/ai";
+import { codeAuth, codeListKey, parseCode } from "../src/crypto/code";
 import { formatLink, parseLink } from "../src/crypto/link";
 import { deriveLinkSecret } from "../src/crypto/secrets";
 
@@ -44,6 +45,16 @@ export async function recordSecrets(link: string): Promise<void> {
   const k = params.get("k") ?? "";
   const t = params.get("t") ?? "";
   await appendFile(file, `${k}\n${t}\n`);
+}
+
+// recordCode appends a personal code to the secrets file the teardown scans for (P3-21): as it is shown, without
+// its dashes, the secret itself, the key of the list, and the value the server gets as the proof.
+export async function recordCode(code: string): Promise<void> {
+  const file = process.env.KANISHED_E2E_SECRETS;
+  if (file === undefined || file === "") return;
+  const secret = await parseCode(code);
+  const values = [code, code.replaceAll("-", ""), b64u(secret), b64u(await codeListKey(secret)), b64u(await codeAuth(secret))];
+  await appendFile(file, `${values.join("\n")}\n`);
 }
 
 // ownerLinkFromDevice reads the owner link of the (single) room from the device record the app

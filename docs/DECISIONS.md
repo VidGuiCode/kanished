@@ -26,7 +26,7 @@ a dependency or changing an approach described here. Never delete an entry; mark
 | govulncheck | v1.10.0 (pinned in `scripts/check.sh`) | dev tool, not in the binary | D-005 |
 | typescript 6.0.3, esbuild 0.28.2, vitest 5.1.2, @vitest/coverage-v8 5.1.2, eslint 10.15.0, typescript-eslint 8.74.0, @eslint/js 10.0.1, jsdom 29.0.0 | pinned in `web/package.json` | web dev tools, not shipped | D-004, D-007 |
 | actionlint | v1.7.12 (pinned in `scripts/check.sh`) | dev tool, not in the binary | D-005 |
-| `qrcode-generator` | 2.0.4 (pinned in `web/package.json`) | QR codes on the key card, bundled in the web app | D-013 |
+| `qrcode-generator` | 2.0.4 (pinned in `web/package.json`) | dev tool: the tests compare our QR encoder with it; not shipped | D-035 |
 | `@playwright/test` | 1.65.1 (pinned in `web/package.json`) | browser end-to-end tests (P1-13), dev tool, not shipped | D-014 |
 
 ## Stack and build
@@ -89,7 +89,7 @@ a dependency or changing an approach described here. Never delete an entry; mark
 
 
 ### D-013 QR codes with qrcode-generator
-- **Date:** 2026-11-28 · **Task:** P1-09 · **Status:** accepted
+- **Date:** 2026-11-28 · **Task:** P1-09 · **Status:** superseded by D-035
 - **Decision:** the key card draws QR codes with `qrcode-generator` 2.0.4 (MIT, no dependencies,
   pinned in `web/package.json`), using only the module matrix (`addData`, `make`,
   `getModuleCount`, `isDark`); the SVG is built with `createElementNS`. Its `createImgTag` /
@@ -330,6 +330,20 @@ compaction to delete old events and reclaim space. New events must fit the room 
 - **Consequences:** the request log is the only trace of a message that the SDK refuses. The MCP
   specification asks servers to check `Origin`; whoever adds a credential that a browser sends by itself has
   to add that check first.
+
+### D-035 Our own QR encoder; qrcode-generator only checks it
+- **Date:** 2026-12-24 · **Task:** P3-21 · **Status:** accepted · supersedes D-013
+- **Decision:** `web/src/ui/qr-code.ts` makes the QR codes: bytes only, error correction level M, versions 1 to
+  40. `ui/qr.ts` draws them with `createElementNS` as before. `qrcode-generator` 2.0.4 is a dev dependency; the
+  tests compare every module with it, for the shortest and the longest text of every version and for 200 random
+  texts.
+- **Reason:** the library took 8 KB of the 150 KB the web app may have, most of it for things the app does not use:
+  other levels and modes, GIF, HTML and ASCII pictures. Our part takes 1.5 KB, and the web app has no runtime
+  dependency left. The risk that D-013 names, a wrong encoder, is what the comparison is for.
+- **Consequences:** the picture of a link is the same as before. For that the encoder keeps two habits of the
+  library: a character is one byte (Latin-1; links are ASCII), and the points that choose the mask differ a little
+  from the standard, which changes the picture but not whether it can be read. A text of more than 2331 characters
+  throws an error; no link is near that.
 
 ## Workflow
 

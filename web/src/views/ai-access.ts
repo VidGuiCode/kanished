@@ -27,6 +27,7 @@ import {
   watchAiApps,
 } from "../device/ai";
 import type { AiAccess, AiApp, AiAppBoard, AiFailure, AiLeft, AiResult } from "../device/ai";
+import { codeState, watchMyBoards } from "../device/my-boards";
 import { listRooms } from "../device/rooms";
 import type { DeviceRoom } from "../device/rooms";
 import { MAX_MEMBER_NAME } from "../model/types";
@@ -34,9 +35,10 @@ import { codePoints, trimAscii } from "../model/validate";
 import type { RoomSession } from "../room/session";
 import { announce, announceAlert } from "../ui/announce";
 import { confirmDialog } from "../ui/dialog";
-import { clear, h } from "../ui/dom";
+import { clear, h, textButton } from "../ui/dom";
 import { fieldError } from "../ui/field-error";
 import { captureFocus, nothingFocused, restoreFocus } from "../ui/focus-keep";
+import { onEnter } from "../ui/keys";
 import { renderEmpty, renderLoading } from "../ui/states";
 import { formatDate } from "../ui/time";
 import { aiAddress, aiSnippets, CLAUDE_AI_LATER } from "./snippets";
@@ -86,10 +88,11 @@ export interface AiAccessView {
 let viewSeq = 0;
 
 // renderAiAccess builds the part. onStep says when a step (the form or a token) wants the page for
-// itself; onChanged says that tokens of this board may have changed. api is a testing seam.
+// itself; onChanged says that tokens of this board may have changed; onCode opens the page of the personal
+// code. api is a testing seam.
 export function renderAiAccess(
   session: RoomSession,
-  o: { onStep: (active: boolean) => void; onChanged: () => void; api?: ApiClient },
+  o: { onStep: (active: boolean) => void; onChanged: () => void; onCode?: () => void; api?: ApiClient },
 ): AiAccessView {
   const api = o.api ?? new Client();
   const id = `ai-${++viewSeq}`;
@@ -111,8 +114,7 @@ export function renderAiAccess(
   const title = h("h3", { id: `${id}-title`, class: "ai-title", tabindex: "-1" }, "Claude and other web apps");
   const leftSlot = h("div", { class: "ai-left-slot" });
   const listSlot = h("div", { class: "ai-list-slot" });
-  const start = h("button", { type: "button", class: "ai-connect" }, "Connect an AI app");
-  start.addEventListener("click", () => openForm());
+  const start = textButton("Connect an AI app", "ai-connect", () => openForm());
   const mayConnect = rooms().some(mayAllow);
   const startNote = h("p", { id: `${id}-start`, class: "hint ai-start-note" });
   const home = h("div", { class: "ai-home" }, listSlot, h("div", { class: "ai-start" }, start, startNote));
@@ -246,11 +248,7 @@ export function renderAiAccess(
     };
     connect.addEventListener("click", () => void submit());
     cancel.addEventListener("click", back);
-    name.addEventListener("keydown", (ev) => {
-      if (ev.key !== "Enter") return;
-      ev.preventDefault();
-      void submit();
-    });
+    onEnter(name, () => void submit());
     // Escape closes the form first, the page after it.
     form.addEventListener("keydown", (ev) => {
       if (ev.key !== "Escape" || ev.defaultPrevented || making) return;
@@ -296,7 +294,7 @@ export function renderAiAccess(
     roomId: string;
     choice(): Choice;
     set(choice: Choice): void;
-    note(text: string, error?: boolean, retry?: () => void): void;
+    note(text: string, error?: boolean, retry?: () => void, label?: string): void;
     focus(): void;
   }
 
@@ -333,12 +331,12 @@ export function renderAiAccess(
       roomId: b.roomId,
       choice: () => select.value as Choice,
       set: place,
-      note: (text, error = false, retry) => {
+      note: (text, error = false, retry, label = "Try again") => {
         note.classList.toggle("is-error", error);
         note.replaceChildren(text === "" ? rest : text);
         if (retry === undefined) return;
         // The key of the list box: when the rows are made new, the focus stays in this row.
-        const button = h("button", { type: "button", class: "retry-button", "aria-label": `Try again: ${shown}`, "data-focus-key": `${id}:${b.roomId}` }, "Try again");
+        const button = h("button", { type: "button", class: "retry-button", "aria-label": `${label}: ${shown}`, "data-focus-key": `${id}:${b.roomId}` }, label);
         button.addEventListener("click", () => {
           select.focus();
           retry();
@@ -575,7 +573,9 @@ export function renderAiAccess(
             picker?.update();
             void save(row, saved, open);
           };
-          row.note(result.message, true, shut ? undefined : again); // a closed board is opened by a choice only
+          // The person first adds such a board to the list, on the page of the code.
+          if (result.code === "ai_only_here" && o.onCode !== undefined) row.note(result.message, true, o.onCode, "Your code");
+          else row.note(result.message, true, shut ? undefined : again); // a closed board is opened by a choice only
           announceAlert(result.message);
           break;
         }
@@ -604,7 +604,7 @@ export function renderAiAccess(
 
     // act runs one of the two buttons after its question.
     async function act(button: HTMLButtonElement, doing: string, question: Parameters<typeof confirmDialog>[0] | null, work: () => Promise<void>): Promise<void> {
-      if (question !== null && !(await confirmDialog(question).catch(() => false))) return;
+      if (question !== null && !(await confirmDialog(question))) return;
       if (closed || acting) return;
       clear(problem);
       const label = button.textContent ?? "";
@@ -662,8 +662,7 @@ export function renderAiAccess(
     const result = listAiApps();
     if (!result.ok) {
       cards.clear();
-      const retry = h("button", { type: "button", class: "retry-button" }, "Try again");
-      retry.addEventListener("click", renderList);
+      const retry = textButton("Try again", "retry-button", renderList);
       listSlot.replaceChildren(h("p", { class: "ai-app-line" }, h("span", { class: "state-error-inline" }, result.message), retry));
       return;
     }
@@ -774,10 +773,19 @@ export function renderAiAccess(
     reload = true;
     after(RELOAD_MS, () => {
       reload = false;
+      const hadFocus = el.contains(document.activeElement);
       renderList();
+      if (hadFocus && nothingFocused()) title.focus();
     });
   };
   const stopWatch = watchAiApps(refresh);
+  // The sync of the person's list ends an app that another browser disconnected, and when the list has ended this
+  // browser can lose an app. Only then: a sync that changes nothing must not read every app again.
+  const looks = (): string => JSON.stringify([listAiApps(), codeState().state]);
+  let seen = looks();
+  const stopCode = watchMyBoards(() => {
+    if (seen !== (seen = looks())) refresh();
+  });
   const online = (): void => {
     if (hasAiSteps()) void finish();
     else if ([...cards.values()].some((c) => c.outdated())) refresh();
@@ -804,6 +812,7 @@ export function renderAiAccess(
       once?.wipe();
       once = null;
       stopWatch();
+      stopCode();
       window.removeEventListener("online", online);
       for (const timer of timers) clearTimeout(timer);
       timers.clear();

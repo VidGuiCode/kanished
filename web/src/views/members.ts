@@ -7,7 +7,6 @@ import { updateRoom } from "../device/rooms";
 import { memberLabel } from "../model/derived";
 import { T_MEMBER_RENAMED } from "../model/types";
 import type { Member } from "../model/types";
-import { codePoints, trimAscii } from "../model/validate";
 import type { RoomSession } from "../room/session";
 import { renderAvatar } from "../ui/avatar";
 import { h } from "../ui/dom";
@@ -147,15 +146,13 @@ async function changeName(session: RoomSession, refresh: () => void, report: (me
     confirmLabel: "Save",
     messages: { empty: "Enter your name.", tooLong: "Use at most 40 characters." },
   });
-  if (name === null) return;
-  const t = trimAscii(name);
-  if (t === "" || codePoints(t) > MAX_MEMBER_NAME || t === current) return;
-  const res = await session.send(T_MEMBER_RENAMED, { memberId: session.memberId, name: t });
+  if (name === null || name === current) return;
+  const res = await session.send(T_MEMBER_RENAMED, { memberId: session.memberId, name });
   if (!res.ok) {
     report(res.message); // offline or refused: one line, the panel stays usable
     return;
   }
   report("");
-  updateRoom(session.roomId, { memberName: t }); // storage optional: failure ignored
+  updateRoom(session.roomId, { memberName: name }); // storage optional: failure ignored
   refresh();
 }

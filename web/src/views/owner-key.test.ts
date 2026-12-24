@@ -1,7 +1,14 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { formatLink } from "../crypto/link";
+import type { CodeState } from "../device/my-boards";
+import { saveRoom } from "../device/rooms";
 import type { DeviceRoom } from "../device/rooms";
 import { openOwnerKeyDialog, roomKeyJson, shouldShowOwnerKeyReminder } from "./owner-key";
 import { TEST_ROOM } from "../testutil/fakes";
+
+const m = vi.hoisted(() => ({ state: {} as Partial<CodeState>, kept: "no", only: false, openSaveCode: vi.fn() }));
+vi.mock("../device/my-boards", () => ({ codeState: () => m.state, boardKept: () => m.kept, isOnlyHere: () => m.only }));
+vi.mock("./save-code", () => ({ openSaveCode: m.openSaveCode }));
 
 const HOST = "http://localhost:8080";
 const OWNER_LINK = `${HOST}/r/${TEST_ROOM}#k=${"A".repeat(43)}&t=${"B".repeat(43)}`;
@@ -43,15 +50,17 @@ describe("roomKeyJson", () => {
 });
 
 describe("shouldShowOwnerKeyReminder", () => {
-  it("owner without saved key and without dismissal → true; each flag alone → false; non-owner → false; no record (storage blocked) → true unless dismissed in-page", () => {
-    expect(shouldShowOwnerKeyReminder("owner", rec(), false)).toBe(true);
-    expect(shouldShowOwnerKeyReminder("owner", rec({ ownerKeySaved: true }), false)).toBe(false);
-    expect(shouldShowOwnerKeyReminder("owner", rec({ ownerKeyReminderOff: true }), false)).toBe(false);
-    expect(shouldShowOwnerKeyReminder("owner", rec(), true)).toBe(false);
-    expect(shouldShowOwnerKeyReminder("edit", rec({ role: "edit" }), false)).toBe(false);
-    expect(shouldShowOwnerKeyReminder("view", rec({ role: "view" }), false)).toBe(false);
-    expect(shouldShowOwnerKeyReminder("owner", null, false)).toBe(true);
-    expect(shouldShowOwnerKeyReminder("owner", null, true)).toBe(false);
+  it("owner without saved key and without dismissal → true; each flag alone → false; non-owner → false; no record (storage blocked) → true unless dismissed in-page; a saved code that keeps the board, now or with the next sync → false (P3-21)", () => {
+    expect(shouldShowOwnerKeyReminder("owner", rec(), false, "no")).toBe(true);
+    expect(shouldShowOwnerKeyReminder("owner", rec({ ownerKeySaved: true }), false, "no")).toBe(false);
+    expect(shouldShowOwnerKeyReminder("owner", rec({ ownerKeyReminderOff: true }), false, "no")).toBe(false);
+    expect(shouldShowOwnerKeyReminder("owner", rec(), true, "no")).toBe(false);
+    expect(shouldShowOwnerKeyReminder("edit", rec({ role: "edit" }), false, "no")).toBe(false);
+    expect(shouldShowOwnerKeyReminder("view", rec({ role: "view" }), false, "no")).toBe(false);
+    expect(shouldShowOwnerKeyReminder("owner", null, false, "no")).toBe(true);
+    expect(shouldShowOwnerKeyReminder("owner", null, true, "no")).toBe(false);
+    expect(shouldShowOwnerKeyReminder("owner", rec(), false, "yes")).toBe(false);
+    expect(shouldShowOwnerKeyReminder("owner", rec(), false, "soon")).toBe(false);
   });
 });
 
@@ -94,6 +103,7 @@ describe("openOwnerKeyDialog", () => {
     expect(onSaved).toHaveBeenCalledTimes(1); // already saved by the copy
 
     (document.querySelector(".owner-key-download") as HTMLElement).click();
+    expect(document.querySelector(".owner-key-download")?.textContent).toBe("Downloaded");
     expect(onSaved).toHaveBeenCalledTimes(1);
     expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
   });
@@ -152,5 +162,79 @@ describe("openOwnerKeyDialog", () => {
     expect(document.activeElement).toBe(field);
     expect([field.selectionStart, field.selectionEnd]).toEqual([0, OWNER_LINK.length]);
     expect(onSaved).not.toHaveBeenCalled();
+  });
+});
+
+describe("the personal code in the owner-key dialog (P3-21)", () => {
+  const OFF = { state: "off", saved: false, problem: null } as const;
+  const ONE = "Save one code for all your boards";
+  const THIS = "Save your personal code";
+  const linkOf = (host: string): string => formatLink({ host, roomId: TEST_ROOM, key: new Uint8Array(32).fill(1), secret: new Uint8Array(32).fill(2) });
+  const link = linkOf(location.origin);
+  const text = (): string => document.querySelector(".owner-key-dialog")?.textContent ?? "";
+  const offer = (): HTMLButtonElement | null => document.querySelector(".owner-key-code");
+  const open = (onCodeClosed?: () => void): void =>
+    openOwnerKeyDialog({ roomName: "Alpha", ownerLink: link, host: location.origin, roomId: TEST_ROOM, onSaved: vi.fn(), onCodeClosed });
+
+  beforeEach(() => {
+    Object.assign(m, { state: OFF, kept: "no", only: false });
+    m.openSaveCode.mockReset();
+    saveRoom(rec({ host: location.origin, link }));
+  });
+  afterEach(() => {
+    (document.querySelector(".dialog-cancel") as HTMLElement | null)?.click();
+    document.body.replaceChildren();
+    localStorage.clear();
+  });
+
+  it.each<[string, object, string]>([
+    ["no code", { state: OFF }, ONE],
+    ["a first code that was refused", { state: { ...OFF, problem: { code: "rate_limited", message: "" } } }, ONE],
+    ["a code that nobody saved", { state: { ...OFF, state: "on" } }, THIS],
+    ["a first code that is being saved", { state: { ...OFF, state: "pending" } }, THIS],
+    ["a saved code", { state: { ...OFF, state: "on", saved: true }, kept: "yes" }, ""],
+    ["a board that stays only here", { state: { ...OFF, state: "on" }, only: true }, ""],
+    ["a list that has ended", { state: { ...OFF, state: "ended" } }, ""],
+    ["a list of a newer version", { state: { ...OFF, problem: { code: "list_newer", message: "" } } }, ""],
+    ["a browser that saves nothing", { state: { ...OFF, problem: { code: "code_storage", message: "" } } }, ""],
+  ])("%s", (_, given, label) => {
+    Object.assign(m, given);
+    open();
+    expect(offer()?.textContent ?? "").toBe(label);
+    // The offer is first, and it is the one filled button.
+    expect(document.activeElement).toBe(label === "" ? document.querySelector(".dialog-cancel") : offer());
+    expect(document.querySelector(".owner-key-or")?.textContent ?? "").toBe(label === "" ? "" : "Or save only this board");
+  });
+
+  it("offers no code for a room that this browser does not remember, or that is on another server", () => {
+    localStorage.clear();
+    open();
+    expect(offer()).toBeNull();
+    (document.querySelector(".dialog-cancel") as HTMLElement).click();
+    saveRoom(rec({ host: "https://other.example.com", link: linkOf("https://other.example.com") }));
+    open();
+    expect(offer()).toBeNull();
+  });
+
+  it("the offer closes this dialog and opens the one of the code", () => {
+    const closed = vi.fn();
+    open(closed);
+    offer()?.click();
+    expect(document.querySelector(".dialog")).toBeNull();
+    expect(m.openSaveCode).toHaveBeenCalledWith({ onClosed: closed });
+  });
+
+  it("says that the code keeps the key only when the list has it", () => {
+    m.kept = "yes";
+    m.state = { ...OFF, state: "on", saved: true };
+    open();
+    expect(text()).toContain("Your personal code keeps this key too.");
+    expect(text()).not.toContain("It is stored only in this browser.");
+    expect(document.querySelector(".dialog-warning")?.textContent).toBe("If you lose both this key and your personal code, nobody can recover it.");
+    (document.querySelector(".dialog-cancel") as HTMLElement).click();
+    m.kept = "soon"; // not there yet
+    open();
+    expect(text()).toContain("It is stored only in this browser.");
+    expect(document.querySelector(".dialog-warning")?.textContent).toBe("If you lose the owner key, nobody can recover it.");
   });
 });

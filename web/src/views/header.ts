@@ -17,14 +17,13 @@ import type { DeviceRoom } from "../device/rooms";
 import { archivedCards } from "../model/derived";
 import type { CardSort } from "../model/filter";
 import { getOwn } from "../model/records";
-import { codePoints, trimAscii } from "../model/validate";
 import type { BoardState } from "../model/types";
-import { T_ROOM_RENAMED } from "../model/types";
+import { MAX_ROOM_NAME, T_ROOM_RENAMED } from "../model/types";
 import type { RoomSession } from "../room/session";
 import { renderAvatar } from "../ui/avatar";
 import { renderBrandMark } from "../ui/brand";
 import { clear, h } from "../ui/dom";
-import { openDialog } from "../ui/dialog";
+import { promptDialog } from "../ui/dialog";
 import { renderIcon } from "../ui/icon";
 import { openMenu } from "../ui/menu";
 import type { MenuItem } from "../ui/menu";
@@ -32,10 +31,10 @@ import { isPhoneLayout } from "../ui/media";
 import { formatDate } from "../ui/time";
 import { renderAvatarStack } from "./online";
 import type { Presence } from "./online";
+import { SORT_LABELS } from "./filter-bar";
 import { openShareDialog } from "./share";
 
 const ROLE_BADGE: Record<string, string> = { owner: "Owner", edit: "Can edit", view: "View only" };
-const MAX_ROOM_NAME = 100; // code points (PROTOCOL.md §4.3)
 
 // What the two AI connector states mean (FR-TOKEN-05, OQ-09): the badge's tooltip and the words a
 // screen reader gets after the badge text.
@@ -46,8 +45,6 @@ export const CONNECTOR_USED_HELP =
 // The sentence of the owner-key reminder (FR-ROOM-03): the chip's tooltip and what a screen
 // reader hears after "Key not saved".
 export const OWNER_KEY_HELP = "You own this room only in this browser. Save your owner key so you don't lose it.";
-
-export const SORT_LABELS: Record<CardSort, string> = { manual: "Manual order", priority: "Priority", due: "Due date" };
 
 // HeaderActions is what the Room menu can do. The board owns the panels, the pages and the filter;
 // the header only shows the ways to them.
@@ -62,7 +59,8 @@ export interface HeaderActions {
   // Filters and Sort are in the menu on a phone, where the filter bar has no row of its own.
   filters?: { open(): void; count(): number; sort(): CardSort; setSort(sort: CardSort): void };
   // The owner key (FR-ROOM-03), owner only. reminder says whether this device still reminds
-  // (the key is not saved and the reminder was not dismissed); saved whether the key was saved.
+  // (the key is not saved and the reminder was not dismissed); saved whether the key was saved, or a
+  // personal code keeps it too.
   ownerKey?: { reminder(): boolean; saved(): boolean; open(): void; dismiss(): void };
 }
 
@@ -433,56 +431,20 @@ function headerIcon(name: Parameters<typeof renderIcon>[0]): SVGSVGElement {
 }
 
 // renameRoom opens the rename dialog (owner only): trimmed, 1–100 code points, unchanged → nothing
-// sent; then session.send("room.renamed", …) — a refusal shows its message in the dialog's error
-// line and the dialog stays open.
+// sent; then session.send("room.renamed", …). A refusal shows in the dialog, which stays open.
 async function renameRoom(session: RoomSession, current: string): Promise<void> {
-  const input = h("input", { type: "text", class: "dialog-input", id: "rename-input", "aria-label": "Room name" });
-  input.value = current;
-  const error = h("p", { class: "dialog-error", role: "alert" });
-  error.style.display = "none";
-  const cancel = h("button", { type: "button", class: "dialog-cancel" }, "Cancel");
-  const confirm = h("button", { type: "button", class: "dialog-confirm" }, "Rename");
-  const body = h(
-    "div",
-    { class: "dialog-body" },
-    h("label", { class: "dialog-label", for: "rename-input" }, "Room name"),
-    input,
-    error,
-    h("div", { class: "dialog-actions" }, cancel, confirm),
-  );
-  const dialog = openDialog("Rename room", body, input, () => dialog.close());
-  const submit = async (): Promise<void> => {
-    const value = trimAscii(input.value);
-    if (value === "") {
-      error.textContent = "Enter a name.";
-      error.style.display = "";
-      input.focus();
-      return;
-    }
-    if (codePoints(value) > MAX_ROOM_NAME) {
-      error.textContent = "Use at most 100 characters.";
-      error.style.display = "";
-      input.focus();
-      return;
-    }
-    if (value === current) {
-      dialog.close();
-      return;
-    }
-    const res = await session.send(T_ROOM_RENAMED, { name: value });
-    if (!res.ok) {
-      error.textContent = res.message;
-      error.style.display = "";
-      return;
-    }
-    dialog.close();
-  };
-  cancel.addEventListener("click", () => dialog.close());
-  confirm.addEventListener("click", () => void submit());
-  input.addEventListener("keydown", (ev) => {
-    if ((ev as KeyboardEvent).key === "Enter") {
-      ev.preventDefault();
-      void submit();
-    }
+  await promptDialog({
+    title: "Rename room",
+    label: "Room name",
+    initial: current,
+    inputId: "rename-input",
+    maxCodePoints: MAX_ROOM_NAME,
+    confirmLabel: "Rename",
+    messages: { empty: "Enter a name.", tooLong: "Use at most 100 characters." },
+    send: async (name) => {
+      if (name === current) return null;
+      const res = await session.send(T_ROOM_RENAMED, { name });
+      return res.ok ? null : res.message;
+    },
   });
 }

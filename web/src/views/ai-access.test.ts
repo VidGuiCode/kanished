@@ -9,6 +9,7 @@ import { formatLink, parseLink } from "../crypto/link";
 import { hashSecret, newSecret } from "../crypto/secrets";
 import { aiTokenShown, connectAiApp, LANDED_MS, listAiApps } from "../device/ai";
 import { changeAiStore, readAiStore } from "../device/ai-store";
+import { changeCode, noteChange } from "../device/code";
 import { getRoom, saveRoom } from "../device/rooms";
 import type { RoomSession } from "../room/session";
 import { FakeServer } from "../testutil/ai-server";
@@ -54,11 +55,13 @@ async function addBoard(roomId: string, role: "view" | "edit" | "owner" = "owner
   });
 }
 
+let codePages = 0;
+
 function mount(role: "owner" | "edit" = "owner"): void {
   const session = makeFakeSession(makeState(), role) as unknown as RoomSession;
   steps.length = 0;
-  changed = 0;
-  view = renderAiAccess(session, { onStep: (on) => steps.push(on), onChanged: () => void changed++, api: server.client() });
+  changed = codePages = 0;
+  view = renderAiAccess(session, { onStep: (on) => steps.push(on), onChanged: () => void changed++, onCode: () => void codePages++, api: server.client() });
   document.body.append(view.el);
 }
 
@@ -124,6 +127,44 @@ afterEach(() => {
   vi.useRealTimers();
   document.body.replaceChildren();
   localStorage.clear();
+});
+
+describe("what the sync of the person's list changes (P3-21)", () => {
+  const list = { v: 1 as const, boards: [], gone: [], ai: [] };
+  const settled = (): Promise<unknown> => new Promise((resolve) => setTimeout(resolve, 400));
+  const lineShows = (text: string): Promise<void> => waitUntil(() => texts(".ai-app-line").some((t) => t.includes(text)), text);
+
+  it("an app that another browser disconnected leaves the page, and a sync without a change asks nothing", async () => {
+    await connected();
+    const before = server.requests.length;
+    noteChange();
+    await settled();
+    expect(server.requests).toHaveLength(before);
+    need(".ai-disconnect").focus();
+    changeAiStore((s) => {
+      for (const a of s.ai) a.off = true;
+    });
+    noteChange();
+    await waitUntil(() => q(".ai-app") === null, "the page without the app");
+    expect(need(".ai-list-slot").textContent).toContain(AI_NONE);
+    expect(document.activeElement).toBe(need(".ai-title"));
+  });
+
+  it("when the list has ended, an app that this browser lost can only be removed", async () => {
+    const id = await connected();
+    changeCode((s) => Object.assign(s, { code: "7K3M-9QTX-ABCD-0011-5678-WXYZ-12FG", saved: true, list }));
+    noteChange();
+    await settled();
+    server.records.clear();
+    changeCode((s) => {
+      delete s.code;
+      Object.assign(s, { ended: true, only: [id] });
+    });
+    noteChange();
+    await lineShows("cannot manage this AI app any more");
+    expect(need(".ai-disconnect").textContent).toBe("Remove");
+    expect(need(".ai-new-token").hidden).toBe(true);
+  });
 });
 
 describe("before anything is connected", () => {
@@ -608,6 +649,19 @@ describe("a connected app", () => {
     await waitUntil(() => note(A) === "Saved", "Saved");
     expect(tokens(A).map((t) => t.rights)).toEqual(["read"]);
     expect(Array.from(select(A).options).map((x) => x.value)).toEqual(["none", "read", "edit"]);
+  });
+
+  it("a board that is only on this device leads to the page of the code, not to another try", async () => {
+    await connected({ [A]: "edit" });
+    changeCode((s) => (s.only = [B]));
+    pick(B, "read");
+    await waitUntil(() => note(B) !== "Saving…", "the reason");
+    expect(note(B)).toBe(`${messageFor("ai_only_here")}Your code`);
+    expect([select(B).value, tokens(B)]).toEqual(["none", []]);
+    const way = row(B).querySelector<HTMLElement>(".retry-button");
+    expect(way?.getAttribute("aria-label")).toBe("Your code: Beta");
+    way?.click();
+    expect(codePages).toBe(1);
   });
 
   it("a change that the server refused shows the old state", async () => {

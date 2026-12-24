@@ -3,6 +3,7 @@
 // (views/ai-access.ts) use the same panel. It never stores the token; wipe() empties every place that
 // held it, also in nodes that are out of the page already.
 import { announce } from "../ui/announce";
+import { copyText } from "../ui/copy";
 import { h } from "../ui/dom";
 import type { Snippet } from "./snippets";
 
@@ -60,11 +61,7 @@ export function renderTokenOnce(o: {
     button.addEventListener("click", () => {
       const value = text();
       if (value === "") return;
-      if (navigator.clipboard === undefined) {
-        byHand();
-        return;
-      }
-      void navigator.clipboard.writeText(value).then(() => {
+      const copied = (): void => {
         if (closed) return;
         note.textContent = "";
         button.textContent = "Copied";
@@ -74,7 +71,8 @@ export function renderTokenOnce(o: {
           button.textContent = "Copy";
         }, 2000);
         timers.add(timer);
-      }, byHand);
+      };
+      copyText(value, copied, byHand);
     });
     return { button, note };
   }

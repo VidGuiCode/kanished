@@ -32,13 +32,16 @@ export function buildSectionContext(session: RoomSession, cardId: string): CardS
 }
 
 // renderSection builds a panel section: a <section aria-labelledby> with an <h3> heading and the
-// given children.
-export function renderSection(title: string, ...children: Node[]): HTMLElement {
+// given children; null stands for one that is not there.
+export function renderSection(title: string, ...children: (Node | null)[]): HTMLElement {
   const id = `card-section-${title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
-  const section = h("section", { class: "card-section", "aria-labelledby": id });
-  section.append(h("h3", { id }, title));
-  section.append(...children);
-  return section;
+  return h("section", { class: "card-section", "aria-labelledby": id }, h("h3", { id }, title), ...children);
+}
+
+// cardSection returns a section of the open panel by the name its heading gives it ("checklist",
+// "blocked-by"), or null.
+export function cardSection(name: string): HTMLElement | null {
+  return document.querySelector(`.card-panel section[aria-labelledby="card-section-${name}"]`);
 }
 
 // withAction puts the button that changes a section at the end of its heading's line (P2-FIX-50):
