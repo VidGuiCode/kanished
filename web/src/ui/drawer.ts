@@ -16,6 +16,7 @@ import { listen } from "../listen";
 import { closeDialogsOf } from "./dialog";
 import { h } from "./dom";
 import { focusKeySelector } from "./focus-keep";
+import { addLayer } from "./layers";
 import { isPhoneLayout } from "./media";
 import { closeMenuOf } from "./menu";
 import { leave } from "./motion";
@@ -202,6 +203,7 @@ export function openDrawer(panel: HTMLElement, close: () => void): () => void {
     },
   });
   const unregister = registerPanel(close);
+  const gone = addLayer(close);
   stack.push(drawer);
   sync();
 
@@ -210,6 +212,7 @@ export function openDrawer(panel: HTMLElement, close: () => void): () => void {
     if (released) return;
     released = true;
     unregister();
+    gone();
     // A question that was asked from this drawer goes with it (P2-FIX-32): "Delete card?" must
     // never stand alone over the board after its card closed.
     closeDialogsOf(panel);

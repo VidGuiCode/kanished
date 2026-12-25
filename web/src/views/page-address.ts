@@ -7,6 +7,8 @@
 // The board follows a PageAddress and never touches the history itself: views/room.ts gives it
 // the address of the browser, a test (or a board without a router) the one that lives in memory.
 
+import { leavePage, onPage } from "../ui/layers";
+
 export type RoomPage = "board" | "tokens";
 
 export type PageAddress = {
@@ -80,7 +82,7 @@ export function historyAddress(roomId: string): HistoryAddress {
   const current = (): RoomPage => pageOfPath(location.pathname);
   return {
     current,
-    show(page) {
+    show: (page) => onPage(() => {
       if (page === current()) {
         listeners.tell(page);
         return;
@@ -93,13 +95,13 @@ export function historyAddress(roomId: string): HistoryAddress {
       if (pushedHere(history.state)) {
         // The board is one step back. The browser reports the step (popstate), the router renders
         // and the room view calls changed().
-        history.back();
+        leavePage();
         return;
       }
       // The tokens page was opened by its address: there is no board entry to go back to.
       history.replaceState(null, "", roomPath(roomId, "board") + location.hash);
       listeners.tell("board");
-    },
+    }),
     onChange: listeners.add,
     changed() {
       listeners.tell(current());

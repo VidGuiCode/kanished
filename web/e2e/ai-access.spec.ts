@@ -8,7 +8,7 @@ import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import { b64u } from "../src/crypto/b64u";
 import { parseAiToken } from "../src/crypto/ai";
-import { addCard, aiRow, baseUrl, boxOf, collectRequests, connectAiApp, createRoom, mark, newAiToken, openAndJoin, openWay, roomMenu, waitForStoredChanges } from "./helpers";
+import { addCard, aiRow, baseUrl, boxOf, collectRequests, connectAiApp, createRoom, mark, newAiToken, onLayer, openAndJoin, openWay, roomMenu, waitForStoredChanges } from "./helpers";
 
 const T = 10_000;
 
@@ -139,6 +139,7 @@ test.describe("AI apps (P3-19)", () => {
     expect((await callTool(second, "get_board")).text).toContain(title);
 
     // The page says when it was used, and that removing it in Claude is not enough.
+    await onLayer(page, 0);
     await page.reload();
     await expect(card(page).locator(".ai-app-used")).toContainText("Last used:", { timeout: T });
     await expect(page.locator(".ai-list-slot .hint")).toHaveText(
@@ -261,6 +262,7 @@ test.describe("AI apps (P3-19)", () => {
     await dialog.locator(".dialog-cancel").click();
 
     // Whoever takes the board out of this browser hears that the app keeps its access (P3-REVIEW).
+    await onLayer(page, 1); // Share is still open
     await page.goto(baseUrl());
     await page.locator(".device-rooms-remove").click();
     await expect(page.locator(".dialog")).toContainText(`The AI app “${name}” can still open this board. End its access first under API tokens.`);

@@ -140,6 +140,27 @@ export async function waitForStoredChanges(page: Page): Promise<void> {
   await page.locator('main.board[data-pending="0"]').waitFor({ state: "attached" });
 }
 
+// onLayer waits until the entry that the browser stands on in its history belongs to the open layer with this number,
+// 0 for the page itself (ui/layers.ts, P3-FIX-12). A person is never fast enough to press Back, or to load another page,
+// before that; a test is, and then the step that the page still takes ends the one of the test. A layer that closed, or
+// was open before a reload, leaves its entry for a moment: wait for 0 before the next layer opens and Back is pressed.
+export async function onLayer(page: Page, n: number): Promise<void> {
+  await expect.poll(() => page.evaluate(() => (history.state as { kanishedLayer?: number } | null)?.kanishedLayer ?? 0)).toBe(n);
+}
+
+// back presses the browser's Back button while n layers are open. It closes the one on top; with 0 it leaves the page.
+export async function back(page: Page, n: number): Promise<void> {
+  await onLayer(page, n);
+  await page.goBack();
+}
+
+// backOverLayers goes to the page before this one while n layers are open, as a person does who holds Back down and
+// chooses from the list.
+export async function backOverLayers(page: Page, n: number): Promise<void> {
+  await onLayer(page, n);
+  await page.evaluate((steps) => history.go(steps), -1 - n);
+}
+
 // expectVisible waits for the locator to be visible (small local helper to keep the specs short).
 async function expectVisible(loc: import("@playwright/test").Locator): Promise<void> {
   await loc.waitFor({ state: "visible" });

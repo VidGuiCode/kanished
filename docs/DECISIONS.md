@@ -424,6 +424,27 @@ compaction to delete old events and reclaim space. New events must fit the room 
 - **Consequences:** saving a room answers with a promise. A function that changes one of the three and returns no
   promise is called only inside `inStorage`; the tests of `web/src/device/` fail when one is not.
 
+### D-038 The browser's Back button closes what is on top
+- **Date:** 2026-12-25 · **Task:** P3-FIX-12 · **Status:** accepted
+- **Decision:** every open layer (drawer, dialog, menu) has an entry of its own in the history of the browser, on every
+  page but the sign-in of an AI app, and in every layout. The entry is that of the page again with one number, how many
+  layers are open. `web/src/ui/layers.ts` is the only file that makes these entries: `openDrawer`, `openDialog` and
+  `watchMenu` tell it when a layer opens and closes, and it counts one task later. Back leaves the entry, and the layer
+  closes with its own close, as with Escape. A layer that closes any other way leaves an entry behind, and the page steps
+  back out of it at once. A new board gets an entry after the start page; before, it took the place of it.
+- **Reason:** people press Back on a phone to close a card, and it left the board, or Kanished. One rule for the desktop
+  too: a layer covers the board there as well, and a rule for one width would have to follow every turn of a phone.
+- **Rejected:** one entry for all layers, made again after each Back (Chrome skips an entry that a page adds without a
+  press, and then every entry of the app: the second Back left Kanished); to leave the entry of a closed layer and skip
+  it at the next Back (on a board that was opened from a messenger, where nothing is before it, Back would do nothing
+  once); `CloseWatcher` (Chrome only, and not for the Back button of the desktop).
+- **Consequences:** a step back takes the browser a moment, so what changes the address goes through `onPage` or
+  `leavePage`. Opening a layer ends the way Forward, as every new page does. While the address shows a key (this browser
+  keeps no rooms, or it is not sure yet which link works) no entry is made, so that no second one holds the key, and Back
+  leaves the board as before; the open layers get their entries when the key is gone. A question that Back itself brings
+  up gets its entry with the next press, so a second Back without any press leaves the page. The sign-in
+  page makes none: after "Connect" nothing of it may stay in the history.
+
 ## Workflow
 
 ### D-010 One worktree per task, autonomous merge

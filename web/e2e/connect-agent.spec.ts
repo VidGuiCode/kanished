@@ -8,6 +8,7 @@ import type { Page } from "@playwright/test";
 import { b64u } from "../src/crypto/b64u";
 import { parseToken } from "../src/crypto/token";
 import {
+  back,
   baseUrl,
   boxOf,
   collectRequests,
@@ -15,6 +16,7 @@ import {
   createRoom,
   mark,
   newAiToken,
+  onLayer,
   openAndJoin,
   openRoomMenu,
   openViewer,
@@ -131,7 +133,7 @@ test.describe("connecting an AI agent (P3-FIX-03)", () => {
     await expect(page.locator(".tokens-page a")).toHaveCount(0); // no download link yet
 
     // The browser's Back button: the board, with the focus on the button that opened the page.
-    await page.goBack();
+    await back(page, 0);
     await expect(page).toHaveURL(boardUrl);
     await expect(page.locator("main.board")).toBeVisible();
     await expect(page.locator(".tokens-page")).toHaveCount(0);
@@ -198,6 +200,7 @@ test.describe("connecting an AI agent (P3-FIX-03)", () => {
     await openViewer(viewer, view);
     expect(await roomMenuLabels(viewer)).toEqual(["People", "Labels", "Archived"]);
     // The page's address with a view link is the board.
+    await onLayer(viewer, 0);
     await viewer.goto(`${baseUrl()}/`);
     await viewer.goto(withPage(view));
     await expect(viewer.locator("main.board")).toBeVisible({ timeout: T });
@@ -239,7 +242,7 @@ test.describe("connecting an AI agent (P3-FIX-03)", () => {
     await stillThere();
 
     // The browser's Back button: the page and its address stay, and the question comes.
-    await page.goBack();
+    await back(page, 0);
     await expect(dialog).toBeVisible({ timeout: T });
     await expect(page).toHaveURL(tokensUrl);
     await expect(page.locator(".token-value")).toHaveValue(token);
@@ -253,7 +256,7 @@ test.describe("connecting an AI agent (P3-FIX-03)", () => {
     await stillThere();
 
     // Leave: the board, and the token is nowhere on the page.
-    await page.goBack();
+    await back(page, 0);
     await expect(dialog).toBeVisible({ timeout: T });
     await dialog.locator(".dialog-confirm").click();
     await expect(page.locator("main.board")).toBeVisible({ timeout: T });
@@ -293,7 +296,7 @@ test.describe("connecting an AI agent (P3-FIX-03)", () => {
     await page.fill(".token-name-input", `Agent ${mark()}`);
     await page.click(".token-create");
     await expect(page.locator(".token-create")).toHaveText("Creating…");
-    await page.goBack();
+    await back(page, 0);
     const dialog = page.locator(".dialog", { hasText: "Leave before the token is shown?" });
     await expect(dialog).toBeVisible({ timeout: T });
     await expect(page).toHaveURL(tokensUrl);

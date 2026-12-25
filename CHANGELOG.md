@@ -242,6 +242,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The join page is one calm column that says what Kanished is, your last name in this browser is filled in there and on the start page, and a board that opens slowly says so in the middle of the window (P3-FIX-11).
 
 ### Fixed
+- The Back button of the browser closes what is on top: a card, a panel, Share, a menu or a question, one after the other, as Escape does. Typed text stays. Until now it left the board. From a board that you just created it goes to the start page, and no longer out of Kanished (P3-FIX-12)
 - Long words and links wrap everywhere in an open card, and a long room name wraps in the list on a tablet. Very large text no longer cuts the heading of the start page (P3-FIX-11).
 - The first cards of all columns stand on one line, and the title "Done" is no longer cut by its own mark (P3-FIX-11).
 - When somebody deletes a comment or a checklist item that you are editing, your text is given back above the columns with a Copy button, and a message says so. Until now it was gone without a word. For a deleted card the one message now names the card (P3-FIX-09)

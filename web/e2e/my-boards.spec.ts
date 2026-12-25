@@ -8,7 +8,7 @@ import { expect, test } from "@playwright/test";
 import type { Browser, BrowserContextOptions, Locator, Page } from "@playwright/test";
 import { b64u } from "../src/crypto/b64u";
 import { codeListKey, formatCode, newCode, parseCode } from "../src/crypto/code";
-import { addCard, baseUrl, collectRequests, createRoom, mark, recordCode, roomMenuYou, waitForStoredChanges } from "./helpers";
+import { addCard, baseUrl, collectRequests, createRoom, mark, onLayer, recordCode, roomMenuYou, waitForStoredChanges } from "./helpers";
 
 const T = 10_000;
 const PHONE: BrowserContextOptions = { viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true };
@@ -103,6 +103,7 @@ test.describe("the personal code (P3-21)", () => {
 
     // Every board opens without a question, with the same person.
     for (const name of names) {
+      await onLayer(phone, 0);
       await start(phone);
       await boards(phone).filter({ hasText: name }).click();
       await expect(phone.locator(".board-name")).toHaveText(name, { timeout: T });
@@ -110,6 +111,7 @@ test.describe("the personal code (P3-21)", () => {
     }
 
     // A board of the phone comes to the laptop, and a removed one goes from both.
+    await onLayer(phone, 0);
     names.push(await newBoard(phone, "Bäder"));
     await eventually(laptop, names);
     await laptop.getByRole("button", { name: `Remove ${names[0] ?? ""} from my boards` }).click();
@@ -137,6 +139,7 @@ test.describe("the personal code (P3-21)", () => {
     const code = await saveCode(page);
 
     await page.evaluate(() => localStorage.clear());
+    await onLayer(page, 0);
     await page.goto(bookmark);
     await expect(page.locator(".problem-page h2")).toHaveText("This link has no key");
     await button(page, "Enter my code").click();
@@ -306,6 +309,7 @@ test.describe("the personal code (P3-21)", () => {
     const code = await shownCode(page);
     await button(page, "Save later").click();
     await page.route("**/api/v1/my-boards", (r) => r.fulfill({ status: 404, json: { error: { code: "not_found", message: "x" } } }));
+    await onLayer(page, 0);
     await start(page);
     const notice = page.locator(".code-notice");
     await expect(notice).toContainText("You had not saved this code.", { timeout: T });
@@ -333,6 +337,7 @@ test.describe("the personal code (P3-21)", () => {
     await page.evaluate(() => localStorage.removeItem("kanished.code.v1"));
     await heal();
 
+    await onLayer(page, 0);
     await page.goto(`${baseUrl()}/my-boards`);
     const code = await formatCode(newCode()); // nobody has a list for it
     await page.route("**/api/v1/my-boards", (r) => r.abort());

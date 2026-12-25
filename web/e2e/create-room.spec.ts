@@ -1,7 +1,7 @@
 // create-room.spec.ts (P2-03): the start page, form validation, create-and-go (the board opens at
 // once, no key card, the address bar has no #), reload, and "Rooms on this device" with Remove.
 import { expect, test } from "@playwright/test";
-import { baseUrl, createRoom, linksOf, mark, ownerLinkFromDevice, waitForStoredChanges } from "./helpers";
+import { baseUrl, createRoom, linksOf, mark, onLayer, ownerLinkFromDevice, waitForStoredChanges } from "./helpers";
 
 test.describe("start page and create room", () => {
   test("shows the start page texts and the empty device list", async ({ page }) => {
@@ -86,6 +86,7 @@ test.describe("start page and create room", () => {
 
     // The owner link still opens the room (P2-05: after the record was removed, the owner is
     // asked for a name once again); opening the link saves the record again.
+    await onLayer(page, 0);
     await page.goto(owner);
     await expect(page.locator("h1")).toContainText("Join");
     await page.fill("#join-name", `Ana ${mark()}`);

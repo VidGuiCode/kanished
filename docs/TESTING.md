@@ -214,6 +214,12 @@ failing item becomes a `P2-FIX-NN` line in PROGRESS.md above the OWNER box (docs
 - [ ] 28. On the VPS, search the room file for "Milestone 2", "Bo", the comment text and a label
       name (for example `grep -c` on the file in the data volume) → no match; `docker compose logs`
       contains no `#k=` and no `t=` value.
+- [ ] 29. On **B** (phone), with the Back button or gesture of the phone: open a card, in it "Edit labels", then "Create a
+      label" or "Manage labels" → Back closes the labels, the next Back closes the card, and you are still on the board. The
+      same closes Share, People, Filters, the menu and a question (as "Cancel"). Type a description, do not save it, and
+      press Back → the card closes; open it again → the text is there. Save it, close the card with × and press Back once →
+      you leave the board. Create a new room on the phone and press Back → the start page shows, with the new room in the
+      list.
 
 ### Phase 3 — v0.3 "AI agents"
 

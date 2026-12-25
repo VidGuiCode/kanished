@@ -3,7 +3,7 @@
 // that is reset meanwhile leaves the text on the page, to be copied.
 import { expect, test } from "@playwright/test";
 import type { Browser, Page } from "@playwright/test";
-import { addCard, baseUrl, createRoom, joinRoom, linksOf, mark, waitForStoredChanges } from "./helpers";
+import { addCard, back, backOverLayers, baseUrl, createRoom, joinRoom, linksOf, mark, onLayer, waitForStoredChanges } from "./helpers";
 
 const T = 5000;
 
@@ -19,7 +19,6 @@ test("“Rooms” and Back ask while a change is waiting, and Stay keeps the cha
   await createRoom(page, { roomName: `Waiting ${mark()}` });
   await waitForStoredChanges(page);
   const room = page.url();
-  // The room opened without a step in the history: go to it from the start page, as a person does.
   await page.goto(`${baseUrl()}/`);
   await page.locator(".device-rooms-open").first().click();
   await expect(page.locator("main.board")).toBeVisible({ timeout: T });
@@ -42,14 +41,14 @@ test("“Rooms” and Back ask while a change is waiting, and Stay keeps the cha
   await question(page).getByRole("button", { name: "Stay" }).click();
   await expect(page.locator(".card", { hasText: title })).toBeVisible();
 
-  await page.goBack();
+  await back(page, 0);
   await expect(question(page)).toBeVisible({ timeout: T });
   expect(page.url()).toBe(room);
   await question(page).getByRole("button", { name: "Stay" }).click();
   await expect(page.locator(".card", { hasText: title })).toBeVisible();
   await expect(page.locator("main.board")).toHaveAttribute("data-pending", "1");
 
-  await page.goBack();
+  await back(page, 0);
   await question(page).getByRole("button", { name: "Leave" }).click();
   await expect(page.locator("#room-name")).toBeVisible({ timeout: T });
   expect(new URL(page.url()).pathname).toBe("/");
@@ -96,7 +95,7 @@ test("a save that is refused after the click on “Rooms” or Back: the room st
   posted = nextPost();
   await page.locator(".card-panel-save").click();
   await posted;
-  await page.goBack();
+  await backOverLayers(page, 1);
   refuse();
   await expect(question(page)).toContainText("You typed text that is not saved.", { timeout: T });
   expect(page.url()).toBe(room);
@@ -176,26 +175,27 @@ test("the question about leaving saves no half-typed card title and no half-type
   try {
     const half = `Half ty ${mark()}`;
     const openers = [
-      async () => {
+      // layers: the open card has an entry of its own in the history.
+      { layers: 1, open: async () => {
         await page.locator(".card", { hasText: title }).first().click();
         await page.locator(".card-panel-edit-title").click();
         return page.locator(".card-panel-title-input");
-      },
-      async () => {
+      } },
+      { layers: 0, open: async () => {
         await page.locator(".column-title", { hasText: "Doing" }).click();
         return page.locator(".column-rename");
-      },
+      } },
     ];
-    for (const open of openers) {
+    for (const { layers, open } of openers) {
       await fromStart(page);
       const field = await open();
       await field.fill(half);
-      await page.goBack();
+      await backOverLayers(page, layers);
       await expect(question(page)).toContainText("It is lost when you leave.", { timeout: T });
       await question(page).getByRole("button", { name: "Stay" }).click();
       await expect(field).toBeFocused();
       await expect(field).toHaveValue(half);
-      await page.goBack();
+      await backOverLayers(page, layers);
       await question(page).getByRole("button", { name: "Leave" }).click();
       await expect(page.locator("#room-name")).toBeVisible({ timeout: T });
     }
@@ -234,9 +234,10 @@ test("a typed date asks before a reload and before Back, and Stay keeps it", asy
   await page.reload();
   await expect(page.locator("main.board")).toBeVisible({ timeout: T });
   expect(asked).toEqual(["beforeunload"]);
+  await onLayer(page, 0); // the card was open before the reload: the page leaves its entry
 
   await type("1225"); // half a date
-  await page.goBack();
+  await backOverLayers(page, 1);
   await expect(question(page)).toContainText("You typed text that is not saved.", { timeout: T });
   await question(page).getByRole("button", { name: "Stay" }).click();
   await expect(due).toBeFocused();
@@ -245,7 +246,7 @@ test("a typed date asks before a reload and before Back, and Stay keeps it", asy
   await page.locator(".card-panel-close").click(); // leaving the field saves it
   await expect(page.locator(".card", { hasText: title }).first()).toContainText("25 Dec 2027", { timeout: T });
   await waitForStoredChanges(page);
-  await page.goBack();
+  await back(page, 0);
   await expect(page.locator("#room-name")).toBeVisible({ timeout: T });
   expect(asked).toHaveLength(1);
 });

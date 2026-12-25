@@ -3,7 +3,7 @@
 // hit, so a panel or a dialog that sits under another one fails the test instead of looking fine.
 // expectOnTop polls that check until it holds, so a re-render under load cannot fail it (P2-FIX-26).
 import { expect, test } from "@playwright/test";
-import { addCard, boxOf, createRoom, expectOneSidePanelPerPair, expectOnTop, mark, roomMenu, waitForStoredChanges } from "./helpers";
+import { addCard, backOverLayers, boxOf, createRoom, expectOneSidePanelPerPair, expectOnTop, mark, roomMenu, waitForStoredChanges } from "./helpers";
 
 const T = 5000; // every wait is an expect with a timeout of 5 s or less
 
@@ -60,15 +60,12 @@ test.describe("layers: dialogs and panels (P2-FIX-05)", () => {
     await waitForStoredChanges(page);
 
     // Since P2-FIX-30 the header is inert under the open panel, so "Rooms" cannot be pressed
-    // while the panel is open. The browser's Back button still leaves the room: the room is
-    // opened from the start page's list first, so that Back has the start page to go to (creating
-    // a room replaces the start page in the history).
-    await page.click(".all-rooms-button");
-    await page.click(".device-rooms-open");
+    // while the panel is open. The browser still leaves the room: the list of its Back button has
+    // the start page, where the room was created.
     await page.locator(".card", { hasText: title }).first().click();
     await expect(page.locator(".card-panel")).toBeVisible({ timeout: T });
     await expect(page.locator("#app")).toHaveAttribute("inert", "");
-    await page.goBack();
+    await backOverLayers(page, 1);
     // The start page's create form exists only there; the board's h1 is .board-name, so a bare "h1"
     // matches the board as well.
     await expect(page.locator("#room-name")).toBeVisible({ timeout: T });

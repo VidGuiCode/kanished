@@ -1,7 +1,7 @@
 // drag.spec.ts (P1-13): mouse drag and drop of a card to another column and of a column to the first
 // position, persisted across a reload; the click after a drag does not open the card panel.
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { addCard, boxOf, createRoom, mark, openAndJoin, openBoard, roomMenu, waitForStoredChanges } from "./helpers";
+import { addCard, boxOf, createRoom, mark, onLayer, openAndJoin, openBoard, roomMenu, waitForStoredChanges } from "./helpers";
 
 // dragMouse performs a mouse drag from the centre of `from` to the centre of `to`. Both ends are
 // waited for first: the board redraws on every change, so a locator can point at an element that
@@ -57,6 +57,7 @@ test.describe("drag and drop", () => {
     // Reload: the new order and the moved card are kept. The column move is stored first, or the
     // reload would read the old order from the server (P2-FIX-14).
     await waitForStoredChanges(page);
+    await onLayer(page, 0);
     await page.reload();
     await page.waitForSelector("main.board");
     await expect(page.locator("section.column .column-title").first()).toHaveText("Doing");

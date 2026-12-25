@@ -5,6 +5,8 @@ import type { CDPSession, Locator, Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
 import {
   addCard,
+  back,
+  backOverLayers,
   baseUrl,
   boxOf,
   connectAiApp,
@@ -13,6 +15,7 @@ import {
   expectOnTop,
   labelMenu,
   mark,
+  onLayer,
   openAndJoin,
   openBoard,
   openRoomMenu,
@@ -132,6 +135,7 @@ test.describe("phone layout", () => {
     // The page shows it first and stores it a moment later.
     await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("kanished.rooms.v1") ?? "[]")[0]?.ownerKeyReminderOff)).toBe(true);
     await waitForStoredChanges(page);
+    await onLayer(page, 0);
     await page.reload();
     await page.waitForSelector("main.board");
     await expect(menuButton.locator(".header-menu-dot")).toBeHidden();
@@ -2152,7 +2156,7 @@ test.describe("connecting an AI agent on a phone (P3-FIX-03)", () => {
     await expect(page.locator(".token-value")).toHaveValue(token);
 
     // The phone's Back button asks too; Leave returns to the board and the menu's button.
-    await page.goBack();
+    await back(page, 0);
     await expect(dialog).toBeVisible();
     await expect(page).toHaveURL(/\/tokens$/);
     await dialog.locator(".dialog-confirm").tap();
@@ -2347,11 +2351,11 @@ test.describe("filters, sort and the way back (P2-FIX-53)", () => {
     expect(await words.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     await sheet.locator(".filter-sheet-close").tap();
 
-    // A change that the server does not answer: Back asks, over the sheet.
+    // A change that the server does not answer: a step over the sheet to the start page asks.
     await page.route(/\/events/, (route) => (route.request().method() === "POST" ? undefined : route.continue()));
     await addCard(page, "To do", `Held ${mark()}`);
     await roomMenu(page, "filters");
-    await page.goBack();
+    await backOverLayers(page, 1);
     const question = page.locator(".dialog", { hasText: "Leave this room?" });
     await expect(question).toBeVisible({ timeout: 10_000 });
     await page.keyboard.press("Escape");
@@ -2405,7 +2409,7 @@ test.describe("filters, sort and the way back (P2-FIX-53)", () => {
     await expect(page.locator(".header-menu-button")).toBeFocused();
   });
 
-  test("the arrow leads from API tokens to the board; Back and Forward close the filter sheet", async ({ page }) => {
+  test("the arrow leads from API tokens to the board; Back closes the filter sheet and stays", async ({ page }) => {
     await createRoom(page);
     await addCard(page, "To do", `Under ${mark()}`);
     await waitForStoredChanges(page);
@@ -2421,11 +2425,10 @@ test.describe("filters, sort and the way back (P2-FIX-53)", () => {
 
     await roomMenu(page, "filters");
     await expect(page.locator(".filter-sheet")).toBeVisible();
-    await page.goForward();
-    await expect(page.locator(".tokens-page")).toBeVisible();
-    await page.goBack();
-    await expect(page.locator("main.board")).toBeVisible();
+    await back(page, 1);
     await expect(page.locator(".filter-sheet")).toHaveCount(0);
+    await expect(page.locator("main.board")).toBeVisible();
+    await expect(page).toHaveURL(/\/r\/[A-Za-z0-9_-]{22}$/);
     expect(await focusIn(page)).not.toBe("body");
   });
 });

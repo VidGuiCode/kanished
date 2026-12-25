@@ -18,6 +18,7 @@ import type { DeviceRoom, RoomPatch } from "../device/rooms";
 import { inStorage } from "../device/run";
 import { closeAllDialogs } from "../ui/dialog";
 import { clear, h, textButton } from "../ui/dom";
+import { countLayers, leavePage, onPage } from "../ui/layers";
 import { renderLoading } from "../ui/states";
 import { renderBoard } from "./board";
 import type { LeaveGuard } from "./board";
@@ -98,7 +99,7 @@ export function holdRoom(root: HTMLElement): boolean {
   history.pushState(null, "", roomPath(now.roomId, now.page) + (now.fragment === "" ? "" : `#${now.fragment}`));
   guard.leave(() => {
     guards.delete(root);
-    history.back();
+    leavePage();
   });
   return true;
 }
@@ -113,8 +114,10 @@ function backToStart(): void {
 
 // navigateWithoutReload changes the address bar and lets the router render the new view.
 function navigateWithoutReload(path: string): void {
-  history.pushState(null, "", path);
-  window.dispatchEvent(new PopStateEvent("popstate"));
+  onPage(() => {
+    history.pushState(null, "", path);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
 }
 
 // renderRoomView is the router entry: it splits href into room id and fragment and opens the room.
@@ -310,9 +313,10 @@ async function openAndRender(
 
 // stripFragment takes the key and the secret out of the address bar; the page inside the room
 // (/tokens) stays. The room that is on screen keeps its address in step, so the next step in the
-// history does not open it again.
+// history does not open it again. A card that was opened meanwhile gets its entry in the history now.
 function stripFragment(root: HTMLElement, roomId: string): void {
   history.replaceState(null, "", roomPath(roomId, pageOfPath(location.pathname)));
+  countLayers();
   const now = shown.get(root);
   if (now !== undefined && now.roomId === roomId) now.fragment = "";
 }
@@ -415,14 +419,16 @@ function rememberRoom(root: HTMLElement, link: Link, session: RoomSession, opene
 
 // showCreatedRoom shows a just-created room at once (OQ-07, no key card): saved → the address bar
 // becomes /r/<roomId> with no fragment; not saved (storage blocked) → the full owner link stays in
-// the address bar. The board renders the owner-key reminder (P2-04), which replaces the P2-03
-// warning line when storage is blocked.
+// the address bar. The start page stays in the history: Back goes there. The board renders the
+// owner-key reminder (P2-04), which replaces the P2-03 warning line when storage is blocked.
 export function showCreatedRoom(root: HTMLElement, created: CreatedRoom): void {
-  leaveRoom(root);
-  clear(root);
-  history.replaceState(null, "", created.saved ? `/r/${created.roomId}` : created.links.owner);
-  const content = h("div", {});
-  root.append(content);
-  void created.session.start(); // live stream; the creator holds the session already (no second load)
-  showBoard(root, content, created.session);
+  onPage(() => {
+    leaveRoom(root);
+    clear(root);
+    history.pushState(null, "", created.saved ? `/r/${created.roomId}` : created.links.owner);
+    const content = h("div", {});
+    root.append(content);
+    void created.session.start(); // live stream; the creator holds the session already (no second load)
+    showBoard(root, content, created.session);
+  });
 }

@@ -6,7 +6,7 @@
 // scan proves that none reached the server's disk (every draft carries the run's marker).
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { addCard, createRoom, mark, waitForStoredChanges } from "./helpers";
+import { addCard, createRoom, mark, onLayer, waitForStoredChanges } from "./helpers";
 
 const T = 5000;
 
@@ -104,6 +104,7 @@ test.describe("unsaved text in a card (P2-FIX-31)", () => {
     // A reload ends the session: the drafts were in memory only.
     await page.keyboard.press("Escape");
     await waitForStoredChanges(page);
+    await onLayer(page, 0);
     await page.reload();
     await page.waitForSelector("main.board");
     await openCard(page, title);

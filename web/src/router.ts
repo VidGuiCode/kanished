@@ -3,6 +3,7 @@
 // URL, never a reload. The fragment of /my-boards is a personal code: it leaves the address before
 // anything else runs, and goes to the view as an argument and nowhere else.
 import { listen } from "./listen";
+import { onPage } from "./ui/layers";
 import { holdRoom, leaveRoom, renderRoomView } from "./views/room";
 import { canEncrypt, renderInsecurePage } from "./views/error-page";
 import { renderNotFound } from "./views/not-found";
@@ -66,8 +67,10 @@ function moved(ev: Event): void {
 
 // navigate pushes a new URL (fragment included) and renders it without a reload.
 export function navigate(url: string): void {
-  history.pushState(null, "", url);
-  render(null);
+  onPage(() => {
+    history.pushState(null, "", url);
+    render(null);
+  });
 }
 
 // startRouter renders into root and re-renders on popstate and hashchange (a changed fragment

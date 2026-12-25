@@ -649,8 +649,8 @@ describe("showCreatedRoom", () => {
     history.replaceState(null, "", "/");
   });
 
-  it("saved → address bar /r/<roomId> with no fragment, board rendered, no warning", () => {
-    const replaceSpy = vi.spyOn(history, "replaceState");
+  it("saved → address bar /r/<roomId> with no fragment, in an entry after the start page (P3-FIX-12), board rendered, no warning", () => {
+    const { length } = history;
     const root = document.createElement("div");
     const session = makeFakeSession(makeState(), "owner");
     const created = {
@@ -661,14 +661,13 @@ describe("showCreatedRoom", () => {
       saved: true,
     } as unknown as CreatedRoom;
     showCreatedRoom(root, created);
-    expect(replaceSpy).toHaveBeenCalledWith(null, "", `/r/${TEST_ROOM}`);
+    expect([location.href, history.length]).toEqual([`${location.origin}/r/${TEST_ROOM}`, length + 1]);
     expect(root.querySelector(".warning-line")).toBeNull();
     expect(root.querySelector(".board")).not.toBeNull();
     expect(session.start).toHaveBeenCalledTimes(1);
   });
 
   it("not saved → full owner link in the address bar; the owner-key reminder replaces the warning (P2-04)", () => {
-    const replaceSpy = vi.spyOn(history, "replaceState");
     const root = document.createElement("div");
     const session = makeFakeSession(makeState(), "owner");
     const created = {
@@ -679,7 +678,7 @@ describe("showCreatedRoom", () => {
       saved: false,
     } as unknown as CreatedRoom;
     showCreatedRoom(root, created);
-    expect(replaceSpy).toHaveBeenCalledWith(null, "", HREF);
+    expect(location.href).toBe(HREF);
     expect(root.querySelector(".warning-line")).toBeNull();
     // Storage is available here but no record exists yet (saved=false simulates blocked storage):
     // the owner-key reminder shows instead of the old warning line. It is the header's

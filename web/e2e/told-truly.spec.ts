@@ -6,7 +6,7 @@ import { expect, test } from "@playwright/test";
 import type { Browser, BrowserContext, Page } from "@playwright/test";
 import { b64u } from "../src/crypto/b64u";
 import { parseToken } from "../src/crypto/token";
-import { addCard, baseUrl, boxOf, card, checklistMenu, createRoom, linksOf, mark, openAndJoin, openBoard, openWay, recordSecrets, roomMenu, waitForStoredChanges } from "./helpers";
+import { addCard, baseUrl, boxOf, card, checklistMenu, createRoom, linksOf, mark, onLayer, openAndJoin, openBoard, openWay, recordSecrets, roomMenu, waitForStoredChanges } from "./helpers";
 
 const T = 5000;
 const NOT_KEPT = "This browser does not keep this room. Save the owner key now, or you can lose the room.";
@@ -110,6 +110,7 @@ test("of two descriptions saved at the same moment, the one that was replaced is
 
   // A reload reads the same changes again, and says nothing.
   await bo.locator(".msg-bar [aria-label='Dismiss']").click();
+  await onLayer(bo, 0);
   await bo.reload();
   await openBoard(bo);
   await expect(bo.locator(".board-header")).toBeVisible();
@@ -236,6 +237,7 @@ test("an open Share dialog follows a reset on another device, and never copies t
   // Without the message: the press on Copy asks. What the clipboard gets is the new link.
   await other.locator(".share-close").click();
   await other.route("**/api/v1/rooms/*/stream*", (route) => route.abort());
+  await onLayer(other, 0);
   await other.reload();
   await openBoard(other);
   await openShare(other);

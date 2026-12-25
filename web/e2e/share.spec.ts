@@ -9,6 +9,7 @@ import {
   joinRoom,
   linksOf,
   mark,
+  onLayer,
   openRoomMenu,
   recordSecrets,
   roomMenu,
@@ -65,6 +66,7 @@ test.describe("header, share and owner key (P2-04)", () => {
     // The page shows it first and stores it a moment later.
     await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("kanished.rooms.v1") ?? "[]")[0]?.ownerKeySaved)).toBe(true);
     await waitForStoredChanges(page);
+    await onLayer(page, 0);
     await page.reload();
     await page.waitForSelector("main.board");
     await expect(page.locator(".key-chip")).toBeHidden();
@@ -215,6 +217,7 @@ test.describe("header, share and owner key (P2-04)", () => {
     await expect(page2.locator(".board-name")).toContainText(newName, { timeout: 3000 });
     // Persists after reload and shows in the start-page list.
     await waitForStoredChanges(page);
+    await onLayer(page, 0);
     await page.reload();
     await page.waitForSelector("main.board");
     await expect(page.locator(".board-name")).toContainText(newName);

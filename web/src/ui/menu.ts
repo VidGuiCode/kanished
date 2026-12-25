@@ -8,6 +8,7 @@ import { h } from "./dom";
 import { focusKeySelector, focusOr, refocus } from "./focus-keep";
 import { renderDot, renderIcon } from "./icon";
 import type { IconName } from "./icon";
+import { addLayer } from "./layers";
 import { leave } from "./motion";
 import { enableSheetDrag } from "./sheet-drag";
 import { onLayoutChange } from "./media";
@@ -168,7 +169,9 @@ export function watchMenu(
     },
     true,
   );
+  const gone = addLayer(close);
   return () => {
+    gone();
     stopDown();
     stopKeys();
   };
