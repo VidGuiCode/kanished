@@ -1,6 +1,7 @@
 // A person's own list of boards (PROTOCOL.md §9.3), sealed with a key that comes from the personal
 // code. Only browsers read it. Two lists are merged in device/merge.ts.
-import { isObject } from "../model/json";
+import { isStr } from "../model/json";
+import { exactly, int, maybe, oneOf, shape, type Check } from "../model/shape";
 import { MAX_MEMBER_NAME, MAX_ROOM_NAME } from "../model/types";
 import { codePoints } from "../model/validate";
 import { validConnectionId } from "./ai";
@@ -86,59 +87,39 @@ export function parseMyBoards(text: Uint8Array): MyBoards {
   return list as MyBoards;
 }
 
-function isMyBoard(x: unknown): x is MyBoard {
-  if (!isObject(x) || typeof x.r !== "string" || !validRoomId(x.r) || !isSecret32(x.k)) return false;
-  if (!isLinks(x.l)) return false;
-  if (x.m !== undefined && !isMember(x.m)) return false;
-  if (x.n !== undefined && !(isStamped(x.n, 2) && isName(x.n[1], 0, MAX_ROOM_NAME))) return false;
-  return Object.keys(x.l).length > 0 || x.m !== undefined || x.n !== undefined;
+const isTime = int(0);
+
+// stamped is the check of a value with its time: a list of exactly these parts.
+function stamped(...parts: Check[]): Check {
+  const checks = [isTime, ...parts];
+  return (x) => Array.isArray(x) && x.length === checks.length && checks.every((isGood, i) => isGood(x[i]));
 }
 
-function isLinks(x: unknown): x is BoardLinks {
-  return (
-    isObject(x) &&
-    Object.entries(x).every(
-      ([role, link]) =>
-        (role === "view" || role === "edit" || role === "owner") &&
-        isStamped(link, 2) &&
-        (link[1] === "" || isSecret32(link[1])),
-    )
-  );
-}
+const isLink = maybe(stamped((x) => x === "" || isSecret32(x)));
 
-// isMember: only a person's own member id, never the one of an API token.
-function isMember(x: unknown): x is StampedMember {
-  return isStamped(x, 3) && typeof x[1] === "string" && validShortId(x[1]) && isName(x[2], 1, MAX_MEMBER_NAME);
-}
+const hasBoardFields = shape<MyBoard>({
+  r: validRoomId,
+  k: isSecret32,
+  l: exactly({ view: isLink, edit: isLink, owner: isLink }),
+  // Only a person's own member id, never the one of an API token.
+  m: maybe(stamped(validShortId, (x) => isName(x, 1, MAX_MEMBER_NAME))),
+  n: maybe(stamped((x) => isName(x, 0, MAX_ROOM_NAME))),
+});
 
-function isGoneBoard(x: unknown): x is GoneBoard {
-  return isObject(x) && typeof x.r === "string" && validRoomId(x.r) && isTime(x.at);
-}
+// isMyBoard: an entry says at least something about its board.
+const isMyBoard = (x: unknown): x is MyBoard =>
+  hasBoardFields(x) && (Object.keys(x.l).length > 0 || x.m !== undefined || x.n !== undefined);
 
-function isMyAi(x: unknown): x is MyAi {
-  return (
-    isObject(x) &&
-    typeof x.c === "string" &&
-    validConnectionId(x.c) &&
-    isStamped(x.x, 2) &&
-    isSecret32(x.x[1]) &&
-    isName(x.n, 0, MAX_AI_NAME) &&
-    typeof x.u === "string" &&
-    codePoints(x.u) <= MAX_ADDRESS &&
-    isTime(x.at) &&
-    (x.off === undefined || x.off === true)
-  );
-}
+const isGoneBoard = shape<GoneBoard>({ r: validRoomId, at: isTime });
 
-// isStamped reports whether x is a list of exactly length parts that starts with a time.
-function isStamped(x: unknown, length: number): x is [number, ...unknown[]] {
-  return Array.isArray(x) && x.length === length && isTime(x[0]);
-}
-
-// isTime reports whether x is an integer from 0 to 2^53 - 1.
-function isTime(x: unknown): x is number {
-  return Number.isSafeInteger(x) && (x as number) >= 0;
-}
+const isMyAi = shape<MyAi>({
+  c: validConnectionId,
+  x: stamped(isSecret32),
+  n: (x) => isName(x, 0, MAX_AI_NAME),
+  u: (x) => isStr(x) && codePoints(x) <= MAX_ADDRESS,
+  at: isTime,
+  off: oneOf(undefined, true),
+});
 
 // fitMyBoards makes a list ready to be written: the oldest removed boards above 200, the oldest
 // boards without a link above 200 boards and the oldest disconnected AI apps above 20 entries are left

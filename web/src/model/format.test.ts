@@ -3,7 +3,7 @@
 // this app: the version must be FORMAT_VERSION and the type list must be exactly KNOWN_TYPES.
 import { describe, expect, it } from "vitest";
 import { FORMAT_VERSION } from "./format";
-import { KNOWN_TYPES } from "./types";
+import { KNOWN_TYPES } from "./validate";
 
 type FormatVector = { formatVersion: number; types: string[] };
 

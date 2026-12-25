@@ -35,7 +35,7 @@ describe("performance (hostile input stays linear)", () => {
     });
   }
 
-  // Runs of spaces and '#', which several parts of a block rule can match (websec-01). The short
+  // Runs of spaces and '#', which several parts of a block rule can match (websec-01), and links. The short
   // input comes first: a rule that backtracks fails there after seconds, while the long input would
   // never come back.
   const growing: [string, (n: number) => string][] = [
@@ -50,6 +50,10 @@ describe("performance (hostile input stays linear)", () => {
     ["bullet with spaces before U+2028", (n) => `- ${" ".repeat(n)}\u2028`],
     ["bullet with spaces and text before U+2028", (n) => `- ${" ".repeat(n)}x\u2028`],
     ["ordered item with spaces before U+2028", (n) => `1. ${" ".repeat(n)}\u2028`],
+    // Links whose address never ends, or ends at a space: the way to its end is long for each of them.
+    // n links and not n characters, so that a search for each link takes seconds and not half the bar.
+    ["links without a closing bracket", (n) => "[a](".repeat(n)],
+    ["links with a space before the closing bracket", (n) => `${"[a](".repeat(n)} )`],
     ["ordered item as a list continuation", (n) => `- a\n  1. ${" ".repeat(n)}\u2028`],
   ];
   for (const [name, make] of growing) {

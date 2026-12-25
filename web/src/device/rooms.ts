@@ -7,7 +7,8 @@
 // what the person does: with a personal code they note the change for the list of their boards first
 // (device/code.ts noteRoom). changeRooms is what the list does here, and notes nothing. It and the …Now
 // functions are called only inside inStorage (device/run.ts), for a change that belongs together with others.
-import { isObject, wellFormed } from "../model/json";
+import { isStr, tryJson, wellFormed } from "../model/json";
+import { isBool, oneOf, pick, type Check, type Fields } from "../model/shape";
 import { parseLink } from "../crypto/link";
 import { newId, validRoomId, validShortId } from "../crypto/secrets";
 import { noteRoom } from "./code";
@@ -35,105 +36,71 @@ export type RoomPatch = Partial<Omit<DeviceRoom, "roomId">>;
 export const ROOMS_KEY = "kanished.rooms.v1";
 const LEGACY_PREFIX = "kanished.member."; // Phase 1 per-room member id, adopted once (P2-03)
 
-// ls returns localStorage when the global exists and accessing it does not throw, else null.
-function ls(): Storage | null {
+// withStorage runs f with localStorage, and returns failed when there is none or it refuses.
+function withStorage<T>(failed: T, f: (s: Storage) => T): T {
   try {
-    return typeof localStorage === "undefined" ? null : localStorage;
+    return typeof localStorage === "undefined" ? failed : f(localStorage);
   } catch {
-    return null;
+    return failed;
   }
 }
 
 // storageAvailable reports whether localStorage exists and accepts a write+remove probe.
 export function storageAvailable(): boolean {
-  const s = ls();
-  if (s === null) return false;
-  try {
+  return withStorage(false, (s) => {
     s.setItem("kanished.probe", "1");
     s.removeItem("kanished.probe");
     return true;
-  } catch {
-    return false;
-  }
+  });
 }
 
-function readRaw(): string | null {
-  const s = ls();
-  if (s === null) return null;
-  try {
-    return s.getItem(ROOMS_KEY);
-  } catch {
-    return null;
-  }
-}
+const readRaw = (): string | null => withStorage(null, (s) => s.getItem(ROOMS_KEY));
 
 function writeRaw(v: string): boolean {
-  const s = ls();
-  if (s === null) return false;
-  try {
+  return withStorage(false, (s) => {
     s.setItem(ROOMS_KEY, v);
     return true;
-  } catch {
-    return false;
-  }
+  });
 }
 
-function isDeviceRole(r: unknown): r is DeviceRole {
-  return r === "view" || r === "edit" || r === "owner";
-}
+const isNumber: Check = (v) => typeof v === "number";
+
+const entry: Fields<Omit<DeviceRoom, "ownerKeySaved" | "ownerKeyReminderOff">> = {
+  roomId: validRoomId,
+  host: (v) => isStr(v) && v !== "",
+  link: isStr,
+  role: oneOf("view", "edit", "owner"),
+  name: isStr,
+  memberId: validShortId,
+  memberName: isStr,
+  joined: isBool,
+  addedAt: isNumber,
+  lastOpenedAt: isNumber,
+};
 
 // parseEntry validates one stored entry. Missing ownerKey… booleans default to false (records
 // written before P2-04). Returns null for anything invalid — such entries are skipped on read.
 function parseEntry(r: unknown): DeviceRoom | null {
-  if (!isObject(r)) return null;
-  if (typeof r.roomId !== "string" || !validRoomId(r.roomId)) return null;
-  if (typeof r.host !== "string" || r.host === "") return null;
-  if (typeof r.link !== "string") return null;
-  let parsed;
+  const room = pick(r, entry);
+  if (room === null) return null;
   try {
-    parsed = parseLink(r.link);
+    const { roomId, host } = parseLink(room.link);
+    if (roomId !== room.roomId || host !== room.host) return null;
   } catch {
     return null;
   }
-  if (parsed.roomId !== r.roomId || parsed.host !== r.host) return null;
-  if (!isDeviceRole(r.role)) return null;
-  if (typeof r.name !== "string") return null;
-  if (typeof r.memberId !== "string" || !validShortId(r.memberId)) return null;
-  if (typeof r.memberName !== "string") return null;
-  if (typeof r.joined !== "boolean") return null;
-  if (typeof r.addedAt !== "number" || typeof r.lastOpenedAt !== "number") return null;
-  return {
-    roomId: r.roomId,
-    host: r.host,
-    link: r.link,
-    role: r.role,
-    name: r.name,
-    memberId: r.memberId,
-    memberName: r.memberName,
-    joined: r.joined,
-    ownerKeySaved: r.ownerKeySaved === true,
-    ownerKeyReminderOff: r.ownerKeyReminderOff === true,
-    addedAt: r.addedAt,
-    lastOpenedAt: r.lastOpenedAt,
-  };
+  const { ownerKeySaved, ownerKeyReminderOff } = r as DeviceRoom;
+  return { ...room, ownerKeySaved: ownerKeySaved === true, ownerKeyReminderOff: ownerKeyReminderOff === true };
 }
 
 function readAll(): DeviceRoom[] {
-  const raw = readRaw();
-  if (raw === null) return [];
-  let arr: unknown;
-  try {
-    arr = JSON.parse(raw);
-  } catch {
-    return []; // invalid JSON reads as no rooms
-  }
-  if (!Array.isArray(arr)) return [];
-  const out: DeviceRoom[] = [];
-  for (const x of arr) {
-    const e = parseEntry(x);
-    if (e !== null) out.push(e);
-  }
-  return out;
+  const all = tryJson(readRaw() ?? ""); // invalid JSON reads as no rooms
+  return Array.isArray(all) ? all.map(parseEntry).filter((r) => r !== null) : [];
+}
+
+// roomTitle is the room name, or "Unnamed room" when it is not known yet.
+export function roomTitle(name: string): string {
+  return name || "Unnamed room";
 }
 
 // compareNames is the order in which a person looks for a name: "Board 2" before "Board 10".
@@ -176,16 +143,12 @@ function replaceRoom(all: DeviceRoom[], before: DeviceRoom | null, after: Device
 // changes. Returns false when storage fails, also when the rooms cannot be read: change is not called
 // then, because "no rooms" would be a wrong answer.
 export function changeRooms(change: (rooms: DeviceRoom[]) => DeviceRoom[]): boolean {
-  try {
-    const s = ls();
-    if (s === null) return false;
+  return withStorage(false, (s) => {
     s.getItem(ROOMS_KEY); // throws when storage is blocked
     const all = readAll();
     const text = JSON.stringify(change(all).filter((r) => parseEntry(r) !== null));
     return text === JSON.stringify(all) || writeRaw(text);
-  } catch {
-    return false;
-  }
+  });
 }
 
 // saveRoom inserts or replaces the record by roomId. The answer is false when the entry is invalid or
@@ -249,14 +212,9 @@ export function newMemberId(): string {
 // deletes that key, so the adoption happens exactly once. Returns null when there is none, the
 // value is invalid, or storage is unavailable.
 export function adoptLegacyMemberId(roomId: string): string | null {
-  const s = ls();
-  if (s === null) return null;
-  try {
+  return withStorage(null, (s) => {
     const v = s.getItem(LEGACY_PREFIX + roomId);
     s.removeItem(LEGACY_PREFIX + roomId);
-    if (v === null || !validShortId(v)) return null;
-    return v;
-  } catch {
-    return null;
-  }
+    return validShortId(v) ? v : null;
+  });
 }

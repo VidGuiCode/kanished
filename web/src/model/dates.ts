@@ -6,20 +6,15 @@
 // rule as Go IsCalendarDate.
 export function isCalendarDate(v: unknown): v is string {
   if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
-  const y = Number(v.slice(0, 4));
-  const m = Number(v.slice(5, 7));
-  const d = Number(v.slice(8, 10));
-  if (y < 1 || m < 1 || m > 12) return false;
-  // Days per month; February gets its leap day back below.
-  const max = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1] ?? 0;
-  if (d < 1 || d > max && !(m === 2 && d === 29 && isLeap(y))) return false;
-  return true;
+  const [y, m, d] = partsOf(v);
+  // Day 0 of the next month is the last day of this one. The calendar repeats every 400 years, and
+  // Date reads the years 0 to 99 as 1900 to 1999.
+  return y >= 1 && m >= 1 && m <= 12 && d >= 1 && d <= new Date(Date.UTC(2000 + (y % 400), m, 0)).getUTCDate();
 }
 
-// isLeap reports whether the Gregorian year y is a leap year: divisible by 4, except centuries
-// not divisible by 400.
-function isLeap(y: number): boolean {
-  return y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0);
+// partsOf takes year, month and day out of a date.
+function partsOf(date: string): [y: number, m: number, d: number] {
+  return date.split("-").map(Number) as [number, number, number];
 }
 
 // localToday returns the local calendar date of d (default now), zero-padded.
@@ -39,16 +34,15 @@ export function formatDueDate(date: string, today: string): string {
   if (date === today) return "today";
   if (date === addDays(today, 1)) return "tomorrow";
   if (date === addDays(today, -1)) return "yesterday";
-  const y = Number(date.slice(0, 4));
-  const m = Number(date.slice(5, 7));
-  const d = Number(date.slice(8, 10));
+  const [y, m, d] = partsOf(date);
   const base = `${d} ${MONTHS[m - 1] ?? ""}`;
-  return y === Number(today.slice(0, 4)) ? base : `${base} ${y}`;
+  return y === partsOf(today)[0] ? base : `${base} ${y}`;
 }
 
 // localDate is the start of a YYYY-MM-DD day in local time.
 export function localDate(date: string): Date {
-  return new Date(Number(date.slice(0, 4)), Number(date.slice(5, 7)) - 1, Number(date.slice(8, 10)));
+  const [y, m, d] = partsOf(date);
+  return new Date(y, m - 1, d);
 }
 
 // addDays returns the calendar date n days from a YYYY-MM-DD string (n may be negative). Days in

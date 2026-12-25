@@ -14,8 +14,10 @@
 //    closes, its dialogs are cancelled (ui/drawer.ts calls closeDialogsOf).
 //  - A question about something that cannot be undone starts on Cancel (confirmDialog with
 //    danger), so one Enter never deletes.
+import { listen } from "../listen";
 import { h, textButton } from "./dom";
 import { refocus } from "./focus-keep";
+import { say } from "./form";
 import { onEnter } from "./keys";
 import { leave } from "./motion";
 import { topPanel } from "./panels";
@@ -111,13 +113,13 @@ function onDocumentKeyDown(ev: KeyboardEvent): void {
   next?.focus();
 }
 
-// listen adds the two document listeners while a dialog is open and removes them with the last.
-function listen(): void {
-  document.removeEventListener("keydown", onDocumentKeyDown, true);
-  document.removeEventListener("focusin", onFocusIn);
-  if (openDialogs.length === 0) return;
-  document.addEventListener("keydown", onDocumentKeyDown, true);
-  document.addEventListener("focusin", onFocusIn);
+// watch adds the two document listeners while a dialog is open and removes them with the last.
+let stops: (() => void)[] = [];
+function watch(): void {
+  for (const stop of stops) stop();
+  stops = openDialogs.length === 0
+    ? []
+    : [listen(document, "keydown", onDocumentKeyDown, true), listen(document, "focusin", onFocusIn)];
 }
 
 // focusableOf lists what Tab may reach, in DOM order: buttons, inputs, selects, textareas, links
@@ -184,13 +186,13 @@ export function openDialog(
     observer.disconnect();
     const at = openDialogs.indexOf(entry);
     if (at >= 0) openDialogs.splice(at, 1);
-    listen();
+    watch();
     leave(overlay, "fade");
     refocus(previouslyFocused, previousKey);
   };
   document.body.append(overlay);
   openDialogs.push(entry);
-  listen();
+  watch();
   observer.observe(dialog, { childList: true, subtree: true });
   focusInto(entry, false);
   return { backdrop: overlay, close };
@@ -245,6 +247,47 @@ export function confirmDialog(opts: ConfirmOpts): Promise<boolean> {
   });
 }
 
+// openField opens a dialog with one field and two buttons. refuse shows why the text was not taken, which marks the
+// field as invalid until the person types again. alert: the message is spoken when it is written.
+export function openField(o: {
+  title: string;
+  lead?: HTMLElement;
+  label: string;
+  input: HTMLInputElement; // with its id
+  confirmLabel: string;
+  submit: () => void;
+  onCancel: () => void;
+  alert?: boolean;
+}): { refuse: (text: string) => void; lock: (on: boolean) => void; close: () => void } {
+  const { input } = o;
+  const error = h("p", { class: "dialog-error", role: o.alert ? "alert" : null, id: `${input.id}-error` });
+  say(error, "");
+  input.className = "dialog-input";
+  input.setAttribute("aria-describedby", error.id);
+  input.addEventListener("input", () => input.removeAttribute("aria-invalid"));
+  onEnter(input, o.submit);
+  const buttons = [
+    textButton("Cancel", "dialog-cancel", () => {
+      close();
+      o.onCancel();
+    }),
+    textButton(o.confirmLabel, "dialog-confirm", o.submit),
+  ];
+  const label = h("label", { class: "dialog-label", for: input.id }, o.label);
+  const { close } = openDialog(o.title, h("div", "dialog-body", o.lead, label, input, error, h("div", "dialog-actions", ...buttons)), input, o.onCancel);
+  return {
+    refuse: (text) => {
+      say(error, text);
+      input.setAttribute("aria-invalid", "true");
+      input.focus();
+    },
+    lock: (on) => {
+      for (const b of buttons) b.disabled = on;
+    },
+    close,
+  };
+}
+
 export type PromptOpts = {
   title: string;
   label: string;
@@ -270,57 +313,24 @@ export function promptDialog(opts: PromptOpts): Promise<string | null> {
     // The label names the field and the error line is described by it, so a screen reader reads
     // the error with the field it belongs to (P2-FIX-05).
     const inputId = opts.inputId ?? `dialog-input-${++idSeq}`;
-    const errorId = `${inputId}-error`;
-    const input = h("input", {
-      type: "text",
-      class: "dialog-input",
-      id: inputId,
-      "aria-label": opts.label,
-      "aria-describedby": errorId,
-    });
+    const input = h("input", { type: "text", id: inputId, "aria-label": opts.label });
     if (opts.initial !== undefined) input.value = opts.initial;
-    const error = h("p", { class: "dialog-error", role: "alert", id: errorId });
-    error.style.display = "none";
-    const cancel = textButton("Cancel", "dialog-cancel", () => done(null));
-    const confirm = textButton(opts.confirmLabel, "dialog-confirm", () => void submit());
-    const body = h(
-      "div",
-      "dialog-body",
-      h("label", { class: "dialog-label", for: inputId }, opts.label),
-      input,
-      error,
-      h("div", "dialog-actions", cancel, confirm),
-    );
-    // Showing an error marks the field invalid until the user types again.
-    const showError = (text: string): void => {
-      error.textContent = text;
-      error.style.display = "";
-      input.setAttribute("aria-invalid", "true");
-      input.focus();
-    };
-    input.addEventListener("input", () => input.removeAttribute("aria-invalid"));
     const done = (value: string | null) => {
       dialog.close();
       resolve(value);
     };
-    const dialog = openDialog(opts.title, body, input, () => done(null));
     const submit = async (): Promise<void> => {
       const value = trimAscii(input.value);
-      if (value === "" && opts.allowEmpty !== true) {
-        showError(opts.messages?.empty ?? "Please enter a text.");
-        return;
-      }
-      if (codePoints(value) > opts.maxCodePoints) {
-        showError(opts.messages?.tooLong ?? "This is too long.");
-        return;
-      }
-      const refused = opts.validate?.(value) ?? (await opts.send?.(value)) ?? null;
-      if (refused !== null) {
-        showError(refused);
-        return;
-      }
-      done(value);
+      const refused =
+        value === "" && opts.allowEmpty !== true
+          ? (opts.messages?.empty ?? "Please enter a text.")
+          : codePoints(value) > opts.maxCodePoints
+            ? (opts.messages?.tooLong ?? "This is too long.")
+            : (opts.validate?.(value) ?? (await opts.send?.(value)) ?? null);
+      if (refused === null) done(value);
+      else dialog.refuse(refused);
     };
-    onEnter(input, () => void submit());
+    const { title, label, confirmLabel } = opts;
+    const dialog = openField({ title, label, input, confirmLabel, submit: () => void submit(), onCancel: () => done(null), alert: true });
   });
 }

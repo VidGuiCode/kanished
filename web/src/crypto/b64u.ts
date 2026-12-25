@@ -1,7 +1,7 @@
 // base64url without padding (RFC 4648 §5), PROTOCOL.md §1. Hand-written so the rules match Go's
 // internal/crypto byte for byte: any character outside the alphabet, a length ≡ 1 (mod 4) and
 // non-zero unused bits in the last character are all rejected.
-import { CryptoError } from "./errors";
+import { CryptoError, type CryptoErrorCode } from "./errors";
 
 const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
@@ -56,6 +56,18 @@ export function fromB64u(s: string): Uint8Array {
     if (c3 >= 0) out[o++] = ((c2 & 0x03) << 6) | c3;
   }
   return out;
+}
+
+// decode32 decodes a text that must be 32 bytes, a key or a secret; any failure throws code.
+export function decode32(s: string, code: CryptoErrorCode): Uint8Array {
+  let bytes: Uint8Array | null = null;
+  try {
+    bytes = fromB64u(s);
+  } catch {
+    // no base64url: not 32 bytes either
+  }
+  if (bytes?.length !== 32) throw new CryptoError(code);
+  return bytes;
 }
 
 // asBuffer returns a copy of u8 backed by a fresh ArrayBuffer. WebCrypto parameters are typed

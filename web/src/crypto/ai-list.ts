@@ -1,6 +1,6 @@
 // The list of boards of an AI connection (PROTOCOL.md §9.2): which rooms an AI app may open, with the
 // token secret and the room key of each. Go reads the same list in internal/ailist.
-import { isObject } from "../model/json";
+import { shape } from "../model/shape";
 import { MAX_ROOM_NAME } from "../model/types";
 import { CryptoError } from "./errors";
 import {
@@ -49,18 +49,13 @@ export function parseAiList(text: Uint8Array): AiList {
   return list as AiList;
 }
 
-function isAiBoard(x: unknown): x is AiBoard {
-  return (
-    isObject(x) &&
-    typeof x.r === "string" &&
-    validRoomId(x.r) &&
-    typeof x.t === "string" &&
-    validShortId(x.t) &&
-    isSecret32(x.s) &&
-    isSecret32(x.k) &&
-    isName(x.n, 0, MAX_ROOM_NAME)
-  );
-}
+const isAiBoard = shape<AiBoard>({
+  r: validRoomId,
+  t: validShortId,
+  s: isSecret32,
+  k: isSecret32,
+  n: (x) => isName(x, 0, MAX_ROOM_NAME),
+});
 
 // formatAiList writes the JSON text of a list. More than 20 boards or a text that is too long throw
 // ListFullError; a list that parseAiList would refuse throws bad_blob.

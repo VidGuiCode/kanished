@@ -1,6 +1,6 @@
 // API token strings "kan_<kind>_<b64u(JSON)>" (PROTOCOL.md §9), mirroring Go's
 // internal/crypto/token.go. The JSON key order is fixed: u, r, t, s, k.
-import { b64u, fromB64u } from "./b64u";
+import { b64u, decode32, fromB64u } from "./b64u";
 import { CryptoError } from "./errors";
 import { isObject } from "../model/json";
 import { parseOrigin } from "./link";
@@ -66,19 +66,7 @@ export function parseToken(s: string): ApiToken {
   if (url === null) throw new CryptoError("bad_token");
   if (!validRoomId(r)) throw new CryptoError("bad_token");
   if (!validShortId(t)) throw new CryptoError("bad_token");
-  return { kind, url, roomId: r, tokenId: t, secret: decode32(sVal), key: decode32(kVal) };
-}
-
-// decode32 decodes a token field that must be 32 bytes; any failure is bad_token.
-function decode32(s: string): Uint8Array {
-  let b: Uint8Array;
-  try {
-    b = fromB64u(s);
-  } catch {
-    throw new CryptoError("bad_token");
-  }
-  if (b.length !== 32) throw new CryptoError("bad_token");
-  return b;
+  return { kind, url, roomId: r, tokenId: t, secret: decode32(sVal, "bad_token"), key: decode32(kVal, "bad_token") };
 }
 
 // formatToken formats the token: "kan_<kind>_" + b64u of the compact JSON

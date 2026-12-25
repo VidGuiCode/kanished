@@ -4,9 +4,10 @@
 // another origin (credentials: "omit").
 import { b64u } from "../crypto/b64u";
 import { validConnectionId } from "../crypto/ai";
-import { validRoomId, validShortId } from "../crypto/secrets";
+import { maxLinkVersion, validRoomId, validShortId } from "../crypto/secrets";
 import { isCalendarDate } from "../model/dates";
-import { isObject, isStr } from "../model/json";
+import { isObject, isStr, tryJson } from "../model/json";
+import { int, isBool, isNum, list, maybe, oneOf, orNull, pick, shape, type Check, type Fields } from "../model/shape";
 import type { Envelope } from "../model/types";
 
 // Both JSON requests and the stream use whole seconds on 429 only.
@@ -145,108 +146,82 @@ function need(ok: boolean): asserts ok {
   if (!ok) throw new ApiError(0, "bad_request", "invalid argument");
 }
 
-function isNum(x: unknown): x is number {
-  return typeof x === "number" && Number.isFinite(x);
+// take checks the fields of an argument or of an answer and returns only them, so nothing else that a
+// caller passes can reach the server.
+function take<T>(x: unknown, fields: Fields<T>): T {
+  const taken = pick(x, fields);
+  need(taken !== null);
+  return taken;
 }
 
-function isEnvelope(x: unknown): x is Envelope {
-  return isObject(x) && isNum(x.seq) && isStr(x.id) && isStr(x.actor) && isNum(x.ts) && isStr(x.blob);
-}
+const isVersion = int(1); // of a sealed record, or of a format
+const isRights = oneOf("read", "edit");
+const isTokenKind = oneOf("local", "web");
+// The outer form of an encrypted blob only: base64url text.
+const isBlob: Check = (x) => isStr(x) && /^[A-Za-z0-9_-]+$/.test(x);
+// The form the server requires (PROTOCOL.md §2): 64 lowercase hex characters.
+const isHash: Check = (x) => isStr(x) && /^[0-9a-f]{64}$/.test(x);
 
-function isRoomInfo(x: unknown): x is RoomInfo {
-  return (
-    isObject(x) &&
-    isStr(x.roomId) &&
-    (x.role === "view" || x.role === "edit" || x.role === "owner") &&
-    isNum(x.createdAt) &&
-    isNum(x.lastActivityAt) &&
-    isNum(x.expiresAt) &&
-    isNum(x.inactivityDays) &&
-    typeof x.webConnectorActive === "boolean" &&
-    (x.webConnectorSince === undefined || x.webConnectorSince === null || isNum(x.webConnectorSince)) &&
-    (x.limits === undefined ||
-      (isObject(x.limits) &&
-        isNum(x.limits.maxCardsPerRoom) &&
-        isNum(x.limits.maxColumnsPerBoard) &&
-        isNum(x.limits.maxRoomSize))) &&
-    isNum(x.sizeBytes) &&
-    (x.formatVersion === undefined ||
-      (isNum(x.formatVersion) && Number.isInteger(x.formatVersion) && x.formatVersion >= 1)) &&
-    (x.linkVersions === undefined ||
-      (isObject(x.linkVersions) && isNum(x.linkVersions.view) && isNum(x.linkVersions.edit)))
-  );
-}
+const isFilled: Check = (x) => isStr(x) && x !== "";
+const isRoomSecret: Check = (x) => (x as Uint8Array).length === 32;
+const isSeq = int(0);
 
-function isTokenInfo(x: unknown): x is TokenInfo {
-  return (
-    isObject(x) &&
-    isStr(x.tokenId) &&
-    validShortId(x.tokenId) &&
-    (x.kind === "local" || x.kind === "web") &&
-    (x.rights === "read" || x.rights === "edit") &&
-    isStr(x.nameBlob) &&
-    isNum(x.createdAt) &&
-    (x.lastUsedAt === null || isNum(x.lastUsedAt)) &&
-    (x.createdBy === undefined ||
-      (isObject(x.createdBy) &&
-        (x.createdBy.role === "edit" || x.createdBy.role === "owner") &&
-        isNum(x.createdBy.linkVersion)))
-  );
-}
+const isSnapshotBody: Fields<SnapshotBody> = { upToSeq: isNum, blob: isStr, formatVersion: isVersion };
 
-function isAiConnectionInfo(x: unknown): x is AiConnectionInfo {
-  return (
-    isObject(x) &&
-    isStr(x.connectionId) &&
-    validConnectionId(x.connectionId) &&
-    isVersion(x.version) &&
-    isBlob(x.mine) &&
-    isBlob(x.list) &&
-    (x.lastUsedDay === null || (isStr(x.lastUsedDay) && isCalendarDate(x.lastUsedDay)))
-  );
-}
+const isEnvelope = shape<Envelope>({ seq: isNum, id: isStr, actor: isStr, ts: isNum, blob: isStr });
 
-// isVersion reports whether x is the version of a sealed record: a whole number from 1.
-function isVersion(x: unknown): x is number {
-  return Number.isSafeInteger(x) && (x as number) >= 1;
-}
+const isRoomInfo = shape<RoomInfo>({
+  roomId: isStr,
+  role: oneOf("view", "edit", "owner"),
+  createdAt: isNum,
+  lastActivityAt: isNum,
+  expiresAt: isNum,
+  inactivityDays: isNum,
+  webConnectorActive: isBool,
+  webConnectorSince: maybe(orNull(isNum)),
+  limits: maybe(shape<RoomLimits>({ maxCardsPerRoom: isNum, maxColumnsPerBoard: isNum, maxRoomSize: isNum })),
+  sizeBytes: isNum,
+  formatVersion: maybe(isVersion),
+  linkVersions: maybe(shape({ view: isNum, edit: isNum })),
+});
 
-// isBlob checks the outer form of an encrypted blob only: base64url text.
-function isBlob(x: unknown): x is string {
-  return isStr(x) && /^[A-Za-z0-9_-]+$/.test(x);
-}
+const isTokenInfo = shape<TokenInfo>({
+  tokenId: validShortId,
+  kind: isTokenKind,
+  rights: isRights,
+  nameBlob: isStr,
+  createdAt: isNum,
+  lastUsedAt: orNull(isNum),
+  createdBy: maybe(shape({ role: oneOf("edit", "owner"), linkVersion: isNum })),
+});
 
-function isHash(x: unknown): x is string {
-  return isStr(x) && /^[0-9a-f]{64}$/.test(x);
-}
+const isAiConnectionInfo = shape<AiConnectionInfo>({
+  connectionId: validConnectionId,
+  version: isVersion,
+  mine: isBlob,
+  list: isBlob,
+  lastUsedDay: orNull(isCalendarDate),
+});
 
-// readVersion reads the answer to every write of a sealed record.
-function readVersion(raw: unknown): { version: number } {
-  need(isObject(raw) && isVersion(raw.version));
-  return { version: raw.version };
-}
+// Version is the answer to every write of a sealed record.
+type Version = { version: number };
+const readVersion = (raw: unknown): Version => take<Version>(raw, { version: isVersion });
 
-// parseJson parses a body, or returns undefined when it is no JSON.
-function parseJson(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return undefined;
-  }
-}
+// the returns a check of an answer that is used as it came.
+const the = <T>(isGood: (x: unknown) => x is T) => (raw: unknown): T => {
+  need(isGood(raw));
+  return raw;
+};
+
+const isRefusal = shape<{ error: { code: string; message: string } }>({ error: shape({ code: isStr, message: isStr }) });
 
 // refusal is the error of an answer that is no success. Error bodies have the form
 // {"error":{"code","message"}} (PROTOCOL.md §10): the server message is a fixed text per code and
 // never contains secrets, but only the code is used by the UI.
 function refusal(res: Response, text: string): ApiError {
-  const raw = parseJson(text);
-  const e = isObject(raw) && isObject(raw.error) && isStr(raw.error.code) && isStr(raw.error.message) ? raw.error : null;
-  return new ApiError(
-    res.status,
-    e === null ? "bad_response" : (e.code as string),
-    e === null ? "unreadable error response" : (e.message as string),
-    retryAfterSeconds(res),
-  );
+  const raw = tryJson(text);
+  const { code, message } = isRefusal(raw) ? raw.error : { code: "bad_response", message: "unreadable error response" };
+  return new ApiError(res.status, code, message, retryAfterSeconds(res));
 }
 
 // readText reads the whole body as text and calls onPiece whenever a piece of it arrived.
@@ -263,6 +238,14 @@ async function readText(res: Response, onPiece: () => void): Promise<string> {
   }
   parts.push(decoder.decode());
   return parts.join("");
+}
+
+type RequestOpts = { keepalive?: boolean; timeoutMs?: number };
+
+// inRoom returns the path of something of a room.
+function inRoom(roomId: string, rest = ""): string {
+  need(validRoomId(roomId));
+  return `/rooms/${roomId}${rest}`;
 }
 
 // ApiClient talks to one server. One method per endpoint.
@@ -288,25 +271,18 @@ export class ApiClient {
   // server's room creation password (FR-LIMIT-05); it goes into the body only when non-empty and is
   // sent unchanged (no trimming, no normalization).
   async createRoom(secretHashes: SecretHashes, linkVersion?: number, createPassword?: string): Promise<string> {
-    // Same shape the server requires (PROTOCOL.md §2): 64 lowercase hex chars per hash.
-    need(isObject(secretHashes) && isHash(secretHashes.view) && isHash(secretHashes.edit) && isHash(secretHashes.owner));
-    need(linkVersion === undefined || linkVersion === 0 || linkVersion === 1);
-    const body: Record<string, unknown> = { secretHashes };
-    if (linkVersion !== undefined) body.linkVersion = linkVersion;
-    if (typeof createPassword === "string" && createPassword !== "") body.createPassword = createPassword;
-    return this.#request("POST", "/rooms", body, 201, (raw) => {
-      need(isObject(raw) && isStr(raw.roomId));
-      return raw.roomId;
-    });
+    const body = {
+      secretHashes: take<SecretHashes>(secretHashes, { view: isHash, edit: isHash, owner: isHash }),
+      linkVersion,
+      createPassword: createPassword || undefined,
+    };
+    need([undefined, 0, 1].includes(linkVersion));
+    return this.#request("POST", "/rooms", body, 201, (raw) => take<{ roomId: string }>(raw, { roomId: isStr }).roomId);
   }
 
   // getRoom fetches the room info of roomId.
   async getRoom(roomId: string): Promise<RoomInfo> {
-    this.#checkRoomId(roomId);
-    return this.#request("GET", `/rooms/${roomId}`, undefined, null, (raw) => {
-      need(isRoomInfo(raw));
-      return raw;
-    });
+    return this.#get(inRoom(roomId), the(isRoomInfo));
   }
 
   // postEvent appends one event. A 200 answer means the same event id was already stored. The post
@@ -314,67 +290,49 @@ export class ApiClient {
   // (P2-FIX-03b); the browser refuses keepalive bodies above 64 KiB, so request drops it above
   // 60 000 characters.
   async postEvent(roomId: string, body: { id: string; blob: string }): Promise<PostEventResult> {
-    this.#checkRoomId(roomId);
-    need(isStr(body?.id) && isStr(body?.blob));
-    return this.#request("POST", `/rooms/${roomId}/events`, body, null, (raw, status) => {
-      need(isObject(raw) && isNum(raw.seq) && isNum(raw.ts));
-      return { seq: raw.seq, ts: raw.ts, existed: status === 200 };
-    }, { keepalive: true });
+    const event = take<typeof body>(body, { id: isStr, blob: isStr });
+    return this.#request("POST", inRoom(roomId, "/events"), event, null, (raw, status) => ({
+      ...take<{ seq: number; ts: number }>(raw, { seq: isNum, ts: isNum }),
+      existed: status === 200,
+    }), { keepalive: true });
   }
 
   // getEvents fetches up to limit events after seq `after`.
   async getEvents(roomId: string, after: number, limit = 500): Promise<EventsPage> {
-    this.#checkRoomId(roomId);
-    need(Number.isInteger(after) && after >= 0 && Number.isInteger(limit) && limit >= 1);
-    const q = `?after=${after}&limit=${limit}`;
-    return this.#request("GET", `/rooms/${roomId}/events${q}`, undefined, null, (raw) => {
-      need(isObject(raw) && Array.isArray(raw.events) && raw.events.every(isEnvelope) && isNum(raw.lastSeq));
-      return { events: raw.events as Envelope[], lastSeq: raw.lastSeq };
-    });
+    need(isSeq(after) && int(1)(limit));
+    return this.#get(inRoom(roomId, `/events?after=${after}&limit=${limit}`), (raw) =>
+      take<EventsPage>(raw, { events: list(isEnvelope), lastSeq: isNum }));
   }
 
   // getSnapshot fetches the newest snapshot, or null when the room has none (blob: null). With
   // before it fetches the newest snapshot below that position instead, which is what a client tries
   // when the newest one cannot be read (PROTOCOL.md §6.3).
   async getSnapshot(roomId: string, before?: number): Promise<SnapshotBody | null> {
-    this.#checkRoomId(roomId);
-    need(before === undefined || (Number.isInteger(before) && before >= 1));
-    const q = before === undefined ? "" : `?before=${before}`;
-    return this.#request("GET", `/rooms/${roomId}/snapshot${q}`, undefined, null, (raw) => {
-      need(isObject(raw) && isNum(raw.upToSeq) && (raw.blob === null || isStr(raw.blob)));
-      if (raw.blob === null) return null;
-      const formatVersion = raw.formatVersion ?? 1;
-      need(isNum(formatVersion) && Number.isInteger(formatVersion) && formatVersion >= 1);
-      return { upToSeq: raw.upToSeq, blob: raw.blob, formatVersion };
+    need(maybe(int(1))(before));
+    return this.#get(inRoom(roomId, `/snapshot${before === undefined ? "" : `?before=${before}`}`), (raw) => {
+      const { blob } = take<{ upToSeq: number; blob: string | null }>(raw, { upToSeq: isNum, blob: orNull(isStr) });
+      return blob === null ? null : take<SnapshotBody>({ formatVersion: 1, ...(raw as object) }, isSnapshotBody);
     });
   }
 
   // putSnapshot stores a snapshot with the format version that wrote it (PROTOCOL.md §4.6); the
   // server answers 204, or 409 outdated_client when this app is older than the server.
   async putSnapshot(roomId: string, body: { upToSeq: number; blob: string; formatVersion: number }): Promise<void> {
-    this.#checkRoomId(roomId);
-    need(isObject(body) && isNum(body.upToSeq) && isStr(body.blob) && isNum(body.formatVersion));
-    await this.#request("PUT", `/rooms/${roomId}/snapshot`, body, 204, () => undefined, this.#upload());
+    await this.#send("PUT", inRoom(roomId, "/snapshot"), take<SnapshotBody>(body, isSnapshotBody), this.#upload());
   }
 
   // replaceLink resets the join (edit) or view link: it sends the hash of the next derived secret
   // and its version, so the server can refuse a reset that another owner device already made
   // (PROTOCOL.md §2, §6.1). The secret itself never leaves the browser. Answers 204.
   async replaceLink(roomId: string, role: "view" | "edit", secretHash: string, version: number): Promise<void> {
-    this.#checkRoomId(roomId);
-    need(role === "view" || role === "edit");
-    need(isHash(secretHash) && Number.isInteger(version) && version >= 1 && version <= 1_000_000);
-    await this.#request("POST", `/rooms/${roomId}/links/${role}`, { secretHash, version }, 204, () => undefined);
+    need((role === "view" || role === "edit") && isHash(secretHash) && int(1, maxLinkVersion)(version));
+    await this.#send("POST", inRoom(roomId, `/links/${role}`), { secretHash, version });
   }
 
   // listTokens fetches the room's active API tokens, oldest first (PROTOCOL.md §6.1). Only an
   // edit or owner link may call it.
   async listTokens(roomId: string): Promise<TokenInfo[]> {
-    this.#checkRoomId(roomId);
-    return this.#request("GET", `/rooms/${roomId}/tokens`, undefined, 200, (raw) => {
-      need(isObject(raw) && Array.isArray(raw.tokens) && raw.tokens.every(isTokenInfo));
-      return raw.tokens as TokenInfo[];
-    });
+    return this.#get(inRoom(roomId, "/tokens"), (raw) => take<{ tokens: TokenInfo[] }>(raw, { tokens: list(isTokenInfo) }).tokens);
   }
 
   // createToken registers an API token and returns its id. The request holds the hash of the token
@@ -384,35 +342,26 @@ export class ApiClient {
     roomId: string,
     body: { secretHash: string; kind: "local" | "web"; rights: "read" | "edit"; nameBlob: string },
   ): Promise<{ tokenId: string }> {
-    this.#checkRoomId(roomId);
-    need(isObject(body) && isHash(body.secretHash) && isStr(body.nameBlob) && body.nameBlob !== "");
-    need((body.kind === "local" || body.kind === "web") && (body.rights === "read" || body.rights === "edit"));
-    const payload = { secretHash: body.secretHash, kind: body.kind, rights: body.rights, nameBlob: body.nameBlob };
-    return this.#request("POST", `/rooms/${roomId}/tokens`, payload, 201, (raw) => {
-      need(isObject(raw) && isStr(raw.tokenId) && validShortId(raw.tokenId));
-      return { tokenId: raw.tokenId };
-    });
+    const payload = take<typeof body>(body, { secretHash: isHash, kind: isTokenKind, rights: isRights, nameBlob: isFilled });
+    return this.#request("POST", inRoom(roomId, "/tokens"), payload, 201, (raw) =>
+      take<{ tokenId: string }>(raw, { tokenId: validShortId }));
   }
 
   // revokeToken revokes one API token: it stops working at once and its streams end. Answers 204.
   async revokeToken(roomId: string, tokenId: string): Promise<void> {
-    this.#checkRoomId(roomId);
-    need(isStr(tokenId) && validShortId(tokenId));
-    await this.#request("DELETE", `/rooms/${roomId}/tokens/${tokenId}`, undefined, 204, () => undefined);
+    need(validShortId(tokenId));
+    await this.#send("DELETE", inRoom(roomId, `/tokens/${tokenId}`));
   }
 
   // setTokenRights changes what a token of an AI connection may do on its board. It counts from the
   // token's next call. Only the owner link may do it. Answers 204.
   async setTokenRights(roomId: string, tokenId: string, rights: "read" | "edit"): Promise<void> {
-    this.#checkRoomId(roomId);
-    need(isStr(tokenId) && validShortId(tokenId));
-    need(rights === "read" || rights === "edit");
-    await this.#request("PATCH", `/rooms/${roomId}/tokens/${tokenId}`, { rights }, 204, () => undefined);
+    need(validShortId(tokenId) && isRights(rights));
+    await this.#send("PATCH", inRoom(roomId, `/tokens/${tokenId}`), { rights });
   }
 
   // The calls below are for one AI connection (PROTOCOL.md §6.4). The secret of the client is the
-  // connection's own (crypto/ai.ts aiAuth); no path names the connection. Each body is built field by
-  // field, so nothing else a caller passes can reach the server.
+  // connection's own (crypto/ai.ts aiAuth); no path names the connection.
 
   // createAiConnection stores a new connection. room and roomSecret are the owner link of a board on
   // this server; the server only checks them.
@@ -424,29 +373,23 @@ export class ApiClient {
     wrapped: string;
     mine: string;
     list: string;
-  }): Promise<{ version: number }> {
-    this.#checkRoomId(body.room);
-    need(body.roomSecret.length === 32 && validConnectionId(body.connectionId) && isHash(body.tokenHash));
-    need(isBlob(body.wrapped) && isBlob(body.mine) && isBlob(body.list));
-    const { room, connectionId, tokenHash, wrapped, mine, list } = body;
-    const payload = { room, roomSecret: b64u(body.roomSecret), connectionId, tokenHash, wrapped, mine, list };
-    return this.#request("POST", "/ai-connection", payload, 201, readVersion);
+  }): Promise<Version> {
+    const payload = take<typeof body>(body, {
+      room: validRoomId, roomSecret: isRoomSecret, connectionId: validConnectionId, tokenHash: isHash, wrapped: isBlob, mine: isBlob, list: isBlob,
+    });
+    return this.#request("POST", "/ai-connection", { ...payload, roomSecret: b64u(body.roomSecret) }, 201, readVersion);
   }
 
   // getAiConnection reads the connection. It does not count as a use of it.
   async getAiConnection(): Promise<AiConnectionInfo> {
-    return this.#request("GET", "/ai-connection", undefined, 200, (raw) => {
-      need(isAiConnectionInfo(raw));
-      return raw;
-    });
+    return this.#get("/ai-connection", the(isAiConnectionInfo));
   }
 
   // replaceAiList stores a new list; ifVersion is the version it was made from (409 conflict when the
   // stored one is another).
-  async replaceAiList(body: { ifVersion: number; list: string }): Promise<{ version: number }> {
-    need(isVersion(body.ifVersion) && isBlob(body.list));
-    const { ifVersion, list } = body;
-    return this.#request("PUT", "/ai-connection", { ifVersion, list }, 200, readVersion);
+  async replaceAiList(body: { ifVersion: number; list: string }): Promise<Version> {
+    const payload = take<typeof body>(body, { ifVersion: isVersion, list: isBlob });
+    return this.#request("PUT", "/ai-connection", payload, 200, readVersion);
   }
 
   // replaceAiToken gives the connection a new token: the old one stops at once.
@@ -456,20 +399,16 @@ export class ApiClient {
     wrapped: string;
     mine: string;
     list: string;
-  }): Promise<{ version: number }> {
-    need(isVersion(body.ifVersion) && isHash(body.tokenHash));
-    need(isBlob(body.wrapped) && isBlob(body.mine) && isBlob(body.list));
-    const { ifVersion, tokenHash, wrapped, mine, list } = body;
-    const payload = { ifVersion, tokenHash, wrapped, mine, list };
+  }): Promise<Version> {
+    const payload = take<typeof body>(body, { ifVersion: isVersion, tokenHash: isHash, wrapped: isBlob, mine: isBlob, list: isBlob });
     return this.#request("POST", "/ai-connection/token", payload, 200, readVersion);
   }
 
   // replaceAiSecret gives the connection a new secret for these calls; its token stays. The secret of
   // this client stops at once.
-  async replaceAiSecret(body: { ifVersion: number; newAuthHash: string; mine: string }): Promise<{ version: number }> {
-    need(isVersion(body.ifVersion) && isHash(body.newAuthHash) && isBlob(body.mine));
-    const { ifVersion, newAuthHash, mine } = body;
-    return this.#request("POST", "/ai-connection/secret", { ifVersion, newAuthHash, mine }, 200, readVersion);
+  async replaceAiSecret(body: { ifVersion: number; newAuthHash: string; mine: string }): Promise<Version> {
+    const payload = take<typeof body>(body, { ifVersion: isVersion, newAuthHash: isHash, mine: isBlob });
+    return this.#request("POST", "/ai-connection/secret", payload, 200, readVersion);
   }
 
   // deleteAiConnection deletes the connection: its token stops at once. With ifVersion only when that
@@ -483,35 +422,28 @@ export class ApiClient {
 
   // createMyBoards stores a new list. room and roomSecret are any link of a board on this server; the
   // server only checks them.
-  async createMyBoards(body: { room: string; roomSecret: Uint8Array; list: string }): Promise<{ version: number }> {
-    this.#checkRoomId(body.room);
-    need(body.roomSecret.length === 32 && isBlob(body.list));
-    const payload = { room: body.room, roomSecret: b64u(body.roomSecret), list: body.list };
-    return this.#request("POST", "/my-boards", payload, 201, readVersion, this.#upload());
+  async createMyBoards(body: { room: string; roomSecret: Uint8Array; list: string }): Promise<Version> {
+    const payload = take<typeof body>(body, { room: validRoomId, roomSecret: isRoomSecret, list: isBlob });
+    return this.#request("POST", "/my-boards", { ...payload, roomSecret: b64u(body.roomSecret) }, 201, readVersion, this.#upload());
   }
 
   // getMyBoards reads the list.
-  async getMyBoards(): Promise<{ version: number; list: string }> {
-    return this.#request("GET", "/my-boards", undefined, 200, (raw) => {
-      need(isObject(raw) && isVersion(raw.version) && isBlob(raw.list));
-      return { version: raw.version, list: raw.list };
-    });
+  async getMyBoards(): Promise<Version & { list: string }> {
+    return this.#get("/my-boards", (raw) => take<Version & { list: string }>(raw, { version: isVersion, list: isBlob }));
   }
 
   // replaceMyBoards stores a new list; ifVersion is the version it was made from (409 conflict when the
   // stored one is another).
-  async replaceMyBoards(body: { ifVersion: number; list: string }): Promise<{ version: number }> {
-    need(isVersion(body.ifVersion) && isBlob(body.list));
-    const { ifVersion, list } = body;
-    return this.#request("PUT", "/my-boards", { ifVersion, list }, 200, readVersion, this.#upload());
+  async replaceMyBoards(body: { ifVersion: number; list: string }): Promise<Version> {
+    const payload = take<typeof body>(body, { ifVersion: isVersion, list: isBlob });
+    return this.#request("PUT", "/my-boards", payload, 200, readVersion, this.#upload());
   }
 
   // replaceMyCode puts the list under a new personal code: list is sealed for the new one, and the code
   // of this client is refused from then on.
-  async replaceMyCode(body: { ifVersion: number; newAuthHash: string; list: string }): Promise<{ version: number }> {
-    need(isVersion(body.ifVersion) && isHash(body.newAuthHash) && isBlob(body.list));
-    const { ifVersion, newAuthHash, list } = body;
-    return this.#request("POST", "/my-boards/code", { ifVersion, newAuthHash, list }, 200, readVersion, this.#upload());
+  async replaceMyCode(body: { ifVersion: number; newAuthHash: string; list: string }): Promise<Version> {
+    const payload = take<typeof body>(body, { ifVersion: isVersion, newAuthHash: isHash, list: isBlob });
+    return this.#request("POST", "/my-boards/code", payload, 200, readVersion, this.#upload());
   }
 
   // deleteMyBoards deletes the list; its code is refused from then on. With ifVersion only when that is
@@ -525,12 +457,8 @@ export class ApiClient {
 
   // readSignIn reads who asks and where the answer goes.
   async readSignIn(query: string): Promise<SignInRequest> {
-    return this.#request("GET", `/oauth/authorize/info?${query}`, undefined, 200, (raw) => {
-      need(isObject(raw));
-      const { clientName = "", redirectUri, redirectTo } = raw;
-      need(isStr(clientName) && isStr(redirectUri) && (redirectTo === undefined || isStr(redirectTo)));
-      return { clientName, redirectUri, redirectTo };
-    });
+    return this.#get(`/oauth/authorize/info?${query}`, (raw) =>
+      take<SignInRequest>({ clientName: "", ...(raw as object) }, { clientName: isStr, redirectUri: isStr, redirectTo: maybe(isStr) }));
   }
 
   // answerSignIn sends what the person decided: the call token of an AI connection, or null for no. It returns the
@@ -549,11 +477,11 @@ export class ApiClient {
   // the server's error code (permanentCode says which are fatal for the stream); a network failure
   // throws status 0, code "network".
   async openStream(roomId: string, after: number, signal: AbortSignal): Promise<Response> {
-    this.#checkRoomId(roomId);
-    need(Number.isInteger(after) && after >= 0);
+    const path = inRoom(roomId, `/stream?after=${after}`);
+    need(isSeq(after));
     let res: Response;
     try {
-      res = await this.#fetch(`/rooms/${roomId}/stream?after=${after}`, { method: "GET", headers: { Accept: "text/event-stream" }, signal });
+      res = await this.#fetch(path, { method: "GET", headers: { Accept: "text/event-stream" }, signal });
     } catch {
       throw new ApiError(0, "network", "network request failed");
     }
@@ -564,9 +492,8 @@ export class ApiClient {
   // postPresence relays one encrypted presence blob to the room's open streams (PROTOCOL.md §7);
   // the server answers 204 and never stores it.
   async postPresence(roomId: string, blob: string): Promise<void> {
-    this.#checkRoomId(roomId);
-    need(isStr(blob) && blob !== "");
-    await this.#request("POST", `/rooms/${roomId}/presence`, { blob }, 204, () => undefined);
+    need(isFilled(blob));
+    await this.#send("POST", inRoom(roomId, "/presence"), { blob });
   }
 
   // withSecret returns a copy of this client that authenticates with the given access secret
@@ -583,9 +510,8 @@ export class ApiClient {
 
   // deleteRecord deletes the sealed record of this client.
   async #deleteRecord(path: string, ifVersion?: number): Promise<void> {
-    need(ifVersion === undefined || isVersion(ifVersion));
-    const query = ifVersion === undefined ? "" : `?ifVersion=${ifVersion}`;
-    await this.#request("DELETE", path + query, undefined, 204, () => undefined);
+    need(maybe(isVersion)(ifVersion));
+    await this.#send("DELETE", ifVersion === undefined ? path : `${path}?ifVersion=${ifVersion}`);
   }
 
   // upload are the options of a request with a large body.
@@ -593,8 +519,13 @@ export class ApiClient {
     return { timeoutMs: Math.max(this.#timeoutMs, uploadTimeoutMs) };
   }
 
-  #checkRoomId(roomId: string): void {
-    need(validRoomId(roomId));
+  // get reads, and send writes something to which the server has nothing to say (204).
+  #get<T>(path: string, validate: (raw: unknown) => T): Promise<T> {
+    return this.#request("GET", path, undefined, 200, validate);
+  }
+
+  #send(method: string, path: string, body?: unknown, opts?: RequestOpts): Promise<void> {
+    return this.#request(method, path, body, 204, () => undefined, opts);
   }
 
   // fetch sends one request with the credential of this client. /oauth/ is no part of the API.
@@ -622,7 +553,7 @@ export class ApiClient {
     body: unknown,
     okStatus: number | null,
     validate: (raw: unknown, status: number) => T,
-    opts: { keepalive?: boolean; timeoutMs?: number } = {},
+    opts: RequestOpts = {},
   ): Promise<T> {
     const headers: Record<string, string> = {};
     let payload: string | undefined;
@@ -660,7 +591,7 @@ export class ApiClient {
     }
     if (!res.ok) throw refusal(res, text);
     if (okStatus !== null && res.status !== okStatus) throw new ApiError(res.status, "bad_response", "unexpected status");
-    const raw = parseJson(text);
+    const raw = tryJson(text);
     if (raw === undefined && res.status !== 204) throw new ApiError(res.status, "bad_response", "response is not JSON");
     try {
       return validate(raw, res.status);

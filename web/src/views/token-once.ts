@@ -60,13 +60,7 @@ export function renderTokenOnce(o: {
         target.focus();
         target.select();
       } else {
-        const selection = window.getSelection();
-        if (selection !== null) {
-          const range = document.createRange();
-          range.selectNodeContents(target);
-          selection.removeAllRanges();
-          selection.addRange(range);
-        }
+        getSelection()?.selectAllChildren(target);
       }
       note.textContent = COPY_HINT;
       announce(COPY_HINT);

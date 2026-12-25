@@ -6,7 +6,7 @@
 import { renderInline } from "../../markdown/render";
 import { afterForIndex } from "../../model/order";
 import { checklistProgress } from "../../model/derived";
-import { codePoints, trimAscii } from "../../model/validate";
+import { trimAscii } from "../../model/validate";
 import { T_CHECKLIST_ADDED, T_CHECKLIST_DELETED, T_CHECKLIST_MOVED, T_CHECKLIST_UPDATED } from "../../model/types";
 import type { ChecklistItem } from "../../model/types";
 import { newId } from "../../crypto/secrets";
@@ -14,52 +14,49 @@ import { h, textButton } from "../../ui/dom";
 import { fieldError } from "../../ui/field-error";
 import type { FieldErrorSlot } from "../../ui/field-error";
 import { focusKeySelector } from "../../ui/focus-keep";
-import { onEnter, onEscape, withoutShift } from "../../ui/keys";
+import { onEnter, withoutShift } from "../../ui/keys";
 import { moreButton, openMenu } from "../../ui/menu";
+import { checkText } from "../../ui/text";
+import type { TextCheck } from "../../ui/text";
 import { getOwn } from "../../model/records";
 import type { CardSectionContext } from "./context";
 import { cardSection, renderSection } from "./context";
 import { sectionSender } from "./send";
-import { focusAfterRender, onPanelClose, rerenderPanel } from "./panel-host";
-import { clearDraft, draftFields, getDraft, getDraftBase, renderDraftNote, setDraft } from "./drafts";
-import { askOverwrite, followStored, missesDraft, renderChangedNote, wouldOverwrite } from "./overwrite";
-import type { TextEdit } from "./overwrite";
+import { onPanelClose } from "./panel-host";
+import { clearDraft, getDraft, setDraft } from "./drafts";
+import { entryEditor } from "./editor";
 
 const MAX_TEXT = 500; // code points (PROTOCOL.md §4.3)
 
 // The panel is the only place a checklist is edited and there is at most one panel (card-panel.ts),
-// so the section keeps its open edit and the last refusal message here. Both are reset when
-// another card's section renders. The typed text itself (the add field, an item being edited) is
-// a draft of the card in card/drafts.ts and outlives the panel (P2-FIX-31).
-// The editor's error message lives in the edit too (P2-FIX-21), so a re-render keeps it; `restored`
-// is true while the editor shows a draft from an earlier visit.
-type ItemEdit = TextEdit & { itemId: string; message: string; restored: boolean };
-let edit: ItemEdit | null = null;
-// Set when the editor opens (or re-opens after a refusal): only that render moves the focus in,
-// so a remote change never pulls it back while the user edits another field (P2-REVIEW).
-let focusEdit = false;
+// so the section keeps the last refusal message here. It is reset when another card's section
+// renders. The typed text itself (the add field, an item being edited) is a draft of the card in
+// card/drafts.ts and outlives the panel (P2-FIX-31).
 // The message under the add field; it leaves when the person types in it again.
 const addError: FieldErrorSlot = { message: "" };
 let stateCardId = "";
 const changes = sectionSender();
 
 const ADD_FIELD = "checklist-add";
-const EDIT_FIELD = "checklist-edit:";
-// openEdit is the editor of an item with its draft, or with the stored text.
-function openEdit(ctx: CardSectionContext, itemId: string, text: string): ItemEdit {
-  const field = `${EDIT_FIELD}${itemId}`;
-  const draft = getDraft(ctx.session, ctx.cardId, field);
-  const base = getDraftBase(ctx.session, ctx.cardId, field) ?? text;
-  return { itemId, value: draft ?? base, base, told: null, message: "", restored: draft !== undefined };
-}
+const checkItem = (value: string): TextCheck => checkText(value, MAX_TEXT, true, "Enter some text.", "Use at most 500 characters.");
 
 const menuButtonKey = (itemId: string): string => `checklist:menu:${itemId}`;
 
-// Closing the panel closes the open edit (P2-FIX-04a: the panel host resets it). The text typed
-// into it stays as a draft, and the next panel of this card opens the editor again.
+// The focus goes back to the item's menu button once its editor is gone (P2-FIX-40: "Edit" is an
+// entry of that button's menu). The editor stacks: the text box over the whole width, the error and
+// Save / Cancel below it (P2-FIX-24).
+const editor = entryEditor({
+  name: "checklist",
+  what: "item",
+  label: "Edit checklist item",
+  key: "checklist:edit:",
+  actions: "checklist-item-actions",
+  opener: menuButtonKey,
+  check: checkItem,
+  saves: withoutShift,
+});
+
 onPanelClose(() => {
-  edit = null;
-  focusEdit = false;
   addError.message = "";
   stateCardId = "";
 });
@@ -70,17 +67,8 @@ export function renderChecklistSection(ctx: CardSectionContext): HTMLElement {
   if (stateCardId !== ctx.cardId) {
     stateCardId = ctx.cardId;
     changes.reset();
-    edit = null;
     addError.message = "";
-    // The first render of a card: an item that still holds unsaved text opens in its editor again
-    // (the first one; the others give their text back when "Edit" is chosen). The draft of an
-    // item that is gone has no field to come back to.
-    for (const field of draftFields(ctx.session, ctx.cardId, EDIT_FIELD)) {
-      const itemId = field.slice(EDIT_FIELD.length);
-      const item = items.find((it) => it.itemId === itemId);
-      if (item === undefined) clearDraft(ctx.session, ctx.cardId, field);
-      else if (edit === null && ctx.editable) edit = openEdit(ctx, itemId, item.text);
-    }
+    editor.start(ctx, items.map((it) => ({ id: it.itemId, text: it.text })));
   }
   const body: Node[] = [];
 
@@ -100,7 +88,7 @@ export function renderChecklistSection(ctx: CardSectionContext): HTMLElement {
   items.forEach((item, i) => list.append(renderItem(ctx, item, i, items)));
   body.push(list);
 
-  if (items.length === 0 && edit === null) {
+  if (items.length === 0 && !editor.isOpen()) {
     body.push(h("p", "hint", "No items yet."));
   }
 
@@ -122,10 +110,10 @@ export function renderChecklistSection(ctx: CardSectionContext): HTMLElement {
     const add = textButton("Add", "checklist-add-button", () => submitAdd());
     const submitAdd = () => {
       if (add.disabled) return;
-      const text = trimAscii(input.value);
-      if (text === "") return;
-      if (codePoints(text) > MAX_TEXT) {
-        err.show("Use at most 500 characters.");
+      if (trimAscii(input.value) === "") return;
+      const c = checkItem(input.value);
+      if (!c.ok) {
+        err.show(c.message);
         row.after(err.el);
         input.focus();
         // The line can be under the panel's sticky footer when the field is just above it.
@@ -137,7 +125,7 @@ export function renderChecklistSection(ctx: CardSectionContext): HTMLElement {
       add.disabled = true;
       input.value = "";
       clearDraft(ctx.session, ctx.cardId, ADD_FIELD);
-      void changes.send(ctx, T_CHECKLIST_ADDED, { cardId: ctx.cardId, itemId: newId(8), text, after }, () => {
+      void changes.send(ctx, T_CHECKLIST_ADDED, { cardId: ctx.cardId, itemId: newId(8), text: c.value, after }, () => {
         // A refused save gives the draft back to the field (P2-FIX-04a).
         if (getDraft(ctx.session, ctx.cardId, ADD_FIELD) === undefined) setDraft(ctx.session, ctx.cardId, ADD_FIELD, raw);
       }).then((ok) => {
@@ -165,92 +153,11 @@ function renderItem(ctx: CardSectionContext, item: ChecklistItem, index: number,
   const storedNow = (): string =>
     getOwn(ctx.session.state.cards, ctx.cardId)?.checklist.find((it) => it.itemId === item.itemId)?.text ?? item.text;
 
-  if (edit?.itemId === item.itemId && ctx.editable) {
-    // A refused text came back into the field of this open editor.
-    if (missesDraft(edit, getDraft(ctx.session, ctx.cardId, `${EDIT_FIELD}${item.itemId}`))) edit = openEdit(ctx, item.itemId, item.text);
-    const mine = edit;
-    const changed = followStored(mine, item.text, "item");
-    const ta = h("textarea", {
-      class: "checklist-edit-input",
-      "aria-label": "Edit checklist item",
-      "data-focus-key": `checklist:edit:${item.itemId}`,
-    });
-    const field = `${EDIT_FIELD}${item.itemId}`;
-    ta.value = edit.value;
-    ta.addEventListener("input", () => {
-      mine.value = ta.value;
-      setDraft(ctx.session, ctx.cardId, field, ta.value, mine.base);
-    });
-    const err = fieldError(edit, ta);
-    const save = textButton("Save", "checklist-edit-save compact-button", () => commit());
-    const cancel = textButton("Cancel", "checklist-edit-cancel secondary-button compact-button", () => leave(true));
-    const commit = () => {
-      const value = trimAscii(mine.value);
-      if (value === "") {
-        err.show("Enter some text.");
-        ta.focus();
-        return;
-      }
-      if (codePoints(value) > MAX_TEXT) {
-        err.show("Use at most 500 characters.");
-        ta.focus();
-        return;
-      }
-      const stored = storedNow();
-      if (wouldOverwrite(value, mine.base, stored)) {
-        void askOverwrite(mine, stored, "item").then((ok) => {
-          if (ok && edit === mine) commit();
-        });
-        return;
-      }
-      clearDraft(ctx.session, ctx.cardId, field);
-      // The focus goes back to the item's menu button once the editor is gone (P2-FIX-31,
-      // P2-FIX-40: "Edit" is an entry of that button's menu).
-      focusAfterRender(menuButtonKey(item.itemId));
-      if (value === stored || value === mine.base) {
-        edit = null; // unchanged → nothing sent
-        rerenderPanel();
-        return;
-      }
-      const draft: ItemEdit = { ...mine, message: "", restored: false };
-      edit = null;
-      void changes.send(ctx, T_CHECKLIST_UPDATED, { cardId: ctx.cardId, itemId: item.itemId, text: value }, () => {
-        // A refused save gives the editor back with the typed text (P2-FIX-04a), and the focus,
-        // since the Save button that had it is gone.
-        setDraft(ctx.session, ctx.cardId, field, draft.value, draft.base);
-        edit = draft;
-        focusEdit = true;
-      });
-    };
-    // leave closes the editor. Cancel drops the typed text; Escape keeps it as a draft, as in
-    // every editor of the panel (P2-FIX-31).
-    const leave = (discard: boolean) => {
-      if (discard) clearDraft(ctx.session, ctx.cardId, field);
-      else setDraft(ctx.session, ctx.cardId, field, ta.value, mine.base);
-      edit = null;
-      focusAfterRender(menuButtonKey(item.itemId));
-      rerenderPanel();
-    };
-    onEnter(ta, commit, withoutShift);
-    // Escape anywhere in the editor (the text box, Save, Cancel) only leaves the editor.
-    onEscape(li, () => leave(false));
-    // The editor stacks: the text box over the whole width, the error and Save / Cancel below it
-    // (P2-FIX-24).
+  if (ctx.editable && editor.isOpen(item.itemId)) {
     li.classList.add("is-editing");
-    li.append(ta, err.el);
-    const takeStored = (): void => {
-      clearDraft(ctx.session, ctx.cardId, field);
-      edit = openEdit(ctx, item.itemId, storedNow());
-      focusEdit = true;
-      rerenderPanel();
-    };
-    if (changed) li.append(renderChangedNote(field, "item", item.text, takeStored));
-    else if (mine.restored) li.append(renderDraftNote(field, takeStored));
-    li.append(h("div", "checklist-item-actions", save, cancel));
-    if (focusEdit) {
-      focusEdit = false;
-      queueMicrotask(() => ta.focus());
-    }
+    editor.fill(li, ctx, item.itemId, item.text, storedNow, (text, giveBack) => {
+      void changes.send(ctx, T_CHECKLIST_UPDATED, { cardId: ctx.cardId, itemId: item.itemId, text }, giveBack);
+    });
     return li;
   }
 
@@ -292,10 +199,7 @@ function renderItem(ctx: CardSectionContext, item: ChecklistItem, index: number,
       return at < 0 ? null : { ids, index: at };
     };
     const startEdit = (): void => {
-      if (place() === null) return;
-      edit = openEdit(ctx, item.itemId, storedNow());
-      focusEdit = true;
-      rerenderPanel();
+      if (place() !== null) editor.open(ctx, item.itemId, storedNow());
     };
     const move = (by: -1 | 1): void => {
       const now = place();

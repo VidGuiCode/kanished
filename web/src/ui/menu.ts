@@ -3,6 +3,7 @@
 // carry an icon, a short text at its right end (a count, a state) and a second small action; a
 // menu can have a name, a head line and, on a phone, the form of a sheet at the bottom of the
 // screen (P2-FIX-39).
+import { listen } from "../listen";
 import { h } from "./dom";
 import { focusKeySelector, focusOr, refocus } from "./focus-keep";
 import { renderDot, renderIcon } from "./icon";
@@ -56,9 +57,7 @@ let current: {
   menu: HTMLElement;
   scrim: HTMLElement | null;
   anchor: HTMLElement;
-  onDocDown: (ev: Event) => void;
-  onKeyDown: (ev: KeyboardEvent) => void;
-  stopLayout: () => void;
+  stop: () => void; // takes its listeners off
   fallbackFocus: (() => HTMLElement) | undefined;
   owner: HTMLElement | null; // the drawer the menu was opened from, or null on the plain page
 } | null = null;
@@ -77,9 +76,7 @@ function closeCurrent(): void {
     leave(c.scrim, "fade");
     leave(c.menu, "down");
   } else c.menu.remove();
-  document.removeEventListener("pointerdown", c.onDocDown, true);
-  document.removeEventListener("keydown", c.onKeyDown, true);
-  c.stopLayout();
+  c.stop();
   // The anchor may have been rebuilt while the menu was open: fall back to its focus key
   // (P2-FIX-04b).
   if (c.fallbackFocus !== undefined) focusOr(c.anchor, c.fallbackFocus);
@@ -125,7 +122,7 @@ export function placeMenu(menu: HTMLElement, anchor: HTMLElement, align: MenuOpt
 
 // moveInMenu answers the arrow keys, Home and End in an open menu: the focus moves to another of its
 // buttons that can be pressed.
-export function moveInMenu(ev: KeyboardEvent, buttons: HTMLButtonElement[]): void {
+function moveInMenu(ev: KeyboardEvent, buttons: HTMLButtonElement[]): void {
   const list = buttons.filter((b) => !b.disabled);
   const at = list.indexOf(document.activeElement as HTMLButtonElement);
   const last = list.length - 1;
@@ -139,6 +136,42 @@ export function moveInMenu(ev: KeyboardEvent, buttons: HTMLButtonElement[]): voi
   if (to === undefined) return;
   ev.preventDefault();
   list[to]?.focus();
+}
+
+// watchMenu closes an open menu on Escape, on Tab and on a press beside it, and moves the focus in it. It
+// returns the way to stop. asleep says that something over the menu has the keys.
+export function watchMenu(
+  menu: HTMLElement,
+  buttons: HTMLButtonElement[],
+  beside: (HTMLElement | null)[], // a press on one of these is not beside the menu
+  close: () => void,
+  asleep?: () => boolean,
+): () => void {
+  const stopDown = listen(
+    document,
+    "pointerdown",
+    (ev) => {
+      const t = ev.target as Node | null;
+      if (t === null || ![menu, ...beside].some((el) => el?.contains(t))) close();
+    },
+    true,
+  );
+  const stopKeys = listen<KeyboardEvent>(
+    document,
+    "keydown",
+    (ev) => {
+      if (asleep?.() === true) return;
+      if (ev.key === "Escape") ev.preventDefault();
+      // Tab: the focus is on the anchor again and moves on from there, into the page behind (P2-REVIEW).
+      if (ev.key === "Escape" || ev.key === "Tab") close();
+      else moveInMenu(ev, buttons);
+    },
+    true,
+  );
+  return () => {
+    stopDown();
+    stopKeys();
+  };
 }
 
 // openMenu opens a menu under anchor. The anchor must have aria-haspopup="menu".
@@ -221,29 +254,14 @@ export function openMenu(anchor: HTMLElement, items: MenuItem[], o: MenuOptions 
   document.body.append(menu);
   if (o.sheet !== true) placeMenu(menu, anchor, o.align);
 
-  const onKeyDown = (ke: KeyboardEvent) => {
-    if (dialogOpen()) return; // a question that came up over the menu has the keys
-    if (ke.key === "Escape") {
-      ke.preventDefault();
-      closeCurrent();
-      return;
-    }
-    if (ke.key === "Tab") {
-      closeCurrent(); // the focus moves on by itself, into the page behind (P2-REVIEW)
-      return;
-    }
-    moveInMenu(ke, buttons);
-  };
-  const onDocDown = (ev: Event) => {
-    const t = ev.target as Node | null;
-    if (t !== null && (menu.contains(t) || anchor.contains(t) || t === scrim)) return;
-    closeCurrent();
-  };
-  document.addEventListener("pointerdown", onDocDown, true);
-  document.addEventListener("keydown", onKeyDown, true);
+  const stopWatch = watchMenu(menu, buttons, [anchor, scrim], closeCurrent, dialogOpen);
   // The place and the form of a menu belong to the layout it was opened in: a turned phone or a
   // resized window closes it (P2-FIX-53).
   const stopLayout = onLayoutChange(closeCurrent);
-  current = { menu, scrim, anchor, onDocDown, onKeyDown, stopLayout, fallbackFocus: o.fallbackFocus, owner: topPanel() };
+  const stop = (): void => {
+    stopWatch();
+    stopLayout();
+  };
+  current = { menu, scrim, anchor, stop, fallbackFocus: o.fallbackFocus, owner: topPanel() };
   buttons.find((b) => !b.disabled)?.focus();
 }

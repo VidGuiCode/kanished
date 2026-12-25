@@ -20,6 +20,15 @@ export function isStr(x: unknown): x is string {
   return typeof x === "string";
 }
 
+// tryJson reads JSON by the rules of JSON.parse alone; undefined means the text is none.
+export function tryJson(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
 // decodeUtf8 decodes UTF-8 with one U+FFFD for every byte that is not part of a valid sequence, as
 // Go does (TextDecoder makes one for a whole cut sequence). A byte order mark stays in the text,
 // where JSON then refuses it.
@@ -72,12 +81,7 @@ function sequenceLength(bytes: Uint8Array, i: number): number {
 // what Go reads: a \u escape of a lone surrogate becomes U+FFFD, and nesting beyond MAX_JSON_DEPTH
 // is refused. undefined means the text is not JSON or is nested too deep.
 export function parseJson(text: string): unknown {
-  if (tooDeep(text)) return undefined;
-  try {
-    return JSON.parse(replaceLoneSurrogates(text)) as unknown;
-  } catch {
-    return undefined;
-  }
+  return tooDeep(text) ? undefined : tryJson(replaceLoneSurrogates(text));
 }
 
 // replaceLoneSurrogates rewrites the \u escapes of surrogates that form no pair. An escaped

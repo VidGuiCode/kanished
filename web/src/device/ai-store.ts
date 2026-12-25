@@ -5,13 +5,15 @@
 // (device/ai.ts finishAiSteps). The secret of a connection is stored like the links of the rooms; the
 // token an AI app gets is never stored. The functions here that change the store and return no promise are
 // called only inside inStorage (device/run.ts).
+import { listen } from "../listen";
 import { b64u } from "../crypto/b64u";
 import type { MyAi } from "../crypto/my-boards";
 import { fitMyBoards, parseMyBoards } from "../crypto/my-boards";
 import { isSecret32, ListFullError } from "../crypto/record";
 import { validConnectionId } from "../crypto/ai";
 import { newId, newSecret, validRoomId, validShortId } from "../crypto/secrets";
-import { isObject } from "../model/json";
+import { isObject, isStr, tryJson } from "../model/json";
+import { int, list, maybe, oneOf, record, shape, type Check } from "../model/shape";
 import { readCode } from "./code";
 import { joinAi } from "./code-rules";
 import { DeviceError } from "./errors";
@@ -59,14 +61,9 @@ export function readAiStore(): AiStore {
   } catch {
     throw new DeviceError("browser_storage");
   }
-  let x: unknown = null;
-  try {
-    x = JSON.parse(raw ?? "null");
-  } catch {
-    // damaged beyond reading: nothing in it can be saved
-  }
+  const x = tryJson(raw ?? "");
   if (!isObject(x)) return { v: 1, ai: [], known: {}, steps: [] };
-  if (x.v !== 1 || !isKnown(x.known) || !Array.isArray(x.steps) || !x.steps.every(isStep)) throw new DeviceError("list_newer");
+  if (x.v !== 1 || !isKnown(x.known) || !areSteps(x.steps)) throw new DeviceError("list_newer");
   return { ...x, v: 1, ai: parseAi(x.ai), known: x.known, steps: x.steps };
 }
 
@@ -79,42 +76,26 @@ function parseAi(ai: unknown): MyAi[] {
   }
 }
 
-function isKnown(x: unknown): x is AiStore["known"] {
-  return isObject(x) && Object.values(x).every((boards) => Array.isArray(boards) && boards.every(isKnownBoard));
-}
+const token = { r: validRoomId, t: validShortId, n: isStr };
+const isKnown = record(isStr, list(shape(token))) as (x: unknown) => x is AiStore["known"];
 
-function isKnownBoard(x: unknown): x is KnownBoard {
-  return isObject(x) && isRoom(x.r) && isToken(x.t) && typeof x.n === "string";
-}
+// STEPS holds what a step of each kind needs besides the fields of every step.
+const STEPS: Readonly<Record<string, Readonly<Record<string, Check>>>> = {
+  connect: { x: isSecret32 },
+  "new-secret": { x: isSecret32, m: maybe(isStr) },
+  token: { ...token, t: (t) => t === "" || validShortId(t), b: isStr },
+  remove: token,
+  disconnect: { x: maybe(isSecret32) },
+  "new-token": { m: isStr },
+};
 
-function isStep(x: unknown): x is AiStep {
-  if (!isObject(x) || typeof x.id !== "string" || typeof x.c !== "string" || !validConnectionId(x.c)) return false;
-  if (!Number.isSafeInteger(x.at)) return false;
-  switch (x.do) {
-    case "connect":
-      return isSecret32(x.x);
-    case "new-secret":
-      return isSecret32(x.x) && (x.m === undefined || typeof x.m === "string");
-    case "token":
-      return isRoom(x.r) && typeof x.n === "string" && (x.t === "" || isToken(x.t)) && typeof x.b === "string";
-    case "remove":
-      return isRoom(x.r) && typeof x.n === "string" && isToken(x.t);
-    case "disconnect":
-      return x.x === undefined || isSecret32(x.x);
-    case "new-token":
-      return typeof x.m === "string";
-    default:
-      return false;
-  }
-}
-
-function isRoom(x: unknown): x is string {
-  return typeof x === "string" && validRoomId(x);
-}
-
-function isToken(x: unknown): x is string {
-  return typeof x === "string" && validShortId(x);
-}
+const isAnyStep = shape<{ id: string; c: string; at: number; do: string }>({
+  id: isStr,
+  c: validConnectionId,
+  at: int(-Infinity),
+  do: oneOf(...Object.keys(STEPS)),
+});
+const areSteps = list((x) => isAnyStep(x) && shape(STEPS[x.do] ?? {})(x)) as (x: unknown) => x is AiStep[];
 
 // changeAiStore reads what is stored now, applies change and writes it back. Only inside inStorage no other tab
 // writes in between: a sync and an operation with the apps hold two different locks (P3-REVIEW). It throws
@@ -225,9 +206,7 @@ export function nextAt({ at, x }: MyAi): number {
 // watchAiStore calls changed when another tab of this browser changed the AI apps. It returns the
 // function that ends it.
 export function watchAiStore(changed: () => void): () => void {
-  const listen = (ev: StorageEvent): void => {
+  return listen<StorageEvent>(window, "storage", (ev) => {
     if (ev.key === KEY || ev.key === null) changed(); // null: the storage was emptied
-  };
-  window.addEventListener("storage", listen);
-  return () => window.removeEventListener("storage", listen);
+  });
 }

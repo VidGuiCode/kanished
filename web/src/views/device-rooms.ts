@@ -12,7 +12,7 @@
 import { codeState, stopCode, watchMyBoards } from "../device/my-boards";
 import type { CodeState } from "../device/my-boards";
 import { messageFor } from "../api/messages";
-import { listRooms, removeRoom, storageAvailable } from "../device/rooms";
+import { listRooms, removeRoom, roomTitle, storageAvailable } from "../device/rooms";
 import type { DeviceRoom } from "../device/rooms";
 import { h, textButton } from "../ui/dom";
 import { captureFocus, nothingFocused, restoreFocus } from "../ui/focus-keep";
@@ -22,17 +22,12 @@ import { renderEmpty } from "../ui/states";
 import { formatDateTime, formatRelative } from "../ui/time";
 import { showToast } from "../ui/toast";
 import { codeNotice, listGone, renderCodeProblem, renderCodeSaving, unsavedCode } from "./code-notice";
-import { countWords } from "./online";
+import { countWords } from "../ui/text";
 import { askRemoveRoom, onlyHere } from "./remove-room";
 import { openSaveCode } from "./save-code";
 
 const FEW = 8; // so many boards show before the others are asked for
 export const ROLE_BADGE: Record<DeviceRoom["role"], string> = { owner: "Owner", edit: "Can edit", view: "View only" };
-
-// displayName is the room name, or "Unnamed room" when it is not known yet.
-function displayName(r: DeviceRoom): string {
-  return r.name || "Unnamed room";
-}
 
 // renderDeviceRooms renders the list into container. o.now supplies the clock (tests), o.navigate
 // is the router's navigate, o.onChanged runs after the list was drawn again.
@@ -168,7 +163,7 @@ export function renderDeviceRooms(
   }
 
   function row(r: DeviceRoom, here: boolean, isMine: boolean): HTMLElement {
-    const name = displayName(r);
+    const name = roomTitle(r.name);
     const open = textButton(name, "device-rooms-open", () => o.navigate(`/r/${r.roomId}`), `open:${r.roomId}`);
     const badge = h("span", `role-badge role-${r.role}`, ROLE_BADGE[r.role]);
     const opened = h(

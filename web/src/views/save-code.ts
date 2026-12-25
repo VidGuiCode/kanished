@@ -24,7 +24,7 @@ import { formatDate } from "../ui/time";
 import { showToast } from "../ui/toast";
 import { codeGroups } from "./code-field";
 import { CODE_SAVING, NOT_READY } from "./code-notice";
-import { countWords } from "./online";
+import { countWords } from "../ui/text";
 
 export const CODE_WARNING = "Whoever has this code can open every board in your list. Nobody can restore a lost code.";
 export const NO_BOARDS = "Your list has no boards.";

@@ -5,8 +5,10 @@
 // says when. The dialog offers one code for all boards first. The key exists only in the page and in
 // the owner's own device record — never logged, never in an error or a URL query.
 import { boardKept, codeState, isOnlyHere } from "../device/my-boards";
-import { getRoom } from "../device/rooms";
+import { formatLink } from "../crypto/link";
+import { getRoom, roomTitle } from "../device/rooms";
 import type { DeviceRoom } from "../device/rooms";
+import type { RoomSession } from "../room/session";
 import { copyHint, copyText, showCopied } from "../ui/copy";
 import { h, textButton } from "../ui/dom";
 import { openDialog } from "../ui/dialog";
@@ -41,6 +43,12 @@ function codeOffer(roomId: string): string {
   if (getRoom(roomId)?.host !== location.origin || saved || state === "ended" || isOnlyHere(roomId)) return "";
   if (state !== "off") return "Save your personal code";
   return ["code_storage", "list_newer"].includes(problem?.code ?? "") ? "" : "Save one code for all your boards";
+}
+
+// openKeyOf opens the dialog for the room of an owner's session.
+export function openKeyOf(session: RoomSession, onSaved: () => void, onCodeClosed?: () => void): void {
+  const { link, roomId, state } = session;
+  openOwnerKeyDialog({ roomName: roomTitle(state.name), ownerLink: formatLink(link), host: link.host, roomId, onSaved, onCodeClosed });
 }
 
 // openOwnerKeyDialog opens the "Owner key" dialog. Each successful action (copy, QR shown, download)

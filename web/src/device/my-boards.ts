@@ -13,6 +13,7 @@
 // startMyBoards keeps the list in step while the page is open.
 //
 // No function throws. No code, key, link or name gets into an error.
+import { listen } from "../listen";
 import { ApiClient, ApiError } from "../api/client";
 import { messageFor } from "../api/messages";
 import { b64u } from "../crypto/b64u";
@@ -202,16 +203,14 @@ export function isOnlyHere(roomId: string): boolean {
 // watchMyBoards calls changed when something of codeState or the rooms of this device may have changed,
 // in this tab or in another one. It returns the function that ends it.
 export function watchMyBoards(changed: () => void): () => void {
-  const listen = (ev: Event): void => {
+  const onEvent = (ev: Event): void => {
     if (!(ev instanceof StorageEvent) || ev.key === null || ev.key === CODE_KEY || ev.key === ROOMS_KEY) changed();
   };
   watchers.add(changed);
-  window.addEventListener("storage", listen);
-  window.addEventListener(CHANGED, listen);
+  const stop = listen(window, `storage ${CHANGED}`, onEvent);
   return () => {
     watchers.delete(changed);
-    window.removeEventListener("storage", listen);
-    window.removeEventListener(CHANGED, listen);
+    stop();
   };
 }
 
@@ -687,15 +686,15 @@ export function startMyBoards(api = new ApiClient()): () => void {
     if (!document.hidden && !changed) plan(Math.max(0, MIN_PAUSE_MS - Math.abs(Date.now() - last)));
   };
 
-  window.addEventListener(CHANGED, onChange);
-  window.addEventListener("online", onOnline);
-  document.addEventListener("visibilitychange", onVisible);
+  const stops = [
+    listen(window, CHANGED, onChange),
+    listen(window, "online", onOnline),
+    listen(document, "visibilitychange", onVisible),
+  ];
   plan(0);
   return () => {
     ended = true;
     clearTimeout(timer);
-    window.removeEventListener(CHANGED, onChange);
-    window.removeEventListener("online", onOnline);
-    document.removeEventListener("visibilitychange", onVisible);
+    for (const stop of stops) stop();
   };
 }

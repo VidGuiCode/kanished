@@ -2,8 +2,10 @@
 // streaming body, not EventSource, because the stream needs the Authorization header. EventStream
 // reconnects with backoff, resumes with after=lastSeq, watches a keep-alive timeout and follows the
 // browser's online/offline events.
+import { listen } from "../listen";
 import { ApiClient, ApiError, permanentCode } from "../api/client";
-import { isObject } from "../model/json";
+import { isStr, tryJson } from "../model/json";
+import { int, isBool, isNum, orNull, pick, shape, type Fields } from "../model/shape";
 import type { Envelope } from "../model/types";
 import { backoffDelay } from "./backoff";
 
@@ -21,58 +23,22 @@ export function createSseParser(onMessage: (m: SseMessage) => void): { push(chun
   let data: string[] = [];
   // A CR at the end of a chunk may be the first half of a CRLF: the line is delivered at once, and
   // the LF of the next chunk is swallowed instead of ending an empty line early (P2-REVIEW).
-  let pendingCr = false;
+  let afterCr = false;
   return {
     push(chunk: string): void {
-      let next = chunk;
-      if (pendingCr) {
-        pendingCr = false;
-        if (next.startsWith("\n")) next = next.slice(1);
-      }
-      buf += next;
-      for (;;) {
-        let end = -1;
-        let len = 0;
-        for (let i = 0; i < buf.length; i++) {
-          const c = buf.charCodeAt(i);
-          if (c === 10) {
-            end = i;
-            len = 1;
-            break;
-          }
-          if (c === 13) {
-            end = i;
-            if (i === buf.length - 1) {
-              len = 1;
-              pendingCr = true;
-            } else {
-              len = buf.charCodeAt(i + 1) === 10 ? 2 : 1;
-            }
-            break;
-          }
-        }
-        if (end < 0) break;
-        const line = buf.slice(0, end);
-        buf = buf.slice(end + len);
+      buf += afterCr && chunk.startsWith("\n") ? chunk.slice(1) : chunk;
+      afterCr = buf.endsWith("\r");
+      const lines = buf.split(/\r\n|\r|\n/);
+      buf = lines.pop() ?? "";
+      for (const line of lines) {
         if (line === "") {
-          if (data.length > 0) {
-            onMessage({ event: event === "" ? "message" : event, data: data.join("\n") });
-          }
+          if (data.length > 0) onMessage({ event: event || "message", data: data.join("\n") });
           event = "";
           data = [];
           continue;
         }
-        if (line.startsWith(":")) continue; // comment (keep-alive)
-        const colon = line.indexOf(":");
-        let field: string;
-        let value: string;
-        if (colon < 0) {
-          field = line;
-          value = "";
-        } else {
-          field = line.slice(0, colon);
-          value = line[colon + 1] === " " ? line.slice(colon + 2) : line.slice(colon + 1);
-        }
+        // A comment (keep-alive) has an empty field name.
+        const [, field, value = ""] = /^([^:]*)(?:: ?(.*))?$/s.exec(line) ?? [];
         if (field === "event") event = value;
         else if (field === "data") data.push(value);
       }
@@ -89,31 +55,16 @@ export type RoomMessage = {
   webConnectorSince: number | null;
 };
 
-// parseRoomMessage reads the data of a "room" message, or returns null when a field is missing or
-// has the wrong type.
-function parseRoomMessage(r: unknown): RoomMessage | null {
-  if (!isObject(r)) return null;
-  const num = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x);
-  if (!num(r.expiresAt) || !num(r.inactivityDays) || typeof r.webConnectorActive !== "boolean") return null;
-  if (r.webConnectorSince !== null && !num(r.webConnectorSince)) return null;
-  return {
-    expiresAt: r.expiresAt,
-    inactivityDays: r.inactivityDays,
-    webConnectorActive: r.webConnectorActive,
-    webConnectorSince: r.webConnectorSince,
-  };
-}
-
-// parseReset reads the data of a "reset" message, or returns null when it is malformed.
-function parseReset(data: string): number | null {
-  try {
-    const raw = JSON.parse(data) as { lastSeq?: unknown } | null;
-    const n = raw?.lastSeq;
-    return typeof n === "number" && Number.isInteger(n) && n >= 0 ? n : null;
-  } catch {
-    return null;
-  }
-}
+const roomMessage: Fields<RoomMessage> = {
+  expiresAt: isNum,
+  inactivityDays: isNum,
+  webConnectorActive: isBool,
+  webConnectorSince: orNull(isNum),
+};
+type PresenceMessage = { actor: string; blob: string };
+const presenceMessage: Fields<PresenceMessage> = { actor: isStr, blob: isStr };
+const isReset = shape<{ lastSeq: number }>({ lastSeq: int(0) });
+const isEnvelope = shape<Envelope>({ seq: int(1), id: isStr, actor: isStr, ts: isNum, blob: isStr });
 
 // StreamStatus is the connection status of the room stream.
 export type StreamStatus = "connecting" | "online" | "offline";
@@ -124,7 +75,7 @@ export interface EventStreamOptions {
   roomId: string;
   after: () => number; // read on every (re)connect: the session's confirmed lastSeq
   onEvent: (env: Envelope) => void;
-  onPresence: (msg: { actor: string; blob: string }) => void;
+  onPresence: (msg: PresenceMessage) => void;
   onRoom?: (msg: RoomMessage) => void; // the room's timer and web connector state changed (P3-02)
   onReset?: (lastSeq: number) => void; // the server's log ends at lastSeq, before this client's
   onStatus: (s: StreamStatus) => void;
@@ -134,29 +85,9 @@ export interface EventStreamOptions {
   offlineAfterMs?: number; // default 2_000
 }
 
-function isEnvelopeShape(r: unknown): r is Envelope {
-  return (
-    isObject(r) &&
-    typeof r.seq === "number" && Number.isInteger(r.seq) && r.seq >= 1 &&
-    typeof r.id === "string" && typeof r.actor === "string" && typeof r.blob === "string" &&
-    typeof r.ts === "number" && Number.isFinite(r.ts)
-  );
-}
-
 // EventStream keeps one room's SSE stream open, reconnecting until stop() or a fatal error.
 export class EventStream {
-  readonly #api: ApiClient;
-  readonly #roomId: string;
-  readonly #after: () => number;
-  readonly #onEvent: (env: Envelope) => void;
-  readonly #onPresence: (msg: { actor: string; blob: string }) => void;
-  readonly #onRoom: ((msg: RoomMessage) => void) | null;
-  readonly #onReset: ((lastSeq: number) => void) | null;
-  readonly #onStatus: (s: StreamStatus) => void;
-  readonly #onOpen: (() => void) | null;
-  readonly #onFatal: (code: string) => void;
-  readonly #watchdogMs: number;
-  readonly #offlineAfterMs: number;
+  readonly #o: EventStreamOptions;
 
   #running = false;
   #browserOffline = false;
@@ -165,22 +96,21 @@ export class EventStream {
   #status: StreamStatus = "connecting";
   #statusInit = false;
   #ctrl: AbortController | null = null;
-  #backoffTimer: ReturnType<typeof setTimeout> | null = null;
-  #offlineTimer: ReturnType<typeof setTimeout> | null = null;
-  #watchdog: ReturnType<typeof setTimeout> | null = null;
+  #backoffTimer: ReturnType<typeof setTimeout> | undefined;
+  #offlineTimer: ReturnType<typeof setTimeout> | undefined;
+  #watchdog: ReturnType<typeof setTimeout> | undefined;
+  #stopListening = (): void => {};
   #dropped = 0;
 
   readonly #onWindowOffline = (): void => {
-    if (!this.#running) return;
     this.#browserOffline = true;
-    this.#clearBackoff();
+    clearTimeout(this.#backoffTimer);
     this.#ctrl?.abort();
     this.#setStatus("offline");
   };
   readonly #onWindowOnline = (): void => {
-    if (!this.#running) return;
     this.#browserOffline = false;
-    this.#clearBackoff();
+    clearTimeout(this.#backoffTimer);
     this.#clearOfflineTimer();
     if (Date.now() >= this.#rateLimitUntil) this.#attempt = 0;
     // A fresh connection also covers the wake from sleep, when the old socket looks live but is
@@ -190,18 +120,7 @@ export class EventStream {
   };
 
   constructor(o: EventStreamOptions) {
-    this.#api = o.api;
-    this.#roomId = o.roomId;
-    this.#after = o.after;
-    this.#onEvent = o.onEvent;
-    this.#onPresence = o.onPresence;
-    this.#onRoom = o.onRoom ?? null;
-    this.#onReset = o.onReset ?? null;
-    this.#onStatus = o.onStatus;
-    this.#onOpen = o.onOpen ?? null;
-    this.#onFatal = o.onFatal;
-    this.#watchdogMs = o.watchdogMs ?? 60_000;
-    this.#offlineAfterMs = o.offlineAfterMs ?? 2_000;
+    this.#o = o;
   }
 
   // droppedMessages counts stream messages that were malformed and dropped.
@@ -213,8 +132,10 @@ export class EventStream {
   start(): void {
     if (this.#running) return;
     this.#running = true;
-    window.addEventListener("offline", this.#onWindowOffline);
-    window.addEventListener("online", this.#onWindowOnline);
+    const stops = [listen(window, "offline", this.#onWindowOffline), listen(window, "online", this.#onWindowOnline)];
+    this.#stopListening = () => {
+      for (const stop of stops) stop();
+    };
     this.#setStatus("connecting");
     this.#connect();
   }
@@ -222,49 +143,30 @@ export class EventStream {
   // stop aborts everything and removes the window listeners; nothing fires afterwards.
   stop(): void {
     this.#running = false;
-    this.#clearBackoff();
+    clearTimeout(this.#backoffTimer);
     this.#clearOfflineTimer();
-    this.#clearWatchdog();
+    clearTimeout(this.#watchdog);
     this.#ctrl?.abort();
     this.#ctrl = null;
-    window.removeEventListener("offline", this.#onWindowOffline);
-    window.removeEventListener("online", this.#onWindowOnline);
+    this.#stopListening();
   }
 
   #setStatus(s: StreamStatus): void {
     if (this.#status === s && this.#statusInit) return;
     this.#status = s;
     this.#statusInit = true;
-    this.#onStatus(s);
-  }
-
-  #clearBackoff(): void {
-    if (this.#backoffTimer !== null) {
-      clearTimeout(this.#backoffTimer);
-      this.#backoffTimer = null;
-    }
+    this.#o.onStatus(s);
   }
 
   #clearOfflineTimer(): void {
-    if (this.#offlineTimer !== null) {
-      clearTimeout(this.#offlineTimer);
-      this.#offlineTimer = null;
-    }
-  }
-
-  #clearWatchdog(): void {
-    if (this.#watchdog !== null) {
-      clearTimeout(this.#watchdog);
-      this.#watchdog = null;
-    }
+    clearTimeout(this.#offlineTimer);
+    this.#offlineTimer = undefined;
   }
 
   #resetWatchdog(): void {
-    this.#clearWatchdog();
-    this.#watchdog = setTimeout(() => {
-      this.#watchdog = null;
-      this.#ctrl?.abort(); // silence → reconnect
-    }, this.#watchdogMs);
+    clearTimeout(this.#watchdog);
+    // silence → reconnect
+    this.#watchdog = setTimeout(() => this.#ctrl?.abort(), this.#o.watchdogMs ?? 60_000);
   }
 
   // markConnecting enters the connecting state and arms the offline timer. Once the status is
@@ -275,36 +177,31 @@ export class EventStream {
   #markConnecting(): void {
     if (this.#status === "offline") return;
     this.#setStatus("connecting");
-    if (this.#offlineTimer === null) {
-      this.#offlineTimer = setTimeout(() => {
-        this.#offlineTimer = null;
-        if (this.#running && this.#status === "connecting") this.#setStatus("offline");
-      }, this.#offlineAfterMs);
-    }
+    this.#offlineTimer ??= setTimeout(() => {
+      this.#offlineTimer = undefined;
+      if (this.#running && this.#status === "connecting") this.#setStatus("offline");
+    }, this.#o.offlineAfterMs ?? 2_000);
   }
 
   #scheduleReconnect(retryAfter?: number): void {
     if (!this.#running || this.#browserOffline) return;
-    this.#clearWatchdog();
+    clearTimeout(this.#watchdog);
     const wait = Math.max(backoffDelay(this.#attempt++), (retryAfter ?? 0) * 1000);
     if (retryAfter !== undefined) this.#rateLimitUntil = Date.now() + wait;
     this.#reconnectIn(wait);
   }
 
   #reconnectIn(ms: number): void {
-    this.#clearBackoff();
+    clearTimeout(this.#backoffTimer);
     this.#markConnecting();
     // The browser's timer uses a signed 32-bit delay. Recheck a longer wait on wake.
-    this.#backoffTimer = setTimeout(() => {
-      this.#backoffTimer = null;
-      this.#connect();
-    }, Math.min(ms, 2_147_483_647));
+    this.#backoffTimer = setTimeout(() => this.#connect(), Math.min(ms, 2_147_483_647));
   }
 
   #fatal(code: string): void {
     if (!this.#running) return;
     this.stop();
-    this.#onFatal(code);
+    this.#o.onFatal(code);
   }
 
   #connect(): void {
@@ -324,27 +221,22 @@ export class EventStream {
     // the controller that currently owns the stream may reconnect (P2-REVIEW).
     const superseded = (): boolean => this.#ctrl !== ctrl;
     this.#resetWatchdog();
+    // The watchdog, window-offline, stop() and a newer connect abort this one: catch decides.
+    const checkAborted = (): void => {
+      if (signal.aborted) throw new Error("aborted");
+    };
     void (async () => {
       try {
-        const res = await this.#api.openStream(this.#roomId, this.#after(), signal);
-        if (!this.#running) return;
-        if (signal.aborted) {
-          // Aborted while connecting (watchdog): reconnect as if the request had failed — unless a
-          // newer connect already owns the stream.
-          if (!superseded()) this.#scheduleReconnect();
-          return;
-        }
+        const res = await this.#o.api.openStream(this.#o.roomId, this.#o.after(), signal);
+        checkAborted();
         this.#attempt = 0;
         this.#clearOfflineTimer();
         this.#setStatus("online");
-        this.#onOpen?.();
+        this.#o.onOpen?.();
         this.#resetWatchdog();
         const parser = createSseParser((m) => this.#onSse(m));
         const reader = res.body?.getReader();
-        if (reader === undefined) {
-          this.#scheduleReconnect();
-          return;
-        }
+        if (reader === undefined) throw new Error("no body");
         const dec = new TextDecoder();
         // Race every read against the abort signal: the watchdog, window-offline and stop() abort
         // the controller, and the read loop must notice even when the body itself never errors.
@@ -354,11 +246,7 @@ export class EventStream {
         for (;;) {
           const { done, value } = await Promise.race([reader.read(), aborted]);
           if (done) break;
-          if (!this.#running) return;
-          if (signal.aborted) {
-            if (!superseded()) this.#scheduleReconnect();
-            return;
-          }
+          checkAborted();
           this.#resetWatchdog();
           parser.push(dec.decode(value, { stream: true }));
         }
@@ -367,15 +255,9 @@ export class EventStream {
       } catch (err) {
         if (!this.#running || this.#browserOffline || superseded()) return;
         if (err instanceof ApiError) {
-          if (err.status === 429) {
-            this.#scheduleReconnect(err.retryAfter ?? 0);
-            return;
-          }
+          if (err.status === 429) return this.#scheduleReconnect(err.retryAfter ?? 0);
           const permanent = permanentCode(err);
-          if (permanent !== null) {
-            this.#fatal(permanent);
-            return;
-          }
+          if (permanent !== null) return this.#fatal(permanent);
         }
         // Abort (watchdog), network failure, 5xx, a proxy's own error page: retry with backoff.
         this.#scheduleReconnect();
@@ -385,61 +267,20 @@ export class EventStream {
 
   #onSse(m: SseMessage): void {
     if (!this.#running) return;
+    const raw = tryJson(m.data);
     if (m.event === "event") {
-      let raw: unknown;
-      try {
-        raw = JSON.parse(m.data);
-      } catch {
-        this.#dropped += 1;
-        return;
-      }
-      if (!isEnvelopeShape(raw)) {
-        this.#dropped += 1;
-        return;
-      }
-      this.#onEvent(raw);
-      return;
+      if (isEnvelope(raw)) return this.#o.onEvent(raw);
+    } else if (m.event === "presence") {
+      const msg = pick(raw, presenceMessage);
+      if (msg !== null) return this.#o.onPresence(msg);
+    } else if (m.event === "room") {
+      const msg = pick(raw, roomMessage);
+      if (msg !== null) return this.#o.onRoom?.(msg);
+    } else if (m.event === "reset") {
+      if (isReset(raw)) return this.#o.onReset?.(raw.lastSeq);
+    } else {
+      return; // other names are ignored (Phase 4 adds burned)
     }
-    if (m.event === "presence") {
-      let raw: unknown;
-      try {
-        raw = JSON.parse(m.data);
-      } catch {
-        this.#dropped += 1;
-        return;
-      }
-      if (isObject(raw) && typeof raw.actor === "string" && typeof raw.blob === "string") {
-        this.#onPresence({ actor: raw.actor, blob: raw.blob });
-        return;
-      }
-      this.#dropped += 1;
-      return;
-    }
-    if (m.event === "room") {
-      let raw: unknown;
-      try {
-        raw = JSON.parse(m.data);
-      } catch {
-        this.#dropped += 1;
-        return;
-      }
-      const msg = parseRoomMessage(raw);
-      if (msg === null) {
-        this.#dropped += 1;
-        return;
-      }
-      this.#onRoom?.(msg);
-      return;
-    }
-    if (m.event === "reset") {
-      const lastSeq = parseReset(m.data);
-      if (lastSeq === null) {
-        this.#dropped += 1;
-        return;
-      }
-      this.#onReset?.(lastSeq);
-      return;
-    }
-    // Other event names (Phase 4 adds burned) are ignored.
+    this.#dropped += 1;
   }
 }

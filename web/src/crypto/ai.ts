@@ -59,7 +59,7 @@ async function derive(secret: Uint8Array, info: string): Promise<Uint8Array> {
 
 // validConnectionId reports whether s is the id of an AI connection: 16 bytes in base64url, the form
 // of a room id.
-export function validConnectionId(s: string): boolean {
+export function validConnectionId(s: unknown): s is string {
   return validRoomId(s);
 }
 

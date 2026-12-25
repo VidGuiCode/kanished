@@ -2,6 +2,7 @@
 // read by parseLink and never leaves the page: navigation uses history.pushState with the full
 // URL, never a reload. The fragment of /my-boards is a personal code: it leaves the address before
 // anything else runs, and goes to the view as an argument and nowhere else.
+import { listen } from "./listen";
 import { canEncrypt, renderInsecurePage } from "./views/error-page";
 import { renderConsent } from "./views/consent";
 import { LINK_SEEN, renderMyBoards } from "./views/my-boards";
@@ -74,8 +75,7 @@ export function navigate(url: string): void {
 // its address all the same.
 export function startRouter(root: HTMLElement): void {
   const link = takeCode();
-  window.addEventListener("popstate", moved);
-  window.addEventListener("hashchange", moved);
+  listen(window, "popstate hashchange", moved);
   if (!canEncrypt()) {
     root.replaceChildren(renderInsecurePage());
     return;

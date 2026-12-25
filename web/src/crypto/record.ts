@@ -1,11 +1,11 @@
 // Sealed records (PROTOCOL.md §3.1): lists of boards that the server stores and cannot read. Their
 // plaintext is JSON filled up with spaces, so that its length says little about what is in it.
 // Mirrors Go's internal/crypto/record.go; the checks both lists share are here too.
-import { decodeUtf8, isObject, parseJson } from "../model/json";
+import { decodeUtf8, isObject, isStr, parseJson } from "../model/json";
 import type { JsonObject } from "../model/json";
 import { codePoints, trimAscii } from "../model/validate";
 import { open, seal } from "./aead";
-import { asBuffer, b64u, fromB64u } from "./b64u";
+import { asBuffer, b64u, decode32 } from "./b64u";
 import { CryptoError } from "./errors";
 
 const PADDING = 4096;
@@ -75,9 +75,8 @@ export function parseList(text: Uint8Array): JsonObject {
 
 // isSecret32 reports whether x is the base64url text of 32 bytes: a key or a secret of a list.
 export function isSecret32(x: unknown): x is string {
-  if (typeof x !== "string" || x.length !== 43) return false;
   try {
-    return fromB64u(x).length === 32;
+    return isStr(x) && decode32(x, "bad_key").length === 32;
   } catch {
     return false;
   }
@@ -85,7 +84,7 @@ export function isSecret32(x: unknown): x is string {
 
 // isName reports whether x is a trimmed text of min to max code points.
 export function isName(x: unknown, min: number, max: number): x is string {
-  if (typeof x !== "string" || trimAscii(x) !== x) return false;
+  if (!isStr(x) || trimAscii(x) !== x) return false;
   const n = codePoints(x);
   return n >= min && n <= max;
 }

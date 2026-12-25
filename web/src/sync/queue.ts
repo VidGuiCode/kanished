@@ -45,7 +45,7 @@ export class PendingQueue {
   #rateLimited = false;
   #stopped = false;
   #held = false; // batch is changing the queue: nothing is sent before it is done
-  #timer: ReturnType<typeof setTimeout> | null = null;
+  #timer: ReturnType<typeof setTimeout> | undefined;
   private readonly waiters: Array<() => void> = []; // not #waiters: queue.test.ts reads it
 
   // drop removes a resolver that already fired, so the list cannot grow with every wait (P2-REVIEW).
@@ -66,11 +66,8 @@ export class PendingQueue {
 
   // confirm removes the item whose event came back from the server; true when it was queued.
   confirm(id: string): boolean {
-    const i = this.#items.findIndex((x) => x.id === id);
-    if (i < 0) return false;
-    this.#items.splice(i, 1);
-    this.#checkDrained();
-    this.#pump();
+    if (!this.#remove(id)) return false;
+    this.#goOn();
     return true;
   }
 
@@ -78,17 +75,9 @@ export class PendingQueue {
   // queue order. A load or reload covers own events that never came back on the stream, so the
   // session confirms by server seq as well as by id.
   confirmUpTo(seq: number): string[] {
-    const removed: string[] = [];
-    for (const item of [...this.#items]) {
-      if (item.sentSeq !== null && item.sentSeq <= seq) {
-        removed.push(item.id);
-        this.#remove(item.id);
-      }
-    }
-    if (removed.length > 0) {
-      this.#checkDrained();
-      this.#pump();
-    }
+    const removed = this.#items.filter((x) => x.sentSeq !== null && x.sentSeq <= seq).map((x) => x.id);
+    for (const id of removed) this.#remove(id);
+    if (removed.length > 0) this.#goOn();
     return removed;
   }
 
@@ -97,11 +86,7 @@ export class PendingQueue {
   retryNow(): void {
     // A reconnect or a manual retry must not shorten a server-requested pause.
     if (this.#stopped || this.#rateLimited) return;
-    if (this.#timer !== null) {
-      clearTimeout(this.#timer);
-      this.#timer = null;
-    }
-    for (const w of this.waiters.splice(0)) w();
+    this.#wake();
     this.#pump();
   }
 
@@ -153,31 +138,37 @@ export class PendingQueue {
   // drained resolves when every queued item got a server answer (sentSeq set), or immediately when
   // none is unsent. Items awaiting confirm still count as sent.
   drained(): Promise<void> {
-    if (this.#stopped || this.#items.every((x) => x.sentSeq !== null)) return Promise.resolve();
+    if (this.#stopped || this.unsentCount === 0) return Promise.resolve();
     return new Promise((resolve) => this.#drainWaiters.push(resolve));
   }
 
   readonly #drainWaiters: Array<() => void> = [];
 
-  #checkDrained(): void {
-    if (this.#items.every((x) => x.sentSeq !== null)) {
+  // goOn follows a change of what waits: it tells who waits for the queue to drain, and sends the next item.
+  #goOn(): void {
+    if (this.unsentCount === 0) {
       for (const w of this.#drainWaiters.splice(0)) w();
     }
+    this.#pump();
   }
 
   // stop ends all retries; queued items stay queued.
   stop(): void {
     this.#stopped = true;
-    if (this.#timer !== null) {
-      clearTimeout(this.#timer);
-      this.#timer = null;
-    }
+    this.#wake();
+  }
+
+  // wake ends a running wait at once.
+  #wake(): void {
+    clearTimeout(this.#timer);
     for (const w of this.waiters.splice(0)) w();
   }
 
-  #remove(id: string): void {
+  // remove reports whether the item was there.
+  #remove(id: string): boolean {
     const i = this.#items.findIndex((x) => x.id === id);
     if (i >= 0) this.#items.splice(i, 1);
+    return i >= 0;
   }
 
   // pump starts sending the first item that has no server answer yet.
@@ -196,7 +187,6 @@ export class PendingQueue {
   #wait(ms: number): Promise<void> {
     return new Promise((resolve) => {
       this.#timer = setTimeout(() => {
-        this.#timer = null;
         this.#drop(resolve);
         resolve();
       }, ms);
@@ -220,6 +210,13 @@ export class PendingQueue {
     this.#o.onRateLimit(null);
   }
 
+  // answered passes a final answer on and goes on with the next item.
+  #answered(o: QueueOutcome, rejected?: PendingItem): void {
+    this.#running = false;
+    this.#o.onOutcome(o, rejected);
+    this.#goOn();
+  }
+
   // sendNext sends the first item without an answer until one gets a final answer. It looks for that
   // item before every attempt: during a wait, sendAgain can put an earlier change back.
   async #sendNext(): Promise<void> {
@@ -232,10 +229,7 @@ export class PendingQueue {
       try {
         const res = await this.#o.post(item.id, item.blob);
         item.sentSeq = res.seq;
-        this.#running = false;
-        this.#o.onOutcome({ kind: "stored", id: item.id, seq: res.seq });
-        this.#checkDrained();
-        this.#pump();
+        this.#answered({ kind: "stored", id: item.id, seq: res.seq });
         return;
       } catch (err) {
         if (this.#stopped) {
@@ -250,13 +244,10 @@ export class PendingQueue {
             return; // stop sending; items stay queued
           }
           if (rejectedStatuses.has(err.status) && (err.status !== 403 || permanent !== null)) {
-            this.#running = false;
             this.#remove(item.id);
             // The room-size refusal includes the configured number of MB.
             const message = err.code === "room_full" && err.message !== "" ? err.message : messageFor(err.code);
-            this.#o.onOutcome({ kind: "rejected", id: item.id, code: err.code, message }, item);
-            this.#checkDrained();
-            this.#pump();
+            this.#answered({ kind: "rejected", id: item.id, code: err.code, message }, item);
             return;
           }
           if (err.status === 429) {

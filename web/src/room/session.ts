@@ -87,6 +87,9 @@ type FetchResult = {
   seen: Map<string, number>; // the fetched events: id to seq
 };
 
+// changeOf is a queued item as a change.
+const changeOf = ({ payload: { type, data }, seen }: PendingItem): Change => ({ type, data, seen });
+
 // markOf names one stored event. An event that is sent again after a restored backup keeps its id and
 // can even get its old seq, after other events than before; its ts is new.
 function markOf(env: Envelope): string {
@@ -218,7 +221,7 @@ export class RoomSession {
   // uses it to tell a wrong key from an empty room.
   #snapshotSeen = false;
   #syncAttempts = 0;
-  #syncTimer: ReturnType<typeof setTimeout> | null = null;
+  #syncTimer: ReturnType<typeof setTimeout> | undefined;
   #stopped = false;
   #fatalCode: string | null = null;
   readonly #queue: PendingQueue;
@@ -349,7 +352,7 @@ export class RoomSession {
 
   // unsentChanges are the changes unsentCount counts, in the order they were made.
   get unsentChanges(): Change[] {
-    return this.#queue.items().filter((x) => x.sentSeq === null).map((x) => ({ type: x.payload.type, data: x.payload.data }));
+    return this.#queue.items().filter((x) => x.sentSeq === null).map(changeOf);
   }
 
   // rateLimitMessage is the queue's countdown while the server asks us to pause.
@@ -431,13 +434,13 @@ export class RoomSession {
       roomId: this.roomId,
       after: () => (this.#askedAfter = this.lastSeq),
       onEvent: (env) => {
-        this.receive(env).catch((err: unknown) => this.#onSyncFailure(err));
+        this.receive(env).catch(this.#onSyncFailure);
       },
       onPresence: (msg) => this.handlePresence(msg),
       onRoom: (msg) => this.handleRoom(msg),
       onReset: (lastSeq) => {
         const restores = this.#restores;
-        this.#enqueue(() => this.#resetNow(lastSeq, restores)).catch((err: unknown) => this.#onSyncFailure(err));
+        this.#enqueue(() => this.#resetNow(lastSeq, restores)).catch(this.#onSyncFailure);
       },
       onStatus: (s) => {
         this._status = s;
@@ -577,7 +580,7 @@ export class RoomSession {
     try {
       return await Promise.race([drained.then(() => true as const), timeout]);
     } finally {
-      if (timer !== undefined) clearTimeout(timer); // a drain must not leave the 15 s timer armed
+      clearTimeout(timer); // a drain must not leave the 15 s timer armed
     }
   }
 
@@ -594,8 +597,8 @@ export class RoomSession {
   }
 
   #clearSyncTimer(): void {
-    if (this.#syncTimer !== null) clearTimeout(this.#syncTimer);
-    this.#syncTimer = null;
+    clearTimeout(this.#syncTimer);
+    this.#syncTimer = undefined;
   }
 
   // enqueue runs task after every earlier task on the apply chain. A failure rejects the returned
@@ -921,7 +924,7 @@ export class RoomSession {
 
   // reject tells the subscribers that an own change did not come to the board.
   #reject(item: PendingItem, code: string, message: string): void {
-    this.#emit({ kind: "rejected", message, code, change: { type: item.payload.type, data: item.payload.data, seen: item.seen } });
+    this.#emit({ kind: "rejected", message, code, change: changeOf(item) });
   }
 
   // loadSnapshot reads the newest snapshot of the room and returns the state it holds, or null
@@ -1047,11 +1050,8 @@ export class RoomSession {
   }
 
   #clearConfirmTimer(id: string): void {
-    const t = this.#confirmTimers[id];
-    if (t !== undefined) {
-      clearTimeout(t);
-      delete this.#confirmTimers[id];
-    }
+    clearTimeout(this.#confirmTimers[id]);
+    delete this.#confirmTimers[id];
   }
 
   // confirmApplied removes every queued item whose event is now in the confirmed state, by server
@@ -1064,7 +1064,7 @@ export class RoomSession {
   // onSyncFailure records a failed catch-up or reload and retries it by itself with the reconnect
   // backoff. A missing or forbidden credential is permanent: the stream and the queue stop and the
   // board shows the failure (hard rule 4). The error code is never content (FR-E2E-05).
-  #onSyncFailure(err: unknown): void {
+  readonly #onSyncFailure = (err: unknown): void => {
     if (this.#stopped) return;
     const permanent = permanentCode(err);
     if (permanent !== null) {
@@ -1073,13 +1073,9 @@ export class RoomSession {
     }
     this.#syncError = err instanceof ApiError ? err.code : "network";
     this.#emit({ kind: "sync" });
-    if (this.#syncTimer === null) {
-      this.#syncTimer = setTimeout(() => {
-        this.#syncTimer = null;
-        void this.retrySync();
-      }, backoffDelay(this.#syncAttempts++));
-    }
-  }
+    // retrySync clears the timer.
+    this.#syncTimer ??= setTimeout(() => void this.retrySync(), backoffDelay(this.#syncAttempts++));
+  };
 
   // retrySync catches up at once and clears the sync error when it works. It never rejects: a
   // failure goes back through onSyncFailure. The board's retry control uses it (P2-FIX-03b).
@@ -1099,7 +1095,7 @@ export class RoomSession {
           this.#emit({ kind: "sync" });
         }
       },
-      (err: unknown) => this.#onSyncFailure(err),
+      this.#onSyncFailure,
     );
   }
 
@@ -1117,7 +1113,7 @@ export class RoomSession {
       this.#confirmTimers[o.id] = setTimeout(() => {
         delete this.#confirmTimers[o.id];
         if (this.#queue.items().some((x) => x.id === o.id)) {
-          this.#enqueue(() => this.#catchUpNow()).catch((err: unknown) => this.#onSyncFailure(err));
+          this.#enqueue(() => this.#catchUpNow()).catch(this.#onSyncFailure);
         }
       }, confirmTimeoutMs);
       return;
@@ -1261,7 +1257,7 @@ export class RoomSession {
       const message = checkCanCreate(this.#displayed, this.limits, kind);
       if (message !== null) return this.#refuse(`${kind}_limit`, message);
     }
-    const earlier = this.#queue.items().map((x) => ({ type: x.payload.type, data: x.payload.data, seen: x.seen }));
+    const earlier = this.#queue.items().map(changeOf);
     const seen = seenTexts(replaced, { type, data }, earlier);
     this.#queue.enqueue({ id, payload: v.payload, blob, attempts: 0, sentSeq: null, seen });
     this.#recompute();

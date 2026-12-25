@@ -12,6 +12,7 @@
 // own between the two, and Archived is inert until the card closes. A backdrop and its drawer
 // share --layer-panel and sit next to each other in document.body, so the order in the document is
 // the order on the screen (P2-FIX-05) and dialogs, menus and toasts stay above both.
+import { listen } from "../listen";
 import { closeDialogsOf } from "./dialog";
 import { h } from "./dom";
 import { focusKeySelector } from "./focus-keep";
@@ -25,6 +26,7 @@ type Drawer = { panel: HTMLElement; backdrop: HTMLElement };
 
 // The open drawers, lowest first. The last one is on top.
 const stack: Drawer[] = [];
+let stopKeys = (): void => {}; // runs while one is open
 
 // The elements this file made inert, so it only takes back what it set.
 const inerted = new Set<Element>();
@@ -132,8 +134,8 @@ function sync(): void {
     el.setAttribute("inert", "");
     inerted.add(el);
   }
-  document.removeEventListener("keydown", onKeyDown, true);
-  if (top !== undefined) document.addEventListener("keydown", onKeyDown, true);
+  stopKeys();
+  if (top !== undefined) stopKeys = listen(document, "keydown", onKeyDown, true);
 }
 
 // keepFocusInTop runs after a drawer closed. The closing drawer gives the focus to its opener

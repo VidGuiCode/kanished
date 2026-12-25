@@ -10,6 +10,8 @@
 // Everything here is decoration. Nothing waits for an animation, no state depends on one, and with
 // "reduce motion", in a hidden tab and in a browser without the Web Animations API the functions do
 // nothing. Only transform and opacity are animated, so no frame needs a layout.
+import { listen } from "../listen";
+import { cardIdOf, columnIdOf, columnsOf } from "./board-dom";
 import { h } from "./dom";
 import { mediaMatches } from "./media";
 
@@ -44,8 +46,7 @@ function play(el: Element, frames: Keyframe[], ms: number, easing: string, began
   const forget = (): void => {
     running = running.filter((r) => r.animation !== animation);
   };
-  animation.addEventListener("finish", forget);
-  animation.addEventListener("cancel", forget);
+  listen(animation, "finish cancel", forget);
   return animation;
 }
 
@@ -57,16 +58,16 @@ export function finishBoardMotion(): void {
 
 // nameOf says which part of the board an animated element is: a card, a column or a count.
 function nameOf(el: Element): string {
-  const columnId = el.closest("[data-column-id]")?.getAttribute("data-column-id") ?? "";
+  const columnId = columnIdOf(el);
   if (el.matches(".column-count")) return `count:${columnId}`;
   if (el.matches("section.column")) return `column:${columnId}`;
-  return `card:${(el.matches("[data-card-id]") ? el : el.querySelector("[data-card-id]"))?.getAttribute("data-card-id") ?? ""}`;
+  return `card:${cardIdOf(el.matches("[data-card-id]") ? el : el.querySelector("[data-card-id]"))}`;
 }
 
 // orderOf writes down which cards stand in which columns, in order.
 function orderOf(board: HTMLElement): string {
   return columnsOf(board)
-    .map((column) => `${column.getAttribute("data-column-id") ?? ""}:${cardsOf(column).map((c) => c.getAttribute("data-card-id") ?? "").join(",")}`)
+    .map((column) => `${columnIdOf(column)}:${cardsOf(column).map(cardIdOf).join(",")}`)
     .join(";");
 }
 
@@ -141,10 +142,10 @@ export function captureBoard(board: HTMLElement): BoardSnapshot | null {
   if (!canAnimate() || !board.isConnected || board.offsetWidth === 0) return null;
   const snapshot: BoardSnapshot = { cards: new Map(), columns: new Map(), order: orderOf(board) };
   for (const column of columnsOf(board)) {
-    const columnId = column.getAttribute("data-column-id") ?? "";
+    const columnId = columnIdOf(column);
     snapshot.columns.set(columnId, { ...spotOf(column, [column]), count: countOf(column)?.textContent ?? "" });
     for (const card of cardsOf(column)) {
-      snapshot.cards.set(card.getAttribute("data-card-id") ?? "", { ...spotOf(card, [itemOf(card), column]), columnId });
+      snapshot.cards.set(cardIdOf(card), { ...spotOf(card, [itemOf(card), column]), columnId });
     }
   }
   return snapshot;
@@ -176,7 +177,7 @@ export function playBoard(board: HTMLElement, from: BoardSnapshot | null, droppe
   const moves: Array<() => void> = [];
   const phone = getComputedStyle(board).scrollSnapType.startsWith("x");
   for (const column of columnsOf(board)) {
-    const columnId = column.getAttribute("data-column-id") ?? "";
+    const columnId = columnIdOf(column);
     const was = from.columns.get(columnId);
     const box = column.getBoundingClientRect();
     const columnX = was === undefined ? 0 : was.left - box.left;
@@ -202,7 +203,7 @@ export function playBoard(board: HTMLElement, from: BoardSnapshot | null, droppe
       const item = itemOf(card);
       const spot = card.getBoundingClientRect();
       if (spot.bottom < view.top || spot.top > view.bottom) continue; // scrolled out of the list
-      const id = card.getAttribute("data-card-id") ?? "";
+      const id = cardIdOf(card);
       const seen = from.cards.get(id);
       if (seen === undefined) {
         moves.push(() => enter(item));
@@ -234,10 +235,6 @@ export function playBoard(board: HTMLElement, from: BoardSnapshot | null, droppe
   for (const move of moves) move();
 }
 
-function columnsOf(board: HTMLElement): HTMLElement[] {
-  return Array.from(board.querySelectorAll<HTMLElement>("section.column"));
-}
-
 function cardsOf(column: HTMLElement): HTMLElement[] {
   return Array.from(column.querySelectorAll<HTMLElement>(".card[data-card-id]"));
 }
@@ -260,8 +257,7 @@ function fly(item: Element, frames: Keyframe[], began?: number): Animation {
     if (list?.querySelector(".in-flight") === null) list.classList.remove("has-flight"); // another one may still come
   };
   const flight = play(item, frames, MOVE_MS, EASE_OUT, began);
-  flight.addEventListener("finish", end);
-  flight.addEventListener("cancel", end);
+  listen(flight, "finish cancel", end);
   return flight;
 }
 
@@ -327,8 +323,7 @@ export function leave(el: HTMLElement, exit: Exit): void {
   if (pulled !== "") from.transform = pulled;
   const animation = copy.animate([from, EXIT_FRAMES[exit]], { duration: LEAVE_MS, easing: EASE_IN, fill: "forwards" });
   const gone = (): void => copy.remove();
-  animation.addEventListener("finish", gone);
-  animation.addEventListener("cancel", gone);
+  listen(animation, "finish cancel", gone);
 }
 
 // celebrate shows the one short burst when a card reaches Done. It lies over the page, takes no

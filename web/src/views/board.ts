@@ -3,16 +3,18 @@
 // state event (own changes are optimistic, remote ones arrive on the SSE stream); the save status,
 // inline-form drafts, focus and scroll positions are kept across re-renders, and an offline banner
 // disables editing while the connection is down (FR-SYNC-03).
+import { listen } from "../listen";
+import { columnOf } from "../model/records";
 import { checkCanCreate } from "../model/limits";
 import { errorCode, messageFor } from "../api/messages";
 import { ApiClient } from "../api/client";
-import { formatLink } from "../crypto/link";
 import { newId } from "../crypto/secrets";
 import { boardKept, watchMyBoards } from "../device/my-boards";
 import { getRoom, updateRoom } from "../device/rooms";
 import { navigate } from "../router";
 import { canEdit, RoomSession } from "../room/session";
 import { MAX_COLUMN_TITLE, T_COLUMN_CREATED } from "../model/types";
+import { columnIdOf, columnsOf } from "../ui/board-dom";
 import { clear, h, textButton } from "../ui/dom";
 import { captureFocus, focusKeySelector, focusOr, nothingFocused, rebuilding, restoreFocus } from "../ui/focus-keep";
 import { onEnter, onEscape } from "../ui/keys";
@@ -34,7 +36,7 @@ import { T_CARD_MOVED, T_COLUMN_MOVED } from "../model/types";
 import { visibleCards } from "../model/derived";
 import { isFilterActive, loadFilterState, saveFilterState } from "../model/filter";
 import type { CardFilter, CardSort } from "../model/filter";
-import { endOfColumn, keyboardMoveTarget, positionOf, positionToAfter } from "../model/moves";
+import { cardsWithout, endOfColumn, keyboardMoveTarget, positionOf, positionToAfter, samePlace } from "../model/moves";
 import type { MovePosition } from "../model/moves";
 import { announce, announceAlert } from "../ui/announce";
 import { renderFilterBar } from "./filter-bar";
@@ -55,7 +57,7 @@ import { cardDrafts, changeTexts, placeBack, renderUnsavedTexts, takeLostDrafts 
 import type { UnsavedText } from "./unsaved-text";
 import { confirmColumnLimit, saysOtherColumn } from "./column-limit";
 import { localToday } from "../model/dates";
-import { openOwnerKeyDialog, shouldShowOwnerKeyReminder } from "./owner-key";
+import { openKeyOf, shouldShowOwnerKeyReminder } from "./owner-key";
 import { memoryAddress } from "./page-address";
 import type { PageAddress } from "./page-address";
 import { renderTokensView } from "./tokens";
@@ -168,15 +170,8 @@ export function renderBoard(
               reminder: () => shouldShowOwnerKeyReminder(session.role, device, reminderDismissed, boardKept(session.roomId)),
               saved: () => device?.ownerKeySaved === true || boardKept(session.roomId) !== "no",
               open: () => {
-                openOwnerKeyDialog({
-                  roomName: session.state.name === "" ? "Unnamed room" : session.state.name,
-                  ownerLink: formatLink(session.link),
-                  host: session.link.host,
-                  roomId: session.roomId,
-                  onSaved: markOwnerKeySaved,
-                  // The chip that opened the dialog goes when the code is saved.
-                  onCodeClosed: () => (nothingFocused() ? boardHeader.menuButton().focus() : undefined),
-                });
+                // The chip that opened the dialog goes when the code is saved.
+                openKeyOf(session, markOwnerKeySaved, () => (nothingFocused() ? boardHeader.menuButton().focus() : undefined));
               },
               dismiss: () => {
                 if (device !== null) device.ownerKeyReminderOff = true;
@@ -354,49 +349,35 @@ export function renderBoard(
     // must not repeatedly animate the board.
     const movedId = data.cardId;
     const finish = type === T_CARD_MOVED && typeof movedId === "string" &&
-      session.state.columns.some((col) => col.done && col.columnId === data.columnId) &&
+      columnOf(session.state, data.columnId)?.done === true &&
       session.state.columns.some((col) => !col.done && col.cards.includes(movedId));
-    // Every unexpected failure (not a SendResult refusal) shows plain words plus a retry with the
-    // same id.
-    const failed = (err: unknown): false => {
-      setStatus({ kind: "error", err, retry: () => void save(type, data, eventId) });
-      return false;
-    };
     awaitingSave = false;
     setStatus({ kind: "saving" });
     let res;
     try {
       res = await session.send(type, data, eventId);
-    } catch (err) {
-      return failed(err);
-    }
-    if (!res.ok) {
-      if (res.code === "no_member") {
-        // This device never joined: ask for a name, join, then repeat the same send. Both steps
-        // can fail (a closed prompt, a refused join), so they keep the plain-words error state with
-        // a retry instead of leaving "Saving…" forever (P2-FIX-05).
-        let name: string | null;
-        try {
-          name = await promptDialog({
-            title: "Your name in this room",
-            label: "Name",
-            maxCodePoints: 40,
-            confirmLabel: "Continue",
-          });
-        } catch (err) {
-          return failed(err);
-        }
+      if (!res.ok && res.code === "no_member") {
+        // This device never joined: ask for a name, join, then repeat the same send.
+        const name = await promptDialog({
+          title: "Your name in this room",
+          label: "Name",
+          maxCodePoints: 40,
+          confirmLabel: "Continue",
+        });
         if (name === null) {
           setStatus({ kind: "info", text: "Changes need a name." });
           return false;
         }
-        try {
-          await session.join(name);
-        } catch (err) {
-          return failed(err);
-        }
+        await session.join(name);
         return await save(type, data, eventId);
       }
+    } catch (err) {
+      // Every unexpected failure (not a SendResult refusal), also a refused join, shows plain words plus
+      // a retry with the same id (P2-FIX-05).
+      setStatus({ kind: "error", err, retry: () => void save(type, data, eventId) });
+      return false;
+    }
+    if (!res.ok) {
       if (res.code === "ignored") {
         setStatus({ kind: "notApplied" });
         return false;
@@ -447,13 +428,7 @@ export function renderBoard(
   let filterState: { filter: CardFilter; sort: CardSort } = loadFilterState(session.roomId);
   const countVisible = (): { shown: number; total: number } => {
     const v = visibleCards(session.state, filterState.filter, filterState.sort, today);
-    let shown = 0;
-    for (const ids of Object.values(v)) shown += ids.length;
-    let total = 0;
-    for (const card of Object.values(session.state.cards)) {
-      if (!card.archived) total++;
-    }
-    return { shown, total };
+    return { shown: Object.values(v).flat().length, total: Object.values(session.state.cards).filter((card) => !card.archived).length };
   };
   const filterBar = renderFilterBar(session, {
     initial: filterState,
@@ -500,8 +475,7 @@ export function renderBoard(
       ],
     };
   };
-  main.addEventListener("pointerdown", stopLanding, { passive: true });
-  main.addEventListener("wheel", stopLanding, { passive: true });
+  listen(main, "pointerdown wheel", stopLanding, { passive: true });
 
   const renderTabs = (visible: Record<string, string[]>): void => {
     stopTabsWatch?.();
@@ -543,7 +517,7 @@ export function renderBoard(
       menuButton.disabled = offline;
       const button = menuButton;
       button.addEventListener("click", () => {
-        const col = session.state.columns.find((c) => c.columnId === menuColumn);
+        const col = columnOf(session.state, menuColumn);
         if (col === undefined) return;
         const head = menuHead(col.title);
         openColumnMenu(ctx, col, button, { sheet: true, head, label: `Column actions for ${col.title}` });
@@ -556,7 +530,7 @@ export function renderBoard(
     stopTabsWatch = tabs.watch(main);
     // The rebuild stopped the board on its way to a column: it goes there at once. A new slide would
     // be dropped by the browser together with the old one.
-    if (heading !== null && session.state.columns.some((c) => c.columnId === heading)) {
+    if (heading !== null && columnOf(session.state, heading) !== undefined) {
       tabs.setActive(heading);
       landOn(heading);
     }
@@ -568,19 +542,12 @@ export function renderBoard(
   let picked: { cardId: string; startPos: MovePosition; pos: MovePosition } | null = null;
 
   const columnTitleOf = (columnId: string): string =>
-    session.state.columns.find((c) => c.columnId === columnId)?.title ?? "";
+    columnOf(session.state, columnId)?.title ?? "";
 
-  // columnRestCount: the column's non-archived cards without the moving card — the base of the
-  // "position N of M" announcements (M = rest + the moved card).
-  const columnRestCount = (columnId: string, cardId: string): number => {
-    const col = session.state.columns.find((c) => c.columnId === columnId);
-    if (col === undefined) return 0;
-    return col.cards.filter((id) => id !== cardId && !session.state.cards[id]?.archived).length;
-  };
-
-  // placeText names a place on the board for a screen reader: “Doing”, position 2 of 5.
+  // placeText names a place on the board for a screen reader: “Doing”, position 2 of 5. The card that
+  // moves counts.
   const placeText = (pos: MovePosition, cardId: string): string =>
-    `“${columnTitleOf(pos.columnId)}”, position ${pos.index + 1} of ${columnRestCount(pos.columnId, cardId) + 1}.`;
+    `“${columnTitleOf(pos.columnId)}”, position ${pos.index + 1} of ${cardsWithout(session.state, pos.columnId, cardId).length + 1}.`;
 
   const applyPickupStyle = (): void => {
     if (picked === null) return;
@@ -605,12 +572,11 @@ export function renderBoard(
     if (p === null) return;
     picked = null;
     const card = session.state.cards[p.cardId];
-    const now = card === undefined || card.archived ? null : positionOf(session.state, p.cardId);
-    const unchanged = now !== null && now.columnId === p.pos.columnId && now.index === p.pos.index;
+    const now = positionOf(session.state, p.cardId);
     renderContent(); // removes the preview
     if (card === undefined || now === null) return;
     const title = card.title;
-    if (unchanged) {
+    if (samePlace(now, p.pos)) {
       announce(`Dropped “${title}” in ${placeText(p.pos, p.cardId)}`);
       return;
     }
@@ -633,34 +599,26 @@ export function renderBoard(
     })();
   };
 
-  const handleSpace = (cardId: string, btn: HTMLButtonElement): void => {
+  const handleSpace = (cardId: string): void => {
     if (picked !== null) {
       dropPicked(); // Space drops whatever is picked (the focus is on a card either way)
       return;
     }
-    if (!canEdit(session)) {
-      announce("This board is read-only.");
-      return;
-    }
-    if (offline) {
-      announce("You are offline.");
-      return;
-    }
-    if (filterState.sort !== "manual") {
-      announce("Cards are sorted. Use “Move to…” or choose Manual order.");
-      return;
-    }
     // A filter hides cards, so a preview position would be wrong and the spoken positions would
     // count hidden cards: the pick-up is refused while a filter is active (P2-FIX-06, OQ-28).
-    if (isFilterActive(filterState.filter)) {
-      announce("Cards are filtered. Use “Move to…” or clear the filters.");
+    const refusal = !canEdit(session) ? "This board is read-only."
+      : offline ? "You are offline."
+      : filterState.sort !== "manual" ? "Cards are sorted. Use “Move to…” or choose Manual order."
+      : isFilterActive(filterState.filter) ? "Cards are filtered. Use “Move to…” or clear the filters."
+      : "";
+    if (refusal !== "") {
+      announce(refusal);
       return;
     }
     const start = positionOf(session.state, cardId);
     if (start === null) return;
     picked = { cardId, startPos: start, pos: start };
-    btn.classList.add("is-picked");
-    btn.setAttribute("aria-describedby", "board-pickup-hint");
+    applyPickupStyle();
     const title = session.state.cards[cardId]?.title ?? "";
     announce(`Picked up “${title}”. Use the arrow keys to move it, Space to drop, Escape to cancel.`);
   };
@@ -674,7 +632,7 @@ export function renderBoard(
       tilesOf(own)[at + (dir === "up" ? -1 : 1)]?.focus();
       return;
     }
-    const sections = Array.from(main.querySelectorAll<HTMLElement>("section.column"));
+    const sections = columnsOf(main);
     const step = dir === "left" ? -1 : 1;
     for (let i = sections.indexOf(own as HTMLElement) + step; i >= 0 && i < sections.length; i += step) {
       const tiles = tilesOf(sections[i]);
@@ -713,7 +671,7 @@ export function renderBoard(
     const dir = ARROW_KEYS[ke.key];
     if (ke.key === " ") {
       ke.preventDefault(); // Space would otherwise click the button and open the panel
-      handleSpace(cardId, btn);
+      handleSpace(cardId);
     } else if (dir !== undefined) {
       ke.preventDefault(); // the arrows would otherwise scroll the board
       handleArrow(cardId, btn, dir);
@@ -767,26 +725,17 @@ export function renderBoard(
   // The banners are plain text and are built again on every status and sync event, so the words
   // are spoken here, once, when a banner appears or changes its kind (P2-FIX-28).
   function renderBanner(): void {
-    clear(bannerSlot);
-    let kind: Banner = "";
-    if (offline) {
-      kind = "offline";
-      bannerSlot.append(renderOfflineBanner(session.pendingCount));
-      if (bannerSpoken !== kind) announce(offlineBannerLines(session.pendingCount).join(" "));
-    } else if (session.rateLimitMessage) {
-      // The queue retries automatically. Announce once, not every second.
-      kind = "limited";
-      bannerSlot.append(h("div", "banner-sync", h("div", {}, session.rateLimitMessage)));
-      if (bannerSpoken !== kind) announce(session.rateLimitMessage);
-    } else if (session.syncError !== null) {
-      kind = "sync";
-      bannerSlot.append(
-        renderSyncBanner(() => {
-          void session.retrySync();
-        }),
-      );
-      if (bannerSpoken !== kind) announce(SYNC_BANNER_TEXT);
-    }
+    const limit = session.rateLimitMessage;
+    // The queue of a rate limit retries automatically. Its line is spoken once, not every second.
+    const [kind, words, banner]: [Banner, string, HTMLElement?] = offline
+      ? ["offline", offlineBannerLines(session.pendingCount).join(" "), renderOfflineBanner(session.pendingCount)]
+      : limit
+        ? ["limited", limit, h("div", "banner-sync", h("div", {}, limit))]
+        : session.syncError !== null
+          ? ["sync", SYNC_BANNER_TEXT, renderSyncBanner(() => void session.retrySync())]
+          : ["", ""];
+    bannerSlot.replaceChildren(...(banner === undefined ? [] : [banner]));
+    if (banner !== undefined && bannerSpoken !== kind) announce(words);
     bannerSpoken = kind;
   }
 
@@ -906,7 +855,7 @@ export function renderBoard(
     let found = false;
     for (const key of Array.from(drafts.keys())) {
       const [form = "", columnId = ""] = key.split(":");
-      if ((form !== "rename" && form !== "addcard") || session.state.columns.some((c) => c.columnId === columnId)) continue;
+      if ((form !== "rename" && form !== "addcard") || columnOf(session.state, columnId) !== undefined) continue;
       const text = typedInForm(key);
       if (text !== "") {
         refused = refused.concat({ label: FORM_NAMES[form] ?? "", text });
@@ -1061,11 +1010,7 @@ export function renderBoard(
     const before = captureBoard(main);
     const snap = captureFocus(main);
     const colScroll = new Map<string, number>();
-    for (const list of main.querySelectorAll(".cards")) {
-      const colEl = list.closest("[data-column-id]");
-      const id = colEl?.getAttribute("data-column-id");
-      if (id !== null && id !== undefined) colScroll.set(id, (list as HTMLElement).scrollTop);
-    }
+    for (const list of main.querySelectorAll(".cards")) colScroll.set(columnIdOf(list), list.scrollTop);
     const mainScrollLeft = main.scrollLeft;
     // The nodes are not removed by the user: a blur handler must ignore the blur this causes.
     rebuilding(() => clear(main));
@@ -1086,12 +1031,7 @@ export function renderBoard(
     if (canEdit(session)) {
       main.append(renderAddColumn());
     }
-    for (const col of session.state.columns) {
-      const saved = colScroll.get(col.columnId);
-      if (saved === undefined) continue;
-      const list = main.querySelector(`[data-column-id="${col.columnId}"] .cards`) as HTMLElement | null;
-      if (list !== null) list.scrollTop = saved;
-    }
+    for (const list of main.querySelectorAll(".cards")) list.scrollTop = colScroll.get(columnIdOf(list)) ?? 0;
     main.scrollLeft = mainScrollLeft;
     renderTabs(visible);
     restoreFocus(main, snap);
@@ -1283,7 +1223,17 @@ export function renderBoard(
     ev.preventDefault();
     ev.returnValue = "";
   };
-  window.addEventListener("beforeunload", onBeforeUnload);
+  // closeAll closes what the board opened over itself: the panels live on document.body and a dialog or a
+  // menu would otherwise survive the view (P2-FIX-05). A shown token goes with its page, and the toast
+  // "Card archived" with Undo belongs to this board.
+  const closeAll = (): void => {
+    closeTokensPage?.();
+    closeAllDialogs();
+    closeMenu();
+    closeAllPanels();
+    closeToast();
+  };
+  const stopUnload = listen(window, "beforeunload", onBeforeUnload);
   const stopPanelWatch = onPanelClose(updateRefusal);
   const unsub = session.subscribe((e) => {
     // A rejection rolls back the optimistic state before its error is shown.
@@ -1296,11 +1246,10 @@ export function renderBoard(
       boardHeader.update(session.state);
       // A remote change to the picked card (deleted, archived or moved) cancels the pick-up.
       if (picked !== null) {
-        const card = session.state.cards[picked.cardId];
-        const now = card === undefined || card.archived ? null : positionOf(session.state, picked.cardId);
-        if (now === null || now.columnId !== picked.startPos.columnId || now.index !== picked.startPos.index) {
+        const now = positionOf(session.state, picked.cardId);
+        if (now === null || !samePlace(now, picked.startPos)) {
           cancelPickup(true);
-        } else if (!session.state.columns.some((c) => c.columnId === picked?.pos.columnId)) {
+        } else if (columnOf(session.state, picked?.pos.columnId) === undefined) {
           cancelPickup(true, true); // the column that shows the preview is gone, and the card with it
         }
       }
@@ -1329,13 +1278,9 @@ export function renderBoard(
       // shown below the page, to be copied.
       const texts = unsavedTexts().filter((t) => t.text !== "").concat(session.unsentChanges.flatMap((c) => changeTexts(session.state, c)));
       closed = true;
-      window.removeEventListener("beforeunload", onBeforeUnload);
+      stopUnload();
       // Nothing of the board may stay open over the error state (P2-FIX-05).
-      closeTokensPage?.();
-      closeAllDialogs();
-      closeMenu();
-      closeAllPanels();
-      closeToast();
+      closeAll();
       clear(root);
       o.onClosed?.();
       // The link was reset (P2-18), or the room is gone or cannot be read any more (P2-FIX-37).
@@ -1379,7 +1324,7 @@ export function renderBoard(
           return;
         }
         const from = positionOf(session.state, cardId);
-        if (from !== null && from.columnId === end.columnId && from.index === end.index) return;
+        if (from !== null && samePlace(from, end)) return;
         dropCard(cardId, columnId, positionToAfter(session.state, cardId, end));
       },
     },
@@ -1414,7 +1359,7 @@ export function renderBoard(
   return () => {
     closed = true;
     stopAddress();
-    closeTokensPage?.(); // a shown token leaves the page with the view
+    closeAll();
     boardHeader.destroy();
     stopHeaderLayout();
     stopCode();
@@ -1422,17 +1367,10 @@ export function renderBoard(
     stopTabsWatch?.();
     stopLanding();
     filterBar.destroy();
-    // Whatever the board opened over itself goes with it: the panels live on document.body and a
-    // dialog or a menu would otherwise survive the view (P2-FIX-05).
-    closeAllDialogs();
-    closeMenu();
-    closeAllPanels();
-    closeToast(); // "Card archived" with Undo belongs to this board
     unsub();
     stopPanelWatch();
     disableDrag();
-    window.removeEventListener("beforeunload", onBeforeUnload);
-    main.removeEventListener("keydown", onBoardKeydown);
+    stopUnload();
     contentHold.destroy();
     clearInterval(todayTimer); // the daily "today" refresh stops with the board
     presence.destroy(); // no presence list or timer survives the board

@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vitest";
 import { apply, initialState } from "./reducer";
 import { checkInvariants } from "./invariants";
-import { KNOWN_TYPES } from "./types";
+import { KNOWN_TYPES } from "./validate";
 import { parseSnapshotState, serializeState } from "./snapshot";
 import type { Envelope, Limits, Payload } from "./types";
 

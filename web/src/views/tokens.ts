@@ -16,7 +16,7 @@
 // board — the browser's Back button and "Rooms".
 import { ApiClient, ApiError } from "../api/client";
 import type { TokenInfo } from "../api/client";
-import { errorCode, messageFor, rateLimitText } from "../api/messages";
+import { errorCode, errorText, messageFor, rateLimitText } from "../api/messages";
 import { importKey, open, seal } from "../crypto/aead";
 import { hashSecret, newId, newSecret } from "../crypto/secrets";
 import { formatToken } from "../crypto/token";
@@ -440,7 +440,7 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
         if (!(err instanceof ApiError && err.status === 404 && err.code === "not_found")) {
           revoke.disabled = false;
           revoke.textContent = "Revoke";
-          const message = rateLimitText(err) ?? messageFor(errorCode(err));
+          const message = errorText(err);
           const retry = textButton("Try again", "retry-button", () => void doRevoke());
           problem.append(inlineError(message), retry);
           announceAlert(message);

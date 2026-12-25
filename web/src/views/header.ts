@@ -13,7 +13,7 @@
 //
 // Update text in place to keep focus through remote edits.
 import { cardCount, columnCount, nearLimit } from "../model/limits";
-import type { DeviceRoom } from "../device/rooms";
+import { roomTitle, type DeviceRoom } from "../device/rooms";
 import { archivedCards } from "../model/derived";
 import type { CardSort } from "../model/filter";
 import { getOwn } from "../model/records";
@@ -28,6 +28,7 @@ import { renderDot, renderIcon } from "../ui/icon";
 import { menuHead, openMenu } from "../ui/menu";
 import type { MenuItem } from "../ui/menu";
 import { isPhoneLayout } from "../ui/media";
+import { countWords } from "../ui/text";
 import { formatDate } from "../ui/time";
 import { ROLE_BADGE } from "./device-rooms";
 import { renderAvatarStack } from "./online";
@@ -120,7 +121,7 @@ export function renderBoardHeader(
     if (toBoard !== null) toBoard();
     else o.navigate("/");
   });
-  const nameEl = h("h1", "board-name", session.state.name === "" ? "Unnamed room" : session.state.name);
+  const nameEl = h("h1", "board-name", roomTitle(session.state.name));
   nameEl.title = nameEl.textContent;
   const badge = h("span", `role-badge role-${session.role}`, ROLE_BADGE[session.role]);
   if (session.role === "view") badge.setAttribute("aria-label", "You have a view-only link");
@@ -266,15 +267,12 @@ export function renderBoardHeader(
     if (tokens !== undefined) {
       // The item has the name of the page it opens (FR-TOKEN-01); the text at its end says what the
       // page is for. An agent is connected when it joined with an API token that still works.
-      let agents = 0;
-      for (const [id, m] of Object.entries(state.members)) {
-        if (m.kind === "agent" && !session.isRevoked(id)) agents++;
-      }
+      const agents = Object.entries(state.members).filter(([id, m]) => m.kind === "agent" && !session.isRevoked(id)).length;
       items.push({
         label: "API tokens",
         icon: "agent",
         className: "menu-tokens",
-        meta: agents === 0 ? "For AI agents" : `${String(agents)} ${agents === 1 ? "agent" : "agents"} connected`,
+        meta: agents === 0 ? "For AI agents" : `${countWords(agents, "agent")} connected`,
         dot: agents > 0 ? "live" : undefined,
         current: o.actions.tokensOpen?.() === true,
         onSelect: () => tokens(),
@@ -404,7 +402,7 @@ export function renderBoardHeader(
     menuButton,
     update(state: BoardState): void {
       updateUsage(state);
-      nameEl.textContent = state.name === "" ? "Unnamed room" : state.name;
+      nameEl.textContent = roomTitle(state.name);
       // The full name stays reachable when the layout truncates it.
       nameEl.title = nameEl.textContent;
     },

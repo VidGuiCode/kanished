@@ -1,7 +1,7 @@
 // Dependency helpers (P2-12, PROTOCOL.md §4.5 rule 14): the cycle check shared with Go
 // internal/events/dependencies.go, and the blocker lists for the card panel. Pure — no DOM.
 import type { BoardState } from "./types";
-import { getOwn } from "./records";
+import { columnOf, getOwn } from "./records";
 
 // wouldCreateCycle reports whether making cardId blocked by blockedBy would create a cycle:
 // true when cardId === blockedBy, or when cardId is reachable from blockedBy along blockedBy
@@ -54,7 +54,11 @@ export function blocking(state: BoardState, cardId: string): string[] {
 // is not in a done column.
 function blockerActive(state: BoardState, id: string): boolean {
   const c = getOwn(state.cards, id);
-  if (c === undefined || c.archived) return false;
-  const col = state.columns.find((x) => x.columnId === c.columnId);
-  return col !== undefined && !col.done;
+  return c !== undefined && !c.archived && !columnDone(state, c.columnId);
+}
+
+// columnDone reports whether the column exists and is a done column. A card whose column no
+// longer exists is not in a done column.
+export function columnDone(state: BoardState, columnId: string): boolean {
+  return columnOf(state, columnId)?.done === true;
 }

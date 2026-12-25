@@ -8,10 +8,10 @@ import { navigate } from "../router";
 import { RoomCreator } from "../room/create";
 import type { CreatedRoom } from "../room/create";
 import { clear, h, textButton } from "../ui/dom";
-import { onEnter } from "../ui/keys";
 import { announceAlert } from "../ui/announce";
 import { renderBrandMark } from "../ui/brand";
-import { openDialog } from "../ui/dialog";
+import { openField } from "../ui/dialog";
+import { say, submitForm, textField } from "../ui/form";
 import { hasTouchKeyboard, isPhoneLayout, onLayoutChange } from "../ui/media";
 import { listRooms } from "../device/rooms";
 import { isPersonalCode } from "./code-text";
@@ -34,54 +34,29 @@ export function renderStartView(root: HTMLElement): void {
     ),
   );
 
-  const roomName = h("input", {
-    id: "room-name",
-    type: "text",
-    maxlength: String(MAX_ROOM_NAME + 20),
-    autocomplete: "off",
-    "aria-describedby": "room-name-error",
-  });
-  const nameErr = h("p", { class: "field-error", id: "room-name-error", role: "alert" });
-  nameErr.style.display = "none";
-  const displayName = h("input", {
-    id: "display-name",
-    type: "text",
-    maxlength: String(MAX_DISPLAY_NAME + 20),
-    autocomplete: "off",
-    "aria-describedby": "display-name-error",
-  });
-  const displayErr = h("p", { class: "field-error", id: "display-name-error", role: "alert" });
-  displayErr.style.display = "none";
+  const roomField = textField("room-name", "Room name", { maxlength: MAX_ROOM_NAME + 20, autocomplete: "off" });
+  const nameField = textField("display-name", "Your name", { maxlength: MAX_DISPLAY_NAME + 20, autocomplete: "off" });
   const submit = h("button", { type: "submit" }, "Create room");
   const formError = h("div", { class: "state-error", role: "alert" });
-  formError.style.display = "none";
+  say(formError, "");
 
-  const form = h(
-    "form",
-    {
-      class: "start-form",
-      novalidate: true,
-      on: {
-        submit: (ev) => {
-          ev.preventDefault();
-          void onSubmit();
-        },
-      },
-    },
-    h("label", { for: "room-name" }, "Room name"),
-    roomName,
-    nameErr,
-    h("label", { for: "display-name" }, "Your name"),
-    displayName,
+  const form = submitForm(
+    "start-form",
+    onSubmit,
+    roomField.label,
+    roomField.input,
+    roomField.error,
+    nameField.label,
+    nameField.input,
     h("p", "hint", "Shown to people you share the room with."),
-    displayErr,
+    nameField.error,
     submit,
     formError,
   );
   root.append(form);
   // The cursor starts in "Room name" (P2-FIX-37): creating a room needs no click first. Not on a
   // phone, where the focus opens the keyboard over the page (P2-FIX-54).
-  if (!hasTouchKeyboard()) roomName.focus();
+  if (!hasTouchKeyboard()) roomField.input.focus();
 
   // "Rooms on this device" below the create form (P2-03, FR-UI-01). On a phone the form fills the
   // screen, so a list with rooms stands above it: a known room opens with one tap (P2-FIX-54).
@@ -104,26 +79,18 @@ export function renderStartView(root: HTMLElement): void {
   let pending: { room: string; name: string; creator: RoomCreator } | null = null;
   async function onSubmit(): Promise<void> {
     if (submit.disabled || passwordDialog !== null) return;
-    const room = trimAscii(roomName.value);
-    const name = trimAscii(displayName.value);
-    let firstInvalid: HTMLElement | null = null;
-    const setErr = (input: HTMLElement, err: HTMLElement, msg: string | null) => {
-      err.style.display = msg === null ? "none" : "";
-      err.textContent = msg;
-      if (msg !== null) firstInvalid ??= input;
-    };
-    setErr(roomName, nameErr, room === "" ? "Please enter a room name." : codePoints(room) > MAX_ROOM_NAME ? "The room name is too long." : null);
-    setErr(
-      displayName,
-      displayErr,
-      name === "" ? "Please enter your name." : codePoints(name) > MAX_DISPLAY_NAME ? "Your name is too long." : null,
-    );
-    if (firstInvalid !== null) {
-      (firstInvalid as HTMLElement).focus();
+    const room = trimAscii(roomField.input.value);
+    const name = trimAscii(nameField.input.value);
+    const noRoom = room === "" ? "Please enter a room name." : codePoints(room) > MAX_ROOM_NAME ? "The room name is too long." : "";
+    const noName = name === "" ? "Please enter your name." : codePoints(name) > MAX_DISPLAY_NAME ? "Your name is too long." : "";
+    roomField.show(noRoom);
+    nameField.show(noName);
+    if (noRoom !== "" || noName !== "") {
+      (noRoom !== "" ? roomField : nameField).input.focus();
       return;
     }
 
-    formError.style.display = "none";
+    say(formError, "");
     setBusy(true);
     if (pending === null || pending.room !== room || pending.name !== name) {
       pending = { room, name, creator: new RoomCreator({ roomName: room, displayName: name, origin: location.origin }) };
@@ -173,13 +140,12 @@ export function renderStartView(root: HTMLElement): void {
     // Secondary (P2-FIX-28): "Create room" stays the form's one filled button.
     const retry = textButton("Try again", "secondary-button", () => {
       if (submit.disabled || passwordDialog !== null) return;
-      formError.style.display = "none";
+      say(formError, "");
       setBusy(true);
       void attempt(creator);
     });
-    formError.textContent = "";
-    formError.append(createErrorText(err), retry);
-    formError.style.display = "";
+    say(formError, createErrorText(err));
+    formError.append(retry);
   }
 }
 
@@ -206,27 +172,8 @@ function openPasswordDialog(
   onSubmit: (password: string) => Promise<void>,
   onClosed: () => void,
 ): PasswordDialog {
-  const input = h("input", {
-    type: "password",
-    id: "create-password",
-    class: "dialog-input",
-    autocomplete: "new-password",
-    "aria-describedby": "create-password-error",
-  });
-  // Plain text: the message is spoken once through announceAlert (P2-FIX-24).
-  const error = h("p", { class: "dialog-error", id: "create-password-error" });
-  error.style.display = "none";
-  const cancel = textButton("Cancel", "dialog-cancel", () => close());
-  const confirm = textButton("Create room", "dialog-confirm", () => submit());
-  const body = h(
-    "div",
-    "dialog-body",
-    h("p", {}, message),
-    h("label", { class: "dialog-label", for: "create-password" }, "Room creation password"),
-    input,
-    error,
-    h("div", "dialog-actions", cancel, confirm),
-  );
+  const id = "create-password";
+  const input = h("input", { type: "password", id, autocomplete: "new-password" });
   let closed = false;
   const finish = (): void => {
     if (closed) return;
@@ -234,17 +181,9 @@ function openPasswordDialog(
     input.value = "";
     onClosed();
   };
-  const dialog = openDialog("Password needed", body, input, finish);
-  const close = (): void => {
-    dialog.close();
-    finish();
-  };
   const wrong = (text: string): void => {
-    error.textContent = text;
-    error.style.display = "";
     input.value = "";
-    input.setAttribute("aria-invalid", "true");
-    input.focus();
+    dialog.refuse(text);
     announceAlert(text);
   };
   const send = async (password: string): Promise<void> => {
@@ -255,15 +194,17 @@ function openPasswordDialog(
   const submit = (): void => {
     if (busy) return;
     busy = true;
-    confirm.disabled = true;
-    cancel.disabled = true;
+    dialog.lock(true);
     void send(input.value).finally(() => {
       busy = false;
-      confirm.disabled = false;
-      cancel.disabled = false;
+      dialog.lock(false);
     });
   };
-  onEnter(input, submit);
-  input.addEventListener("input", () => input.removeAttribute("aria-invalid"));
+  // A plain error line: the message is spoken once through announceAlert (P2-FIX-24).
+  const dialog = openField({ title: "Password needed", lead: h("p", {}, message), label: "Room creation password", input, confirmLabel: "Create room", submit, onCancel: finish });
+  const close = (): void => {
+    dialog.close();
+    finish();
+  };
   return { wrong, close };
 }

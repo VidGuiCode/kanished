@@ -8,12 +8,13 @@
 // All text is plain words built with string concatenation; card titles are user content and are
 // never parsed as HTML anywhere.
 import { isObject } from "./json";
-import type { BoardState } from "./types";
-import { codePoints } from "./validate";
+import { CARD_FIELDS } from "./types";
+import type { BoardState, CardField } from "./types";
 import { memberLabel } from "./derived";
 import type { RevokedLookup } from "./derived";
 import { linkHost } from "./links";
-import { emptyRecord, getOwn } from "./records";
+import { columnOf, emptyRecord, getOwn } from "./records";
+import { findRun, inWord, isPunct, isWs, runLength } from "./runs";
 
 export type Scope = "card" | "room";
 
@@ -35,11 +36,6 @@ const MAX_TITLE = 60; // code points shown of a card title, a checklist item or 
 // (PROTOCOL.md §5) fit it; cardId and columnId are optional context fields, by is the actor's
 // member id (needed to say "themselves" and "their name").
 export type EntryLike = { type: string; by?: string; cardId?: string; columnId?: string };
-
-// CardField is a field a card.updated event can change, in the order a line names them.
-export type CardField = "title" | "description" | "priority" | "startDate" | "dueDate";
-
-const CARD_FIELDS: ReadonlyArray<CardField> = ["title", "description", "priority", "startDate", "dueDate"];
 
 const FIELD_TEXT: Record<CardField, string> = {
   title: "the title",
@@ -207,7 +203,7 @@ function linkName(state: BoardState, data: Record<string, unknown>): string | un
 }
 
 function findColumn(state: BoardState, columnId: unknown): BoardState["columns"][number] | undefined {
-  return typeof columnId === "string" ? state.columns.find((c) => c.columnId === columnId) : undefined;
+  return typeof columnId === "string" ? columnOf(state, columnId) : undefined;
 }
 
 // quoted puts a name or title in the curly quotes every line uses for user text.
@@ -347,7 +343,6 @@ function phrase(
   }
 }
 
-const PUNCT = /[!-/:-@[-`{-~]/;
 const LINK = /\[([^[\]]+)\]\([^\s)]+\)/y;
 const AUTOLINK = /<((?:https?:\/\/|mailto:)[^\s<>]*)>/y;
 const BARE_URL = /https?:\/\/[^\s<]*[^\s<*_]/y;
@@ -358,8 +353,6 @@ const BARE_URL = /https?:\/\/[^\s<]*[^\s<*_]/y;
 function plainItem(src: string): string {
   const out: string[] = [];
   const open: { mark: string; length: number; at: number }[] = []; // runs of * or _ without a closer yet
-  const isSpace = (c: string | undefined): boolean => c === undefined || /\s/.test(c);
-  const isWord = (c: string | undefined): boolean => c !== undefined && /[0-9A-Za-z]/.test(c);
   let i = 0;
   const match = (re: RegExp): RegExpExecArray | null => {
     re.lastIndex = i;
@@ -367,7 +360,7 @@ function plainItem(src: string): string {
   };
   while (i < src.length) {
     const c = src[i] ?? "";
-    if (c === "\\" && PUNCT.test(src[i + 1] ?? "")) {
+    if (c === "\\" && isPunct(src[i + 1])) {
       out.push(src[i + 1] ?? "");
       i += 2;
       continue;
@@ -384,17 +377,16 @@ function plainItem(src: string): string {
       i += 1;
       continue;
     }
-    let end = i;
-    while (src[end] === c) end += 1;
-    let length = end - i;
+    let length = runLength(src, i);
+    const end = i + length;
     if (c === "`") {
-      const close = closingTicks(src, end, length);
+      const close = findRun(src, end, c, (_, n) => n === length);
       out.push(close < 0 ? src.slice(i, end) : src.slice(end, close).replace(/^ (.*\S.*) $/s, "$1"));
       i = close < 0 ? end : close + length;
       continue;
     }
-    const inWord = c === "_" && isWord(src[i - 1]) && isWord(src[end]);
-    for (let k = open.length - 1; k >= 0 && length > 0 && !inWord && !isSpace(src[i - 1]); k--) {
+    const isText = inWord(src, i, length);
+    for (let k = open.length - 1; k >= 0 && length > 0 && !isText && !isWs(src[i - 1]); k--) {
       const o = open[k];
       if (o === undefined || o.mark !== c || o.length > length) continue;
       // "x*y**2": two marks do not close one, unless the rest closes one further out ("**a *b***").
@@ -403,23 +395,12 @@ function plainItem(src: string): string {
       length -= o.length;
       open.length = k; // what was opened inside and never closed stays as text
     }
-    if (length > 0 && !inWord && !isSpace(src[end])) open.push({ mark: c, length, at: out.length });
+    if (length > 0 && !isText && !isWs(src[end])) open.push({ mark: c, length, at: out.length });
     out.push(c.repeat(length));
     i = end;
   }
   const plain = out.join("");
   return plain.trim() === "" ? src : plain;
-}
-
-// closingTicks returns where the next run of exactly n backticks starts at or after from, or -1.
-function closingTicks(src: string, from: number, n: number): number {
-  for (let k = src.indexOf("`", from); k >= 0; ) {
-    let end = k;
-    while (src[end] === "`") end += 1;
-    if (end - k === n) return k;
-    k = src.indexOf("`", end);
-  }
-  return -1;
 }
 
 // itemChangeText says what a checklist.updated changed: the item's text (old and new), its tick,
@@ -488,7 +469,7 @@ export function cardHistory(state: BoardState, cardId: string, details?: DetailL
       seq: e.seq,
       at: e.at,
       who: memberLabel(state, e.by, revoked),
-      text: describeEntry(state, { type: e.type, by: e.by, cardId: e.cardId, columnId: e.columnId }, "card", details?.(e.seq), revoked),
+      text: describeEntry(state, e, "card", details?.(e.seq), revoked),
       via: "",
       cardId: e.cardId !== undefined && getOwn(state.cards, e.cardId) !== undefined ? e.cardId : null,
       cardAt: -1, // a card's own history says "this card"
@@ -508,9 +489,8 @@ export function roomActivity(
     .sort((a, b) => b.seq - a.seq)
     .slice(offset, offset + limit)
     .map((e) => {
-      const entry: EntryLike = { type: e.type, by: e.by, cardId: e.cardId, columnId: e.columnId };
       const d = details?.(e.seq);
-      const text = phrase(state, entry, "room", d, cardText(state, e.cardId, "room"), revoked);
+      const text = phrase(state, e, "room", d, cardText(state, e.cardId, "room"), revoked);
       const cardId = e.cardId !== undefined && getOwn(state.cards, e.cardId) !== undefined ? e.cardId : null;
       return {
         seq: e.seq,
@@ -519,7 +499,7 @@ export function roomActivity(
         text,
         via: actorText(e.actor),
         cardId,
-        cardAt: cardId === null ? -1 : cardStart(text, phrase(state, entry, "room", d, "", revoked)),
+        cardAt: cardId === null ? -1 : cardStart(text, phrase(state, e, "room", d, "", revoked)),
       };
     });
 }
@@ -542,15 +522,8 @@ export function quotedCardTitle(title: string): string {
 
 // cut shortens user text to MAX_TITLE code points, with an ellipsis when something was left out.
 function cut(text: string): string {
-  if (codePoints(text) <= MAX_TITLE) return text;
-  let acc = "";
-  let n = 0;
-  for (const ch of text) {
-    if (n === MAX_TITLE) break;
-    acc += ch;
-    n += 1;
-  }
-  return `${acc}…`;
+  const chars = [...text];
+  return chars.length <= MAX_TITLE ? text : `${chars.slice(0, MAX_TITLE).join("")}…`;
 }
 
 // DELETED_COLUMN is the {column} part when the column is gone; the created case needs to recognise
@@ -561,6 +534,6 @@ const DELETED_COLUMN = "a deleted column";
 // when the entry carries no columnId at all (the caller then leaves the part out).
 function columnText(state: BoardState, columnId: string | undefined): string | null {
   if (columnId === undefined) return null;
-  const col = state.columns.find((c) => c.columnId === columnId);
+  const col = columnOf(state, columnId);
   return col === undefined ? DELETED_COLUMN : quoted(col.title);
 }

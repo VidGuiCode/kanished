@@ -1,13 +1,13 @@
 // One board column: header (title, card count, actions menu), the card list and the add-card
 // form. All changes go through ctx.save as one encrypted event each.
+import { columnOf } from "../model/records";
 import { checkCanCreate } from "../model/limits";
-import type { BoardState, Column } from "../model/types";
-import { checklistProgress, memberLabel } from "../model/derived";
+import type { BoardState, Card, Column } from "../model/types";
+import { checklistProgress, isOverdue, memberLabel } from "../model/derived";
 import { renderAvatar } from "../ui/avatar";
 import { renderIcon } from "../ui/icon";
 import { renderLabelChip } from "../ui/label-chip";
 import { formatDueDate } from "../model/dates";
-import { isOverdue, isBlocked } from "../model/derived";
 import { blockers } from "../model/dependencies";
 import { MAX_CARD_TITLE, MAX_COLUMN_TITLE, T_CARD_ARCHIVED, T_CARD_CREATED, T_COLUMN_DELETED, T_COLUMN_MOVED, T_COLUMN_RENAMED, T_COLUMN_UPDATED } from "../model/types";
 import { newId } from "../crypto/secrets";
@@ -15,14 +15,14 @@ import type { Role } from "../api/client";
 import { canEdit } from "../room/session";
 import type { RoomSession } from "../room/session";
 import { confirmDialog } from "../ui/dialog";
-import { h, textButton } from "../ui/dom";
+import { h, textButton, type Child } from "../ui/dom";
 import { draftErrorSlot, fieldError } from "../ui/field-error";
 import type { FieldError } from "../ui/field-error";
 import { focusKeySelector, isRebuilding, nothingFocused } from "../ui/focus-keep";
 import { onEnter, onEscape, withoutShift } from "../ui/keys";
 import { closeMenu, isMenuOpenFor, menuHead, moreButton, openMenu } from "../ui/menu";
 import type { MenuItem, MenuOptions } from "../ui/menu";
-import { checkText } from "../ui/text";
+import { capital, checkText, countWords } from "../ui/text";
 import { openCardPanel } from "./card-panel";
 import { openMoveDialog } from "./move-dialog";
 import { columnChoices } from "./quick-move";
@@ -214,11 +214,6 @@ function quickMoves(ctx: ColumnCtx, cardId: string): MenuItem[] {
     .map(({ label, onSelect }) => ({ label: `Move to ${label}`, icon: "move", onSelect }));
 }
 
-// countOf counts in words: "1 card", "2 cards".
-function countOf(n: number, what: string): string {
-  return `${n} ${what}${n === 1 ? "" : "s"}`;
-}
-
 // The add-card form that has added a card since it was opened (its form key).
 let addedIn: string | null = null;
 
@@ -235,7 +230,7 @@ async function deleteColumn(ctx: ColumnCtx, columnId: string): Promise<void> {
   let agreed: readonly string[] = [];
   let name: string | null = null;
   for (;;) {
-    const col = ctx.session.state.columns.find((c) => c.columnId === columnId);
+    const col = columnOf(ctx.session.state, columnId);
     if (col === undefined) return; // someone else deleted it
     if (col.cards.every((id) => agreed.includes(id)) && (name === null || name === col.title)) break;
     agreed = col.cards;
@@ -263,6 +258,49 @@ async function deleteColumn(ctx: ColumnCtx, columnId: string): Promise<void> {
     const key = isPhoneLayout() ? "column-tabs-menu" : `col-menu:${next.columnId}`;
     document.querySelector<HTMLElement>(focusKeySelector(key))?.focus();
   }
+}
+
+// tileMeta renders the badges under the title of a tile, nothing when there are none.
+function tileMeta(ctx: ColumnCtx, cardId: string, card: Card): HTMLElement[] {
+  const badges: HTMLElement[] = [];
+  const badge = (look: string, words: string, ...children: Child[]): void => void badges.push(h("span", { class: look, "aria-label": words }, ...children));
+  // The count badges start with a small icon (P2-FIX-34): a bare "1" or "2" says nothing about
+  // what it counts. The icon is decoration; the badge's accessible name has the words.
+  // Checklist badge on the tile (P2-06): "2/5", aria-labelled; complete when all are done.
+  const { done, total } = checklistProgress(card);
+  if (total > 0) {
+    badge(`card-checklist-badge${done === total ? " is-complete" : ""}`, `Checklist: ${done} of ${total} done`, renderIcon("checklist"), `${done}/${total}`);
+  }
+  // The counts of comments (P2-07) and links (P2-11).
+  for (const [what, n] of [["comment", card.comments.length], ["link", card.links.length]] as const) {
+    if (n > 0) badge(`card-${what}-badge`, countWords(n, what), renderIcon(what), n);
+  }
+  // "Blocked" badge on the tile (P2-12): text, never colour only; it counts the active blockers.
+  const active = blockers(ctx.state, cardId).filter((b) => b.active).length;
+  if (active > 0) badge("card-blocked-badge", `Blocked by ${countWords(active, "card")}`, renderIcon("blocked"), "Blocked");
+  // Label chips on the tile (P2-09): the name is truncated with CSS; title keeps the full one.
+  if (card.labels.length > 0) {
+    badges.push(h("span", "card-labels", ...card.labels.flatMap((id) => ctx.state.labels[id] ?? []).map((l) => renderLabelChip(l))));
+  }
+  // Priority and due date badges on the tile (P2-10): text, never colour only. Overdue uses
+  // the danger tokens.
+  if (card.priority !== "none") badges.push(h("span", `card-priority priority-${card.priority}`, capital(card.priority)));
+  if (card.dueDate !== null) {
+    const due = formatDueDate(card.dueDate, ctx.today);
+    if (isOverdue(ctx.state, cardId, ctx.today)) badge("card-due is-overdue", `Overdue, due ${due}`, `Overdue · ${due}`);
+    else badges.push(h("span", "card-due", `Due ${due}`));
+  }
+  // Assignee avatars on the tile (P2-08): up to 3, then "+N"; the group names everyone.
+  const { assignees } = card;
+  if (assignees.length > 0) {
+    badge(
+      "card-assignees",
+      `Assigned to ${assignees.map((id) => memberLabel(ctx.state, id, ctx.session.isRevoked)).join(", ")}`,
+      ...assignees.slice(0, 3).map((id) => renderAvatar(memberLabel(ctx.state, id), id)),
+      assignees.length > 3 && h("span", "avatar-more", `+${assignees.length - 3}`),
+    );
+  }
+  return badges.length > 0 ? [h("span", "card-meta", ...badges)] : [];
 }
 
 // renderColumn renders one column section. `visible` (P2-14) is the filter bar's list of visible
@@ -303,7 +341,7 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
       }
       err.clear();
       const base = edit.base;
-      const stored = ctx.state.columns.find((x) => x.columnId === col.columnId)?.title ?? col.title;
+      const stored = columnOf(ctx.state, col.columnId)?.title ?? col.title;
       if (wouldOverwrite(c.value, base, stored)) {
         // Someone renamed the column meanwhile. Leaving the field saves nothing then: the input
         // stays with the note. Enter asks.
@@ -365,8 +403,8 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
       class: `column-count${full ? " is-full" : ""}`,
       "aria-label":
         col.limit === null
-          ? countOf(col.cards.length, "card")
-          : `${col.cards.length} of ${countOf(col.limit, "card")}${full ? ", column is full" : ""}`,
+          ? countWords(col.cards.length, "card")
+          : `${col.cards.length} of ${countWords(col.limit, "card")}${full ? ", column is full" : ""}`,
     },
     col.limit === null ? String(col.cards.length) : `${col.cards.length} / ${col.limit}`,
   );
@@ -400,76 +438,7 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
       col.done ? h("span", { class: "finish-star", "aria-hidden": "true" }) : null,
       h("span", "card-title", card.title),
     );
-    const meta = h("span", "card-meta");
-    // The count badges start with a small icon (P2-FIX-34): a bare "1" or "2" says nothing about
-    // what it counts. The icon is decoration; the badge's accessible name has the words.
-    // Checklist badge on the tile (P2-06): "2/5", aria-labelled; complete when all are done.
-    const progress = checklistProgress(card);
-    if (progress.total > 0) {
-      const badge = h(
-        "span",
-        {
-          class: `card-checklist-badge${progress.done === progress.total ? " is-complete" : ""}`,
-          "aria-label": `Checklist: ${progress.done} of ${progress.total} done`,
-        },
-        renderIcon("checklist"),
-        `${progress.done}/${progress.total}`,
-      );
-      meta.append(badge);
-    }
-    // The counts of comments (P2-07) and links (P2-11).
-    for (const [what, n] of [["comment", card.comments.length], ["link", card.links.length]] as const) {
-      if (n > 0) meta.append(h("span", { class: `card-${what}-badge`, "aria-label": countOf(n, what) }, renderIcon(what), String(n)));
-    }
-    // "Blocked" badge on the tile (P2-12): text, never colour only; N = the active blockers.
-    if (isBlocked(ctx.state, cardId)) {
-      const active = blockers(ctx.state, cardId).filter((b) => b.active).length;
-      meta.append(
-        h(
-          "span",
-          { class: "card-blocked-badge", "aria-label": `Blocked by ${countOf(active, "card")}` },
-          renderIcon("blocked"),
-          "Blocked",
-        ),
-      );
-    }
-    // Label chips on the tile (P2-09): the name is truncated with CSS; title keeps the full one.
-    const chips = h("span", "card-labels");
-    for (const id of card.labels) {
-      const l = ctx.state.labels[id];
-      if (l !== undefined) chips.append(renderLabelChip(l));
-    }
-    if (card.labels.length > 0) meta.append(chips);
-
-    // Priority and due date badges on the tile (P2-10): text, never colour only. Overdue uses
-    // the danger tokens.
-    if (card.priority !== "none") {
-      const p = card.priority;
-      const label = (p[0] ?? p).toUpperCase() + p.slice(1);
-      meta.append(h("span", `card-priority priority-${card.priority}`, label));
-    }
-    if (card.dueDate !== null) {
-      const overdue = isOverdue(ctx.state, cardId, ctx.today);
-      const due = formatDueDate(card.dueDate, ctx.today);
-      meta.append(
-        overdue
-          ? h("span", { class: "card-due is-overdue", "aria-label": `Overdue, due ${due}` }, `Overdue · ${due}`)
-          : h("span", "card-due", `Due ${due}`),
-      );
-    }
-    // Assignee avatars on the tile (P2-08): up to 3, then "+N"; the group names everyone.
-    if (card.assignees.length > 0) {
-      const names = card.assignees.map((id) => memberLabel(ctx.state, id, ctx.session.isRevoked)).join(", ");
-      const group = h("span", { class: "card-assignees", "aria-label": `Assigned to ${names}` });
-      for (const id of card.assignees.slice(0, 3)) {
-        group.append(renderAvatar(memberLabel(ctx.state, id), id));
-      }
-      if (card.assignees.length > 3) {
-        group.append(h("span", "avatar-more", `+${card.assignees.length - 3}`));
-      }
-      meta.append(group);
-    }
-    if (meta.childElementCount > 0) btn.append(meta);
+    btn.append(...tileMeta(ctx, cardId, card));
     // The tile is rebuilt on every change, so the panel resolves its focus target when it closes
     // (P2-FIX-04a): the first of the keys that is still on the page.
     const open = (...focusKeys: string[]): void => {
@@ -595,7 +564,7 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
           // The title stays in the form: it was meant for the column with the name of before.
           if (saysOtherColumn(ctx.session, col.columnId, col.title, "The card was not added.")) return;
           ta.value = "";
-          const lastCard = ctx.state.columns.find((c) => c.columnId === col.columnId)?.cards.at(-1) ?? null;
+          const lastCard = columnOf(ctx.state, col.columnId)?.cards.at(-1) ?? null;
           // Clear the submitted draft immediately. A refusal restores it unless the user
           // has already typed another card (P2-FIX-04b).
           ctx.setDraft(addKey, "");

@@ -4,6 +4,7 @@
 // across a live re-render, the session subscription and the close. It opens the aside as a modal
 // drawer (ui/drawer.ts, P2-FIX-30): the backdrop, the inert page and the registry come from
 // there. A view supplies only its body, its texts and its close callback.
+import { listen } from "../listen";
 import type { RoomSession } from "../room/session";
 import { announceAlert } from "./announce";
 import { clear, h, textButton } from "./dom";
@@ -71,7 +72,7 @@ export function renderSidePanel(o: SidePanelOpts): SidePanel {
     if (closed) return;
     closed = true;
     if (closeOpenSidePanel === close) closeOpenSidePanel = null;
-    document.removeEventListener("keydown", onKeyDown, true);
+    deaf();
     unsub();
     hold.destroy();
     closeDrawer();
@@ -86,7 +87,7 @@ export function renderSidePanel(o: SidePanelOpts): SidePanel {
     }
   };
   closeOpenSidePanel = close;
-  document.addEventListener("keydown", onKeyDown, true);
+  const deaf = listen(document, "keydown", onKeyDown, true);
 
   // The head is built once and re-appended: its close button keeps one listener and stays the same
   // node across a re-render.

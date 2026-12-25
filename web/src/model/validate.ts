@@ -1,9 +1,11 @@
 // Payload validation (PROTOCOL.md §4.3), a port of Go internal/events/validate.go. Never throws;
 // the reason is a fixed short text and never contains user text.
 import { isCalendarDate } from "./dates";
-import { isObject, wellFormed, type JsonObject } from "./json";
+import { isObject, isStr, wellFormed, type JsonObject } from "./json";
 import { isLinkUrl } from "./links";
+import { int, isBool, oneOf, orNull, type Check } from "./shape";
 import {
+  CARD_FIELDS,
   LABEL_COLORS,
   MAX_CARD_TITLE,
   MAX_CHECKLIST_ITEM,
@@ -16,15 +18,45 @@ import {
   MAX_MEMBER_NAME,
   MAX_ROOM_NAME,
   MEMBER_KINDS,
-  KNOWN_TYPES,
   PRIORITIES,
+  T_ROOM_CREATED,
+  T_ROOM_RENAMED,
+  T_MEMBER_JOINED,
+  T_MEMBER_RENAMED,
+  T_COLUMN_CREATED,
+  T_COLUMN_RENAMED,
+  T_COLUMN_MOVED,
+  T_COLUMN_UPDATED,
+  T_COLUMN_DELETED,
+  T_CARD_CREATED,
+  T_CARD_MOVED,
+  T_CARD_UPDATED,
+  T_CARD_ARCHIVED,
+  T_CARD_RESTORED,
+  T_CARD_DELETED,
+  T_CARD_ASSIGNED,
+  T_CARD_UNASSIGNED,
+  T_LABEL_CREATED,
+  T_LABEL_UPDATED,
+  T_LABEL_DELETED,
+  T_CARD_LABELED,
+  T_CARD_UNLABELED,
+  T_CHECKLIST_ADDED,
+  T_CHECKLIST_UPDATED,
+  T_CHECKLIST_MOVED,
+  T_CHECKLIST_DELETED,
+  T_COMMENT_ADDED,
+  T_COMMENT_EDITED,
+  T_COMMENT_DELETED,
+  T_LINK_ADDED,
+  T_LINK_DELETED,
+  T_DEPENDENCY_ADDED,
+  T_DEPENDENCY_REMOVED,
   type Payload,
 } from "./types";
 
 export type Validation = { ok: true; payload: Payload } | { ok: false; reason: string };
 
-const MEMBER_ID_RE = /^[A-Za-z0-9_-]{11}$/;
-const LABEL_COLOR_SET: ReadonlySet<string> = new Set(LABEL_COLORS);
 export const TOKEN_MEMBER_ID_RE = /^tok_[A-Za-z0-9_-]{11}$/;
 export const SHORT_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 
@@ -58,13 +90,14 @@ export function cut(name: string, max: number): string {
 
 // validMemberId reports whether s is a member id: 11 base64url characters, or "tok_" + 11 for an
 // API token's member (PROTOCOL.md §1).
-export function validMemberId(s: string): boolean {
-  return MEMBER_ID_RE.test(s) || TOKEN_MEMBER_ID_RE.test(s);
+export function validMemberId(s: unknown): s is string {
+  return isStr(s) && (validShortId(s) || TOKEN_MEMBER_ID_RE.test(s));
 }
 
-// validShortId reports whether s is an 11-character base64url id (column, card, …).
-export function validShortId(s: string): boolean {
-  return SHORT_ID_RE.test(s);
+// validShortId reports whether s is an 11-character base64url id (column, card, token, …;
+// PROTOCOL.md §1). Like Go's validShortID it checks the alphabet only, not the trailing bits.
+export function validShortId(s: unknown): s is string {
+  return isStr(s) && SHORT_ID_RE.test(s);
 }
 
 // validDate reports whether s is a Date. P2-10 tightened the rule to isCalendarDate (model/dates.ts):
@@ -73,204 +106,145 @@ export function validDate(s: string): boolean {
   return isCalendarDate(s);
 }
 
-// has reports whether data has the key (absent and null are different).
-function has(data: Record<string, unknown>, key: string): boolean {
-  return Object.hasOwn(data, key);
+// A Rule checks the data of an event. It returns the reason the data is refused, or null when it is
+// good: a fixed short text that names the field and never holds user text.
+type Rule = (data: JsonObject) => string | null;
+
+// field is the rule of a required field; no test passes for a missing one.
+function field(key: string, isGood: Check): Rule {
+  return (data) => (isGood(data[key]) ? null : `bad ${key}`);
 }
 
-// isInt reports whether v is a finite integer in [lo, hi].
-function isInt(v: unknown, lo: number, hi: number): v is number {
-  return typeof v === "number" && Number.isInteger(v) && v >= lo && v <= hi;
+// text is the rule of a required text of min to max code points after trimming.
+function text(key: string, max: number, min = 1): Rule {
+  return (data) => {
+    const v = data[key];
+    if (typeof v !== "string") return `bad ${key}`;
+    const n = codePoints(trimAscii(v));
+    return n > max ? `${key} too long` : n < min ? `${key} is empty` : null;
+  };
 }
 
-// The checks below return the reason a field is refused, or null when it is good, so that the rules of
-// one type can stand in a row: the first reason counts.
-
-// checkText checks a text field: after trimming it must be non-empty when required and within max
-// code points.
-function checkText(v: unknown, name: string, max: number, required = true): string | null {
-  if (typeof v !== "string") return `${name} must be a string`;
-  const t = trimAscii(v);
-  if (required && t === "") return `${name} is empty`;
-  return codePoints(t) > max ? `${name} too long` : null;
+// optional applies a rule only when the key is there (missing and null are different).
+function optional(key: string, rule: Rule): Rule {
+  return (data) => (Object.hasOwn(data, key) ? rule(data) : null);
 }
 
-// reqText checks a required non-empty text field within max code points.
-function reqText(data: JsonObject, key: string, max: number): string | null {
-  return has(data, key) ? checkText(data[key], key, max) : `missing ${key}`;
+// needs is the rule that at least one of the keys is there.
+function needs(...keys: string[]): Rule {
+  return (data) => (keys.some((key) => Object.hasOwn(data, key)) ? null : `needs ${keys.join(" or ")}`);
 }
 
-// checkIds checks required id fields.
-function checkIds(data: JsonObject, ...keys: string[]): string | null {
-  const bad = keys.find((key) => !isShortId(data[key]));
-  return bad === undefined ? null : `bad ${bad}`;
+const isTime = int(0) as (v: unknown) => v is number;
+const isDateOrNull = orNull(isCalendarDate);
+
+const id = (key: string): Rule => field(key, validShortId);
+const cardId = id("cardId");
+const columnId = id("columnId");
+const itemId = id("itemId");
+const commentId = id("commentId");
+const labelId = id("labelId");
+const linkId = id("linkId");
+const blockedBy = id("blockedBy");
+const memberId = field("memberId", validMemberId);
+// The assignee may be "ai" (any agent), a member id, or an API token's tok_ member (§1).
+const assignee = field("memberId", (v) => v === "ai" || validMemberId(v));
+const after = field("after", orNull(validShortId));
+const roomName = text("name", MAX_ROOM_NAME);
+const memberName = text("name", MAX_MEMBER_NAME);
+const labelName = text("name", MAX_LABEL_NAME);
+const columnTitle = text("title", MAX_COLUMN_TITLE);
+const cardTitle = text("title", MAX_CARD_TITLE);
+const itemText = text("text", MAX_CHECKLIST_ITEM);
+// The text is stored unchanged; only the limit check uses the trimmed length (§4.3).
+const commentText = text("text", MAX_COMMENT);
+const color = field("color", oneOf(...LABEL_COLORS));
+const done = field("done", isBool);
+
+// RULES holds the rules of every event type in the order of Go Validate: the first reason counts.
+const RULES: Readonly<Record<string, readonly Rule[]>> = {
+  [T_ROOM_CREATED]: [roomName, firstColumns],
+  [T_ROOM_RENAMED]: [roomName],
+  [T_MEMBER_JOINED]: [memberId, memberName, field("kind", (v) => MEMBER_KINDS.has(v))],
+  [T_MEMBER_RENAMED]: [memberId, memberName],
+  [T_COLUMN_CREATED]: [columnId, columnTitle, after],
+  [T_COLUMN_RENAMED]: [columnId, columnTitle],
+  [T_COLUMN_MOVED]: [columnId, after],
+  [T_COLUMN_UPDATED]: [columnId, needs("done", "limit"), optional("done", done), optional("limit", field("limit", orNull(int(1, MAX_COLUMN_LIMIT))))],
+  [T_COLUMN_DELETED]: [columnId],
+  [T_CARD_CREATED]: [cardId, columnId, cardTitle, after],
+  [T_CARD_MOVED]: [cardId, columnId, after],
+  [T_CARD_UPDATED]: [
+    cardId,
+    needs(...CARD_FIELDS),
+    optional("title", cardTitle),
+    optional("description", text("description", MAX_DESCRIPTION, 0)),
+    optional("priority", field("priority", (v) => PRIORITIES.has(v))),
+    optional("startDate", field("startDate", isDateOrNull)),
+    optional("dueDate", field("dueDate", isDateOrNull)),
+    ({ startDate, dueDate }) =>
+      typeof startDate === "string" && typeof dueDate === "string" && startDate > dueDate ? "start after due" : null,
+  ],
+  [T_CARD_ARCHIVED]: [cardId],
+  [T_CARD_RESTORED]: [cardId],
+  [T_CARD_DELETED]: [cardId],
+  [T_CARD_ASSIGNED]: [cardId, assignee],
+  [T_CARD_UNASSIGNED]: [cardId, assignee],
+  [T_LABEL_CREATED]: [labelId, labelName, color],
+  [T_LABEL_UPDATED]: [labelId, needs("name", "color"), optional("name", labelName), optional("color", color)],
+  [T_LABEL_DELETED]: [labelId],
+  [T_CARD_LABELED]: [cardId, labelId],
+  [T_CARD_UNLABELED]: [cardId, labelId],
+  [T_CHECKLIST_ADDED]: [cardId, itemId, itemText, after],
+  [T_CHECKLIST_UPDATED]: [cardId, itemId, needs("text", "done"), optional("text", itemText), optional("done", done)],
+  [T_CHECKLIST_MOVED]: [cardId, itemId, after],
+  [T_CHECKLIST_DELETED]: [cardId, itemId],
+  [T_COMMENT_ADDED]: [cardId, commentId, commentText],
+  [T_COMMENT_EDITED]: [cardId, commentId, commentText],
+  [T_COMMENT_DELETED]: [cardId, commentId],
+  // The stored form is the trimmed URL and title; the title may be empty (P2-11).
+  [T_LINK_ADDED]: [cardId, linkId, field("url", (v) => typeof v === "string" && isLinkUrl(v)), text("title", MAX_LINK_TITLE, 0)],
+  [T_LINK_DELETED]: [cardId, linkId],
+  [T_DEPENDENCY_ADDED]: [cardId, blockedBy],
+  [T_DEPENDENCY_REMOVED]: [cardId, blockedBy],
+};
+
+// KNOWN_TYPES lists every event type validatePayload accepts: all of PROTOCOL §4.3-§4.5.
+export const KNOWN_TYPES: ReadonlySet<string> = new Set(Object.keys(RULES));
+
+// firstColumns is the rule of the columns a room starts with.
+function firstColumns({ columns }: JsonObject): string | null {
+  if (!Array.isArray(columns) || columns.length === 0) return "bad columns";
+  const seen = new Set<unknown>();
+  for (const c of columns) {
+    if (!isObject(c) || seen.has(c.columnId)) return "bad columns";
+    seen.add(c.columnId);
+    const reason = firstReason([columnId, columnTitle, done], c);
+    if (reason !== null) return reason;
+  }
+  return null;
 }
 
-function isShortId(v: unknown): boolean {
-  return typeof v === "string" && validShortId(v);
-}
-
-// checkMemberId checks the required memberId field.
-function checkMemberId(data: JsonObject): string | null {
-  return typeof data.memberId === "string" && validMemberId(data.memberId) ? null : "bad memberId";
-}
-
-// checkAfter checks the required "after" field: null or an id.
-function checkAfter(data: JsonObject): string | null {
-  return data.after === null || isShortId(data.after) ? null : "bad after";
-}
-
-// checkEnum checks a required field that has one of a few texts.
-function checkEnum(data: JsonObject, key: string, allowed: ReadonlySet<string>): string | null {
-  const v = data[key];
-  return typeof v === "string" && allowed.has(v) ? null : `bad ${key}`;
-}
-
-// checkDate checks a date field that may be missing: null or a Date string (PROTOCOL.md §1).
-function checkDate(data: JsonObject, key: string): string | null {
-  const v = data[key];
-  return !has(data, key) || v === null || (typeof v === "string" && validDate(v)) ? null : `bad ${key}`;
+function firstReason(rules: readonly Rule[], data: JsonObject): string | null {
+  for (const rule of rules) {
+    const reason = rule(data);
+    if (reason !== null) return reason;
+  }
+  return null;
 }
 
 // validatePayload checks a payload's shape and text limits without any state (PROTOCOL.md §4.3),
-// in the same order as Go Validate. Never throws; reasons are fixed short texts.
+// in the same order as Go Validate. Never throws; reasons are fixed short texts. codec.ts reads the
+// reasons of a wrong v and of an unknown type.
 export function validatePayload(p: unknown): Validation {
-  if (!isObject(p)) return { ok: false, reason: "payload is not an object" };
-  if (p.v !== 1) return { ok: false, reason: "v must be 1" };
-  if (typeof p.type !== "string" || !KNOWN_TYPES.has(p.type)) {
-    return { ok: false, reason: "unknown event type" };
-  }
-  if (typeof p.by !== "string" || !validMemberId(p.by)) return { ok: false, reason: "bad by" };
-  if (!isInt(p.at, 0, Number.MAX_SAFE_INTEGER)) return { ok: false, reason: "at out of range" };
-  if (!isObject(p.data)) return { ok: false, reason: "data is not an object" };
-  const reason = checkData(p.type, p.data);
-  if (reason !== null) return { ok: false, reason };
-  return { ok: true, payload: { v: 1, type: p.type, by: p.by, at: p.at, data: p.data } };
-}
-
-// checkData checks the fields of one event type.
-function checkData(type: string, data: JsonObject): string | null {
-  switch (type) {
-    case "room.created":
-      return reqText(data, "name", MAX_ROOM_NAME) ?? checkFirstColumns(data);
-    case "room.renamed":
-      return reqText(data, "name", MAX_ROOM_NAME);
-    case "member.joined":
-      return checkMemberId(data) ?? reqText(data, "name", MAX_MEMBER_NAME) ?? checkEnum(data, "kind", MEMBER_KINDS);
-    case "member.renamed":
-      return checkMemberId(data) ?? reqText(data, "name", MAX_MEMBER_NAME);
-    case "column.created":
-      return checkIds(data, "columnId") ?? reqText(data, "title", MAX_COLUMN_TITLE) ?? checkAfter(data);
-    case "column.moved":
-      return checkIds(data, "columnId") ?? checkAfter(data);
-    case "column.renamed":
-      return checkIds(data, "columnId") ?? reqText(data, "title", MAX_COLUMN_TITLE);
-    case "column.updated":
-      return checkIds(data, "columnId") ?? checkColumnSettings(data);
-    case "column.deleted":
-      return checkIds(data, "columnId");
-    case "card.created":
-      return checkIds(data, "cardId", "columnId") ?? reqText(data, "title", MAX_CARD_TITLE) ?? checkAfter(data);
-    case "card.moved":
-      return checkIds(data, "cardId", "columnId") ?? checkAfter(data);
-    case "card.updated":
-      return checkIds(data, "cardId") ?? checkCardFields(data);
-    case "card.archived":
-    case "card.restored":
-    case "card.deleted":
-      return checkIds(data, "cardId");
-    case "checklist.added":
-      return checkIds(data, "cardId", "itemId") ?? reqText(data, "text", MAX_CHECKLIST_ITEM) ?? checkAfter(data);
-    case "checklist.updated":
-      return checkIds(data, "cardId", "itemId") ?? checkItemFields(data);
-    case "checklist.moved":
-      return checkIds(data, "cardId", "itemId") ?? checkAfter(data);
-    case "checklist.deleted":
-      return checkIds(data, "cardId", "itemId");
-    case "comment.added":
-    case "comment.edited":
-      // The text is stored unchanged; only the limit check uses the trimmed length (§4.3).
-      return checkIds(data, "cardId", "commentId") ?? reqText(data, "text", MAX_COMMENT);
-    case "comment.deleted":
-      return checkIds(data, "cardId", "commentId");
-    case "card.assigned":
-    case "card.unassigned":
-      // memberId may be "ai" (any agent), a member id, or an API token's tok_ member (§1).
-      return checkIds(data, "cardId") ?? (data.memberId === "ai" ? null : checkMemberId(data));
-    case "label.created":
-      return checkIds(data, "labelId") ?? reqText(data, "name", MAX_LABEL_NAME) ?? checkEnum(data, "color", LABEL_COLOR_SET);
-    case "label.updated":
-      return checkIds(data, "labelId") ?? checkLabelFields(data);
-    case "label.deleted":
-      return checkIds(data, "labelId");
-    case "card.labeled":
-    case "card.unlabeled":
-      return checkIds(data, "cardId", "labelId");
-    case "link.added":
-      return checkIds(data, "cardId", "linkId") ?? checkLinkFields(data);
-    case "link.deleted":
-      return checkIds(data, "cardId", "linkId");
-    case "dependency.added":
-    case "dependency.removed":
-      return checkIds(data, "cardId", "blockedBy");
-  }
-  return null;
-}
-
-// checkFirstColumns checks the columns a room starts with.
-function checkFirstColumns(data: JsonObject): string | null {
-  if (!has(data, "columns")) return "missing columns";
-  const cols = data.columns;
-  if (!Array.isArray(cols) || cols.length < 1) return "columns must be a non-empty array";
-  const seen = new Set<unknown>();
-  for (const c of cols) {
-    if (!isObject(c)) return "column is not an object";
-    if (checkIds(c, "columnId") !== null || seen.has(c.columnId)) return "bad or duplicate columnId";
-    seen.add(c.columnId);
-    const title = reqText(c, "title", MAX_COLUMN_TITLE);
-    if (title !== null) return title;
-    if (typeof c.done !== "boolean") return "column done must be a bool";
-  }
-  return null;
-}
-
-function checkColumnSettings(data: JsonObject): string | null {
-  if (!has(data, "done") && !has(data, "limit")) return "column.updated needs done or limit";
-  if (has(data, "done") && typeof data.done !== "boolean") return "done must be a bool";
-  if (has(data, "limit") && data.limit !== null && !isInt(data.limit, 1, MAX_COLUMN_LIMIT)) return "bad limit";
-  return null;
-}
-
-function checkCardFields(data: JsonObject): string | null {
-  if (!["title", "description", "priority", "startDate", "dueDate"].some((key) => has(data, key))) {
-    return "card.updated needs at least one field";
-  }
-  const { startDate, dueDate } = data;
-  return (
-    (has(data, "title") ? checkText(data.title, "title", MAX_CARD_TITLE) : null) ??
-    (has(data, "description") ? checkText(data.description, "description", MAX_DESCRIPTION, false) : null) ??
-    (has(data, "priority") ? checkEnum(data, "priority", PRIORITIES) : null) ??
-    checkDate(data, "startDate") ??
-    checkDate(data, "dueDate") ??
-    (typeof startDate === "string" && typeof dueDate === "string" && startDate > dueDate ? "start after due" : null)
-  );
-}
-
-function checkItemFields(data: JsonObject): string | null {
-  if (!has(data, "text") && !has(data, "done")) return "checklist.updated needs text or done";
-  const text = has(data, "text") ? checkText(data.text, "text", MAX_CHECKLIST_ITEM) : null;
-  return text ?? (has(data, "done") && typeof data.done !== "boolean" ? "done must be a bool" : null);
-}
-
-function checkLabelFields(data: JsonObject): string | null {
-  if (!has(data, "name") && !has(data, "color")) return "label.updated needs name or color";
-  if (has(data, "name") && checkText(data.name, "name", MAX_LABEL_NAME) !== null) return "bad name";
-  return has(data, "color") ? checkEnum(data, "color", LABEL_COLOR_SET) : null;
-}
-
-function checkLinkFields(data: JsonObject): string | null {
-  // The stored form is the trimmed URL and title; the title may be empty (P2-11).
-  if (typeof data.url !== "string" || !isLinkUrl(data.url)) return "bad url";
-  if (!has(data, "title")) return "missing title";
-  return checkText(data.title, "title", MAX_LINK_TITLE, false) === null ? null : "bad title";
+  const refused = (reason: string): Validation => ({ ok: false, reason });
+  if (!isObject(p)) return refused("bad payload");
+  const { v, type, by, at, data } = p;
+  if (v !== 1) return refused("v must be 1");
+  if (typeof type !== "string" || !KNOWN_TYPES.has(type)) return refused("unknown event type");
+  if (!validMemberId(by)) return refused("bad by");
+  if (!isTime(at)) return refused("bad at");
+  if (!isObject(data)) return refused("bad data");
+  const reason = firstReason(RULES[type] ?? [], data);
+  return reason === null ? { ok: true, payload: { v, type, by, at, data } } : refused(reason);
 }

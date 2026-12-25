@@ -2,18 +2,21 @@
 // that opens on that blur would lie over the button by the time the pointer comes up, and the click
 // would be lost. afterPress lets the press finish first (P2-FIX-50).
 
+import { listen } from "../listen";
+
 let down = false;
 const over = (): void => {
   down = false;
 };
-window.addEventListener(
+listen<PointerEvent>(
+  window,
   "pointerdown",
   (ev) => {
     if (ev.button === 0) down = true;
   },
   true,
 );
-for (const type of ["pointerup", "pointercancel", "contextmenu", "blur"]) window.addEventListener(type, over, true);
+listen(window, "pointerup pointercancel contextmenu blur", over, true);
 
 // The page does not hear of every release (the open list of a select can take it).
 const LONGEST_MS = 2000;
@@ -29,12 +32,10 @@ export function afterPress(): Promise<void> {
     const done = (): void => {
       clearTimeout(timer);
       over();
-      window.removeEventListener("pointerup", done, true);
-      window.removeEventListener("pointercancel", done, true);
+      stop();
       setTimeout(resolve, 0);
     };
     const timer = setTimeout(done, LONGEST_MS);
-    window.addEventListener("pointerup", done, true);
-    window.addEventListener("pointercancel", done, true);
+    const stop = listen(window, "pointerup pointercancel", done, true);
   });
 }

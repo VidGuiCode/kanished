@@ -1,5 +1,6 @@
 // The Archived side panel (P2-13, FR-CARD-12): every archived card with its column, a search
 // field, and Restore / Delete on editable sessions. The panel follows the board live.
+import { columnOf } from "../model/records";
 import { confirmDialog } from "../ui/dialog";
 import { h, textButton } from "../ui/dom";
 import { isPhoneLayout } from "../ui/media";
@@ -84,7 +85,7 @@ function renderRow(
   const li = h("li", "archived-row");
   if (card === undefined) return li;
   const title = textButton(card.title, "archived-card", () => o.openCard(cardId), `archived:card:${cardId}`);
-  const col = session.state.columns.find((c) => c.columnId === card.columnId);
+  const col = columnOf(session.state, card.columnId);
   li.append(title);
   li.append(
     h("span", "archived-column", col !== undefined ? `was in “${col.title}”` : "was in a deleted column"),

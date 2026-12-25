@@ -57,26 +57,19 @@ function buildContent(
   const lines = cardHistory(ctx.state, ctx.cardId, (seq) => ctx.session.entryDetail(seq), ctx.session.isRevoked);
   const expanded = expandedCard === ctx.cardId;
   const shown = expanded ? lines : lines.slice(0, MAX_SHOWN);
-  const out: Node[] = [];
-  if (lines.length === 0) {
-    out.push(h("p", "hint", "No history yet."));
-    out.push(h("p", "history-note", "Only the last 100 changes of a card are kept."));
-    return out;
-  }
-  const list = h("ol", { class: "history-list", tabindex: "-1", "data-focus-key": `history:list:${ctx.cardId}` });
-  for (const line of shown) list.append(renderLine(line, now()));
-  out.push(list);
-  if (lines.length > shown.length) {
-    const btn = textButton(`Show all (${lines.length})`, "history-more muted-button", () => {
-      expandedCard = ctx.cardId;
-      render();
-      // The button is gone once every line is shown: the list itself takes the focus (P2-REVIEW).
-      document.querySelector<HTMLElement>(`[data-focus-key="history:list:${ctx.cardId}"]`)?.focus();
-    }, "history:more");
-    out.push(btn);
-  }
-  out.push(h("p", "history-note", "Only the last 100 changes of a card are kept."));
-  return out;
+  const more = textButton(`Show all (${lines.length})`, "history-more muted-button", () => {
+    expandedCard = ctx.cardId;
+    render();
+    // The button is gone once every line is shown: the list itself takes the focus (P2-REVIEW).
+    document.querySelector<HTMLElement>(`[data-focus-key="history:list:${ctx.cardId}"]`)?.focus();
+  }, "history:more");
+  return [
+    lines.length === 0
+      ? h("p", "hint", "No history yet.")
+      : h("ol", { class: "history-list", tabindex: "-1", "data-focus-key": `history:list:${ctx.cardId}` }, ...shown.map((line) => renderLine(line, now()))),
+    ...(lines.length > shown.length ? [more] : []),
+    h("p", "history-note", "Only the last 100 changes of a card are kept."),
+  ];
 }
 
 // renderLine is one history line: the actor in strong, the phrase, " · ", the relative time

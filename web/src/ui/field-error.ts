@@ -10,6 +10,7 @@
 // rebuild touches; a line that is only drawn again says nothing.
 import { announceAlert } from "./announce";
 import { h } from "./dom";
+import { say } from "./form";
 
 // FieldErrorSlot holds the message of one field across re-renders; "" means no error. The view
 // owns it and resets it where it resets the field's draft.
@@ -28,10 +29,7 @@ export interface FieldError {
 // line never speaks; show() speaks its message once.
 export function fieldError(slot: FieldErrorSlot, ...fields: HTMLElement[]): FieldError {
   const el = h("p", "field-error");
-  const paint = (): void => {
-    el.textContent = slot.message;
-    el.style.display = slot.message === "" ? "none" : "";
-  };
+  const paint = (): void => say(el, slot.message);
   const show = (message: string): void => {
     slot.message = message;
     paint();

@@ -1,6 +1,9 @@
 // Random keys, secrets and ids, secret hashing and id validation (PROTOCOL.md §1–2).
 // Randomness comes only from crypto.getRandomValues, never from a non-cryptographic source.
+import { isStr } from "../model/json";
 import { asBuffer, b64u, fromB64u } from "./b64u";
+
+export { validShortId } from "../model/validate";
 
 // newKey returns a fresh random 256-bit room key (32 bytes).
 export function newKey(): Uint8Array {
@@ -27,8 +30,8 @@ export async function hashSecret(secret: Uint8Array): Promise<string> {
 
 // validRoomId reports whether s is a room id: exactly 22 base64url characters decoding to 16
 // bytes, like Go's ValidRoomID.
-export function validRoomId(s: string): boolean {
-  if (s.length !== 22) return false;
+export function validRoomId(s: unknown): s is string {
+  if (!isStr(s) || s.length !== 22) return false;
   try {
     return fromB64u(s).length === 16;
   } catch {
@@ -73,21 +76,4 @@ export async function hkdf32(secret: Uint8Array, salt: string, info: string): Pr
     256,
   );
   return new Uint8Array(bits);
-}
-
-// validShortId reports whether s is an 11-character base64url-alphabet id (token ids,
-// PROTOCOL.md §1). Like Go's validShortID it checks the alphabet only, not the trailing bits.
-export function validShortId(s: string): boolean {
-  if (s.length !== 11) return false;
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    const ok =
-      (c >= 65 && c <= 90) || // A-Z
-      (c >= 97 && c <= 122) || // a-z
-      (c >= 48 && c <= 57) || // 0-9
-      c === 45 || // -
-      c === 95; // _
-    if (!ok) return false;
-  }
-  return true;
 }

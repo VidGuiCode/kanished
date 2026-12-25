@@ -15,9 +15,8 @@ import { showToast } from "../ui/toast";
 import { confirmColumnLimit, saysOtherColumn } from "./column-limit";
 import { quotedCardTitle } from "../model/activity";
 import { positionOf } from "../model/moves";
-import { getOwn } from "../model/records";
+import { columnOf, getOwn } from "../model/records";
 import { T_CARD_MOVED } from "../model/types";
-import type { Column } from "../model/types";
 import type { RoomSession } from "../room/session";
 
 // The values of the two fixed positions; every other option's value is the id of the card before
@@ -39,13 +38,12 @@ export function openMoveDialog(session: RoomSession, cardId: string): Promise<vo
     const posSelect = h("select", { class: "dialog-select", "aria-label": "Position" });
     const err = fieldError({ message: "" }, colSelect, posSelect);
 
-    const columnOf = (columnId: string): Column | undefined => session.state.columns.find((c) => c.columnId === columnId);
     // restOf lists the cards of a column without the moving card.
-    const restOf = (columnId: string): string[] => (columnOf(columnId)?.cards ?? []).filter((id) => id !== cardId);
+    const restOf = (columnId: string): string[] => (columnOf(session.state, columnId)?.cards ?? []).filter((id) => id !== cardId);
 
     const fillColumns = (preselect: string): void => {
       colSelect.replaceChildren(...session.state.columns.map((col) => h("option", { value: col.columnId }, col.title)));
-      if (columnOf(preselect) !== undefined) colSelect.value = preselect;
+      if (columnOf(session.state, preselect) !== undefined) colSelect.value = preselect;
     };
 
     // fillPositions rebuilds the position options for the chosen column: Top, "After “<card>”" for
@@ -87,7 +85,7 @@ export function openMoveDialog(session: RoomSession, cardId: string): Promise<vo
       const position = posSelect.value;
       const from = positionOf(session.state, cardId);
       // The chosen place is gone: the dialog stays, with the choices of now.
-      if (from !== null && columnOf(columnId) === undefined) {
+      if (from !== null && columnOf(session.state, columnId) === undefined) {
         fillColumns(from.columnId);
         fillPositions(TOP);
         err.show("That column was deleted. Choose another one.");
@@ -95,7 +93,7 @@ export function openMoveDialog(session: RoomSession, cardId: string): Promise<vo
         return;
       }
       const title = colSelect.selectedOptions[0]?.textContent ?? "";
-      const now = columnOf(columnId)?.title ?? "";
+      const now = columnOf(session.state, columnId)?.title ?? "";
       if (from !== null && now !== title) {
         fillColumns(columnId);
         err.show(`“${title}” is now “${now}”. Press Move to use it.`);
@@ -175,7 +173,7 @@ function goneText(session: RoomSession, cardId: string): string {
 // time, so the toast offers the way to the other one, through its tab; not under an open card,
 // which covers the board.
 export function sayMoved(session: RoomSession, cardId: string, columnId: string, otherColumn: boolean): void {
-  const col = session.state.columns.find((c) => c.columnId === columnId);
+  const col = columnOf(session.state, columnId);
   const title = col?.title ?? "";
   const show = otherColumn && isPhoneLayout() && topPanel() === null;
   showToast({

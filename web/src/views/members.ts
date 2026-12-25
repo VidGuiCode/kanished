@@ -21,25 +21,10 @@ const MAX_MEMBER_NAME = 40; // code points (PROTOCOL.md §4.3)
 // last the agents whose API token was revoked (the People order — the assignee picker reuses it,
 // P2-08).
 export function memberIdsSorted(session: RoomSession): string[] {
-  const you = session.memberId;
-  const byName = (a: string, b: string): number => {
-    const an = session.state.members[a]?.name ?? "";
-    const bn = session.state.members[b]?.name ?? "";
-    return an < bn ? -1 : an > bn ? 1 : 0;
-  };
-  const ids = Object.keys(session.state.members);
-  const people: string[] = [];
-  const agents: string[] = [];
-  const revoked: string[] = [];
-  for (const id of ids) {
-    if (id === you) continue;
-    if (session.isRevoked(id)) revoked.push(id);
-    else ((session.state.members[id] as Member).kind === "agent" ? agents : people).push(id);
-  }
-  people.sort(byName);
-  agents.sort(byName);
-  revoked.sort(byName);
-  return [...(you !== null && session.state.members[you] !== undefined ? [you] : []), ...people, ...agents, ...revoked];
+  const { state, memberId } = session;
+  const nameOf = (id: string): string => (state.members[id] as Member).name;
+  const group = (id: string): number => (id === memberId ? 0 : session.isRevoked(id) ? 3 : (state.members[id] as Member).kind === "agent" ? 2 : 1);
+  return Object.keys(state.members).sort((a, b) => group(a) - group(b) || (nameOf(a) < nameOf(b) ? -1 : nameOf(a) > nameOf(b) ? 1 : 0));
 }
 
 // renderMembersPanel opens the People side panel and returns its element. The caller keeps it in
@@ -142,11 +127,8 @@ async function changeName(session: RoomSession, refresh: () => void, report: (me
   });
   if (name === null || name === current) return;
   const res = await session.send(T_MEMBER_RENAMED, { memberId: session.memberId, name });
-  if (!res.ok) {
-    report(res.message); // offline or refused: one line, the panel stays usable
-    return;
-  }
-  report("");
+  report(res.ok ? "" : res.message); // offline or refused: one line, the panel stays usable
+  if (!res.ok) return;
   await updateRoom(session.roomId, { memberName: name }); // storage optional: failure ignored
   refresh();
 }

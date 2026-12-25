@@ -2,6 +2,7 @@
 // it has no field left. A change the server refused leaves the board again (PROTOCOL.md §7); the
 // text in it goes back into the field it came from, or, when that field is gone or in use, is
 // shown with a Copy button. Memory only, like the drafts of a card (views/card/drafts.ts).
+import { columnOf } from "../model/records";
 import {
   T_CARD_CREATED,
   T_CARD_UPDATED,
@@ -51,7 +52,7 @@ function places(state: BoardState, change: Change): Place[] {
   const out: Place[] = [];
   switch (type) {
     case T_CARD_CREATED:
-      if (state.columns.some((c) => c.columnId === columnId)) out.push({ label: "New card", text: text("title"), form: `addcard:${columnId}` });
+      if (columnOf(state, columnId) !== undefined) out.push({ label: "New card", text: text("title"), form: `addcard:${columnId}` });
       else out.push({ label: "New card", text: text("title") });
       break;
     case T_CARD_UPDATED:
@@ -82,7 +83,7 @@ function places(state: BoardState, change: Change): Place[] {
       out.push({ label: "New column", text: text("title"), form: "add-column" });
       break;
     case T_COLUMN_RENAMED: {
-      const col = state.columns.find((c) => c.columnId === columnId);
+      const col = columnOf(state, columnId);
       out.push({ label: "Column name", text: text("title"), form: col && `rename:${columnId}`, stored: col?.title, key: "title" });
       break;
     }

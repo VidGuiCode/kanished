@@ -50,12 +50,7 @@ export function h<K extends keyof HTMLElementTagNameMap>(
     el.setAttribute(name, value === true ? "" : String(value));
   }
   for (const child of children) {
-    if (child === null || child === undefined || child === false) continue;
-    if (typeof child === "string" || typeof child === "number") {
-      el.append(document.createTextNode(String(child)));
-    } else {
-      el.append(child);
-    }
+    if (child !== null && child !== undefined && child !== false) el.append(typeof child === "number" ? String(child) : child);
   }
   return el;
 }
@@ -68,5 +63,5 @@ export function textButton(text: Child, look: string, click: EventListener, key?
 
 // clear removes all children of el.
 export function clear(el: Node): void {
-  while (el.firstChild !== null) el.removeChild(el.firstChild);
+  (el as ParentNode & Node).replaceChildren();
 }

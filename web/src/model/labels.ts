@@ -7,13 +7,13 @@ import { trimAscii } from "./validate";
 // labelKey is the comparison key of a label name: ASCII-trimmed, then A–Z folded to a–z; every
 // other character is compared exactly.
 export function labelKey(name: string): string {
-  const t = trimAscii(name);
-  let out = "";
-  for (const ch of t) {
-    const c = ch.codePointAt(0) ?? 0;
-    out += c >= 65 && c <= 90 ? String.fromCodePoint(c + 32) : ch;
-  }
-  return out;
+  return trimAscii(name).replace(/[A-Z]/g, (c) => c.toLowerCase());
+}
+
+// isLabelNameTaken reports whether a label, another one than labelId, has the name.
+export function isLabelNameTaken(state: BoardState, name: string, labelId = ""): boolean {
+  const key = labelKey(name);
+  return Object.entries(state.labels).some(([id, l]) => id !== labelId && labelKey(l.name) === key);
 }
 
 // Label is one entry of the room's label set as the UI shows it (sortedLabels).

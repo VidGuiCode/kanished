@@ -1,7 +1,7 @@
 // The label manager panel (P2-09, FR-CARD-06): the room's label set — create, rename, recolour,
 // delete — with the number of cards using each label. Non-modal; Escape or the close button closes
 // it and returns the focus to the opener. Live: label changes appear at once.
-import { labelKey, sortedLabels } from "../model/labels";
+import { isLabelNameTaken, sortedLabels } from "../model/labels";
 import { getOwn } from "../model/records";
 import { newId } from "../crypto/secrets";
 import { codePoints, trimAscii } from "../model/validate";
@@ -16,6 +16,7 @@ import { fieldError } from "../ui/field-error";
 import { focusKeySelector } from "../ui/focus-keep";
 import { renderLabelChip } from "../ui/label-chip";
 import { hasTouchKeyboard } from "../ui/media";
+import { capital, countWords } from "../ui/text";
 import { moreButton, openMenu } from "../ui/menu";
 import { renderSidePanel } from "../ui/side-panel";
 
@@ -23,11 +24,7 @@ const DEFAULT_COLOR: LabelColor = "gray";
 
 // cardsUsing counts the cards that carry the label (archived ones too — they still have it).
 function cardsUsing(session: RoomSession, labelId: string): number {
-  let n = 0;
-  for (const c of Object.values(session.state.cards)) {
-    if (c.labels.includes(labelId)) n += 1;
-  }
-  return n;
+  return Object.values(session.state.cards).filter((c) => c.labels.includes(labelId)).length;
 }
 
 // renderLabelManager opens the Labels side panel and returns its element. The caller keeps it in
@@ -52,7 +49,7 @@ export function renderLabelManager(session: RoomSession, o: { onClose: () => voi
       for (const l of labels) {
         const using = cardsUsing(session, l.labelId);
         const row = h("li", "label-row");
-        row.append(renderLabelChip(l), h("span", "label-count", `${using} card${using === 1 ? "" : "s"}`));
+        row.append(renderLabelChip(l), h("span", "label-count", countWords(using, "card")));
         if (editable) {
           // One button opens the row's menu (P2-FIX-54), so a label is one line on every screen.
           // The panel can be built again while the menu is open (another person's change), so an
@@ -80,7 +77,7 @@ export function renderLabelManager(session: RoomSession, o: { onClose: () => voi
             const count = cardsUsing(session, l.labelId);
             void confirmDialog({
               title: `Delete label “${label.name}”?`,
-              message: `It is removed from ${count} card${count === 1 ? "" : "s"}. This cannot be undone.`,
+              message: `It is removed from ${countWords(count, "card")}. This cannot be undone.`,
               confirmLabel: "Delete label",
               danger: true,
             }).then((ok) => {
@@ -139,11 +136,6 @@ export function renderLabelManager(session: RoomSession, o: { onClose: () => voi
   return sp.panel;
 }
 
-// colourName is a colour value as a word: "gray" → "Gray".
-function colourName(c: LabelColor): string {
-  return (c[0] ?? c).toUpperCase() + c.slice(1);
-}
-
 // colourDots is the one colour control of this panel (P2-FIX-36): a radio group of nine dots, for
 // a new label and for an existing one. Each dot has the two colours of the chip it gives
 // (app.css .swatch-*), and the name of the chosen colour stands after the row, so the choice
@@ -156,7 +148,7 @@ function colourDots(o: {
   focusKey: string;
   onPick: (color: LabelColor) => void;
 }): HTMLElement {
-  const chosen = h("span", "label-colour-name", colourName(o.current));
+  const chosen = h("span", "label-colour-name", capital(o.current));
   const radios = h("div", { class: "label-colour-group", role: "radiogroup", "aria-label": o.label });
   for (const c of LABEL_COLORS) {
     const radio = h("input", {
@@ -167,11 +159,11 @@ function colourDots(o: {
     });
     radio.checked = c === o.current;
     radio.addEventListener("change", () => {
-      chosen.textContent = colourName(c);
+      chosen.textContent = capital(c);
       o.onPick(c);
     });
-    radio.setAttribute("aria-label", colourName(c));
-    radio.setAttribute("title", colourName(c));
+    radio.setAttribute("aria-label", capital(c));
+    radio.setAttribute("title", capital(c));
     // The label is the target (44 px on a touch screen), the dot in it is what one sees.
     radios.append(h("label", "label-swatch", radio, h("span", `label-dot swatch-${c}`)));
   }
@@ -215,31 +207,19 @@ function newLabelForm(
   const create = textButton("Create", "label-create", () => submit(), "label:create");
   const submit = () => {
     const name = trimAscii(input.value);
-    if (name === "") {
-      err.show("Enter a name.");
+    const refusal =
+      name === "" ? "Enter a name."
+      : codePoints(name) > MAX_LABEL_NAME ? "Use at most 40 characters."
+      : isLabelNameTaken(session.state, name) ? "A label with this name already exists."
+      : "";
+    err.show(refusal);
+    if (refusal !== "") {
       input.focus();
       return;
     }
-    if (codePoints(name) > MAX_LABEL_NAME) {
-      err.show("Use at most 40 characters.");
-      input.focus();
-      return;
-    }
-    const key = labelKey(name);
-    for (const l of Object.values(session.state.labels)) {
-      if (labelKey(l.name) === key) {
-        err.show("A label with this name already exists.");
-        input.focus();
-        return;
-      }
-    }
-    err.clear();
     void session.send(T_LABEL_CREATED, { labelId: newId(8), name, color: draft.color }).then((res) => {
-      if (!res.ok) {
-        report(res.message); // offline or refused: one line above the body, the draft stays
-        return;
-      }
-      report("");
+      report(res.ok ? "" : res.message); // offline or refused: one line above the body, the draft stays
+      if (!res.ok) return;
       draft.name = "";
       draft.color = DEFAULT_COLOR;
       input.value = "";
@@ -266,16 +246,9 @@ async function renameLabel(
     maxCodePoints: MAX_LABEL_NAME,
     confirmLabel: "Save",
   });
-  if (name === null || name === current) return;
-  const key = labelKey(name);
-  for (const [id, l] of Object.entries(session.state.labels)) {
-    if (id !== labelId && labelKey(l.name) === key) return; // the reducer ignores it too
-  }
+  // The reducer ignores a name that another label has too.
+  if (name === null || name === current || isLabelNameTaken(session.state, name, labelId)) return;
   const res = await session.send(T_LABEL_UPDATED, { labelId, name });
-  if (!res.ok) {
-    report(res.message);
-    return;
-  }
-  report("");
-  refresh();
+  report(res.ok ? "" : res.message);
+  if (res.ok) refresh();
 }

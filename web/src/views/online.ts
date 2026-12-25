@@ -10,8 +10,11 @@ import { getOwn } from "../model/records";
 import type { RoomSession } from "../room/session";
 import { OnlineList } from "../sync/presence";
 import { renderAvatar } from "../ui/avatar";
-import { clear, h } from "../ui/dom";
+import { h } from "../ui/dom";
+import { countWords } from "../ui/text";
 import { memberIdsSorted } from "./members";
+
+export { countWords } from "../ui/text";
 
 // VISITOR_ID marks the list entry of a view link. A member id has no colon, so the entry can never
 // be taken for a member.
@@ -165,42 +168,30 @@ export function renderAvatarStack(session: RoomSession, presence: Presence, o: {
     shown = key;
     button.setAttribute("aria-label", label);
 
-    // name gives the initials, label is what the tooltip says (“Ana (you)”).
-    type Face = { id: string; name: string; label: string; online: boolean };
-    const faces: Face[] = [
-      ...online.map((p): Face => ({ id: p.memberId, name: p.name, label: onlineLabel(p), online: !offline })),
-      ...others.map((id): Face => {
+    // name gives the initials, label is what the tooltip says (“Ana (you)”), with the state in words.
+    const faces = [
+      ...online.map((p) => ({ id: p.memberId, name: p.name, label: onlineLabel(p), online: !offline })),
+      ...others.map((id) => {
         const name = getOwn(session.state.members, id)?.name ?? "";
         return { id, name, label: name, online: false };
       }),
     ];
-    clear(avatars);
     const visible = faces.length > STACK_MAX ? faces.slice(0, STACK_MAX - 1) : faces;
-    for (const face of visible) {
-      const avatar = renderAvatar(face.name, face.id);
-      // The native tooltip of one avatar names that person, with the state in words.
-      avatar.title = face.online ? `${face.label}, online` : face.label;
-      if (face.online) avatar.classList.add("is-online");
-      avatars.append(avatar);
-    }
-    if (faces.length > visible.length) {
-      avatars.append(h("span", "avatar people-stack-more", `+${String(faces.length - visible.length)}`));
-    }
+    avatars.replaceChildren(
+      ...visible.map((face) => {
+        const avatar = renderAvatar(face.name, face.id);
+        avatar.title = face.online ? `${face.label}, online` : face.label;
+        avatar.classList.toggle("is-online", face.online);
+        return avatar;
+      }),
+    );
+    if (faces.length > visible.length) avatars.append(h("span", "avatar people-stack-more", `+${faces.length - visible.length}`));
 
-    clear(tip);
-    if (offline) {
-      tip.append(h("span", "people-tip-head", "You are offline"));
-    } else if (online.length === 0) {
-      tip.append(h("span", "people-tip-head", "No one online"));
-    } else {
-      tip.append(h("span", "people-tip-head", "Online now"));
-      for (const p of online) {
-        tip.append(
-          h("span", "people-tip-entry", renderAvatar(p.name, p.memberId), h("span", "people-tip-name", onlineLabel(p))),
-        );
-      }
-    }
-    tip.append(h("span", "people-tip-foot", `${countWords(memberCount, "member")} in this room`));
+    tip.replaceChildren(
+      h("span", "people-tip-head", offline ? "You are offline" : online.length === 0 ? "No one online" : "Online now"),
+      ...(offline ? [] : online).map((p) => h("span", "people-tip-entry", renderAvatar(p.name, p.memberId), h("span", "people-tip-name", onlineLabel(p)))),
+      h("span", "people-tip-foot", `${members} in this room`),
+    );
   }
 
   render();
@@ -212,9 +203,4 @@ export function renderAvatarStack(session: RoomSession, presence: Presence, o: {
       unsub();
     },
   };
-}
-
-// countWords writes a count with its noun: "1 member", "4 members".
-export function countWords(n: number, noun: string): string {
-  return `${String(n)} ${noun}${n === 1 ? "" : "s"}`;
 }

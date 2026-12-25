@@ -6,7 +6,8 @@
 import { parseMyBoards } from "../crypto/my-boards";
 import type { MyBoards } from "../crypto/my-boards";
 import { newId } from "../crypto/secrets";
-import { isObject } from "../model/json";
+import { isObject, isStr, tryJson } from "../model/json";
+import { int, isBool, maybe, oneOf, shape, texts } from "../model/shape";
 import { EMPTY, missing, noteInto, ROLES } from "./code-rules";
 import { DeviceError } from "./errors";
 import type { DeviceRoom } from "./rooms";
@@ -40,27 +41,29 @@ export interface CodeStore {
   only: string[]; // ids of the rooms and the AI connections that stay on this device
 }
 
+// isStore checks everything but the lists, which parse reads.
+const isStore = shape<Omit<CodeStore, "list" | "todo" | "sending">>({
+  v: oneOf(1),
+  id: isStr,
+  code: maybe(isStr),
+  saved: isBool,
+  next: maybe(isStr),
+  nextAt: maybe(int(-Infinity)),
+  ended: oneOf(undefined, true),
+  unsaved: maybe(isStr),
+  refused: maybe(isStr),
+  only: texts,
+});
+
 // readCode returns what is stored, or null when there is nothing or text that is no JSON object. What a
 // newer version wrote throws list_newer, so that this version never writes over it.
 export function readCode(): CodeStore | null {
-  const raw = readRaw();
-  let x: unknown = null;
-  try {
-    x = JSON.parse(raw ?? "null");
-  } catch {
-    // damaged beyond reading: nothing in it can be saved
-  }
+  const x = tryJson(readRaw() ?? "");
   if (!isObject(x)) return null;
-  const isText = (v: unknown): v is string | undefined => v === undefined || typeof v === "string";
-  if (
-    x.v !== 1 || typeof x.id !== "string" || typeof x.saved !== "boolean" || !isText(x.code) || !isText(x.next) || !isText(x.refused) || !isText(x.unsaved) ||
-    (x.nextAt !== undefined && !Number.isSafeInteger(x.nextAt)) || (x.ended !== undefined && x.ended !== true) ||
-    !Array.isArray(x.only) || !x.only.every((id) => typeof id === "string")
-  ) {
-    throw new DeviceError("list_newer");
-  }
-  const { id, saved, only, sending } = x;
-  return { ...x, v: 1, id, saved, only, list: parse(x.list), todo: parse(x.todo), ...(sending !== undefined && { sending: parse(sending) }) };
+  const { list, todo, sending } = x;
+  if (!isStore(x)) throw new DeviceError("list_newer");
+  const { id, saved, only } = x;
+  return { ...x, v: 1, id, saved, only, list: parse(list), todo: parse(todo), ...(sending !== undefined && { sending: parse(sending) }) };
 }
 
 function parse(list: unknown): MyBoards {

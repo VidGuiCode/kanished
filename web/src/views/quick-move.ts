@@ -1,6 +1,7 @@
 // Move a card to the end of another column in one step (P2-FIX-50): the column button of the card
 // panel and the "Move to" rows of a card's menu on a phone. A position inside a column is chosen in
 // the "Move to…" dialog (move-dialog.ts) or by dragging.
+import { columnOf } from "../model/records";
 import { announce } from "../ui/announce";
 import type { MenuItem } from "../ui/menu";
 import { showToast } from "../ui/toast";
@@ -29,7 +30,7 @@ export function columnChoices(session: RoomSession, cardId: string): MenuItem[] 
 // with another name is not the one the question was about.
 export async function moveToColumn(session: RoomSession, cardId: string, columnId: string): Promise<void> {
   if (session.state.cards[cardId]?.columnId === columnId) return;
-  const title = session.state.columns.find((c) => c.columnId === columnId)?.title ?? "";
+  const title = columnOf(session.state, columnId)?.title ?? "";
   if (!(await confirmColumnLimit(session.state, columnId, cardId))) {
     announce("Move cancelled.");
     return;
@@ -40,7 +41,7 @@ export async function moveToColumn(session: RoomSession, cardId: string, columnI
     showToast({ text: "This card is no longer on the board.", alert: true });
     return;
   }
-  const rest = (session.state.columns.find((c) => c.columnId === columnId)?.cards ?? []).filter((id) => id !== cardId);
+  const rest = (columnOf(session.state, columnId)?.cards ?? []).filter((id) => id !== cardId);
   const res = await session.send(T_CARD_MOVED, { cardId, columnId, after: rest[rest.length - 1] ?? null });
   if (res.ok) sayMoved(session, cardId, columnId, true);
   else showToast({ text: res.message, alert: true });

@@ -1,6 +1,7 @@
 // Phone layout detection (P2-19b, FR-UI-02). CSS holds the same breakpoint
 // (`@media (max-width: 640px)` in app.css); JavaScript only switches structure (the header menu,
 // the filter sheet, the column switcher), never sizes or spacing.
+import { listen } from "../listen";
 
 export const PHONE_QUERY = "(max-width: 640px)";
 
@@ -27,6 +28,5 @@ export function onLayoutChange(cb: (phone: boolean) => void): () => void {
   const query = globalThis.window?.matchMedia?.(PHONE_QUERY);
   if (query === undefined) return () => {};
   const handler = (ev: MediaQueryListEvent): void => cb(ev.matches);
-  query.addEventListener("change", handler);
-  return () => query.removeEventListener("change", handler);
+  return listen(query, "change", handler);
 }

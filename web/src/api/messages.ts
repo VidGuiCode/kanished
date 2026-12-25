@@ -81,6 +81,11 @@ export function rateLimitText(err: unknown): string | null {
   return err.message || messageFor(err.code);
 }
 
+// errorText is the plain-words text of any thrown error.
+export function errorText(err: unknown): string {
+  return rateLimitText(err) ?? messageFor(errorCode(err));
+}
+
 // errorCode maps any thrown error to a code of the table above.
 export function errorCode(err: unknown): string {
   if (err instanceof ApiError) return err.code;

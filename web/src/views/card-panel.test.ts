@@ -1037,6 +1037,73 @@ describe("typed text is never lost and the focus comes back (P2-FIX-31)", () => 
     expect(maybe(".checklist-edit-input")).toBeNull();
   });
 
+  // A field gives every line end back as "\n" and an input drops it, while an AI client can store "\r\n".
+  const crlf = "one\r\ntwo";
+  const editors: { what: string; open: string[]; field: string; save: string; over: Partial<ReturnType<typeof makeCard>>; sent: [string, object] }[] = [
+    {
+      what: "title",
+      open: [".card-panel-edit-title"],
+      field: ".card-panel-title-input",
+      save: "",
+      over: { title: crlf },
+      sent: ["card.updated", { cardId: "card1", title: "changed" }],
+    },
+    {
+      what: "description",
+      open: [".card-panel-edit-desc"],
+      field: ".card-panel-desc-input",
+      save: ".card-panel-save",
+      over: { description: crlf },
+      sent: ["card.updated", { cardId: "card1", description: "changed" }],
+    },
+    {
+      what: "checklist item",
+      open: [".checklist-item-menu", ".checklist-menu-edit"],
+      field: ".checklist-edit-input",
+      save: ".checklist-edit-save",
+      over: { checklist: [{ itemId: "item1", text: crlf, done: false }] },
+      sent: ["checklist.updated", { cardId: "card1", itemId: "item1", text: "changed" }],
+    },
+    {
+      what: "comment",
+      open: [".comment-edit"],
+      field: ".comment-edit-input",
+      save: ".comment-edit-save",
+      over: { comments: [{ commentId: "c1", by: "AAAAAAAAAAA", at: 1, text: crlf, edited: false }] },
+      sent: ["comment.edited", { cardId: "card1", commentId: "c1", text: "changed" }],
+    },
+  ];
+  it.each(editors)("a $what with Windows line ends that nobody changed is not sent and leaves no draft (P3-FIX-08)", async (e) => {
+    const { session, returnFocus } = setup("edit", e.over);
+    openCardPanel(session, "card1", { returnFocus });
+    const open = (): void => e.open.forEach((sel) => q(sel).click());
+    const save = (): void => (e.save === "" ? key(q(e.field), "Enter") : q(e.save).click());
+    open();
+    save();
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+    // Typed and taken back is unchanged too, also after another change built the editor again.
+    open();
+    const shown = q<HTMLInputElement>(e.field).value;
+    type(e.field, "changed");
+    session.notify();
+    type(e.field, shown);
+    session.notify();
+    save();
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+
+    open();
+    key(q(e.field), "Escape");
+    open();
+    expect(maybe(".draft-note")).toBeNull();
+
+    type(e.field, "changed");
+    save();
+    await flush();
+    expect(session.send.mock.calls.map((c) => c.slice(0, 2))).toEqual([e.sent]);
+  });
+
   it("comment editor: Escape only leaves it, the focus is on the comment's Edit, the text is kept; Save returns the focus", async () => {
     const { session, returnFocus } = withLists();
     openCardPanel(session, "card1", { returnFocus });

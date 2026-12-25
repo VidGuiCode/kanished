@@ -11,11 +11,11 @@
 // the web AI apps, which a reset does not disconnect (P3-19).
 import { ApiClient, ApiError } from "../api/client";
 import type { TokenInfo } from "../api/client";
-import { errorCode, messageFor, rateLimitText } from "../api/messages";
+import { errorText, rateLimitText } from "../api/messages";
 import { importKey } from "../crypto/aead";
 import { formatLink } from "../crypto/link";
 import { deriveLinkSecret, hashSecret } from "../crypto/secrets";
-import type { DeviceRole, DeviceRoom } from "../device/rooms";
+import { roomTitle, type DeviceRole, type DeviceRoom } from "../device/rooms";
 import type { RoomSession } from "../room/session";
 import { clear, h, textButton } from "../ui/dom";
 import { announce, announceAlert } from "../ui/announce";
@@ -24,7 +24,7 @@ import { askDialog, openDialog } from "../ui/dialog";
 import { isPhoneLayout } from "../ui/media";
 import { qrToggle } from "../ui/qr-toggle";
 import { inlineError, renderError, renderLoading } from "../ui/states";
-import { openOwnerKeyDialog } from "./owner-key";
+import { openKeyOf } from "./owner-key";
 import { tokenName } from "./tokens";
 
 export interface ShareLink {
@@ -85,8 +85,6 @@ function notNamed(run: ResetRun, tokens: OldToken[]): OldToken[] {
   const named = new Set(run.tokens.map((t) => t.tokenId));
   return tokens.filter((t) => !named.has(t.tokenId));
 }
-
-const errorText = (err: unknown): string => rateLimitText(err) ?? messageFor(errorCode(err));
 
 const isConflict = (err: unknown): boolean => err instanceof ApiError && err.status === 409;
 
@@ -511,7 +509,7 @@ export async function openShareDialog(
   // only when its state changes; the words are spoken once where they are set.
   const revokeBox = h("div", "share-revoke-status");
   body.append(renderLoading("Preparing links…"), h("div", "dialog-actions", closeBtn));
-  const name = session.state.name === "" ? "Unnamed room" : session.state.name;
+  const name = roomTitle(session.state.name);
   // The first useful control is the first Copy button (on a phone "Share link"). The rows are built after the links were
   // derived, and every rebuild takes the focused button out of the page: the dialog then puts the
   // focus on that Copy button again, and on Close while there is none (P2-FIX-32).
@@ -726,13 +724,7 @@ export async function openShareDialog(
       // It opens a dialog, so it is a secondary button (P2-FIX-28).
       const ownerKey = textButton("Owner key…", "owner-key-button secondary-button", () => {
         close(); // closing drops all link strings of this dialog
-        openOwnerKeyDialog({
-          roomName: name,
-          ownerLink: formatLink(session.link),
-          host: session.link.host,
-          roomId: session.roomId,
-          onSaved: () => o.onOwnerKeySaved?.(),
-        });
+        openKeyOf(session, () => o.onOwnerKeySaved?.());
       });
       body.append(ownerKey);
     }

@@ -2,7 +2,7 @@
 // select and start/due date inputs; every change is one card.updated event. Read-only sessions
 // see plain text. Overdue is text, never colour only.
 import { formatDueDate } from "../../model/dates";
-import { isOverdue } from "../../model/derived";
+import { isOverdue, PRIORITY_ORDER } from "../../model/derived";
 import { quotedCardTitle } from "../../model/activity";
 import { T_CARD_UPDATED } from "../../model/types";
 import { confirmDialog } from "../../ui/dialog";
@@ -14,6 +14,7 @@ import { renderSection } from "./context";
 import { isRebuilding } from "../../ui/focus-keep";
 import { inEditorNote } from "./overwrite";
 import { afterPress } from "../../ui/press";
+import { capital } from "../../ui/text";
 import { holdPanel, onPanelClose, releasePanel, rerenderPanel } from "./panel-host";
 import type { UnsavedText } from "../unsaved-text";
 
@@ -61,14 +62,6 @@ const REFUSED_ORDER: Record<DateField, string> = {
   dueDate: "The due date is before the start date.",
 };
 
-const PRIORITY_OPTIONS: Array<{ value: string; label: string }> = [
-  { value: "none", label: "None" },
-  { value: "low", label: "Low" },
-  { value: "medium", label: "Medium" },
-  { value: "high", label: "High" },
-  { value: "urgent", label: "Urgent" },
-];
-
 // renderPriorityDatesSection renders the priority select and the two date inputs (or plain text
 // on read-only sessions). today is the board's date, refreshed daily by the board.
 export function renderPriorityDatesSection(ctx: CardSectionContext, today: string): HTMLElement {
@@ -88,13 +81,10 @@ export function renderPriorityDatesSection(ctx: CardSectionContext, today: strin
       "aria-label": "Priority",
       "data-focus-key": "dates:priority",
     });
-    for (const o of PRIORITY_OPTIONS) {
-      const opt = h("option", { value: o.value }, o.label);
-      if (o.value === ctx.card.priority) (opt as HTMLOptionElement).selected = true;
-      select.append(opt);
-    }
+    select.append(...[...PRIORITY_ORDER].reverse().map((value) => h("option", { value }, capital(value)))); // "None" is the first one
+    select.value = ctx.card.priority;
     select.addEventListener("change", () => {
-      void ctx.session.send(T_CARD_UPDATED, { cardId: ctx.cardId, priority: (select as HTMLSelectElement).value });
+      void ctx.session.send(T_CARD_UPDATED, { cardId: ctx.cardId, priority: select.value });
     });
     priorityRow.append(select);
     // Priority, Start date and Due date stand in one row, each with its label above it and its
@@ -112,17 +102,10 @@ export function renderPriorityDatesSection(ctx: CardSectionContext, today: strin
       body.push(h("p", "overdue-note", `Overdue (due ${formatDueDate(ctx.card.dueDate ?? today, today)})`));
     }
   } else {
-    const priority = PRIORITY_OPTIONS.find((o) => o.value === ctx.card.priority)?.label ?? ctx.card.priority;
-    body.push(h("p", "date-text", `Priority: ${priority}`));
-    if (ctx.card.startDate !== null || ctx.card.dueDate !== null) {
-      const start = ctx.card.startDate !== null ? `Start: ${formatDueDate(ctx.card.startDate, today)}` : null;
-      const due = ctx.card.dueDate !== null ? `Due: ${formatDueDate(ctx.card.dueDate, today)}` : null;
-      const parts = [start, due].filter((p) => p !== null) as string[];
-      body.push(h("p", "date-text", parts.join(" · ")));
-      if (isOverdue(ctx.state, ctx.cardId, today)) body.push(h("p", "overdue-note", "Overdue"));
-    } else {
-      body.push(h("p", "date-text", "No dates"));
-    }
+    const { priority, startDate, dueDate } = ctx.card;
+    const dates = ([["Start", startDate], ["Due", dueDate]] as const).flatMap(([what, date]) => (date === null ? [] : `${what}: ${formatDueDate(date, today)}`));
+    body.push(h("p", "date-text", `Priority: ${capital(priority)}`), h("p", "date-text", dates.join(" · ") || "No dates"));
+    if (isOverdue(ctx.state, ctx.cardId, today)) body.push(h("p", "overdue-note", "Overdue"));
   }
 
   return renderSection("Priority and dates", ...body);
@@ -191,6 +174,12 @@ function dateInput(ctx: CardSectionContext, label: string, field: DateField, tod
     base = saved(field);
     input.value = base ?? "";
     syncClear();
+  };
+  // settle drops what was refused: the field shows the saved date, with no message.
+  const settle = (): void => {
+    forget(field);
+    err.clear();
+    showSaved();
   };
 
   // mayReplace asks before value replaces a date that someone else saved meanwhile, and asks again
@@ -264,9 +253,7 @@ function dateInput(ctx: CardSectionContext, label: string, field: DateField, tod
     // The person changed nothing, or wants what is saved already: nothing to send. The field shows
     // the saved date, which can be a newer one of someone else.
     if (value === base || value === saved(field)) {
-      forget(field);
-      err.clear();
-      showSaved();
+      settle();
       return;
     }
     // start ≤ due on the resulting values, else refuse locally.
@@ -277,9 +264,7 @@ function dateInput(ctx: CardSectionContext, label: string, field: DateField, tod
       return;
     }
     if (!(await mayReplace(value))) {
-      forget(field);
-      err.clear();
-      showSaved();
+      settle();
       return;
     }
     await send(value);

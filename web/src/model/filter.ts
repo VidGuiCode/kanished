@@ -34,14 +34,7 @@ export function isFilterActive(f: CardFilter): boolean {
 
 // activeFilterCount counts the non-empty groups; text counts as one.
 export function activeFilterCount(f: CardFilter): number {
-  let n = 0;
-  if (f.text.trim() !== "") n++;
-  if (f.assignees.length > 0) n++;
-  if (f.labels.length > 0) n++;
-  if (f.priorities.length > 0) n++;
-  if (f.due !== "any") n++;
-  if (f.blocked !== "any") n++;
-  return n;
+  return [f.text.trim() !== "", f.assignees.length > 0, f.labels.length > 0, f.priorities.length > 0, f.due !== "any", f.blocked !== "any"].filter(Boolean).length;
 }
 
 // weekRange returns the Monday and Sunday (inclusive) of the ISO week that contains today
@@ -53,41 +46,31 @@ export function weekRange(today: string): { start: string; end: string } {
   return { start, end: addDays(start, 6) };
 }
 
-const SORTS: ReadonlySet<string> = new Set(["manual", "priority", "due"]);
-const DUE_FILTERS: ReadonlySet<string> = new Set(["any", "overdue", "week", "none"]);
-const BLOCKED_FILTERS: ReadonlySet<string> = new Set(["any", "blocked", "unblocked"]);
+const SORTS: readonly CardSort[] = ["manual", "priority", "due"];
+const DUE_FILTERS: readonly DueFilter[] = ["any", "overdue", "week", "none"];
+const BLOCKED_FILTERS: readonly BlockedFilter[] = ["any", "blocked", "unblocked"];
 const MAX_TEXT = 200;
 
 // loadFilterState reads the room's filter from sessionStorage (per browser tab). Every field is
 // validated; anything wrong falls back to that field's default alone. Unknown member and label
 // ids stay (they simply match nothing). Defaults on any error.
 export function loadFilterState(roomId: string): FilterState {
-  const fallback: FilterState = { filter: emptyFilter(), sort: "manual" };
-  let raw: string | null;
+  const filter = emptyFilter();
+  let saved: unknown;
   try {
-    raw = sessionStorage.getItem(`kanished.filter.${roomId}`);
+    saved = JSON.parse(sessionStorage.getItem(`kanished.filter.${roomId}`) ?? "");
   } catch {
-    return fallback;
+    // nothing saved, or nothing that can be read
   }
-  if (raw === null) return fallback;
-  let p: unknown;
-  try {
-    p = JSON.parse(raw);
-  } catch {
-    return fallback;
-  }
-  if (!isObject(p)) return fallback;
-  const f = emptyFilter();
-  const pf = isObject(p.filter) ? p.filter : {};
-  if (typeof pf.text === "string" && codePoints(pf.text) <= MAX_TEXT) f.text = pf.text;
-  f.assignees = stringArray(pf.assignees, f.assignees);
-  f.labels = stringArray(pf.labels, f.labels);
-  f.priorities = stringArray(pf.priorities, f.priorities).filter((x): x is Priority => PRIORITIES.has(x));
-  if (typeof pf.due === "string" && DUE_FILTERS.has(pf.due)) f.due = pf.due as DueFilter;
-  if (typeof pf.blocked === "string" && BLOCKED_FILTERS.has(pf.blocked)) f.blocked = pf.blocked as BlockedFilter;
-  let sort: CardSort = "manual";
-  if (typeof p.sort === "string" && SORTS.has(p.sort)) sort = p.sort as CardSort;
-  return { filter: f, sort };
+  if (!isObject(saved)) return { filter, sort: "manual" };
+  const f = isObject(saved.filter) ? saved.filter : {};
+  if (typeof f.text === "string" && codePoints(f.text) <= MAX_TEXT) filter.text = f.text;
+  filter.assignees = strings(f.assignees);
+  filter.labels = strings(f.labels);
+  filter.priorities = strings(f.priorities).filter((x): x is Priority => PRIORITIES.has(x));
+  filter.due = choice(DUE_FILTERS, f.due);
+  filter.blocked = choice(BLOCKED_FILTERS, f.blocked);
+  return { filter, sort: choice(SORTS, saved.sort) };
 }
 
 // saveFilterState writes the state; storage errors are swallowed (the filter is a convenience).
@@ -99,8 +82,12 @@ export function saveFilterState(roomId: string, s: FilterState): void {
   }
 }
 
-function stringArray(v: unknown, fallback: string[]): string[] {
-  if (!Array.isArray(v)) return fallback;
-  if (!v.every((x) => typeof x === "string")) return fallback;
-  return [...(v as string[])];
+// strings returns v when it is a list of texts, else an empty one.
+function strings(v: unknown): string[] {
+  return Array.isArray(v) && v.every((x) => typeof x === "string") ? v : [];
+}
+
+// choice returns v when it is one of the choices, else the first of them, which is the default.
+function choice<T>(choices: readonly T[], v: unknown): T {
+  return choices.find((c) => c === v) ?? (choices[0] as T);
 }

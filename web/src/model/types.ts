@@ -146,44 +146,6 @@ export const T_LINK_DELETED = "link.deleted";
 export const T_DEPENDENCY_ADDED = "dependency.added";
 export const T_DEPENDENCY_REMOVED = "dependency.removed";
 
-// KNOWN_TYPES lists every event type validatePayload accepts: all of PROTOCOL §4.3-§4.5, the
-// checklist, comments, assignees, labels, links and dependencies included.
-export const KNOWN_TYPES: ReadonlySet<string> = new Set([
-  T_ROOM_CREATED,
-  T_ROOM_RENAMED,
-  T_MEMBER_JOINED,
-  T_MEMBER_RENAMED,
-  T_COLUMN_CREATED,
-  T_COLUMN_RENAMED,
-  T_COLUMN_MOVED,
-  T_COLUMN_UPDATED,
-  T_COLUMN_DELETED,
-  T_CARD_CREATED,
-  T_CARD_MOVED,
-  T_CARD_UPDATED,
-  T_CARD_ARCHIVED,
-  T_CARD_RESTORED,
-  T_CARD_DELETED,
-  T_CARD_ASSIGNED,
-  T_CARD_UNASSIGNED,
-  T_LABEL_CREATED,
-  T_LABEL_UPDATED,
-  T_LABEL_DELETED,
-  T_CARD_LABELED,
-  T_CARD_UNLABELED,
-  T_CHECKLIST_ADDED,
-  T_CHECKLIST_UPDATED,
-  T_CHECKLIST_MOVED,
-  T_CHECKLIST_DELETED,
-  T_COMMENT_ADDED,
-  T_COMMENT_EDITED,
-  T_COMMENT_DELETED,
-  T_LINK_ADDED,
-  T_LINK_DELETED,
-  T_DEPENDENCY_ADDED,
-  T_DEPENDENCY_REMOVED,
-]);
-
 // Text limits in Unicode code points (PROTOCOL.md §4.3), same values as Go internal/events.
 export const MAX_ROOM_NAME = 100;
 export const MAX_MEMBER_NAME = 40;
@@ -204,5 +166,9 @@ export const ACTOR_LINK_OWNER = "link:owner";
 // The actor of an API token: "token:" + the 11-character token id (PROTOCOL.md §4.1).
 export const ACTOR_TOKEN_PREFIX = "token:";
 
-export const PRIORITIES: ReadonlySet<string> = new Set(["none", "low", "medium", "high", "urgent"]);
-export const MEMBER_KINDS: ReadonlySet<string> = new Set(["human", "agent"]);
+// CARD_FIELDS are the fields a card.updated event can change, in the order a line of the history names them.
+export const CARD_FIELDS = ["title", "description", "priority", "startDate", "dueDate"] as const;
+export type CardField = (typeof CARD_FIELDS)[number];
+
+export const PRIORITIES: ReadonlySet<unknown> = new Set(["none", "low", "medium", "high", "urgent"]);
+export const MEMBER_KINDS: ReadonlySet<unknown> = new Set(["human", "agent"]);

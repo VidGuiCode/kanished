@@ -18,6 +18,7 @@ import { announce, announceAlert } from "../ui/announce";
 import { askDialog, closeAllDialogs, confirmDialog } from "../ui/dialog";
 import { h, textButton } from "../ui/dom";
 import { fieldError } from "../ui/field-error";
+import { submitForm } from "../ui/form";
 import { captureFocus, captureScroll, nothingFocused, restoreFocus } from "../ui/focus-keep";
 import { renderDot } from "../ui/icon";
 import { hasTouchKeyboard } from "../ui/media";
@@ -27,7 +28,7 @@ import { closeToast, showToast } from "../ui/toast";
 import { renderCodeField } from "./code-field";
 import { CODE_SAVING, codeNotice, listGone, NOT_READY, RELOAD, reloadButton, renderCodeProblem, tryButton, unsavedCode } from "./code-notice";
 import { renderBrandLine, renderErrorPage } from "./error-page";
-import { countWords } from "./online";
+import { countWords } from "../ui/text";
 import { NEW_WORKS, NO_BOARDS, OLD_WORKS, onlyHereText, openNewCode, openSaveCode } from "./save-code";
 
 // LINK_SEEN stands for the code of a link that went to the server with its code (router.ts).
@@ -389,7 +390,6 @@ export function renderMyBoards(root: HTMLElement, o: MyBoardsOpts): void {
     const field = renderCodeField();
     const send = h("button", { type: "submit", "data-focus-key": "code:send" }, "Show my boards");
     const cancel = button("Cancel", "secondary-button", home);
-    const form = h("form", { class: "token-form", novalidate: true }, field.el, h("div", "code-actions", send));
     let reloads = false;
     let busy = false;
     const submit = async (): Promise<void> => {
@@ -421,10 +421,7 @@ export function renderMyBoards(root: HTMLElement, o: MyBoardsOpts): void {
       field.error.show(r.message);
       if (isTyped) field.input.focus();
     };
-    form.addEventListener("submit", (ev) => {
-      ev.preventDefault();
-      void submit();
-    });
+    const form = submitForm("token-form", submit, field.el, h("div", "code-actions", send));
     const isInUse = (): boolean => ["on", "pending"].includes(codeState().state);
     const fresh = (): void =>
       openSaveCode({

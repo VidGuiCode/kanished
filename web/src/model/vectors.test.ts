@@ -7,7 +7,7 @@ import { apply, applyToDraft, draftOf, initialState } from "./reducer";
 import { isBlocked, isOverdue } from "./derived";
 import { fromB64u } from "../crypto/b64u";
 import { parsePayload } from "./codec";
-import { KNOWN_TYPES } from "./types";
+import { KNOWN_TYPES } from "./validate";
 import type { BoardState, Envelope } from "./types";
 
 const modules = import.meta.glob("../../../testdata/vectors/events/*.json", {

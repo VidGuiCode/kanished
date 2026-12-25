@@ -3,7 +3,8 @@
 // it. Names travel encrypted and are never logged or stored here either.
 import { open, seal } from "../crypto/aead";
 import { validShortId } from "../crypto/secrets";
-import { wellFormed } from "../model/json";
+import { isStr, wellFormed } from "../model/json";
+import { isNum, oneOf, shape } from "../model/shape";
 import { codePoints, trimAscii } from "../model/validate";
 
 export interface PresencePayload {
@@ -21,6 +22,8 @@ export async function encodePresence(key: CryptoKey, roomId: string, p: Presence
   return seal(key, roomId, "presence", bytes);
 }
 
+const isPayload = shape<PresencePayload>({ v: oneOf(1), memberId: validShortId, name: isStr, at: isNum });
+
 // decodePresence opens a presence blob and checks its shape. Any decrypt, parse or shape error
 // yields null — the caller ignores the message (presence is best effort).
 export async function decodePresence(key: CryptoKey, roomId: string, blob: string): Promise<PresencePayload | null> {
@@ -31,15 +34,9 @@ export async function decodePresence(key: CryptoKey, roomId: string, blob: strin
   } catch {
     return null;
   }
-  if (typeof raw !== "object" || raw === null) return null;
-  const r = raw as Record<string, unknown>;
-  if (r.v !== 1) return null;
-  if (typeof r.memberId !== "string" || !validShortId(r.memberId)) return null;
-  if (typeof r.name !== "string") return null;
-  const name = trimAscii(r.name);
-  if (codePoints(name) > MAX_NAME) return null;
-  if (typeof r.at !== "number" || !Number.isFinite(r.at)) return null;
-  return { v: 1, memberId: r.memberId, name, at: r.at };
+  if (!isPayload(raw)) return null;
+  const name = trimAscii(raw.name);
+  return codePoints(name) > MAX_NAME ? null : { v: 1, memberId: raw.memberId, name, at: raw.at };
 }
 
 export interface OnlineEntry {
@@ -123,17 +120,13 @@ export interface PresenceSenderOpts {
 // PresenceSender posts one blob at start, then every intervalMs while the page is visible. A hidden
 // tab stops the timer; showing it again sends at once. Failed posts are ignored (best effort).
 export class PresenceSender {
-  readonly #post: (blob: string) => Promise<void>;
-  readonly #build: () => Promise<string>;
-  readonly #intervalMs: number;
+  readonly #o: PresenceSenderOpts;
   readonly #doc: PresenceDoc;
-  #timer: ReturnType<typeof setInterval> | null = null;
+  #timer: ReturnType<typeof setInterval> | undefined;
   #started = false;
 
   constructor(o: PresenceSenderOpts) {
-    this.#post = o.post;
-    this.#build = o.build;
-    this.#intervalMs = o.intervalMs ?? DEFAULT_INTERVAL_MS;
+    this.#o = o;
     this.#doc = o.doc ?? document;
   }
 
@@ -148,7 +141,7 @@ export class PresenceSender {
   stop(): void {
     this.#started = false;
     this.#doc.removeEventListener("visibilitychange", this.#onVisibility);
-    this.#clearTimer();
+    clearInterval(this.#timer);
   }
 
   readonly #onVisibility = (): void => {
@@ -157,15 +150,14 @@ export class PresenceSender {
       this.#sendNow();
       this.#startTimer();
     } else {
-      this.#clearTimer();
+      clearInterval(this.#timer);
     }
   };
 
   #sendNow(): void {
     void (async () => {
       try {
-        const blob = await this.#build();
-        await this.#post(blob);
+        await this.#o.post(await this.#o.build());
       } catch {
         // best effort: the next tick tries again
       }
@@ -175,22 +167,13 @@ export class PresenceSender {
   // postNow sends one blob at once, outside the interval: the member id or name just became known,
   // so the others should see this tab without waiting for the next tick.
   postNow(): void {
-    if (!this.#started) return;
-    this.#sendNow();
+    if (this.#started) this.#sendNow();
   }
 
   #startTimer(): void {
-    this.#clearTimer();
+    clearInterval(this.#timer);
     this.#timer = setInterval(() => {
-      if (this.#doc.visibilityState !== "visible") return;
-      this.#sendNow();
-    }, this.#intervalMs);
-  }
-
-  #clearTimer(): void {
-    if (this.#timer !== null) {
-      clearInterval(this.#timer);
-      this.#timer = null;
-    }
+      if (this.#doc.visibilityState === "visible") this.#sendNow();
+    }, this.#o.intervalMs ?? DEFAULT_INTERVAL_MS);
   }
 }

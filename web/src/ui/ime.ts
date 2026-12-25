@@ -3,6 +3,8 @@
 // app. The browser marks such a keydown with isComposing or with the key code 229. Safari sends the
 // accepting Enter after the composition ended, with isComposing false, so both marks are read.
 
+import { listen } from "../listen";
+
 // isImeKey reports whether a keydown belongs to a running conversion.
 export function isImeKey(ev: KeyboardEvent): boolean {
   return ev.isComposing || ev.keyCode === 229;
@@ -16,6 +18,5 @@ export function installImeGuard(target: Window): () => void {
   const onKeyDown = (ev: KeyboardEvent): void => {
     if (isImeKey(ev)) ev.stopImmediatePropagation();
   };
-  target.addEventListener("keydown", onKeyDown, true);
-  return () => target.removeEventListener("keydown", onKeyDown, true);
+  return listen(target, "keydown", onKeyDown, true);
 }

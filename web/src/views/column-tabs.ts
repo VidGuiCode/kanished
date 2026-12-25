@@ -4,8 +4,11 @@
 // as a navigation shortcut (aria-current marks the column in view).
 
 import type { BoardState } from "../model/types";
+import { listen } from "../listen";
+import { columnIdOf, columnsOf } from "../ui/board-dom";
 import { h } from "../ui/dom";
 import { renderIcon } from "../ui/icon";
+import { countWords } from "../ui/text";
 
 export interface ColumnTabs {
   el: HTMLElement;
@@ -43,11 +46,7 @@ export function renderColumnTabs(
   const buttons = new Map<string, HTMLButtonElement>();
 
   const cardsIn = (columnId: string): number => {
-    let n = 0;
-    for (const card of Object.values(state.cards)) {
-      if (card.columnId === columnId && !card.archived) n++;
-    }
-    return n;
+    return Object.values(state.cards).filter((card) => card.columnId === columnId && !card.archived).length;
   };
   const countOf = (columnId: string): number => o.counts?.[columnId] ?? cardsIn(columnId);
 
@@ -76,7 +75,7 @@ export function renderColumnTabs(
       // "3 / 2" is read as a fraction: the name says it in words, like the column header.
       b.setAttribute(
         "aria-label",
-        `${col.title}, ${n} of ${col.limit} card${col.limit === 1 ? "" : "s"}${full ? ", column is full" : ""}${col.done ? ", done column" : ""}`,
+        `${col.title}, ${n} of ${countWords(col.limit, "card")}${full ? ", column is full" : ""}${col.done ? ", done column" : ""}`,
       );
     }
     b.addEventListener("click", () => o.scrollTo(col.columnId));
@@ -131,19 +130,16 @@ export function renderColumnTabs(
   };
 
   const watch = (container: HTMLElement): (() => void) => {
-    const columnsOf = (): HTMLElement[] =>
-      Array.from(container.querySelectorAll<HTMLElement>("[data-column-id]"));
+    // The column whose left edge is closest to the container's left edge.
     const nearest = (): string => {
-      // The column whose left edge is closest to the container's left edge.
       const left = container.getBoundingClientRect().left;
       let bestId = "";
       let best = Number.POSITIVE_INFINITY;
-      for (const col of columnsOf()) {
+      for (const col of columnsOf(container)) {
         const distance = Math.abs(col.getBoundingClientRect().left - left);
-        const id = col.getAttribute("data-column-id");
-        if (id !== null && distance < best) {
+        if (distance < best) {
           best = distance;
-          bestId = id;
+          bestId = columnIdOf(col);
         }
       }
       return bestId;
@@ -151,12 +147,10 @@ export function renderColumnTabs(
 
     // Someone who takes over with a finger or the wheel ends the slide.
     inView = nearest;
-    container.addEventListener("pointerdown", slideOver, { passive: true });
-    container.addEventListener("wheel", slideOver, { passive: true });
+    const stopTouch = listen(container, "pointerdown wheel", slideOver, { passive: true });
     const stopSlide = (): void => {
       clearTimeout(slide);
-      container.removeEventListener("pointerdown", slideOver);
-      container.removeEventListener("wheel", slideOver);
+      stopTouch();
     };
 
     if (typeof IntersectionObserver === "function") {
@@ -164,12 +158,11 @@ export function renderColumnTabs(
       inView = (): string => {
         let bestId = "";
         let best = OBSERVER_THRESHOLD;
-        for (const col of columnsOf()) {
-          const id = col.getAttribute("data-column-id");
+        for (const col of columnsOf(container)) {
           const ratio = seen.get(col) ?? 0;
-          if (id !== null && ratio >= best) {
+          if (ratio >= best) {
             best = ratio;
-            bestId = id;
+            bestId = columnIdOf(col);
           }
         }
         return bestId;
@@ -181,7 +174,7 @@ export function renderColumnTabs(
         },
         { root: container, threshold: [OBSERVER_THRESHOLD] },
       );
-      for (const col of columnsOf()) observer.observe(col);
+      for (const col of columnsOf(container)) observer.observe(col);
       return () => {
         observer.disconnect();
         stopSlide();
@@ -189,20 +182,20 @@ export function renderColumnTabs(
     }
 
     // No IntersectionObserver: a throttled scroll handler follows the scroll position.
-    let timer: ReturnType<typeof setTimeout> | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const onScroll = (): void => {
-      if (timer !== null) return;
+      if (timer !== undefined) return;
       timer = setTimeout(() => {
-        timer = null;
+        timer = undefined;
         seenInView(nearest());
       }, SCROLL_THROTTLE_MS);
     };
-    container.addEventListener("scroll", onScroll, { passive: true });
+    const stopScroll = listen(container, "scroll", onScroll, { passive: true });
     seenInView(nearest());
     return () => {
       stopSlide();
-      container.removeEventListener("scroll", onScroll);
-      if (timer !== null) clearTimeout(timer);
+      stopScroll();
+      clearTimeout(timer);
     };
   };
 

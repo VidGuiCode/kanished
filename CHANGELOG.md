@@ -154,6 +154,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Clearer answers of the MCP tools: who can change a read-only token, what helps when a column is full, that a changed card or a blocker is archived, and what it means when `get_board` names no date, assignee or blocker for a card (P3-FIX-07).
+- The web app is about 5 KB smaller to load and works as before: rules that stood in several places have one, and code and styles that nothing needed are gone (P3-FIX-08)
 - Before you connect an AI app the page also says that whoever runs the server could change what it keeps (P3-FIX-06)
 - The README names the two settings a server behind a reverse proxy needs, an example for nginx, and how to back up, restore and update a server (P3-REVIEW)
 - `/healthz` writes its test file at most once a second, however often it is asked (P3-REVIEW)
@@ -233,6 +234,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - AI agents see which other agents were revoked: the tools write "(revoked)" behind the name, list these agents last and refuse to assign a card to one. A name that a living and a revoked agent share means the living one. An older server does not say who was revoked, then nobody is marked (P3-FIX-07).
 - An AI app whose access to a board was closed and opened again hears from `next_task` about the open cards of its earlier self and can offer to take them over. Without a task the answer says which agent it looked for and that cards of people are not included (P3-FIX-07).
 - `kanished mcp` starts also when its token was revoked, the server cannot be reached or its certificate is not trusted, and every tool answers with the reason. Until now AI programs showed only "Connection closed". A server that was away is tried again at the next call (P3-FIX-07).
+- A text with Windows line ends, which an AI client can store, no longer comes back as unsaved text when its editor is closed with nothing changed (P3-FIX-08)
 - Resetting a link on a full disk says that the server's storage is full, instead of "internal server error". The old link stays valid (P3-REVIEW)
 - A server that is killed while it creates a room no longer leaves a file that counts against `KANISHED_MAX_ROOMS` (P3-REVIEW)
 - Many AI calls that wait for a board no longer keep other people out: at most 32 may wait, 16 per AI connection. An AI app that sends more at once is told to try again (P3-REVIEW)

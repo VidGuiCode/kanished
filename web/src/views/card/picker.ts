@@ -1,6 +1,7 @@
 // The picker of a card section (assignees, labels): a button beside the section's heading that shows
 // a list of checkboxes under it. Escape and a click outside the section close it and leave the card
 // open.
+import { listen } from "../../listen";
 import { h } from "../../ui/dom";
 import { focusKeySelector, nothingFocused } from "../../ui/focus-keep";
 import { cardSection } from "./context";
@@ -36,8 +37,7 @@ export function sectionPicker(name: string, parts: string, first: string): Secti
     } else if (stopWatch === null) {
       // Capture: the picker goes before the clicked control answers, so it still closes when that
       // control rebuilds the card. The click that opened the picker is past this phase already.
-      document.addEventListener("click", onClick, true);
-      stopWatch = () => document.removeEventListener("click", onClick, true);
+      stopWatch = listen(document, "click", onClick, true);
     }
   };
   // A click outside takes the picker out of the card and leaves the rest of the card as it is. A

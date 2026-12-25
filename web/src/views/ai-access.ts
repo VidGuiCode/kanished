@@ -6,6 +6,7 @@
 // All work is done by device/ai.ts, which never throws: a result is ok or has a text, and names the
 // boards that may still be open. A change of one board is sent at once and shown in its own row, so
 // nothing jumps and the focus stays. The token exists only in the panel of views/token-once.ts.
+import { listen } from "../listen";
 import type { ApiClient } from "../api/client";
 import { ApiClient as Client } from "../api/client";
 import { messageFor } from "../api/messages";
@@ -612,11 +613,10 @@ export function renderAiAccess(
   const stopCode = watchMyBoards(() => {
     if (seen !== (seen = looks())) refresh();
   });
-  const online = (): void => {
+  const stopOnline = listen(window, "online", () => {
     if (hasAiSteps()) void finish();
     else if ([...cards.values()].some((c) => c.outdated())) refresh();
-  };
-  window.addEventListener("online", online);
+  });
 
   return {
     el,
@@ -639,7 +639,7 @@ export function renderAiAccess(
       once = null;
       stopWatch();
       stopCode();
-      window.removeEventListener("online", online);
+      stopOnline();
       for (const timer of timers) clearTimeout(timer);
       timers.clear();
     },

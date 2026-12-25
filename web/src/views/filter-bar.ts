@@ -4,35 +4,27 @@
 // session's state and hands every change to onChange as fresh values. On a phone the bar has no
 // row of its own (P2-FIX-39): the header's menu opens the filter sheet and sets the sort, and the
 // bar shows only its status line, with "Edit" and "Clear", while a filter is on.
+import { listen } from "../listen";
 import { memberIdsSorted } from "./members";
 import { sortedLabels } from "../model/labels";
-import { memberLabel } from "../model/derived";
+import { memberLabel, PRIORITY_ORDER } from "../model/derived";
 import { activeFilterCount, emptyFilter } from "../model/filter";
 import type { BlockedFilter, CardFilter, CardSort, DueFilter } from "../model/filter";
-import type { BoardState, LabelColor, Priority } from "../model/types";
+import type { BoardState, LabelColor } from "../model/types";
 import type { RoomSession } from "../room/session";
 import { announce } from "../ui/announce";
 import { clear, h, textButton } from "../ui/dom";
 import { openDrawer } from "../ui/drawer";
 import { captureFocus, focusOr, restoreFocus } from "../ui/focus-keep";
-import { moveInMenu, placeMenu } from "../ui/menu";
+import { placeMenu, watchMenu } from "../ui/menu";
 import { layerAbove, registerPanel } from "../ui/panels";
 import { renderLabelChip } from "../ui/label-chip";
 import { isPhoneLayout, onLayoutChange } from "../ui/media";
+import { capital, countWords } from "../ui/text";
 
 const DEBOUNCE_MS = 150;
-const PRIORITY_ORDER: Priority[] = ["urgent", "high", "medium", "low", "none"];
-const DUE_OPTIONS: { value: DueFilter; label: string }[] = [
-  { value: "any", label: "Any" },
-  { value: "overdue", label: "Overdue" },
-  { value: "week", label: "This week" },
-  { value: "none", label: "No due date" },
-];
-const BLOCKED_OPTIONS: { value: BlockedFilter; label: string }[] = [
-  { value: "any", label: "Any" },
-  { value: "blocked", label: "Blocked" },
-  { value: "unblocked", label: "Not blocked" },
-];
+const DUE_OPTIONS: [DueFilter, string][] = [["any", "Any"], ["overdue", "Overdue"], ["week", "This week"], ["none", "No due date"]];
+const BLOCKED_OPTIONS: [BlockedFilter, string][] = [["any", "Any"], ["blocked", "Blocked"], ["unblocked", "Not blocked"]];
 
 export const SORT_LABELS: Record<CardSort, string> = { manual: "Manual order", priority: "Priority", due: "Due date" };
 
@@ -81,13 +73,6 @@ export function renderFilterBar(
   let sheet: { close: () => void; refresh: () => void; rebuild: () => void } | null = null;
 
   const el = h("div", { class: "filter-bar", role: "search" });
-  const search = h("input", {
-    type: "search",
-    class: "filter-search",
-    "aria-label": "Filter cards",
-    placeholder: "Filter cards…",
-  });
-  search.value = filter.text;
   let debounce = 0;
   const onSearchInput = (field: HTMLInputElement): void => {
     window.clearTimeout(debounce);
@@ -97,30 +82,31 @@ export function renderFilterBar(
       commit();
     }, DEBOUNCE_MS);
   };
-  search.addEventListener("input", () => onSearchInput(search));
-
-  const buttons = new Map<MenuKind, HTMLButtonElement>();
-  const mkButton = (kind: MenuKind, label: string): HTMLButtonElement => {
-    const b = h(
-      "button",
-      {
-        class: "filter-menu-button",
-        "aria-haspopup": "menu",
-        "aria-expanded": "false",
-        "aria-controls": `${barId}-menu-${kind}`,
-      },
-      label,
-    );
-    b.addEventListener("click", () => openMenuFor(kind, b));
-    buttons.set(kind, b);
-    return b;
+  const searchField = (): HTMLInputElement => {
+    const field = h("input", {
+      type: "search",
+      class: "filter-search",
+      "aria-label": "Filter cards",
+      placeholder: "Filter cards…",
+      on: { input: () => onSearchInput(field) },
+    });
+    field.value = filter.text;
+    return field;
   };
+  const search = searchField();
+
+  const buttons = KINDS.map(([kind, label]) => {
+    const b = h("button", {
+      class: "filter-menu-button",
+      "aria-haspopup": "menu",
+      "aria-expanded": "false",
+      "aria-controls": `${barId}-menu-${kind}`,
+      on: { click: () => openMenuFor(kind, b) },
+    }, label);
+    return [kind, label, b] as const;
+  });
   // The controls of the desktop layout. A phone hides them and has the filter sheet (openSheet).
-  const groups = h("div", "filter-groups");
-  groups.append(
-    search,
-    ...KINDS.map(([kind, label]) => mkButton(kind, label)),
-  );
+  const groups = h("div", "filter-groups", search, ...buttons.map(([, , b]) => b));
   el.append(groups);
 
   const sortSelect = h("select", { class: "filter-sort-select", "aria-label": "Sort cards" });
@@ -191,8 +177,8 @@ export function renderFilterBar(
   }
 
   // oneOf makes the radio entries of a filter that holds one value.
-  function oneOf<K extends "due" | "blocked">(field: K, options: { value: CardFilter[K]; label: string }[]): Entry[] {
-    return options.map(({ value, label }) => ({
+  function oneOf<K extends "due" | "blocked">(field: K, options: [CardFilter[K], string][]): Entry[] {
+    return options.map(([value, label]) => ({
       value,
       label,
       checked: () => filter[field] === value,
@@ -202,6 +188,7 @@ export function renderFilterBar(
     }));
   }
 
+  // entries lists the choices of a menu. multi: several can be on, a menu of checkboxes.
   function entries(kind: MenuKind): { multi: boolean; list: Entry[]; empty?: string } {
     switch (kind) {
       case "assignee": {
@@ -211,7 +198,7 @@ export function renderFilterBar(
       case "label":
         return { multi: true, list: anyOf("labels", sortedLabels(state).map((l) => [l.labelId, l.name]), true), empty: "No labels yet." };
       case "priority":
-        return { multi: true, list: anyOf("priorities", PRIORITY_ORDER.map((p) => [p, p[0]!.toUpperCase() + p.slice(1)])) };
+        return { multi: true, list: anyOf("priorities", PRIORITY_ORDER.map((p) => [p, capital(p)])) };
       case "due":
         return { multi: false, list: oneOf("due", DUE_OPTIONS) };
       case "blocked":
@@ -288,25 +275,7 @@ export function renderFilterBar(
 
     document.body.append(popup);
 
-    const onDocDown = (ev: Event): void => {
-      const t = ev.target as Node | null;
-      if (t !== null && (popup.contains(t) || anchor.contains(t))) return;
-      closeMenu();
-    };
-    const onKeyDown = (ke: KeyboardEvent): void => {
-      if (ke.key === "Escape") {
-        ke.preventDefault();
-        closeMenu();
-        return;
-      }
-      if (ke.key === "Tab") {
-        closeMenu(); // the focus is on the filter's button again and moves on from there
-        return;
-      }
-      moveInMenu(ke, itemButtons);
-    };
-    document.addEventListener("pointerdown", onDocDown, true);
-    document.addEventListener("keydown", onKeyDown, true);
+    const stopWatch = watchMenu(popup, itemButtons, [anchor], closeMenu);
 
     // The popup lives on document.body like every panel: register it so leaving the room closes
     // it too (P2-FIX-05).
@@ -316,8 +285,7 @@ export function renderFilterBar(
         unregister();
         anchor.setAttribute("aria-expanded", "false");
         popup.remove();
-        document.removeEventListener("pointerdown", onDocDown, true);
-        document.removeEventListener("keydown", onKeyDown, true);
+        stopWatch();
         focusOr(anchor, fallbackFocus);
       },
       rebuild: fill,
@@ -340,14 +308,7 @@ export function renderFilterBar(
       resetFilter();
     });
     const closeBtn = textButton("×", "filter-sheet-close icon-button", () => close(), undefined, "Close");
-    const field = h("input", {
-      type: "search",
-      class: "filter-search",
-      "aria-label": "Filter cards",
-      placeholder: "Filter cards…",
-    });
-    field.value = filter.text;
-    field.addEventListener("input", () => onSearchInput(field));
+    const field = searchField();
     const choices = h("div", "filter-choices");
     const show = h("button", "filter-sheet-done");
     const panel = h(
@@ -366,12 +327,12 @@ export function renderFilterBar(
       for (const c of chips) c.button.setAttribute("aria-pressed", String(c.checked()));
       const active = activeFilterCount(filter) > 0;
       clearAll.disabled = !active;
-      const { shown, total } = o.visibleCount();
-      const text = `Show ${String(shown)} ${shown === 1 ? "card" : "cards"}`;
+      const { shown } = o.visibleCount();
+      const text = `Show ${countWords(shown, "card")}`;
       if (show.textContent !== text) show.textContent = text;
       // The status line of the bar is inert under the sheet, so the count is spoken here. The board
       // itself says that no card matches.
-      const count = active && shown > 0 ? `Showing ${String(shown)} of ${String(total)} cards` : "";
+      const count = active && shown > 0 ? showing() : "";
       if (count !== "" && count !== counted) announce(count);
       counted = count;
     };
@@ -416,12 +377,12 @@ export function renderFilterBar(
     const close = (): void => {
       if (sheet === null) return;
       sheet = null;
-      document.removeEventListener("keydown", onKeyDown, true);
+      stopKeys();
       closeDrawer();
       focusOr(opener, fallbackFocus);
     };
     show.addEventListener("click", close);
-    document.addEventListener("keydown", onKeyDown, true);
+    const stopKeys = listen(document, "keydown", onKeyDown, true);
     sheet = { close, refresh: refreshSheet, rebuild };
     rebuild();
     const closeDrawer = openDrawer(panel, close);
@@ -446,18 +407,22 @@ export function renderFilterBar(
     refresh();
   }
 
+  function showing(): string {
+    const { shown, total } = o.visibleCount();
+    return `Showing ${shown} of ${total} cards`;
+  }
+
   function refresh(): void {
+    const { assignees, labels, priorities, due, blocked } = filter;
     const counts: Record<MenuKind, number> = {
-      assignee: filter.assignees.length,
-      label: filter.labels.length,
-      priority: filter.priorities.length,
-      due: filter.due === "any" ? 0 : 1,
-      blocked: filter.blocked === "any" ? 0 : 1,
+      assignee: assignees.length,
+      label: labels.length,
+      priority: priorities.length,
+      due: Number(due !== "any"),
+      blocked: Number(blocked !== "any"),
     };
-    for (const [kind, label] of KINDS) {
+    for (const [kind, label, b] of buttons) {
       const n = counts[kind];
-      const b = buttons.get(kind);
-      if (b === undefined) continue;
       b.textContent = n > 0 ? `${label} (${n})` : label;
       b.classList.toggle("is-active", n > 0);
     }
@@ -467,11 +432,7 @@ export function renderFilterBar(
     // The status line is a live region and refresh runs with every board change: the text is
     // written only when it differs, because writing the same words again makes a screen reader read
     // them again (P2-FIX-28).
-    let text = "";
-    if (active) {
-      const { shown, total } = o.visibleCount();
-      text = `Showing ${shown} of ${total} cards`;
-    }
+    const text = active ? showing() : "";
     if (status.textContent !== text) status.textContent = text;
     edit.hidden = lineClear.hidden = !active || !isPhoneLayout();
     sheet?.refresh();

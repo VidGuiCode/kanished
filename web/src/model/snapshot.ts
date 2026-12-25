@@ -4,16 +4,17 @@
 // loading from the events.
 import { MAX_AUDIT, MAX_HISTORY_PER_CARD, withLimits } from "./reducer";
 import { isCalendarDate } from "./dates";
-import { noneTwice } from "../crypto/record";
-import { isObject, isStr, parseJson } from "./json";
-import type { JsonObject } from "./json";
+import { isName, noneTwice } from "../crypto/record";
+import { isStr, parseJson } from "./json";
 import { isLinkUrl } from "./links";
 import { labelKey } from "./labels";
-import { emptyRecord, getOwn } from "./records";
+import { copyRecord, getOwn } from "./records";
+import { exactly, int, isBool, list, maybe, oneOf, orNull, record, texts, type Check } from "./shape";
 import {
   LABEL_COLORS,
   MAX_CARD_TITLE,
   MAX_CHECKLIST_ITEM,
+  MAX_COLUMN_LIMIT,
   MAX_COLUMN_TITLE,
   MAX_COMMENT,
   MAX_DESCRIPTION,
@@ -24,20 +25,8 @@ import {
   MEMBER_KINDS,
   PRIORITIES,
 } from "./types";
-import type {
-  AuditEntry,
-  BoardState,
-  Card,
-  CardLink,
-  ChecklistItem,
-  Column,
-  Comment,
-  HistoryEntry,
-  Label,
-  Limits,
-  Member,
-} from "./types";
-import { codePoints, trimAscii, validMemberId, validShortId } from "./validate";
+import type { BoardState, Limits } from "./types";
+import { trimAscii, validMemberId, validShortId } from "./validate";
 
 // MAX_SNAPSHOT_TEXT is the size guard for parseSnapshotState: the server accepts request bodies up
 // to 8 MiB (§6.1), so a longer plaintext can never have been stored.
@@ -49,235 +38,102 @@ export function serializeState(state: BoardState): string {
   return JSON.stringify(state);
 }
 
-function isBool(v: unknown): v is boolean {
-  return typeof v === "boolean";
+// items is the check of the items, comments or links of a card: no two have the same id.
+function items(key: string, isGood: Check): Check {
+  const isList = list(isGood);
+  return (v) => isList(v) && noneTwice((v as Record<string, string>[]).map((x) => x[key] ?? ""));
 }
 
-// isInt reports an integer a double holds exactly (|v| <= 2^53 - 1), like Go's asInt.
-function isInt(v: unknown): v is number {
-  return typeof v === "number" && Number.isSafeInteger(v);
-}
+// trimmed is a text without ASCII whitespace at its ends and with min to max code points: the form
+// the reducer stores for every required text. The room name and the title of a link may be "".
+const trimmed = (max: number, min = 1): Check => (v) => isName(v, min, max);
 
-// MAX_TIME is the last millisecond a JavaScript Date can hold.
-const MAX_TIME = 8_640_000_000_000_000;
+// untrimmed is a text that is stored as it was typed: only its trimmed length counts.
+const untrimmed = (max: number, min: number): Check => (v) => isStr(v) && isName(trimAscii(v), min, max);
 
-// isTime reports a time of the state (§6.3): 0 to MAX_TIME, so every view can show it.
-function isTime(v: unknown): v is number {
-  return isInt(v) && v >= 0 && v <= MAX_TIME;
-}
+// A time of the state (§6.3) ends at the last millisecond a JavaScript Date can hold, so every view can show it.
+const isTime = int(0, 8_640_000_000_000_000);
+const isDateOrNull = orNull(isCalendarDate);
+const ids: Check = (v) => texts(v) && noneTwice(v as string[]);
 
-function isStrArray(v: unknown): v is string[] {
-  return Array.isArray(v) && v.every(isStr);
-}
+// The fields a history entry and an audit entry share.
+const entry = {
+  seq: int(1),
+  type: isStr,
+  by: (v: unknown) => v === "ai" || validMemberId(v),
+  at: isTime,
+  cardId: maybe(validShortId),
+  columnId: maybe(validShortId),
+};
 
-// hasExactlyKeys reports whether v has exactly the given own keys.
-function hasExactlyKeys(v: Record<string, unknown>, keys: readonly string[]): boolean {
-  const ks = Object.keys(v);
-  return ks.length === keys.length && keys.every((k) => k in v);
-}
+const isCard = exactly({
+  title: trimmed(MAX_CARD_TITLE),
+  description: untrimmed(MAX_DESCRIPTION, 0),
+  columnId: validShortId,
+  archived: isBool,
+  priority: (v) => PRIORITIES.has(v),
+  startDate: isDateOrNull,
+  dueDate: isDateOrNull,
+  assignees: ids,
+  labels: ids,
+  checklist: items("itemId", exactly({ itemId: validShortId, text: trimmed(MAX_CHECKLIST_ITEM), done: isBool })),
+  comments: items("commentId", exactly({ commentId: validShortId, by: validMemberId, at: isTime, text: untrimmed(MAX_COMMENT, 1), edited: isBool })),
+  links: items("linkId", exactly({
+    linkId: validShortId,
+    url: (v) => isStr(v) && trimAscii(v) === v && isLinkUrl(v),
+    title: trimmed(MAX_LINK_TITLE, 0),
+  })),
+  blockedBy: ids,
+  createdBy: validMemberId,
+  createdAt: isTime,
+  history: list(exactly(entry), MAX_HISTORY_PER_CARD),
+});
 
-// isDateOrNull reports whether v is null or a calendar date (PROTOCOL.md §1 "Date").
-function isDateOrNull(v: unknown): v is string | null {
-  return v === null || isCalendarDate(v);
-}
+const isState = exactly({
+  name: trimmed(MAX_ROOM_NAME, 0),
+  members: record(validMemberId, exactly({ name: trimmed(MAX_MEMBER_NAME), kind: (v) => MEMBER_KINDS.has(v) })),
+  columns: list(exactly({
+    columnId: validShortId,
+    title: trimmed(MAX_COLUMN_TITLE),
+    done: isBool,
+    limit: orNull(int(1, MAX_COLUMN_LIMIT)),
+    cards: list(isStr),
+  })),
+  cards: record(validShortId, isCard),
+  labels: record(validShortId, exactly({ name: trimmed(MAX_LABEL_NAME), color: oneOf(...LABEL_COLORS) })),
+  audit: list(exactly({ ...entry, actor: isStr }), MAX_AUDIT),
+  lastSeq: int(1),
+  ignored: int(0),
+});
 
-function parseMember(v: unknown): Member | null {
-  if (!isObject(v) || !hasExactlyKeys(v, ["name", "kind"])) return null;
-  if (!isStr(v.name) || !isStr(v.kind) || !MEMBER_KINDS.has(v.kind)) return null;
-  return { name: v.name, kind: v.kind as Member["kind"] };
-}
+// fitsTogether reports whether the parts of the state fit each other as the reducer keeps them
+// (PROTOCOL.md §6.3). Card and column counts are deliberately not checked: the limits may be lowered
+// later and existing cards always stay (OQ-21, P2-FIX-11).
+function fitsTogether({ members, columns, cards, labels }: BoardState): boolean {
+  if (!noneTwice(columns.map((c) => c.columnId))) return false;
 
-function parseLabel(v: unknown): Label | null {
-  if (!isObject(v) || !hasExactlyKeys(v, ["name", "color"])) return null;
-  if (!isStr(v.name) || !isStr(v.color)) return null;
-  return { name: v.name, color: v.color as Label["color"] };
-}
-
-function parseColumn(v: unknown): Column | null {
-  if (!isObject(v) || !hasExactlyKeys(v, ["columnId", "title", "done", "limit", "cards"])) return null;
-  if (!isStr(v.columnId) || !isStr(v.title) || !isBool(v.done) || !isStrArray(v.cards)) return null;
-  if (v.limit !== null && (!isInt(v.limit) || v.limit < 1 || v.limit > 999)) return null;
-  return { columnId: v.columnId, title: v.title, done: v.done, limit: v.limit, cards: v.cards };
-}
-
-function parseChecklistItem(v: unknown): v is ChecklistItem {
-  return isObject(v) && hasExactlyKeys(v, ["itemId", "text", "done"]) && isStr(v.itemId) && isStr(v.text) && isBool(v.done);
-}
-
-function parseComment(v: unknown): v is Comment {
-  return (
-    isObject(v) &&
-    hasExactlyKeys(v, ["commentId", "by", "at", "text", "edited"]) &&
-    isStr(v.commentId) &&
-    isStr(v.by) &&
-    isTime(v.at) &&
-    isStr(v.text) &&
-    isBool(v.edited)
-  );
-}
-
-function parseCardLink(v: unknown): v is Card["links"][number] {
-  return isObject(v) && hasExactlyKeys(v, ["linkId", "url", "title"]) && isStr(v.linkId) && isStr(v.url) && isStr(v.title);
-}
-
-// actorId follows PROTOCOL §6.3: `by` is a member id of §1 (a token's member included) or "ai".
-function actorId(v: unknown): boolean {
-  return typeof v === "string" && (validMemberId(v) || v === "ai");
-}
-
-// recordId follows PROTOCOL §6.3: cardId and columnId are record ids of §1 when present.
-function recordId(v: unknown): boolean {
-  return typeof v === "string" && validShortId(v);
-}
-
-const ENTRY_KEYS = ["seq", "type", "by", "at", "cardId", "columnId"];
-
-// parseHistoryEntry checks the fields of §5; cardId and columnId are optional context fields and
-// must be record ids when present, with no other keys.
-function parseHistoryEntry(v: unknown): v is HistoryEntry {
-  return isObject(v) && Object.keys(v).every((k) => ENTRY_KEYS.includes(k)) && entryOK(v);
-}
-
-function parseAuditEntry(v: unknown): v is AuditEntry {
-  return isObject(v) && Object.keys(v).every((k) => k === "actor" || ENTRY_KEYS.includes(k)) && entryOK(v) && isStr(v.actor);
-}
-
-// entryOK checks the fields a history entry and an audit entry share.
-function entryOK(v: JsonObject): boolean {
-  if (!isInt(v.seq) || v.seq < 1 || !isStr(v.type) || !actorId(v.by) || !isTime(v.at)) return false;
-  return (v.cardId === undefined || recordId(v.cardId)) && (v.columnId === undefined || recordId(v.columnId));
-}
-
-function parseCard(v: unknown): Card | null {
-  if (
-    !isObject(v) ||
-    !hasExactlyKeys(v, [
-      "title",
-      "description",
-      "columnId",
-      "archived",
-      "priority",
-      "startDate",
-      "dueDate",
-      "assignees",
-      "labels",
-      "checklist",
-      "comments",
-      "links",
-      "blockedBy",
-      "createdBy",
-      "createdAt",
-      "history",
-    ])
-  ) {
-    return null;
+  // A card listed in a column must exist, must not be archived, must be listed in exactly one column
+  // and must name that column; a card that is not archived must be listed.
+  const listed = columns.flatMap((c) => c.cards);
+  if (!noneTwice(listed)) return false;
+  for (const { columnId, cards: listedHere } of columns) {
+    for (const id of listedHere) {
+      const card = getOwn(cards, id);
+      if (card === undefined || card.archived || card.columnId !== columnId) return false;
+    }
   }
-  if (!isStr(v.title) || !isStr(v.description) || !isStr(v.columnId) || !isBool(v.archived)) return null;
-  if (!isStr(v.priority) || !PRIORITIES.has(v.priority)) return null;
-  if (!isDateOrNull(v.startDate) || !isDateOrNull(v.dueDate)) return null;
-  if (!isStrArray(v.assignees) || !isStrArray(v.labels) || !isStrArray(v.blockedBy)) return null;
-  if (!Array.isArray(v.checklist) || !v.checklist.every(parseChecklistItem)) return null;
-  if (!Array.isArray(v.comments) || !v.comments.every(parseComment)) return null;
-  if (!Array.isArray(v.links) || !v.links.every(parseCardLink)) return null;
-  if (!isStr(v.createdBy) || !isTime(v.createdAt)) return null;
-  if (!Array.isArray(v.history) || !v.history.every(parseHistoryEntry)) return null;
-  return v as unknown as Card;
-}
+  if (Object.values(cards).filter((c) => !c.archived).length !== listed.length) return false;
 
-const LABEL_COLOR_SET: ReadonlySet<string> = new Set(LABEL_COLORS);
+  // Two names that differed only in a broken character are both U+FFFD once decoded. Snapshots
+  // hold such labels from before the rule of §4.2, and their rooms must still open.
+  const names = Object.values(labels).map((l) => labelKey(l.name));
+  if (!noneTwice(names.filter((key) => !key.includes("\ufffd")))) return false;
 
-// trimmedText reports whether s has no ASCII whitespace at its ends and 1..max code points — the
-// form the reducer stores for every required text.
-function trimmedText(s: string, max: number): boolean {
-  return trimAscii(s) === s && s !== "" && codePoints(s) <= max;
-}
-
-// trimmedWithin reports the same without the non-empty part: the room name may be "".
-function trimmedWithin(s: string, max: number): boolean {
-  return trimAscii(s) === s && codePoints(s) <= max;
-}
-
-// assigneeListOK reports whether every entry is "ai" or a member of this state, without duplicates.
-function assigneeListOK(state: BoardState, list: readonly string[]): boolean {
-  return noneTwice(list) && list.every((a) => a === "ai" || getOwn(state.members, a) !== undefined);
-}
-
-// labelListOK reports whether every id is a label of this state, without duplicates.
-function labelListOK(state: BoardState, list: readonly string[]): boolean {
-  return noneTwice(list) && list.every((id) => getOwn(state.labels, id) !== undefined);
-}
-
-// blockerListOK reports whether every id is a card of this state other than cardId itself, without
-// duplicates.
-function blockerListOK(state: BoardState, cardId: string, list: readonly string[]): boolean {
-  return noneTwice(list) && list.every((id) => id !== cardId && getOwn(state.cards, id) !== undefined);
-}
-
-// idsOK reports whether the ids of a card's items, comments or links are valid and unique in it.
-function idsOK(ids: readonly string[]): boolean {
-  return noneTwice(ids) && ids.every(validShortId);
-}
-
-// checklistOK reports whether the items carry a valid id, are unique in the card and hold trimmed,
-// non-empty text within the limit.
-function checklistOK(items: readonly ChecklistItem[]): boolean {
-  return idsOK(items.map((it) => it.itemId)) && items.every((it) => trimmedText(it.text, MAX_CHECKLIST_ITEM));
-}
-
-// commentsOK reports valid unique ids, a member id as author, and 1..MAX_COMMENT code points after
-// trimming (the stored text keeps its own whitespace).
-function commentsOK(items: readonly Comment[]): boolean {
-  return idsOK(items.map((c) => c.commentId)) && items.every((c) => validMemberId(c.by) && trimmedText(trimAscii(c.text), MAX_COMMENT));
-}
-
-// linksOK reports valid unique ids, a trimmed link URL that passes the link rule, and a trimmed
-// title within the limit.
-function linksOK(items: readonly CardLink[]): boolean {
-  return (
-    idsOK(items.map((l) => l.linkId)) &&
-    items.every((l) => trimAscii(l.url) === l.url && isLinkUrl(l.url) && trimmedWithin(l.title, MAX_LINK_TITLE))
-  );
-}
-
-// checkStateRules reports whether the content follows the rules the reducer guarantees
-// (PROTOCOL.md §6.3). Any edit credential may store a snapshot, so a client refuses one the
-// reducer could not have produced. Card and column counts are deliberately not checked: the limits
-// may be lowered later and existing cards always stay (OQ-21, P2-FIX-11).
-function checkStateRules(s: BoardState): boolean {
-  if (!trimmedWithin(s.name, MAX_ROOM_NAME)) return false;
-
-  for (const [id, m] of Object.entries(s.members)) {
-    if (!validMemberId(id) || !trimmedText(m.name, MAX_MEMBER_NAME)) return false;
-  }
-
-  const keys = new Set<string>();
-  for (const [id, l] of Object.entries(s.labels)) {
-    if (!validShortId(id) || !trimmedText(l.name, MAX_LABEL_NAME)) return false;
-    if (!LABEL_COLOR_SET.has(l.color)) return false;
-    const key = labelKey(l.name);
-    // Two names that differed only in a broken character are both U+FFFD once decoded. Snapshots
-    // hold such labels from before the rule of §4.2, and their rooms must still open.
-    if (keys.has(key) && !key.includes("\ufffd")) return false;
-    keys.add(key);
-  }
-
-  for (const col of s.columns) {
-    if (!validShortId(col.columnId) || !trimmedText(col.title, MAX_COLUMN_TITLE)) return false;
-  }
-
-  for (const [id, c] of Object.entries(s.cards)) {
-    if (!validShortId(id) || !trimmedText(c.title, MAX_CARD_TITLE)) return false;
-    if (codePoints(trimAscii(c.description)) > MAX_DESCRIPTION) return false;
-    if (!validShortId(c.columnId) || !validMemberId(c.createdBy)) return false;
-    if (c.startDate !== null && c.dueDate !== null && c.startDate > c.dueDate) return false;
-    if (c.history.length > MAX_HISTORY_PER_CARD) return false;
-    if (!assigneeListOK(s, c.assignees)) return false;
-    if (!labelListOK(s, c.labels)) return false;
-    if (!blockerListOK(s, id, c.blockedBy)) return false;
-    if (!checklistOK(c.checklist) || !commentsOK(c.comments) || !linksOK(c.links)) return false;
-  }
-
-  return s.audit.length <= MAX_AUDIT;
+  return Object.entries(cards).every(([id, c]) =>
+    (c.startDate === null || c.dueDate === null || c.startDate <= c.dueDate) &&
+    c.assignees.every((a) => a === "ai" || getOwn(members, a) !== undefined) &&
+    c.labels.every((l) => getOwn(labels, l) !== undefined) &&
+    c.blockedBy.every((b) => b !== id && getOwn(cards, b) !== undefined));
 }
 
 // parseSnapshotState parses and fully validates a snapshot plaintext (PROTOCOL.md §5). Any
@@ -287,76 +143,17 @@ function checkStateRules(s: BoardState): boolean {
 export function parseSnapshotState(text: string, limits: Limits): BoardState | null {
   if (typeof text !== "string" || text.length > MAX_SNAPSHOT_TEXT) return null;
   const raw = parseJson(text);
-  if (!isObject(raw)) return null;
-  if (!hasExactlyKeys(raw, ["name", "members", "columns", "cards", "labels", "audit", "lastSeq", "ignored"])) {
-    return null;
-  }
-  if (!isStr(raw.name)) return null;
-  if (!isInt(raw.lastSeq) || raw.lastSeq < 1) return null;
-  if (!isInt(raw.ignored) || raw.ignored < 0) return null;
-
-  if (!isObject(raw.members)) return null;
-  const members: Record<string, Member> = emptyRecord();
-  for (const [id, m] of Object.entries(raw.members)) {
-    const pm = parseMember(m);
-    if (pm === null) return null;
-    members[id] = pm;
-  }
-
-  if (!isObject(raw.labels)) return null;
-  const labels: Record<string, Label> = emptyRecord();
-  for (const [id, l] of Object.entries(raw.labels)) {
-    const pl = parseLabel(l);
-    if (pl === null) return null;
-    labels[id] = pl;
-  }
-
-  if (!Array.isArray(raw.columns)) return null;
-  const columns: Column[] = [];
-  const columnIds = new Set<string>();
-  for (const c of raw.columns) {
-    const pc = parseColumn(c);
-    if (pc === null || columnIds.has(pc.columnId)) return null;
-    columnIds.add(pc.columnId);
-    columns.push(pc);
-  }
-
-  if (!isObject(raw.cards)) return null;
-  const cards: Record<string, Card> = emptyRecord();
-  for (const [id, c] of Object.entries(raw.cards)) {
-    const pc = parseCard(c);
-    if (pc === null) return null;
-    cards[id] = pc;
-  }
-
-  if (!Array.isArray(raw.audit) || !raw.audit.every(parseAuditEntry)) return null;
-
-  // Cross-references: a card listed in a column must exist, must not be archived, must be listed
-  // in exactly one column and must name that column; a non-archived card must be listed.
-  const listedIn = new Map<string, string>();
-  for (const col of columns) {
-    for (const cardId of col.cards) {
-      const card = getOwn(cards, cardId);
-      if (card === undefined || card.archived) return null;
-      if (listedIn.has(cardId)) return null;
-      if (card.columnId !== col.columnId) return null;
-      listedIn.set(cardId, col.columnId);
-    }
-  }
-  for (const [cardId, card] of Object.entries(cards)) {
-    if (!card.archived && !listedIn.has(cardId)) return null;
-  }
-
+  if (!isState(raw)) return null;
+  const { name, members, columns, cards, labels, audit, lastSeq, ignored } = raw as BoardState;
   const state: BoardState = {
-    name: raw.name,
-    members,
+    name,
+    members: copyRecord(members),
     columns,
-    cards,
-    labels,
-    audit: raw.audit as AuditEntry[],
-    lastSeq: raw.lastSeq,
-    ignored: raw.ignored,
+    cards: copyRecord(cards),
+    labels: copyRecord(labels),
+    audit,
+    lastSeq,
+    ignored,
   };
-  if (!checkStateRules(state)) return null;
-  return withLimits(state, limits);
+  return fitsTogether(state) ? withLimits(state, limits) : null;
 }

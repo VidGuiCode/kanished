@@ -1,6 +1,7 @@
 // One own change as the session and the views talk about it: the event type and its data, without
 // the envelope. A change that was refused goes back to the view in this form, so the text a person
 // typed can go back into its field.
+import { columnOf } from "../model/records";
 import { T_CARD_ARCHIVED, T_CARD_ASSIGNED, T_CARD_DELETED, T_CARD_LABELED, T_CARD_RESTORED, T_CARD_UNASSIGNED, T_CARD_UNLABELED, T_CARD_UPDATED, T_CHECKLIST_DELETED, T_CHECKLIST_UPDATED, T_COLUMN_DELETED, T_COLUMN_RENAMED, T_COMMENT_DELETED, T_COMMENT_EDITED, T_DEPENDENCY_ADDED, T_DEPENDENCY_REMOVED, T_LABEL_DELETED, T_LINK_DELETED } from "../model/types";
 import type { BoardState } from "../model/types";
 
@@ -22,7 +23,7 @@ export function replacedTexts(state: BoardState, change: Change): Record<string,
   if (type === T_CARD_UPDATED) now = { title: card?.title, description: card?.description };
   else if (type === T_COMMENT_EDITED) now = { text: card?.comments.find((c) => c.commentId === data.commentId)?.text };
   else if (type === T_CHECKLIST_UPDATED) now = { text: card?.checklist.find((i) => i.itemId === data.itemId)?.text };
-  else if (type === T_COLUMN_RENAMED) now = { title: state.columns.find((c) => c.columnId === data.columnId)?.title };
+  else if (type === T_COLUMN_RENAMED) now = { title: columnOf(state, data.columnId)?.title };
   const out: Record<string, string> = {};
   for (const [key, text] of Object.entries(now)) {
     if (text !== undefined && typeof data[key] === "string") out[key] = text;
@@ -71,7 +72,7 @@ export function isDone(state: BoardState, change: Change): boolean {
   const card = Object.hasOwn(state.cards, String(data.cardId)) ? state.cards[String(data.cardId)] : undefined;
   switch (type) {
     case T_COLUMN_DELETED:
-      return !state.columns.some((c) => c.columnId === data.columnId);
+      return columnOf(state, data.columnId) === undefined;
     case T_LABEL_DELETED:
       return !Object.hasOwn(state.labels, String(data.labelId));
     case T_CARD_DELETED:

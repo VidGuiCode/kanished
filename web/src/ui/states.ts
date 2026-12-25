@@ -1,6 +1,8 @@
 // Shared UI states (FR-UI-04): every screen can show loading, error, empty and offline.
-import { messageFor, errorCode, rateLimitText } from "../api/messages";
+import { listen } from "../listen";
+import { errorText } from "../api/messages";
 import { h, textButton } from "./dom";
+import { countWords } from "./text";
 
 // renderLoading renders a loading state with role="status" for screen readers.
 export function renderLoading(text = "Loading…"): HTMLElement {
@@ -12,7 +14,7 @@ export function renderLoading(text = "Loading…"): HTMLElement {
 // a secondary button, like every retry (P2-FIX-28): the filled style is for a form's submit.
 // takeFocus false is for a refresh that the person did not ask for: the focus stays where they are.
 export function renderError(err: unknown, onRetry?: () => void, takeFocus = true): HTMLElement {
-  const box = h("div", { class: "state-error", role: "alert" }, rateLimitText(err) ?? messageFor(errorCode(err)));
+  const box = h("div", { class: "state-error", role: "alert" }, errorText(err));
   if (onRetry !== undefined) {
     const button = textButton("Try again", "secondary-button", () => onRetry());
     box.append(button);
@@ -40,7 +42,7 @@ export const SYNC_BANNER_TEXT = "Some changes could not be loaded. Retrying…";
 // The banner shows them and the board speaks them, so both use the same words.
 export function offlineBannerLines(pendingCount = 0): string[] {
   const lines = ["Offline — reconnecting…"];
-  if (pendingCount > 0) lines.push(`${pendingCount} ${pendingCount === 1 ? "change" : "changes"} waiting to be sent.`);
+  if (pendingCount > 0) lines.push(`${countWords(pendingCount, "change")} waiting to be sent.`);
   return lines;
 }
 
@@ -71,12 +73,5 @@ export function renderSyncBanner(onRetry: () => void): HTMLElement {
 // change. It returns an unsubscribe function.
 export function watchOnline(onChange: (online: boolean) => void): () => void {
   onChange(navigator.onLine);
-  const online = () => onChange(true);
-  const offline = () => onChange(false);
-  window.addEventListener("online", online);
-  window.addEventListener("offline", offline);
-  return () => {
-    window.removeEventListener("online", online);
-    window.removeEventListener("offline", offline);
-  };
+  return listen(window, "online offline", (ev) => onChange(ev.type === "online"));
 }

@@ -2,6 +2,7 @@
 // (http and https only, PROTOCOL.md §4.3 "Link URL rule"), each with its host in muted text;
 // editable sessions add and delete links. Read-only sessions see the anchors without controls.
 import { h, textButton } from "../../ui/dom";
+import type { Attrs } from "../../ui/dom";
 import { fieldError } from "../../ui/field-error";
 import { isLinkUrl, linkHost } from "../../model/links";
 import { codePoints, trimAscii } from "../../model/validate";
@@ -101,7 +102,14 @@ function renderLink(ctx: CardSectionContext, l: CardLink): HTMLElement {
 // message and send nothing; on success both fields clear and the URL field keeps the focus.
 function renderAddForm(ctx: CardSectionContext): HTMLElement {
   const form = h("div", "link-form panel-form");
-  const url = h("input", {
+  // draftInput is a field that keeps what is typed as a draft of the card.
+  const draftInput = (field: string, attrs: Attrs): HTMLInputElement => {
+    const input = h("input", attrs);
+    input.value = getDraft(ctx.session, ctx.cardId, field) ?? "";
+    input.addEventListener("input", () => setDraft(ctx.session, ctx.cardId, field, input.value));
+    return input;
+  };
+  const url = draftInput(URL_FIELD, {
     type: "url",
     inputmode: "url",
     class: "link-url-input",
@@ -109,62 +117,49 @@ function renderAddForm(ctx: CardSectionContext): HTMLElement {
     placeholder: "https://example.com",
     "data-focus-key": "links:url",
   });
-  url.value = getDraft(ctx.session, ctx.cardId, URL_FIELD) ?? "";
-  const title = h("input", {
+  const title = draftInput(TITLE_FIELD, {
     type: "text",
     class: "link-title-input",
     "aria-label": "Title (optional)",
     placeholder: "Title (optional)",
     "data-focus-key": "links:title",
   });
-  title.value = getDraft(ctx.session, ctx.cardId, TITLE_FIELD) ?? "";
   // Built from the kept message on every render; typing in either field clears it.
   const err = fieldError(formError, url, title);
   const aboutUrl = (): boolean => formError.message !== "" && !formError.message.includes("for the title");
-  url.addEventListener("input", () => {
-    setDraft(ctx.session, ctx.cardId, URL_FIELD, url.value);
-  });
-  title.addEventListener("input", () => {
-    setDraft(ctx.session, ctx.cardId, TITLE_FIELD, title.value);
-  });
 
   const add = textButton("Add link", "link-add-button", () => submit());
-  const showErr = (text: string, focus: HTMLInputElement): void => {
-    err.show(text);
-    focus.after(err.el);
-    focus.focus();
-  };
   const submit = (): void => {
     if (add.disabled) return;
     const u = url.value;
     const t = title.value;
-    if (trimAscii(u) === "") {
-      showErr("Enter a link.", url);
+    const address = trimAscii(u);
+    const name = trimAscii(t);
+    const refusal =
+      address === "" ? "Enter a link."
+      : codePoints(address) > MAX_LINK_URL ? "This link is too long."
+      : !isLinkUrl(u) ? "Links must start with http:// or https://."
+      : codePoints(name) > MAX_LINK_TITLE ? "Use at most 200 characters for the title."
+      : "";
+    err.show(refusal);
+    if (refusal !== "") {
+      const field = aboutUrl() ? url : title;
+      field.after(err.el);
+      field.focus();
       return;
     }
-    if (!isLinkUrl(u)) {
-      showErr(codePoints(trimAscii(u)) > MAX_LINK_URL ? "This link is too long." : "Links must start with http:// or https://.", url);
-      return;
-    }
-    if (codePoints(trimAscii(t)) > MAX_LINK_TITLE) {
-      showErr("Use at most 200 characters for the title.", title);
-      return;
-    }
-    err.clear();
-    const u0 = u;
-    const t0 = t;
     add.disabled = true;
     url.value = "";
     title.value = "";
     clearDraft(ctx.session, ctx.cardId, URL_FIELD);
     clearDraft(ctx.session, ctx.cardId, TITLE_FIELD);
-    void changes.send(ctx, T_LINK_ADDED, { cardId: ctx.cardId, linkId: newId(8), url: trimAscii(u), title: trimAscii(t) }, () => {
+    void changes.send(ctx, T_LINK_ADDED, { cardId: ctx.cardId, linkId: newId(8), url: address, title: name }, () => {
       // A refused save gives both drafts back to the form (P2-FIX-04a).
       formOpen = true;
       if (getDraft(ctx.session, ctx.cardId, URL_FIELD) === undefined &&
           getDraft(ctx.session, ctx.cardId, TITLE_FIELD) === undefined) {
-        setDraft(ctx.session, ctx.cardId, URL_FIELD, u0);
-        setDraft(ctx.session, ctx.cardId, TITLE_FIELD, t0);
+        setDraft(ctx.session, ctx.cardId, URL_FIELD, u);
+        setDraft(ctx.session, ctx.cardId, TITLE_FIELD, t);
       }
     }).then((ok) => {
       add.disabled = false;

@@ -1,28 +1,17 @@
 // Derived board flags (PROTOCOL.md §5 "Derived"), a port of Go internal/events/state.go
 // Blocked/Overdue. today is a YYYY-MM-DD string; dates compare as strings.
 import { wellFormed } from "./json";
-import type { BoardState, Card } from "./types";
+import type { BoardState, Card, Priority } from "./types";
 import { isCalendarDate, localToday } from "./dates";
-import { getOwn } from "./records";
+import { columnOf, getOwn } from "./records";
+import { blockers, columnDone } from "./dependencies";
 import type { CardFilter, CardSort } from "./filter";
 import { weekRange } from "./filter";
-
-// columnDone reports whether the column exists and is a done column. A card whose column no
-// longer exists is not in a done column.
-function columnDone(state: BoardState, columnId: string): boolean {
-  const c = state.columns.find((x) => x.columnId === columnId);
-  return c !== undefined && c.done;
-}
 
 // isBlocked reports whether the card is blocked: any blockedBy card exists, is not archived and
 // is not in a done column. Unknown card → false.
 export function isBlocked(state: BoardState, cardId: string): boolean {
-  const card = getOwn(state.cards, cardId);
-  if (!card) return false;
-  return card.blockedBy.some((b) => {
-    const blocker = getOwn(state.cards, b);
-    return blocker !== undefined && !blocker.archived && !columnDone(state, blocker.columnId);
-  });
+  return blockers(state, cardId).some((b) => b.active);
 }
 
 // isOverdue reports whether the card is overdue: dueDate < today, not archived, not in a done
@@ -47,13 +36,13 @@ export function checklistProgress(card: Card): { done: number; total: number } {
 // columnCount returns the column's card count (P2-13): column.cards.length — archived cards are
 // never in a column's cards — 0 when the column does not exist.
 export function columnCount(state: BoardState, columnId: string): number {
-  return state.columns.find((c) => c.columnId === columnId)?.cards.length ?? 0;
+  return columnOf(state, columnId)?.cards.length ?? 0;
 }
 
 // isColumnFull reports whether the column is at or over its card limit (P2-13). A column without
 // a limit is never full.
 export function isColumnFull(state: BoardState, columnId: string): boolean {
-  const col = state.columns.find((c) => c.columnId === columnId);
+  const col = columnOf(state, columnId);
   return col !== undefined && col.limit !== null && col.cards.length >= col.limit;
 }
 
@@ -118,13 +107,7 @@ export function visibleCards(
         if (!terms.every((t) => haystack.includes(t))) return false;
       }
       // Assignees: OR; "none" matches cards without assignees.
-      if (filter.assignees.length > 0) {
-        const none = filter.assignees.includes("none");
-        const ok = none && card.assignees.length === 0
-          ? true
-          : card.assignees.some((a) => filter.assignees.includes(a));
-        if (!ok) return false;
-      }
+      if (filter.assignees.length > 0 && !(card.assignees.length > 0 ? card.assignees : ["none"]).some((a) => filter.assignees.includes(a))) return false;
       // Labels: OR.
       if (filter.labels.length > 0 && !card.labels.some((l) => filter.labels.includes(l))) return false;
       // Priorities: OR.
@@ -137,40 +120,24 @@ export function visibleCards(
       }
       if (filter.due === "none" && card.dueDate !== null) return false;
       // Blocked state.
-      if (filter.blocked === "blocked" && !isBlocked(state, id)) return false;
-      if (filter.blocked === "unblocked" && isBlocked(state, id)) return false;
-      return true;
+      return filter.blocked === "any" || isBlocked(state, id) === (filter.blocked === "blocked");
     });
     out[col.columnId] = sortCards(state, ids, sort);
   }
   return out;
 }
 
+// PRIORITY_ORDER is the order of the priorities in a sorted column and in the filter.
+export const PRIORITY_ORDER: readonly Priority[] = ["urgent", "high", "medium", "low", "none"];
+
 // sortCards orders the ids: manual keeps the column order; priority goes urgent → none; due goes
 // ascending with cards without a due date last. Ties keep the incoming (column) order — the sort
 // is stable (Array.prototype.sort is stable in every engine we run).
 function sortCards(state: BoardState, ids: string[], sort: CardSort): string[] {
-  if (sort === "manual") return [...ids];
-  const rank: Record<string, number> = { urgent: 0, high: 1, medium: 2, low: 3, none: 4 };
-  const list = [...ids];
-  if (sort === "priority") {
-    list.sort((a, b) => {
-      const ra = rank[getOwn(state.cards, a)?.priority ?? "none"] ?? 4;
-      const rb = rank[getOwn(state.cards, b)?.priority ?? "none"] ?? 4;
-      return ra - rb;
-    });
-    return list;
-  }
-  // due: ascending; cards without a due date last.
-  list.sort((a, b) => {
-    const da = getOwn(state.cards, a)?.dueDate;
-    const db = getOwn(state.cards, b)?.dueDate;
-    const aUndated = da === null || da === undefined;
-    const bUndated = db === null || db === undefined;
-    // Two undated cards are a tie: the incoming order stays (a stable comparator answers 0).
-    if (aUndated) return bUndated ? 0 : 1;
-    if (bUndated) return -1;
-    return da < db ? -1 : da > db ? 1 : 0;
+  if (sort === "manual") return ids;
+  const keyed = ids.map((id) => {
+    const { priority, dueDate } = state.cards[id] as Card;
+    return { id, key: sort === "priority" ? PRIORITY_ORDER.indexOf(priority) : dueDate ?? "no date" }; // after every digit
   });
-  return list;
+  return keyed.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)).map((k) => k.id);
 }

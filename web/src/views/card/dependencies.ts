@@ -2,6 +2,7 @@
 // blocked by (with a note when a blocker no longer blocks), an "Add blocker" picker that filters
 // by title and refuses cycle candidates, and the read-only "Blocks" list. Read-only sessions see
 // the lists without controls.
+import { columnOf } from "../../model/records";
 import { wellFormed } from "../../model/json";
 import { h, textButton } from "../../ui/dom";
 import { blockers, blocking, wouldCreateCycle } from "../../model/dependencies";
@@ -240,18 +241,10 @@ function addBlocker(ctx: CardSectionContext, id: string): void {
 // blocker, not archived, and the title contains the filter (case-insensitive substring).
 function matchingCards(ctx: CardSectionContext): string[] {
   const needle = wellFormed(filter).trim().toLowerCase();
-  const out: string[] = [];
-  for (const col of ctx.state.columns) {
-    for (const id of col.cards) {
-      if (out.length >= 20) return out;
-      const card = ctx.state.cards[id];
-      if (card === undefined || card.archived || id === ctx.cardId) continue;
-      if (ctx.card.blockedBy.includes(id)) continue;
-      if (needle !== "" && !card.title.toLowerCase().includes(needle)) continue;
-      out.push(id);
-    }
-  }
-  return out;
+  return ctx.state.columns.flatMap((col) => col.cards).filter((id) => {
+    const card = ctx.state.cards[id];
+    return card !== undefined && !card.archived && id !== ctx.cardId && !ctx.card.blockedBy.includes(id) && card.title.toLowerCase().includes(needle);
+  }).slice(0, 20);
 }
 
 // closePicker closes the picker and returns the focus to its toggle.
@@ -266,11 +259,9 @@ function closePicker(): void {
 // the list again. The focus never leaves the filter field.
 function stepActive(ctx: CardSectionContext, matches: string[], delta: number): void {
   const enabled = matches.filter((id) => !wouldCreateCycle(ctx.state, ctx.cardId, id));
-  if (enabled.length === 0) return;
-  const at = activeId === null ? -1 : enabled.indexOf(activeId);
-  const next =
-    at < 0 ? (delta > 0 ? 0 : enabled.length - 1) : (at + delta + enabled.length) % enabled.length;
-  activeId = enabled[next] ?? null;
+  const at = enabled.indexOf(activeId ?? "");
+  // The last one stands before the first one, also when none is active yet.
+  activeId = enabled[delta > 0 ? (at + 1) % enabled.length : (at > 0 ? at : enabled.length) - 1] ?? null;
 }
 
 function toggleInDom(): HTMLElement | null {
@@ -279,5 +270,5 @@ function toggleInDom(): HTMLElement | null {
 
 // columnTitle returns the column's title, "" when the column no longer exists.
 function columnTitle(state: BoardState, columnId: string): string {
-  return state.columns.find((c) => c.columnId === columnId)?.title ?? "";
+  return columnOf(state, columnId)?.title ?? "";
 }
