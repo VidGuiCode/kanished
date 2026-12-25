@@ -133,7 +133,8 @@ Header: Authorization: Bearer kan_ai_...
 For Claude Code the page has a line to copy. Boards and rights are changed on the same page later, on
 any of your boards, without touching the AI app. Disconnect the app there too: removing it in the app
 alone does not end its access. While an AI app works on a board, the server can read that board; it
-keeps no readable copy. Older tokens that begin with `kan_web_` do not work any more.
+keeps no readable copy, but whoever runs the server could change that. Older tokens that begin with
+`kan_web_` do not work any more.
 
 **claude.ai** (and other web AI apps that sign in) needs no token. Use the browser that has your boards:
 

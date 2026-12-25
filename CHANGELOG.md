@@ -153,6 +153,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MCP bridge: kanished mcp --token runs the board tools locally over stdio; the server never sees the room key (P3-06)
 
 ### Changed
+- Before you connect an AI app the page also says that whoever runs the server could change what it keeps (P3-FIX-06)
 - The README names the two settings a server behind a reverse proxy needs, an example for nginx, and how to back up, restore and update a server (P3-REVIEW)
 - `/healthz` writes its test file at most once a second, however often it is asked (P3-REVIEW)
 - Removing a board says when an AI app can still open it (P3-REVIEW)

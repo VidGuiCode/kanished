@@ -52,7 +52,7 @@ test.describe("API tokens page (P3-02)", () => {
     await expect(page.locator("main.board")).toBeHidden();
     // The trade-off is on the page before the token exists.
     await expect(page.locator(".ai-trade-off")).toHaveText(
-      "While an AI app works on a board, the server can read that board. It keeps no readable copy.",
+      "While an AI app works on a board, the server can read that board. It keeps no readable copy, but whoever runs the server could change that.",
     );
 
     const requests = collectRequests(page);

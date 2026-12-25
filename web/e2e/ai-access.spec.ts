@@ -62,7 +62,7 @@ test.describe("Claude and other web apps (P3-19)", () => {
 
     // Before anything is connected the page says what the server can read.
     await expect(page.locator(".ai-trade-off")).toHaveText(
-      "While an AI app works on a board, the server can read that board. It keeps no readable copy.",
+      "While an AI app works on a board, the server can read that board. It keeps no readable copy, but whoever runs the server could change that.",
     );
     await expect(page.locator(".ai-access .state-empty")).toHaveText("No AI app is connected in this browser.");
 

@@ -175,6 +175,7 @@ describe("before anything is connected", () => {
     expect(need(".ai-title").textContent).toBe("Claude and other web apps");
     expect(need(".ai-trade-off").textContent).toBe(AI_TRADE_OFF);
     expect(AI_TRADE_OFF).toContain("the server can read that board");
+    expect(AI_TRADE_OFF).toContain("whoever runs the server could change that");
     const claude = `${AI_CLAUDE[0]}${location.origin}/mcp${AI_CLAUDE[1]}`;
     expect(texts(".ai-start-note")).toEqual([AI_WORKS_WITH, claude]);
     expect(claude).toMatch(/^claude\.ai: do not use the button\. In claude\.ai open Settings, Connectors, Add custom connector/);
