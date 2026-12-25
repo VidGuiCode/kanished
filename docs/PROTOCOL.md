@@ -426,7 +426,7 @@ kept in memory in between).
 | Method + path | Role | Body → Response |
 |---|---|---|
 | `POST /rooms` | none (open) | `{secretHashes:{view,edit,owner}, linkVersion?, createPassword?}` → `201 {roomId}`; `linkVersion` omitted → 0, `1` → 1, anything else → `400 bad_request` "linkVersion must be 0 or 1". `linkVersion` is stored on the `view` and `edit` credentials (the owner row keeps 0). `createPassword`: any string, compared byte for byte (no normalization), at most 256 bytes; required when the server has a create password, else ignored. Missing or wrong → `403 create_password_required` ("This server needs a password to create rooms. Ask the server's operator for it." / "The room creation password is not correct."), checked before every other field |
-| `GET /rooms/{id}` | view | → `{roomId, role, createdAt, lastActivityAt, expiresAt, inactivityDays, webConnectorActive, webConnectorSince, limits:{maxCardsPerRoom,maxColumnsPerBoard,maxRoomSize}, sizeBytes, formatVersion}` (`formatVersion` is the server's format version, §4.6, for every role; `webConnectorSince` is ms or `null`: the time of the room's first `web` token, never cleared; the request itself is room activity, so `lastActivityAt` and `expiresAt` already count it); **only when the caller's role is owner** the response additionally has `linkVersions:{view, edit}` (the stored link versions; other roles never see the field); `rights` (`read` or `edit`) is present only when the caller is an API token |
+| `GET /rooms/{id}` | view | → `{roomId, role, createdAt, lastActivityAt, expiresAt, inactivityDays, webConnectorActive, webConnectorSince, limits:{maxCardsPerRoom,maxColumnsPerBoard,maxRoomSize}, sizeBytes, formatVersion}` (`formatVersion` is the server's format version, §4.6, for every role; `webConnectorSince` is ms or `null`: the time of the room's first `web` token, never cleared; the request itself is room activity, so `lastActivityAt` and `expiresAt` already count it); **only when the caller's role is owner** the response additionally has `linkVersions:{view, edit}` (the stored link versions; other roles never see the field); `rights` (`read` or `edit`) and `activeTokens` (the ids of the active API tokens of the room, the same tokens as in `GET …/tokens`; an older server leaves it out) are present only when the caller is an API token |
 | `PATCH /rooms/{id}` (added by P4-01) | owner | `{inactivityDays}` (7, 30, 90, 180) → `200` room info |
 | `DELETE /rooms/{id}` (added by P4-04) | owner | → `204` (burn, §8) |
 | `POST /rooms/{id}/events` | edit | `{id, blob}` → `201 {seq, ts}` (or `200` same if `id` exists) |
@@ -1252,7 +1252,7 @@ events with `by = tok_<tokenId>`. Other `by` values from a token are ignored (§
 | `list_boards` | — | bridge: the one board: name, columns with card counts. `/mcp`: every board of the connection (§11.1) | read |
 | `get_board` | `includeArchived?` | Markdown: columns → cards (id, title, priority, due, assignees, labels, blocked) | read |
 | `get_card` | `cardId` | Markdown document (FR-MCP-02) | read |
-| `next_task` | — | `get_card` of the card chosen by FR-MCP-09, or "No unblocked task for you." | read |
+| `next_task` | — | `get_card` of the card chosen by FR-MCP-09, or "No unblocked task for you." and which agent it looked for | read |
 | `create_card` | `title, column (id or title), description?, priority?, assignees?, labels?, startDate?, dueDate?` | `cardId` | edit |
 | `move_card` | `cardId, column, position? (top|bottom|after:<cardId>)` | ok | edit |
 | `update_card` | `cardId, title?, description?` | ok | edit |
@@ -1268,7 +1268,8 @@ events with `by = tok_<tokenId>`. Other `by` values from a token are ignored (§
 
 On `/mcp` every tool but `list_boards` also takes `board?` (§11.1). `me` = the calling token's member
 on the board of the call. Tool errors are plain sentences: "Card abc not found.",
-"Column limit reached (5/5) in Doing.", "This token is read-only." A tool reports success only when
+"Column limit reached (5/5) in Doing. …", "This token is read-only. …": the first sentence says what is
+wrong, the next one what helps and who can do it. A tool reports success only when
 the reducer applied its events, or the board already is as wanted. When the board cannot be read after
 a change, the tool tries once more. When it then still is open whether the server stored the change or
 whether it had an effect, the tool says that the change is not confirmed and that the agent should check
@@ -1277,6 +1278,38 @@ first. Archived cards count towards the card limit, so `delete_card` makes no ro
 `create_card`, `move_card` to another column and `archive_card` with `restore` refuse a card that would
 exceed the column limit, because an agent cannot be asked. For a restored card whose column is gone, the
 limit of the first column counts.
+
+A change of an archived card works, and the answer says that the card is archived. `add_dependency` with a
+card that is archived or in a done column says that it does not block now. `get_board` says once
+that a card line without a priority, date, assignee, label or checklist means that the card has none, and
+without a blocker, that nothing blocks it now. A card line never names a description, a link, a comment or a
+blocker that no longer blocks: `get_card` shows them.
+
+**Revoked agents.** No event says that a token was revoked, so the tools compare the agent members with the
+active tokens of the room: the bridge with `activeTokens` of the room info that it reads at every call
+(§6.1), `/mcp` with the room file. A token is made before its member joins, so the bridge reads the room info
+once more before it takes an agent for revoked that it did not know as such.
+
+- The name of a revoked agent has "(revoked)" behind it wherever the tools show it: members, assignees,
+  comments, history. In the list of members it stands after the others. When the server does not send
+  `activeTokens`, no name has the mark.
+- `assign_card` and `create_card` refuse to assign a revoked agent and list who can be assigned. A name means
+  the living members that have it; the errors "Member … not found" and "More than one member is named …" for a
+  new assignee name no revoked agent.
+- `assign_card` can always take a revoked agent off a card by its id. Its name with the mark does it too when no
+  other revoked agent of that name is on the card. Its name alone does it when at most one living member has the
+  name and no other member of that name is on the card. A name that can mean several members is refused with
+  their ids.
+- An app whose access to a board is closed and opened again is a new member. So `next_task` names the open
+  cards that are still assigned to a revoked agent with the name of the caller, and tells the agent to offer
+  the person to take them over. It never does that by itself: another agent can have had the same name.
+
+**Start of the bridge.** Without a token, or with one that is malformed or of another kind, the program ends
+with a message on stderr. When the board cannot be opened at the start (the token was revoked, the server does
+not answer within 10 s, its certificate is not trusted), the reason goes to stderr and the MCP server runs all
+the same: it answers `initialize`, with the reason in `instructions`, and `tools/list`, and every tool call
+tries again and gives the reason as its error. The first one that gets through opens the board. When none did,
+the program ends with exit code 1.
 
 **Today:** the bridge uses the local date of its computer; in a container that is usually the one in UTC. On
 `/mcp` today is the date in UTC, because the server does not know the time zone of the person, and

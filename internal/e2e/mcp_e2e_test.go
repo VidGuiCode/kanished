@@ -226,7 +226,7 @@ func (s *scenario) finish(t *testing.T) {
 	want.Cards[s.relse].Assignees = nil
 	s.step(t, "assign_card takes the agent off")
 	// One card is done, one is Ana's now, and the third is nobody's.
-	if text := a.ok(t, b, "next_task", nil); text != "No unblocked task for you." {
+	if text := a.ok(t, b, "next_task", nil); !strings.HasPrefix(text, "No unblocked task for you. Only cards assigned to the agent "+agentName+" (`tok_") {
 		t.Errorf("next_task: %s", text)
 	}
 	a.ok(t, b, "remove_dependency", fields{"cardId": s.relse, "blockedBy": s.tests})

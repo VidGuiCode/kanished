@@ -246,7 +246,8 @@ A failing item becomes a fix line in PROGRESS.md above the OWNER box
       checklist. The card history says it was created by "Claude local".
 - [ ] 8. In the browser, assign a second card to "any agent (@ai)" with priority Urgent. Ask Claude:
       "What is my next task?" → it names the Urgent @ai card (urgent beats high). Mark that card as
-      blocked by another open card in the browser, ask again → it now names "Agent test".
+      blocked by another open card in the browser, ask again → it now names "Agent test". When no card is
+      left, Claude says that it looked for cards of the agent "Claude local", not for yours.
 - [ ] 9. Ask Claude to move "Agent test" to Doing and comment "Started" → both show in the browser
       within a second; the comment's author is "Claude local".
 
@@ -262,7 +263,8 @@ A failing item becomes a fix line in PROGRESS.md above the OWNER box
       card 'Agent test' on Milestone 3" → the card disappears from that board and is in its Archived
       list; "Milestone 3b" is unchanged.
 - [ ] 12. Change "Milestone 3b" to **Read** on the API tokens page → "Saved". Without any change in Claude Code, ask it to
-      create a card there → Claude reports "This token is read-only." and no card appears. Set it to
+      create a card there → Claude reports "This token is read-only." and that the owner
+      can change it under Room > API tokens; no card appears. Set it to
       **No access** and ask for the board → `No board "Milestone 3b" is open to this AI app.`, and
       "Milestone 3" is offered instead; "Milestone 3" still works.
 
@@ -300,6 +302,11 @@ A failing item becomes a fix line in PROGRESS.md above the OWNER box
       is off there ("Only the owner can allow this"); a local token works. In Share (owner), reset the join link. The
       dialog lists the local token created with the old join link. Choose `Reset and revoke these`. That token
       stops working at once.
+- [ ] 17a. On "Milestone 3" assign a card to "Claude local". Create a second local token "Claude two" and paste its
+      line with the name `kanished-two` instead of `kanished`. Revoke "Claude local", start `claude` and ask for the
+      board of kanished-two → "Claude local (revoked)" stands after the living members and beside the card. Ask it
+      to assign another card to "Claude local" → it says that this is a revoked agent. `/mcp` still lists
+      "kanished" as connected, and a question to it gives the reason "This token is not valid anymore: …".
 - [ ] 18. On the VPS: `docker compose logs kanished | grep -c -e kan_local_ -e kan_ai_ -e "Agent test" -e "Hello from claude.ai"`
       → `0`.
 - [ ] 19. `docker image ls` on the VPS → the kanished image is under 20 MB; `docker run --rm -i <image> mcp`

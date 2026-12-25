@@ -27,6 +27,7 @@ const goldenList = "1 board in this room:\n" +
 const goldenBoard = "# Website relaunch\n" +
 	"\n" +
 	"Last change: #31 · Today: 2026-11-27 · You are: Claude backend (`tok_x1Yz9AbCdEf`)\n" +
+	"A card line without a priority, date, assignee, label or checklist means that the card has none; without a blocker, that nothing blocks it now.\n" +
 	"\n" +
 	"## To do — 3 cards · limit 5 · column `c0lTodo0001`\n" +
 	"- `c4rd0000001` **Write landing copy** · priority high · start 2026-11-10 · due 2026-11-20 (overdue) · assigned: Ana, any agent · labels: copy · checklist 1/2 · blocked by `c4rd0000007`\n" +

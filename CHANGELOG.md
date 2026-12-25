@@ -153,6 +153,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MCP bridge: kanished mcp --token runs the board tools locally over stdio; the server never sees the room key (P3-06)
 
 ### Changed
+- Clearer answers of the MCP tools: who can change a read-only token, what helps when a column is full, that a changed card or a blocker is archived, and what it means when `get_board` names no date, assignee or blocker for a card (P3-FIX-07).
 - Before you connect an AI app the page also says that whoever runs the server could change what it keeps (P3-FIX-06)
 - The README names the two settings a server behind a reverse proxy needs, an example for nginx, and how to back up, restore and update a server (P3-REVIEW)
 - `/healthz` writes its test file at most once a second, however often it is asked (P3-REVIEW)
@@ -229,6 +230,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The card drawer: a checklist item is its tick box, its text and one `⋯` button; Edit, Move up, Move down and Delete are in that button's menu (Move up is off on the first item, Move down on the last), by mouse, touch and keyboard, and the focus is back on the button when the menu closes. A done item is struck through, and "Checklist" has its count and its bar on its own line. Priority, Start date and Due date share one row with the label above each field (two fields a row on a phone). Move to…, Archive and Delete card stay at the lower edge of the drawer while the card scrolls. A menu that has no room under its button opens above it (P2-FIX-40).
 
 ### Fixed
+- AI agents see which other agents were revoked: the tools write "(revoked)" behind the name, list these agents last and refuse to assign a card to one. A name that a living and a revoked agent share means the living one. An older server does not say who was revoked, then nobody is marked (P3-FIX-07).
+- An AI app whose access to a board was closed and opened again hears from `next_task` about the open cards of its earlier self and can offer to take them over. Without a task the answer says which agent it looked for and that cards of people are not included (P3-FIX-07).
+- `kanished mcp` starts also when its token was revoked, the server cannot be reached or its certificate is not trusted, and every tool answers with the reason. Until now AI programs showed only "Connection closed". A server that was away is tried again at the next call (P3-FIX-07).
 - Resetting a link on a full disk says that the server's storage is full, instead of "internal server error". The old link stays valid (P3-REVIEW)
 - A server that is killed while it creates a room no longer leaves a file that counts against `KANISHED_MAX_ROOMS` (P3-REVIEW)
 - Many AI calls that wait for a board no longer keep other people out: at most 32 may wait, 16 per AI connection. An AI app that sends more at once is told to try again (P3-REVIEW)

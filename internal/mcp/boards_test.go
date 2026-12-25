@@ -459,7 +459,7 @@ func TestRightsOfTheOpenedBoard(t *testing.T) {
 	args := map[string]any{"title": "New", "column": "To do", "assignees": []string{"me"}}
 	for range 2 { // one board leaves nothing behind for the other
 		text, isErr := callOn(t, cs, "create_card", "Notes", args)
-		if !isErr || text != "Board: **Notes** (`"+roomNotes+"`)\n\nThis token is read-only." || len(c.rooms[roomNotes].Payloads) != 0 {
+		if !isErr || text != "Board: **Notes** (`"+roomNotes+"`)\n\nThis token is read-only. The owner of this board can give this AI app the right to edit in Kanished, under Room > API tokens." || len(c.rooms[roomNotes].Payloads) != 0 {
 			t.Fatalf("read board: isError %v %q, posted %v", isErr, text, types(c.rooms[roomNotes]))
 		}
 		if text, isErr = callOn(t, cs, "create_card", "Twin", args); isErr || !strings.HasPrefix(text, "Board: **Twin** (`"+roomTwin1+"`)\n\nCreated card ") {
@@ -475,7 +475,7 @@ func TestRightsOfTheOpenedBoard(t *testing.T) {
 	id := c.ids[roomTwin1]
 	id.Rights = "read"
 	c.ids[roomTwin1] = id
-	if text, isErr := callOn(t, cs, "create_card", "Twin", args); !isErr || !strings.HasSuffix(text, "This token is read-only.") {
+	if text, isErr := callOn(t, cs, "create_card", "Twin", args); !isErr || !strings.HasSuffix(text, "This token is read-only. The owner of this board can give this AI app the right to edit in Kanished, under Room > API tokens.") {
 		t.Fatalf("after the change: isError %v %q", isErr, text)
 	}
 }

@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -132,7 +131,7 @@ func alreadySo(st *events.State, data any) bool {
 // requireEdit refuses a read token. Every write tool calls it first, before Load.
 func (t *Tools) requireEdit() error {
 	if !t.id.CanEdit() {
-		return errReadOnly()
+		return errReadOnly(t.web)
 	}
 	return nil
 }
@@ -210,56 +209,9 @@ func columnFull(st *events.State, col *events.Column) error {
 		return nil
 	}
 	if n := activeCards(st, col); n >= *col.Limit {
-		return toolErrorf("Column limit reached (%d/%d) in %s.", n, *col.Limit, oneLine(col.Title))
+		return toolErrorf("Column limit reached (%d/%d) in %s. Move or archive a card of that column first, or ask a person to raise its limit.", n, *col.Limit, oneLine(col.Title))
 	}
 	return nil
-}
-
-// resolveMember turns a member reference into a member id (P3-05 step 5): "me", "ai"/"@ai", an
-// exact member id, or a unique member name (case-insensitive, a leading "@" removed). self
-// reports that the reference was "me".
-func (t *Tools) resolveMember(st *events.State, ref string) (id string, self bool, err error) {
-	r := cleanID(ref)
-	switch {
-	case r == "me":
-		return t.id.MemberID(), true, nil
-	case r == "ai" || r == "@ai":
-		return "ai", false, nil
-	}
-	if _, ok := st.Members[r]; ok {
-		return r, false, nil
-	}
-	name := strings.TrimPrefix(strings.TrimSpace(ref), "@")
-	ids := membersNamed(st, name)
-	if len(ids) == 0 {
-		ids = membersNamed(st, unescapeInline(name))
-	}
-	switch len(ids) {
-	case 1:
-		return ids[0], false, nil
-	case 0:
-		members := sortedMembers(st)
-		list := joinItems(errorItems, ", ", len(members), func(i int) string {
-			return fmt.Sprintf("%s (`%s`)", listed(st.Members[members[i]].Name), members[i])
-		})
-		if list != "" {
-			list += ", "
-		}
-		return "", false, toolErrorf("Member %q not found. Members: %sany agent (`ai`).", name, list)
-	default:
-		return "", false, toolErrorf("More than one member is named %q; use a member id: %s.", name, someIDs(ids))
-	}
-}
-
-// membersNamed returns the ids of the members with the name, as columnsTitled does it.
-func membersNamed(st *events.State, name string) []string {
-	var ids []string
-	for _, mid := range sortedKeys(st.Members) {
-		if sameName(st.Members[mid].Name, name) {
-			ids = append(ids, mid)
-		}
-	}
-	return ids
 }
 
 // selfJoinNote is appended to a tool's text when it posted the token's member.joined.
@@ -284,6 +236,15 @@ func (t *Tools) ensureSelfMember(ctx context.Context, st *events.State) error {
 		MemberID: t.id.MemberID(), Name: "Agent", Kind: events.KindAgent,
 	})
 	return err
+}
+
+// archivedNote is appended to the answer of a tool that changed an archived card, "" for any other. Call
+// it before the change: the loaded state can be a newer one afterwards.
+func archivedNote(card *events.Card) string {
+	if !card.Archived {
+		return ""
+	}
+	return " This card is archived, so it is not on the board. archive_card with restore=true brings it back."
 }
 
 // steps tracks what a multi-event tool posted, so a failure after the first event says what

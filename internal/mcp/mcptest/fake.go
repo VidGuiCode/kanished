@@ -42,6 +42,8 @@ type FakeRoom struct {
 	// asks this function for its error (nil: the read works).
 	ReadsAfterAppend func() error
 
+	Gone map[string]bool // the answer of Revoked
+
 	mu      sync.Mutex
 	state   *events.State
 	seq     int64
@@ -160,6 +162,9 @@ func (f *FakeRoom) Info(_ context.Context) (store.RoomMeta, error) {
 
 // Limits returns Lim.
 func (f *FakeRoom) Limits() events.Limits { return f.Lim }
+
+// Revoked returns Gone.
+func (f *FakeRoom) Revoked() map[string]bool { return f.Gone }
 
 // P builds a payload for Seed: by, the time (UTC, "2006-01-02 15:04"; "" leaves at unset), the type
 // and the data as JSON text.

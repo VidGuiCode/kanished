@@ -326,7 +326,7 @@ func (t *Tools) UpdateCard(ctx context.Context, in UpdateCardInput) (string, err
 	if err != nil {
 		return "", err
 	}
-	cid, _, err := findCard(st, in.CardID)
+	cid, card, err := findCard(st, in.CardID)
 	if err != nil {
 		return "", err
 	}
@@ -347,10 +347,11 @@ func (t *Tools) UpdateCard(ctx context.Context, in UpdateCardInput) (string, err
 		}
 		u.Description = in.Description
 	}
+	note := archivedNote(card)
 	if _, err := t.post(ctx, events.TypeCardUpdated, u); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("Updated card %s.", cid), nil
+	return fmt.Sprintf("Updated card %s.", cid) + note, nil
 }
 
 // SetPriority answers set_priority.
@@ -361,7 +362,7 @@ func (t *Tools) SetPriority(ctx context.Context, in SetPriorityInput) (string, e
 	if err != nil {
 		return "", err
 	}
-	cid, _, err := findCard(st, in.CardID)
+	cid, card, err := findCard(st, in.CardID)
 	if err != nil {
 		return "", err
 	}
@@ -372,10 +373,11 @@ func (t *Tools) SetPriority(ctx context.Context, in SetPriorityInput) (string, e
 	if err := checkPriority(p); err != nil {
 		return "", err
 	}
+	note := archivedNote(card)
 	if _, err := t.post(ctx, events.TypeCardUpdated, events.CardUpdated{CardID: cid, Priority: &p}); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("Priority of card %s is now %s.", cid, p), nil
+	return fmt.Sprintf("Priority of card %s is now %s.", cid, p) + note, nil
 }
 
 // SetDates answers set_dates.
@@ -411,10 +413,11 @@ func (t *Tools) SetDates(ctx context.Context, in SetDatesInput) (string, error) 
 	if u.DueDate.Null {
 		u.DueDate.Value = ""
 	}
+	note := archivedNote(card)
 	if _, err := t.post(ctx, events.TypeCardUpdated, u); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("Dates of card %s: start %s · due %s.", cid, orNone(start, "none"), orNone(due, "none")), nil
+	return fmt.Sprintf("Dates of card %s: start %s · due %s.", cid, orNone(start, "none"), orNone(due, "none")) + note, nil
 }
 
 // resultDate is the date after set_dates: the new value when given (null → ""), else the current

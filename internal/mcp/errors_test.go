@@ -72,8 +72,11 @@ func TestAPIErrorText(t *testing.T) {
 }
 
 func TestSentenceHelpers(t *testing.T) {
-	if got := errReadOnly().Error(); got != "This token is read-only." {
+	if got := errReadOnly(false).Error(); got != "This token is read-only. Its rights cannot be changed: a person who can edit this board can create a new token with Read and edit in Kanished, under Room > API tokens." {
 		t.Errorf("read-only: %q", got)
+	}
+	if got := errReadOnly(true).Error(); got != "This token is read-only. The owner of this board can give this AI app the right to edit in Kanished, under Room > API tokens." {
+		t.Errorf("read-only for a web AI app: %q", got)
 	}
 	if got := errCardNotFound("zzz").Error(); got != "Card zzz not found. Use get_board to see card ids." {
 		t.Errorf("card: %q", got)

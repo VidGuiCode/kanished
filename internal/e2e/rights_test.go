@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ func TestMCPRights(t *testing.T) {
 	for name, test := range map[string]func(*testing.T){
 		"ReadTokenRefusesWrites": readTokenRefusesWrites,
 		"RevokeStopsAccess":      revokeStopsAccess,
+		"RevokedAgentIsMarked":   revokedAgentIsMarked,
 		"BridgeFlagToken":        bridgeFlagToken,
 		"OAuthCodeSingleUse":     oauthCodeSingleUse,
 		"SnapshotFromAgent":      snapshotFromAgent,
@@ -29,7 +31,11 @@ func TestMCPRights(t *testing.T) {
 	}
 }
 
-const readOnly = "This token is read-only."
+// What a tool answers to a token with the right to read, by whether it is one of a web AI app.
+var readOnly = map[bool]string{
+	false: "This token is read-only. Its rights cannot be changed: a person who can edit this board can create a new token with Read and edit in Kanished, under Room > API tokens.",
+	true:  "This token is read-only. The owner of this board can give this AI app the right to edit in Kanished, under Room > API tokens.",
+}
 
 // readTokenRefusesWrites: a token with the right to read reads everything and changes nothing.
 func readTokenRefusesWrites(t *testing.T) {
@@ -64,7 +70,7 @@ func readTokenRefusesWrites(t *testing.T) {
 			"delete_card":       {"cardId": one},
 		}
 		for tool, args := range writes {
-			if text := a.refused(t, b, tool, args); text != readOnly {
+			if text := a.refused(t, b, tool, args); text != readOnly[a.web] {
 				t.Errorf("%s: %s", tool, text)
 			}
 		}
@@ -123,6 +129,30 @@ func revokeStopsAccess(t *testing.T) {
 		if after := len(b.log(t)); after != before {
 			t.Errorf("%d events, want %d", after, before)
 		}
+	})
+}
+
+// revokedAgentIsMarked: an agent whose token was revoked, while another one with its name is connected, is
+// marked for that one from the next call on, cannot be assigned any more and can be taken off a card.
+func revokedAgentIsMarked(t *testing.T) {
+	everyTransport(t, func(t *testing.T, b *board, open func(string) (*agent, crypto.Token)) {
+		a, tok := open("edit")
+		old := b.token(t, tok.Kind, "edit", agentName)
+		me, gone := "tok_"+tok.TokenID, "tok_"+old.TokenID
+		card := a.create(t, b, fields{"title": "Left behind", "column": "To do", "assignees": []string{gone}})
+		wantIn(t, "both are alive", a.ok(t, b, "get_board", nil), "- "+agentName+" (`"+gone+"`, agent)\n", "assigned: "+agentName+"\n")
+		wantIn(t, "both are alive", a.refused(t, b, "assign_card", fields{"cardId": card, "add": []string{agentName}}), "More than one member", me, gone)
+
+		b.revoke(t, old)
+		text := a.ok(t, b, "get_board", nil)
+		wantIn(t, "get_board", text, "- "+agentName+" (revoked) (`"+gone+"`, agent)\n", "- "+agentName+" (`"+me+"`, agent)\n", "assigned: "+agentName+" (revoked)\n")
+		if strings.Index(text, me+"`, agent)") > strings.Index(text, gone+"`, agent)") {
+			t.Errorf("the revoked agent stands before the living one: %s", text)
+		}
+		wantIn(t, "next_task", a.ok(t, b, "next_task", nil), "No unblocked task for you.", "1 open card is still assigned to a revoked agent with your name", card, gone)
+		wantIn(t, "assign_card", a.refused(t, b, "assign_card", fields{"cardId": card, "add": []string{gone}}), "is a revoked agent")
+		wantIn(t, "assign_card", a.ok(t, b, "assign_card", fields{"cardId": card, "add": []string{agentName}, "remove": []string{gone}}), "is now assigned to: "+agentName+".")
+		wantIn(t, "next_task", a.ok(t, b, "next_task", nil), "Next task for you:", "# Left behind")
 	})
 }
 

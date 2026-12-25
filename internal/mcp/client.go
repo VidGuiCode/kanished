@@ -5,6 +5,7 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/VidGuiCode/kanished/internal/events"
@@ -41,6 +42,9 @@ type RoomClient interface {
 	Applied(seq int64) (applied, known bool)
 	Info(ctx context.Context) (store.RoomMeta, error)
 	Limits() events.Limits // card and column limits of the room
+	// Revoked returns the member ids of the agents whose token was revoked or has ended, as of the last
+	// Load (RevokedAgents). Empty when there is none or when the server does not say.
+	Revoked() map[string]bool
 }
 
 // Sentinel errors of a RoomClient. They are ToolErrors, so the agent sees their text as-is.
@@ -53,6 +57,9 @@ var (
 	ErrNotApplied   error = &ToolError{Msg: "The board changed at the same moment, so this change had no effect. Look at the board again before you try again."}
 	ErrUnconfirmed  error = &ToolError{Msg: "The Kanished server did not confirm this change. It may have been saved: check with get_board or get_card before you try again."}
 )
+
+// ErrNoRights says that the server did not tell the rights of the token: it is older than API tokens.
+var ErrNoRights = errors.New("the server did not return the token's rights; update the server")
 
 // APIError is a JSON error from the Kanished HTTP API (PROTOCOL.md §10).
 type APIError struct {

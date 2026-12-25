@@ -98,7 +98,7 @@ func (t *Tools) GetBoard(ctx context.Context, in GetBoardInput) (string, error) 
 	if err != nil {
 		return "", clientError(err, t.log)
 	}
-	return boardMarkdown(st, t.id, t.today(), t.zone(), in.IncludeArchived, t.maxText()), nil
+	return boardMarkdown(st, t.id, t.rc.Revoked(), t.today(), t.zone(), in.IncludeArchived, t.maxText()), nil
 }
 
 // GetCard answers get_card.
@@ -116,5 +116,5 @@ func (t *Tools) GetCard(ctx context.Context, in GetCardInput) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return cardMarkdown(st, cid, t.today(), t.maxText()), nil
+	return cardMarkdown(st, cid, t.rc.Revoked(), t.today(), t.maxText()), nil
 }

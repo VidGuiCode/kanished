@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -290,8 +291,8 @@ func TestTokenActivity(t *testing.T) {
 func TestRoomInfoTokenFields(t *testing.T) {
 	s := newTestServerWithLog(t, &bytes.Buffer{})
 	roomID, secrets := newTestRoom(t, s)
-	_, readTok := mustToken(t, s, roomID, secrets[store.RoleEdit], "local", "read")
-	_, editTok := mustToken(t, s, roomID, secrets[store.RoleEdit], "local", "edit")
+	readID, readTok := mustToken(t, s, roomID, secrets[store.RoleEdit], "local", "read")
+	editID, editTok := mustToken(t, s, roomID, secrets[store.RoleEdit], "local", "edit")
 	info := func(secret []byte) map[string]any {
 		t.Helper()
 		rec := doReq(t, s, "GET", "/api/v1/rooms/"+roomID, nil, bearer(secret))
@@ -324,6 +325,16 @@ func TestRoomInfoTokenFields(t *testing.T) {
 		if _, has := m["burn"]; has {
 			t.Errorf("%s: room info has burn", name)
 		}
+		if ids, has := m["activeTokens"].([]any); has != (c.rights != nil) || has && (len(ids) != 2 || !slices.Contains(ids, any(readID)) || !slices.Contains(ids, any(editID))) {
+			t.Errorf("%s: activeTokens %v", name, m["activeTokens"])
+		}
+	}
+	// A revoked token is not among them any more.
+	if rec := doReq(t, s, "DELETE", "/api/v1/rooms/"+roomID+"/tokens/"+readID, nil, bearer(secrets[store.RoleEdit])); rec.Code != 204 {
+		t.Fatalf("revoke: %d", rec.Code)
+	}
+	if ids, _ := info(editTok)["activeTokens"].([]any); len(ids) != 1 || ids[0] != any(editID) {
+		t.Errorf("activeTokens after a revoke: %v", ids)
 	}
 }
 

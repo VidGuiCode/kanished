@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -22,8 +23,15 @@ func toolErrorf(format string, a ...any) error {
 	return &ToolError{Msg: fmt.Sprintf(format, a...)}
 }
 
-// errReadOnly is the answer of a write tool to a read token.
-func errReadOnly() error { return &ToolError{Msg: "This token is read-only."} }
+// errReadOnly is the answer of a write tool to a read token. The rights of a local token are fixed; the
+// owner of a room can change those of a web AI app at any time.
+func errReadOnly(web bool) error {
+	if web {
+		return &ToolError{Msg: "This token is read-only. The owner of this board can give this AI app the right to edit in Kanished, under Room > API tokens."}
+	}
+	return &ToolError{Msg: "This token is read-only. Its rights cannot be changed: a person who can edit this board can create a new token " +
+		"with Read and edit in Kanished, under Room > API tokens."}
+}
 
 // errCardNotFound names the card id the agent sent.
 func errCardNotFound(id string) error {
@@ -87,8 +95,16 @@ func clientError(err error, log *slog.Logger) error {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return &ToolError{Msg: "The Kanished server did not answer in time. Try again."}
 	}
+	if errors.Is(err, ErrNoRights) {
+		return &ToolError{Msg: "The Kanished server is too old for this program. The person who runs it has to update it."}
+	}
 	if log != nil {
 		log.Warn("room client error", "error", err)
+	}
+	var cert *tls.CertificateVerificationError
+	if errors.As(err, &cert) {
+		return &ToolError{Msg: "This computer does not trust the certificate of the Kanished server, so nothing was sent to it. " +
+			"A person has to repair the certificate, or make this computer trust it."}
 	}
 	return &ToolError{Msg: "Could not reach the Kanished server. Try again."}
 }

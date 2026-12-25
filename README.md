@@ -121,6 +121,9 @@ claude mcp add kanished -e KANISHED_TOKEN="kan_local_..." -- kanished mcp
 (Use the equivalent `mcp add` command for your client.) `kanished mcp --token "kan_local_..."` works
 too, but other accounts on the same computer can read the arguments of a running program.
 
+When the token was revoked or the server cannot be reached, the tools are still listed, and each of them
+answers with the reason.
+
 **AI connection with a token** (Claude Code and other apps, several boards with one token) — in the room, open **Room → API
 tokens → Connect with a token**, choose for each of your boards what the app may do, and give the app the
 address and the token that the page shows once:

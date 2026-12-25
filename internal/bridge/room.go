@@ -41,8 +41,9 @@ type Room struct {
 	tokenID string
 	log     *slog.Logger
 
-	mu     sync.Mutex // guards loader; Load and the snapshot writer run under it
-	loader *mcp.Loader
+	mu      sync.Mutex // guards loader and revoked; Load and the snapshot writer run under it
+	loader  *mcp.Loader
+	revoked map[string]bool // the members whose token is not active any more, as of the last Load
 
 	metaMu sync.Mutex // guards the fields from the last room info
 	limits events.Limits
@@ -159,6 +160,8 @@ type roomInfo struct {
 	SizeBytes     int64  `json:"sizeBytes"`
 	Rights        string `json:"rights"`
 	FormatVersion int    `json:"formatVersion"`
+	// ActiveTokens are the ids of the room's active tokens; nil from an older server.
+	ActiveTokens []string `json:"activeTokens"`
 }
 
 // fetchInfo is GET /rooms/{id}: it keeps the limits and the rights and counts as room activity
@@ -204,7 +207,7 @@ func (r *Room) Identity(ctx context.Context) (mcp.Identity, error) {
 		return mcp.Identity{}, err
 	}
 	if info.Rights != "read" && info.Rights != "edit" {
-		return mcp.Identity{}, errors.New("the server did not return the token's rights; update the server")
+		return mcp.Identity{}, mcp.ErrNoRights
 	}
 	return mcp.Identity{RoomID: r.api.roomID, TokenID: r.tokenID, Rights: info.Rights}, nil
 }
@@ -228,13 +231,38 @@ func (r *Room) canEdit() bool {
 func (r *Room) Load(ctx context.Context) (*events.State, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, err := r.fetchInfo(ctx); err != nil {
+	info, err := r.fetchInfo(ctx)
+	if err != nil {
 		return nil, err
 	}
 	if r.loader == nil {
 		r.loader = mcp.NewLoader(r, r.key, r.api.roomID, r.Limits(), r.log)
 	}
-	return r.loader.Refresh(ctx)
+	st, err := r.loader.Refresh(ctx)
+	if err != nil {
+		return nil, err
+	}
+	revoked := mcp.RevokedAgents(st, info.ActiveTokens)
+	for id := range revoked {
+		if !r.revoked[id] {
+			// The board is newer than the room info: this can be an agent that joined in between. So the
+			// info is read once more, which happens only once for every agent that was revoked.
+			if info, err = r.fetchInfo(ctx); err != nil {
+				return nil, err
+			}
+			revoked = mcp.RevokedAgents(st, info.ActiveTokens)
+			break
+		}
+	}
+	r.revoked = revoked
+	return st, nil
+}
+
+// Revoked returns the member ids of the revoked agents, as of the last Load.
+func (r *Room) Revoked() map[string]bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.revoked
 }
 
 // Append encrypts p and posts it with a fresh 16-byte event id; a retry sends the same id. When it

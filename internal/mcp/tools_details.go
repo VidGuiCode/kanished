@@ -76,7 +76,7 @@ func (t *Tools) AssignCard(ctx context.Context, in AssignCardInput) (string, err
 		}
 	}
 	for _, ref := range in.Remove {
-		id, _, err := t.resolveMember(st, ref)
+		id, err := t.resolveAssigned(st, card, ref)
 		if err != nil {
 			return "", err
 		}
@@ -85,6 +85,7 @@ func (t *Tools) AssignCard(ctx context.Context, in AssignCardInput) (string, err
 			final = removeString(final, id)
 		}
 	}
+	note := archivedNote(card)
 	s := &steps{}
 	joined := false
 	if self && t.needsSelfJoin(st) {
@@ -106,18 +107,18 @@ func (t *Tools) AssignCard(ctx context.Context, in AssignCardInput) (string, err
 		}
 		s.done = fmt.Sprintf("Made %d of %d assignment changes to card %s", len(adds)+i+1, total, cid)
 	}
-	answer := page{max: t.maxText()}
+	answer := page{max: t.maxText(), gone: t.rc.Revoked()}
 	names := answer.items(", ", len(final), func(i int) string {
 		if joined && final[i] == t.id.MemberID() {
 			return "Agent"
 		}
-		return listed(memberName(st, final[i]))
+		return answer.listedMember(st, final[i])
 	})
 	text := fmt.Sprintf("Card %s is now assigned to: %s.", cid, orNone(names, "nobody"))
 	if joined {
 		text += selfJoinNote
 	}
-	return text, nil
+	return text + note, nil
 }
 
 // removeString returns ids without id.
@@ -314,13 +315,14 @@ func (t *Tools) SetLabels(ctx context.Context, in SetLabelsInput) (string, error
 			names = append(names, listed(p.name))
 		}
 	}
+	note := archivedNote(card)
 	s := &steps{}
 	n := 0
 	ok := func() { n++; s.done = fmt.Sprintf("Made %s to card %s", plural(n, "label change"), cid) }
 	if what, err := t.applyLabels(ctx, cid, picks, current, ok); err != nil {
 		return "", s.fail(what, err)
 	}
-	return fmt.Sprintf("Labels of card %s: %s.", cid, orNone(strings.Join(names, ", "), "none")), nil
+	return fmt.Sprintf("Labels of card %s: %s.", cid, orNone(strings.Join(names, ", "), "none")) + note, nil
 }
 
 // UpdateChecklist answers update_checklist.
@@ -348,6 +350,7 @@ func (t *Tools) UpdateChecklist(ctx context.Context, in UpdateChecklistInput) (s
 	// The counts come from the loaded card before anything is posted: Load's state may change
 	// under the tool once events are appended (RoomClient contract).
 	done, total := plan.result(card)
+	note := archivedNote(card)
 	if err := t.runChecklist(ctx, cid, card, plan); err != nil {
 		return "", err
 	}
@@ -356,7 +359,7 @@ func (t *Tools) UpdateChecklist(ctx context.Context, in UpdateChecklistInput) (s
 		ids = " (" + strings.Join(plan.addIDs, ", ") + ")"
 	}
 	return fmt.Sprintf("Checklist of card %s: added %d%s, checked %d, unchecked %d, removed %d. Now %d/%d done.",
-		cid, len(plan.addIDs), ids, len(plan.check), len(plan.uncheck), len(plan.remove), done, total), nil
+		cid, len(plan.addIDs), ids, len(plan.check), len(plan.uncheck), len(plan.remove), done, total) + note, nil
 }
 
 // checklistPlan is a checked update_checklist call.
@@ -485,7 +488,7 @@ func (t *Tools) AddComment(ctx context.Context, in AddCommentInput) (string, err
 	if err != nil {
 		return "", err
 	}
-	cid, _, err := findCard(st, in.CardID)
+	cid, card, err := findCard(st, in.CardID)
 	if err != nil {
 		return "", err
 	}
@@ -499,11 +502,12 @@ func (t *Tools) AddComment(ctx context.Context, in AddCommentInput) (string, err
 	if err != nil {
 		return "", err
 	}
+	note := archivedNote(card)
 	// Comments are stored unchanged (PROTOCOL.md §4.3 "Trimming"): the text is sent as written.
 	if _, err := t.post(ctx, events.TypeCommentAdded, events.CommentAdded{CardID: cid, CommentID: commentID, Text: in.Text}); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("Added comment %s to card %s.", commentID, cid), nil
+	return fmt.Sprintf("Added comment %s to card %s.", commentID, cid) + note, nil
 }
 
 // AddDependency answers add_dependency.
@@ -521,7 +525,7 @@ func (t *Tools) AddDependency(ctx context.Context, in DependencyInput) (string, 
 	if cleanID(in.BlockedBy) == "" {
 		return "", errMissing("blockedBy")
 	}
-	bid, _, err := findCard(st, in.BlockedBy)
+	bid, blocker, err := findCard(st, in.BlockedBy)
 	if err != nil {
 		return "", err
 	}
@@ -533,10 +537,18 @@ func (t *Tools) AddDependency(ctx context.Context, in DependencyInput) (string, 
 	case st.WouldCreateCycle(cid, bid):
 		return "", toolErrorf("That would create a cycle: %s already depends on %s.", bid, cid)
 	}
+	text := fmt.Sprintf("Card %s is now blocked by %s.", cid, bid)
+	switch {
+	case blocker.Archived:
+		text = fmt.Sprintf("Card %s now lists %s as a blocker, but %s is archived, so it does not block now.", cid, bid, bid)
+	case !blocksNow(st, bid):
+		text = fmt.Sprintf("Card %s now lists %s as a blocker, but %s is in a done column, so it does not block now.", cid, bid, bid)
+	}
+	text += archivedNote(card)
 	if _, err := t.post(ctx, events.TypeDependencyAdded, events.DependencyAdded{CardID: cid, BlockedBy: bid}); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("Card %s is now blocked by %s.", cid, bid), nil
+	return text, nil
 }
 
 // RemoveDependency answers remove_dependency. The blocker may be a deleted card.
@@ -558,8 +570,9 @@ func (t *Tools) RemoveDependency(ctx context.Context, in DependencyInput) (strin
 	if !containsID(card.BlockedBy, bid) {
 		return "", toolErrorf("Card %s is not blocked by %s.", cid, bid)
 	}
+	note := archivedNote(card)
 	if _, err := t.post(ctx, events.TypeDependencyRemoved, events.DependencyRemoved{CardID: cid, BlockedBy: bid}); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("Card %s is no longer blocked by %s.", cid, bid), nil
+	return fmt.Sprintf("Card %s is no longer blocked by %s.", cid, bid) + note, nil
 }

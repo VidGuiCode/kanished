@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -37,7 +38,8 @@ type roomInfoResponse struct {
 	SizeBytes          int64         `json:"sizeBytes"`
 	FormatVersion      int           `json:"formatVersion"`
 	LinkVersions       *linkVersJSON `json:"linkVersions,omitempty"`
-	Rights             string        `json:"rights,omitempty"` // only when the caller is an API token
+	Rights             string        `json:"rights,omitempty"`       // only when the caller is an API token
+	ActiveTokens       []string      `json:"activeTokens,omitempty"` // as above: the ids of the room's active tokens
 }
 
 // linkVersJSON is the linkVersions block of the room info (owner only, PROTOCOL.md §6.1).
@@ -192,8 +194,13 @@ func (s *Server) handleRoomInfo(w http.ResponseWriter, r *http.Request) {
 		since = &m.WebConnectorSince
 	}
 	rights := ""
+	var active []string
 	if cred.TokenID != "" {
 		rights = cred.Rights
+		if active, err = s.activeTokens(r.Context(), roomID); err != nil {
+			s.writeStoreError(w, err)
+			return
+		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, roomInfoResponse{
 		RoomID:             m.ID,
@@ -213,7 +220,22 @@ func (s *Server) handleRoomInfo(w http.ResponseWriter, r *http.Request) {
 		FormatVersion: s.formatVersion,
 		LinkVersions:  lvs,
 		Rights:        rights,
+		ActiveTokens:  active,
 	})
+}
+
+// activeTokens returns the ids of the room's active API tokens, never nil. The tools of an agent use them
+// to mark the members whose token was revoked.
+func (s *Server) activeTokens(ctx context.Context, roomID string) ([]string, error) {
+	list, err := s.st.Tokens(ctx, roomID)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(list))
+	for _, t := range list {
+		ids = append(ids, t.ID)
+	}
+	return ids, nil
 }
 
 func dailyWait(retry time.Duration) string {

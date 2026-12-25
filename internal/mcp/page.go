@@ -26,7 +26,8 @@ const errorItems = 8 << 10
 // large board is never built as one text first.
 type page struct {
 	strings.Builder
-	max int // in bytes; 0: no limit
+	max  int             // in bytes; 0: no limit
+	gone map[string]bool // the revoked agents, whose names get a mark
 }
 
 // pageParts divides a page: every section has to end at a certain part of it, so one long section leaves

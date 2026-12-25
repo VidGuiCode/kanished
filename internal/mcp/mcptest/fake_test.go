@@ -36,6 +36,10 @@ func TestFakeRoomAppend(t *testing.T) {
 	if f.Limits().MaxCardsPerRoom != 7 {
 		t.Fatalf("limits: %+v", f.Limits())
 	}
+	f.Gone = map[string]bool{FixtureAgent: true}
+	if !f.Revoked()[FixtureAgent] {
+		t.Fatal("Revoked is not Gone")
+	}
 	if f.State() != st {
 		t.Fatal("State is not the loaded state")
 	}

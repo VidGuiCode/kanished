@@ -9,7 +9,9 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync/atomic"
 	"syscall"
+	"time"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -27,8 +29,12 @@ func (nopWriteCloser) Close() error { return nil }
 // runMCP is `kanished mcp`: the MCP bridge on stdin/stdout (PROTOCOL.md §9, FR-MCP-03). stdout is
 // the MCP channel, so everything else — usage, errors, logs — goes to stderr. The token comes from
 // --token or KANISHED_TOKEN and is never printed. The variable is the better place: every account on
-// the machine can read the arguments of a running program, only its owner the environment. Exit codes: 0 when the session ends (stdin
-// closed), 1 on a runtime error, 2 on a usage or token error.
+// the machine can read the arguments of a running program, only its owner the environment.
+//
+// When the board cannot be opened at the start (the token was revoked, the server is not there), the
+// reason goes to stderr and the MCP server runs all the same, so that the client can show it: see
+// mcp.NewWaitingServer. Exit codes: 0 when the session ends (stdin closed), 1 on a runtime error or when
+// the board could not be opened until then, 2 on a usage or token error.
 func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) int {
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	fs.SetOutput(io.Discard) // its errors repeat the argument
@@ -73,12 +79,20 @@ func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv fun
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	id, err := room.Identity(ctx)
-	if err != nil {
+	opts := mcp.Options{Version: version, Logger: log}
+	var server *mcpsdk.Server
+	var opened atomic.Bool
+	if id, err := firstIdentity(ctx, room); err == nil {
+		opened.Store(true)
+		server = mcp.NewServer(room, id, opts)
+	} else {
 		fmt.Fprintf(stderr, "kanished mcp: %s\n", identitySentence(err))
-		return 1
+		server = mcp.NewWaitingServer(room, err, func(ctx context.Context) (mcp.Identity, error) {
+			id, err := room.Identity(ctx)
+			opened.Store(err == nil)
+			return id, err
+		}, opts)
 	}
-	server := mcp.NewServer(room, id, mcp.Options{Version: version, Logger: log})
 	t := &mcpsdk.IOTransport{Reader: io.NopCloser(stdin), Writer: nopWriteCloser{stdout}}
 	if err := server.Run(ctx, t); err != nil && !sessionEnded(err) {
 		if ctx.Err() != nil {
@@ -87,7 +101,21 @@ func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv fun
 		log.Error("mcp session failed", "error", err)
 		return 1
 	}
+	if !opened.Load() {
+		return 1 // the reason is on stderr
+	}
 	return 0
+}
+
+// startTime is how long the start waits for the server before the MCP client gets its first answer: a
+// client gives up after a time of its own, often 30 seconds. A variable only so a test can lower it.
+var startTime = 10 * time.Second
+
+// firstIdentity asks the server for the rights of the token.
+func firstIdentity(ctx context.Context, room *bridge.Room) (mcp.Identity, error) {
+	ctx, cancel := context.WithTimeout(ctx, startTime)
+	defer cancel()
+	return room.Identity(ctx)
 }
 
 // sessionEnded reports the errors of a normal end: the client closed stdin.

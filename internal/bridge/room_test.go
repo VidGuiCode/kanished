@@ -40,6 +40,7 @@ type fakeAPI struct {
 	snapBlob   *string
 	older      map[int64]string // snapshots behind the newest one, by upToSeq
 	first      int64            // the oldest stored seq (0 → 1): the events before it were compacted
+	active     []string         // activeTokens of the room info (nil leaves it out, as an older server does)
 	format     int              // formatVersion of the room info (0 leaves it out)
 	snapStatus int              // the answer of PUT snapshot (0 → 204)
 	snapBody   string           // the body of that answer ("" → the server's JSON error)
@@ -63,6 +64,9 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"limits": map[string]any{"maxCardsPerRoom": 50, "maxColumnsPerBoard": 7, "maxRoomSize": 1}, "sizeBytes": 3}
 		if f.rights != "" {
 			info["rights"] = f.rights
+		}
+		if f.active != nil {
+			info["activeTokens"] = f.active
 		}
 		if f.format != 0 {
 			info["formatVersion"] = f.format
@@ -719,5 +723,90 @@ func TestNeverDeletesRoom(t *testing.T) {
 		if strings.HasPrefix(m, "DELETE") {
 			t.Fatalf("the bridge sent %s", m)
 		}
+	}
+}
+
+// joined is the member.joined of an agent.
+func joined(tokenID string) events.Payload {
+	return events.Payload{V: 1, Type: events.TypeMemberJoined, By: "memberAna01", At: 1,
+		Data: fmt.Appendf(nil, `{"memberId":"tok_%s","name":"Agent","kind":"agent"}`, tokenID)}
+}
+
+// infos counts the requests for the room info.
+func (f *fakeAPI) infos() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, m := range f.methods {
+		if m == "GET /api/v1/rooms/"+testRoomID {
+			n++
+		}
+	}
+	return n
+}
+
+// TestRevokedAgents: the room info of a load says which agents are revoked. Only a new one costs one
+// more request, once.
+func TestRevokedAgents(t *testing.T) {
+	f := newFakeAPI("edit")
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	tok := testToken(t, srv.URL)
+	f.seed(t, tok.Key, 1)
+	for _, id := range []string{"tokenAAAAAA", "tokenBBBBBB", "tokenCCCCCC"} {
+		f.add(t, tok.Key, joined(id))
+	}
+	r, _ := newTestRoom(t, srv, tok, nil)
+	step := func(name string, active []string, infos int, want ...string) {
+		t.Helper()
+		f.mu.Lock()
+		f.active = active
+		f.mu.Unlock()
+		before := f.infos()
+		if _, err := r.Load(t.Context()); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		got := r.Revoked()
+		if len(got) != len(want) || f.infos()-before != infos {
+			t.Fatalf("%s: revoked %v after %d requests, want %v after %d", name, got, f.infos()-before, want, infos)
+		}
+		for _, id := range want {
+			if !got["tok_"+id] {
+				t.Fatalf("%s: revoked %v, want %v", name, got, want)
+			}
+		}
+	}
+	step("an older server", nil, 1)
+	step("all are active", []string{"tokenAAAAAA", "tokenBBBBBB", "tokenCCCCCC"}, 1)
+	step("one was revoked", []string{"tokenAAAAAA", "tokenCCCCCC"}, 2, "tokenBBBBBB")
+	step("the same", []string{"tokenAAAAAA", "tokenCCCCCC"}, 1, "tokenBBBBBB")
+	step("another one", []string{"tokenAAAAAA"}, 2, "tokenBBBBBB", "tokenCCCCCC")
+	step("a restored backup", []string{"tokenAAAAAA", "tokenBBBBBB"}, 1, "tokenCCCCCC")
+}
+
+// TestAgentThatJoinsDuringLoad: a token that is made between the room info and the events is not taken
+// for a revoked one.
+func TestAgentThatJoinsDuringLoad(t *testing.T) {
+	api := newFakeAPI("edit")
+	tok := testToken(t, "")
+	made := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !made && strings.HasSuffix(r.URL.Path, "/events") {
+			made = true
+			api.mu.Lock()
+			api.active = append(api.active, "tokenBBBBBB")
+			api.mu.Unlock()
+			api.add(t, tok.Key, joined("tokenBBBBBB"))
+		}
+		api.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	tok.URL = srv.URL
+	api.seed(t, tok.Key, 1)
+	api.active = []string{"tokenAAAAAA"}
+	r, _ := newTestRoom(t, srv, tok, nil)
+	st, err := r.Load(t.Context())
+	if err != nil || len(st.Members) != 1 || len(r.Revoked()) != 0 {
+		t.Fatalf("%v, members %v, revoked %v", err, st.Members, r.Revoked())
 	}
 }

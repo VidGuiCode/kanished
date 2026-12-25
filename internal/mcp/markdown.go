@@ -18,6 +18,11 @@ func fmtTime(ms int64) string {
 	return time.UnixMilli(ms).UTC().Format("2006-01-02 15:04 UTC")
 }
 
+// notSetNote stands once in get_board, because its card lines name only the facts that are set, and of the
+// blockers only those that block now.
+const notSetNote = "A card line without a priority, date, assignee, label or checklist means that the card has none; " +
+	"without a blocker, that nothing blocks it now."
+
 // plural returns "1 card" or "N cards".
 func plural(n int, word string) string {
 	if n == 1 {
@@ -55,17 +60,18 @@ func archivedCount(st *events.State) int {
 // BoardMarkdown is the get_board answer: every column with its cards in board order, then the
 // members and the labels. today is YYYY-MM-DD (for "overdue").
 func BoardMarkdown(st *events.State, id Identity, today string, includeArchived bool) string {
-	return boardMarkdown(st, id, today, "", includeArchived, 0)
+	return boardMarkdown(st, id, nil, today, "", includeArchived, 0)
 }
 
 // boardMarkdown is BoardMarkdown with a limit in bytes (0: none). The cards get three quarters of it.
-// zone stands behind the date of today.
-func boardMarkdown(st *events.State, id Identity, today, zone string, includeArchived bool, limit int) string {
-	b := page{max: limit}
+// zone stands behind the date of today, a mark behind the names of the agents in gone.
+func boardMarkdown(st *events.State, id Identity, gone map[string]bool, today, zone string, includeArchived bool, limit int) string {
+	b := page{max: limit, gone: gone}
 	const cardsEnd, membersEnd = pageParts * 3 / 4, pageParts - 1
 	fmt.Fprintf(&b, "# %s\n\n", inline(st.Name))
 	fmt.Fprintf(&b, "Last change: #%d · Today: %s%s · You are: %s (`%s`)\n",
-		st.LastSeq, today, zone, inlineMember(st, id.MemberID()), id.MemberID())
+		st.LastSeq, today, zone, b.inlineMember(st, id.MemberID()), id.MemberID())
+	b.WriteString(notSetNote + "\n")
 	for i, col := range st.Columns {
 		if b.left(cardsEnd) == 0 {
 			b.WriteString("\n")
@@ -96,10 +102,10 @@ func boardMarkdown(st *events.State, id Identity, today, zone string, includeArc
 		b.writeArchived(st, today, cardsEnd)
 	}
 	b.WriteString("\n## Members\n")
-	members := sortedMembers(st)
+	members := sortedMembers(st, gone)
 	b.rows(len(members), membersEnd, "member", func(i int) string {
 		m := st.Members[members[i]]
-		return fmt.Sprintf("- %s (`%s`, %s)\n", inline(m.Name), members[i], m.Kind)
+		return fmt.Sprintf("- %s (`%s`, %s)\n", b.inlineMember(st, members[i]), members[i], m.Kind)
 	})
 	b.WriteString("- any agent (`ai`)\n")
 	if len(st.Labels) > 0 {
@@ -148,7 +154,7 @@ func (p *page) cardLine(st *events.State, cid string, c *events.Card, today stri
 		parts = append(parts, due)
 	}
 	if len(c.Assignees) > 0 {
-		parts = append(parts, "assigned: "+p.items(", ", len(c.Assignees), func(i int) string { return listed(memberName(st, c.Assignees[i])) }))
+		parts = append(parts, "assigned: "+p.items(", ", len(c.Assignees), func(i int) string { return p.listedMember(st, c.Assignees[i]) }))
 	}
 	if len(c.Labels) > 0 {
 		parts = append(parts, "labels: "+p.items(", ", len(c.Labels), func(i int) string { return labelName(st, c.Labels[i]) }))
@@ -191,8 +197,15 @@ func checklistDone(c *events.Card) int {
 	return n
 }
 
-// inlineMember is memberName for a Markdown line.
-func inlineMember(st *events.State, id string) string { return inline(memberName(st, id)) }
+// inlineMember is memberName for a Markdown line, with the mark of a revoked agent.
+func (p *page) inlineMember(st *events.State, id string) string {
+	return inline(memberName(st, id)) + markOfMember(p.gone, id)
+}
+
+// listedMember is inlineMember for a list of names.
+func (p *page) listedMember(st *events.State, id string) string {
+	return listed(memberName(st, id)) + markOfMember(p.gone, id)
+}
 
 // labelName is a label's name in a list, or its id when the label is unknown.
 func labelName(st *events.State, lid string) string {
@@ -210,10 +223,14 @@ func columnTitle(st *events.State, colID string) string {
 	return "a deleted column"
 }
 
-// sortedMembers returns the member ids ordered by name (case-insensitive), then by id.
-func sortedMembers(st *events.State) []string {
+// sortedMembers returns the member ids ordered by name (case-insensitive), then by id. The agents in gone
+// stand last.
+func sortedMembers(st *events.State, gone map[string]bool) []string {
 	ids := sortedKeys(st.Members)
 	sort.SliceStable(ids, func(i, j int) bool {
+		if gone[ids[i]] != gone[ids[j]] {
+			return gone[ids[j]]
+		}
 		return strings.ToLower(st.Members[ids[i]].Name) < strings.ToLower(st.Members[ids[j]].Name)
 	})
 	return ids
@@ -233,16 +250,16 @@ func sortedKeys[V any](m map[string]V) []string {
 // and a comment are put verbatim under their own heading, never into the fact lines. Titles, names
 // and checklist items stay on their one line (inline). An unknown card gives "".
 func CardMarkdown(st *events.State, cardID, today string) string {
-	return cardMarkdown(st, cardID, today, 0)
+	return cardMarkdown(st, cardID, nil, today, 0)
 }
 
-// cardMarkdown is CardMarkdown with a limit in bytes (0: none).
-func cardMarkdown(st *events.State, cardID, today string, limit int) string {
+// cardMarkdown is CardMarkdown with a limit in bytes (0: none) and a mark behind the agents in gone.
+func cardMarkdown(st *events.State, cardID string, gone map[string]bool, today string, limit int) string {
 	c, ok := st.Cards[cardID]
 	if !ok || c == nil {
 		return ""
 	}
-	b := page{max: limit}
+	b := page{max: limit, gone: gone}
 	fmt.Fprintf(&b, "# %s\n\n", inline(c.Title))
 	fmt.Fprintf(&b, "- **Card:** `%s`\n", cardID)
 	fmt.Fprintf(&b, "- **Column:** %s (`%s`)\n", inline(columnTitle(st, c.ColumnID)), c.ColumnID)
@@ -263,7 +280,7 @@ func cardMarkdown(st *events.State, cardID, today string, limit int) string {
 	if blocks := blockedCards(st, cardID); len(blocks) > 0 {
 		fmt.Fprintf(&b, "- **Blocks:** %s\n", b.items(", ", len(blocks), func(i int) string { return cardRef(st, blocks[i]) }))
 	}
-	fmt.Fprintf(&b, "- **Created:** by %s, %s\n", inlineMember(st, c.CreatedBy), fmtTime(c.CreatedAt))
+	fmt.Fprintf(&b, "- **Created:** by %s, %s\n", b.inlineMember(st, c.CreatedBy), fmtTime(c.CreatedAt))
 	b.writeCardSections(st, c)
 	return strings.TrimSuffix(b.String(), "\n")
 }
@@ -322,7 +339,7 @@ func (p *page) writeComments(st *events.State, c *events.Card) {
 			edited = " · edited"
 		}
 		one := page{max: p.max}
-		fmt.Fprintf(&one, "\n**%s** · %s%s · `%s`\n\n", inlineMember(st, cm.By), fmtTime(cm.At), edited, cm.CommentID)
+		fmt.Fprintf(&one, "\n**%s** · %s%s · `%s`\n\n", p.inlineMember(st, cm.By), fmtTime(cm.At), edited, cm.CommentID)
 		one.text(cm.Text, one.left(pageParts/8)-200) // 200: for the words that it was cut
 		if free -= one.Len(); free < 0 {
 			p.WriteString("\n")
@@ -349,7 +366,7 @@ func (p *page) writeHistory(st *events.State, c *events.Card) {
 		p.WriteString("_None._\n")
 	}
 	for _, e := range h {
-		fmt.Fprintf(p, "- #%d · %s · %s · %s\n", e.Seq, fmtTime(e.At), inlineMember(st, e.By), p.eventType(e.Type))
+		fmt.Fprintf(p, "- #%d · %s · %s · %s\n", e.Seq, fmtTime(e.At), p.inlineMember(st, e.By), p.eventType(e.Type))
 	}
 }
 
@@ -394,7 +411,7 @@ func cardDates(st *events.State, cid string, c *events.Card, today string) strin
 // cardAssigned is "Ana (`id`), any agent (`ai`)" or "nobody".
 func (p *page) cardAssigned(st *events.State, c *events.Card) string {
 	return orNone(p.items(", ", len(c.Assignees), func(i int) string {
-		return fmt.Sprintf("%s (`%s`)", listed(memberName(st, c.Assignees[i])), c.Assignees[i])
+		return fmt.Sprintf("%s (`%s`)", p.listedMember(st, c.Assignees[i]), c.Assignees[i])
 	}), "nobody")
 }
 

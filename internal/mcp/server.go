@@ -69,12 +69,67 @@ func ptr[T any](v T) *T { return &v }
 func NewServer(rc RoomClient, id Identity, opts Options) *mcpsdk.Server {
 	log := orDiscard(opts.Logger)
 	s := newSDKServer(opts.Version, &mcpsdk.ServerOptions{Instructions: serverInstructions, Logger: log})
-	t := NewTools(rc, id, opts.Now, log)
+	addOneBoard(s, NewTools(rc, id, opts.Now, log))
+	return s
+}
+
+// NewWaitingServer is NewServer for a board that could not be opened when the program started, for the
+// reason in cause. An MCP client shows no more than "Connection closed" for a program that ends then, so
+// the server starts all the same and says the reason in its instructions and in the answer of every tool.
+// Each tool call asks identity again until it works; from then on the tools work as those of NewServer.
+func NewWaitingServer(rc RoomClient, cause error, identity func(context.Context) (Identity, error), opts Options) *mcpsdk.Server {
+	log := orDiscard(opts.Logger)
+	s := newSDKServer(opts.Version, &mcpsdk.ServerOptions{Logger: log, Instructions: "The board could not be opened when this " +
+		"program started: " + clientError(cause, nil).Error() + " Every tool tries again and gives the reason when it still " +
+		"does not work. Tell that reason to the person.\n\n" + serverInstructions})
+	t := NewTools(rc, Identity{}, opts.Now, log)
+	addOneBoard(s, t)
+	s.AddReceivingMiddleware(t.identityFirst(identity)) // runs before the others
+	return s
+}
+
+// addOneBoard adds the tools of one board to a server.
+func addOneBoard(s *mcpsdk.Server, t *Tools) {
 	for _, d := range toolDefs() {
-		d.add(s, d.one, log, func(ctx context.Context, _, _ string, call toolCall) (string, error) { return call(ctx, t) })
+		d.add(s, d.one, t.log, func(ctx context.Context, _, _ string, call toolCall) (string, error) { return call(ctx, t) })
 	}
 	s.AddReceivingMiddleware(t.boardArgument)
-	return s
+}
+
+// identityFirst finds out who calls before the first tool runs, and answers with the reason as long as
+// that fails.
+func (t *Tools) identityFirst(identity func(context.Context) (Identity, error)) mcpsdk.Middleware {
+	known := false // guarded by t.mu
+	ask := func(ctx context.Context) error {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		if known {
+			return nil
+		}
+		id, err := identity(ctx)
+		if err != nil {
+			return clientError(err, t.log)
+		}
+		t.id, known = id, true
+		return nil
+	}
+	return func(next mcpsdk.MethodHandler) mcpsdk.MethodHandler {
+		return func(ctx context.Context, method string, req mcpsdk.Request) (mcpsdk.Result, error) {
+			if _, ok := req.(*mcpsdk.CallToolRequest); ok {
+				if err := ask(ctx); err != nil {
+					return errorResult(err), nil
+				}
+			}
+			return next(ctx, method, req)
+		}
+	}
+}
+
+// errorResult is the result of a tool that failed before it ran.
+func errorResult(err error) *mcpsdk.CallToolResult {
+	res := &mcpsdk.CallToolResult{}
+	res.SetError(err)
+	return res
 }
 
 // NewBoardsServer returns an MCP server whose tools work on the boards of src: list_boards lists them,
@@ -226,9 +281,7 @@ func (t *Tools) boardArgument(next mcpsdk.MethodHandler) mcpsdk.MethodHandler {
 			return next(ctx, method, req)
 		}
 		if _, err := noPanic(call.Params.Name, t.log, func() (string, error) { return "", t.onlyBoard(ctx, board) }); err != nil {
-			res := &mcpsdk.CallToolResult{}
-			res.SetError(err)
-			return res, nil
+			return errorResult(err), nil
 		}
 		call.Params.Arguments = rest
 		return next(ctx, method, req)

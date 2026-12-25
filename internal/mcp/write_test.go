@@ -100,7 +100,7 @@ func TestWriteToolsRefuseReadToken(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: protocol error %v", name, err)
 		}
-		if !r.IsError || textOf(t, r) != "This token is read-only." {
+		if !r.IsError || textOf(t, r) != "This token is read-only. Its rights cannot be changed: a person who can edit this board can create a new token with Read and edit in Kanished, under Room > API tokens." {
 			t.Errorf("%s: isError %v %q", name, r.IsError, textOf(t, r))
 		}
 	}
@@ -167,7 +167,7 @@ func TestCreateCard(t *testing.T) {
 		{"card limit", func(_ *testing.T, f *mcptest.FakeRoom) { f.Lim = events.Limits{MaxCardsPerRoom: 7} },
 			mcp.CreateCardInput{Title: "x", Column: "To do"}, "Card limit reached (7/7) for this room, archived cards included. Agents cannot make room: a person must delete cards for good in the web app."},
 		{"column limit", func(t *testing.T, f *mcptest.FakeRoom) { setColumnLimit(t, f, "c0lTodo0001", 3) },
-			mcp.CreateCardInput{Title: "x", Column: "To do"}, "Column limit reached (3/3) in To do."},
+			mcp.CreateCardInput{Title: "x", Column: "To do"}, "Column limit reached (3/3) in To do. Move or archive a card of that column first, or ask a person to raise its limit."},
 		{"unknown column", nil, mcp.CreateCardInput{Title: "x", Column: "Later"},
 			"Column \"Later\" not found. Columns: To do (`c0lTodo0001`), Doing (`c0lDoing001`), Done (`c0lDone0001`)."},
 		{"start after due", nil, mcp.CreateCardInput{Title: "x", Column: "To do", StartDate: sp("2026-12-05"), DueDate: sp("2026-12-01")},
@@ -237,7 +237,7 @@ func TestMoveCard(t *testing.T) {
 		{"unknown card", mcp.MoveCardInput{CardID: "zzz", Column: "Doing"}, "Card zzz not found. Use get_board to see card ids."},
 		{"no card id", mcp.MoveCardInput{Column: "Doing"}, "cardId is required."},
 		{"no column", mcp.MoveCardInput{CardID: "c4rd0000002"}, "column is required."},
-		{"into a full column", mcp.MoveCardInput{CardID: "c4rd0000003", Column: "To do"}, "Column limit reached (3/3) in To do."},
+		{"into a full column", mcp.MoveCardInput{CardID: "c4rd0000003", Column: "To do"}, "Column limit reached (3/3) in To do. Move or archive a card of that column first, or ask a person to raise its limit."},
 	}
 	for _, c := range bad {
 		t.Run(c.name, func(t *testing.T) {
@@ -720,13 +720,13 @@ func TestRestoreIntoFullColumn(t *testing.T) {
 	f, tools := fixtureTools(t)
 	setColumnLimit(t, f, "c0lTodo0001", 3) // 3 cards; c4rd0000005 is archived in it
 	_, err := tools.ArchiveCard(t.Context(), mcp.ArchiveCardInput{CardID: "c4rd0000005", Restore: true})
-	wantErr(t, f, err, "Column limit reached (3/3) in To do.")
+	wantErr(t, f, err, "Column limit reached (3/3) in To do. Move or archive a card of that column first, or ask a person to raise its limit.")
 
 	f, tools = fixtureTools(t)
 	setColumnLimit(t, f, "c0lTodo0001", 3)
 	ana(t, f, events.TypeColumnDeleted, `{"columnId":"c0lDoing001"}`)
 	_, err = tools.ArchiveCard(t.Context(), mcp.ArchiveCardInput{CardID: "c4rd0000003", Restore: true})
-	wantErr(t, f, err, "Column limit reached (3/3) in To do.")
+	wantErr(t, f, err, "Column limit reached (3/3) in To do. Move or archive a card of that column first, or ask a person to raise its limit.")
 
 	setColumnLimit(t, f, "c0lTodo0001", 4)
 	if text, err := tools.ArchiveCard(t.Context(), mcp.ArchiveCardInput{CardID: "c4rd0000003", Restore: true}); err != nil || text != "Restored card c4rd0000003 to To do." {
@@ -766,7 +766,7 @@ func TestNextTaskText(t *testing.T) {
 	}
 	_, tools = otherRoom(t)
 	text, err = tools.NextTask(context.Background(), mcp.NextTaskInput{})
-	if err != nil || text != "No unblocked task for you." {
+	if err != nil || text != "No unblocked task for you. Only cards assigned to this token (`tok_n0tAMemb3r1`) or to any agent were looked at, not the cards of people: get_board shows them." {
 		t.Fatalf("%q %v", text, err)
 	}
 	f.Err = mcp.ErrRoomNotFound

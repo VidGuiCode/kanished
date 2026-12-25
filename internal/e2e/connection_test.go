@@ -82,7 +82,7 @@ func TestTwoBoards(t *testing.T) {
 			}
 			wantIn(t, "the question", text, append(boards, "ask the person")...)
 		}
-		if text := a.refused(t, w.heron, "create_card", newCard("Nowhere", w.heron.name)); text != readOnly {
+		if text := a.refused(t, w.heron, "create_card", newCard("Nowhere", w.heron.name)); text != readOnly[true] {
 			t.Errorf("a board to read: %s", text)
 		}
 		wantIn(t, "get_board by id", a.ok(t, w.heron, "get_board", fields{"board": w.heron.id}), "# "+w.heron.name)
@@ -104,7 +104,7 @@ func TestTwoBoards(t *testing.T) {
 		}
 	}
 	w.both(t, func(t *testing.T, a *agent) {
-		if text := a.refused(t, w.lynx, "create_card", newCard("Nowhere", w.lynx.id)); text != readOnly {
+		if text := a.refused(t, w.lynx, "create_card", newCard("Nowhere", w.lynx.id)); text != readOnly[true] {
 			t.Errorf("the board that was to edit: %s", text)
 		}
 		a.create(t, w.heron, newCard("Now to edit", w.heron.id))

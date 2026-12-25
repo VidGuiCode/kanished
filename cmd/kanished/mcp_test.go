@@ -7,13 +7,17 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	neturl "net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -446,7 +450,7 @@ func TestRunMCPReadToken(t *testing.T) {
 	tok := room.newToken(t, "read")
 	cs, done := bridgeSession(t, []string{"--token", tok.String()}, noEnv, io.Discard, &syncBuf{})
 	text, isErr := callText(t, cs, "create_card", map[string]any{"title": "x", "column": "To do"})
-	if !isErr || text != "This token is read-only." {
+	if !isErr || text != "This token is read-only. Its rights cannot be changed: a person who can edit this board can create a new token with Read and edit in Kanished, under Room > API tokens." {
 		t.Fatalf("create_card with a read token: %v %s", isErr, text)
 	}
 	_ = cs.Close()
@@ -468,4 +472,103 @@ func TestRunMCPRevokedAtStart(t *testing.T) {
 	if !strings.HasPrefix(errOut.String(), "kanished mcp: This token is not valid anymore") || out.Len() != 0 {
 		t.Fatalf("stderr %q stdout %q", errOut.String(), out.String())
 	}
+}
+
+// wantExit closes the session and checks how the program ends.
+func wantExit(t *testing.T, cs *mcpsdk.ClientSession, done chan int, want int) {
+	t.Helper()
+	_ = cs.Close()
+	select {
+	case code := <-done:
+		if code != want {
+			t.Fatalf("exit %d, want %d", code, want)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("runMCP did not end after stdin closed")
+	}
+}
+
+// TestRunMCPSaysWhyRevoked: an MCP client gets the reason, not only a closed connection.
+func TestRunMCPSaysWhyRevoked(t *testing.T) {
+	room, _ := newE2ERoom(t)
+	tok := room.newToken(t, "edit")
+	if code := room.call(t, "DELETE", "/api/v1/rooms/"+room.id+"/tokens/"+tok.TokenID, room.edit, nil, nil); code != 204 {
+		t.Fatalf("revoke: %d", code)
+	}
+	const why = "This token is not valid anymore: it was revoked, or the room was burned or has expired."
+	stderr := &syncBuf{}
+	cs, done := bridgeSession(t, []string{"--token", tok.String()}, noEnv, io.Discard, stderr)
+	if got := cs.InitializeResult().Instructions; !strings.HasPrefix(got, "The board could not be opened when this program started: "+why) {
+		t.Errorf("instructions: %s", got)
+	}
+	if tools, err := cs.ListTools(t.Context(), nil); err != nil || len(tools.Tools) != 17 {
+		t.Fatalf("tools/list: %v", err)
+	}
+	for _, name := range []string{"get_board", "next_task", "list_boards"} {
+		if text, isErr := callText(t, cs, name, nil); !isErr || text != why {
+			t.Errorf("%s: %v %s", name, isErr, text)
+		}
+	}
+	wantExit(t, cs, done, 1)
+	if stderr.String() != "kanished mcp: "+why+"\n" {
+		t.Errorf("stderr %q", stderr.String())
+	}
+}
+
+// TestRunMCPServerComesBack: a server that was not there at the start is tried again by the next call.
+func TestRunMCPServerComesBack(t *testing.T) {
+	was := startTime
+	startTime = 100 * time.Millisecond
+	t.Cleanup(func() { startTime = was })
+	room, url := newE2ERoom(t)
+	tok := room.newToken(t, "edit")
+	var up atomic.Bool
+	gate := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !up.Load() {
+			<-r.Context().Done() // no answer at all
+			return
+		}
+		target, err := neturl.Parse(url)
+		if err != nil {
+			t.Error(err)
+		}
+		httputil.NewSingleHostReverseProxy(target).ServeHTTP(w, r)
+	}))
+	t.Cleanup(gate.Close)
+	tok.URL = gate.URL
+	stderr := &syncBuf{}
+	cs, done := bridgeSession(t, []string{"--token", tok.String()}, noEnv, io.Discard, stderr)
+	if got := cs.InitializeResult().Instructions; !strings.Contains(got, "The Kanished server did not answer in time.") {
+		t.Errorf("instructions: %s", got)
+	}
+	if !strings.HasPrefix(stderr.String(), "kanished mcp: cannot reach the server (") {
+		t.Errorf("stderr %q", stderr.String())
+	}
+	up.Store(true)
+	if text, isErr := callText(t, cs, "create_card", map[string]any{"title": "Late", "column": "To do"}); isErr {
+		t.Errorf("create_card: %s", text)
+	}
+	if text, isErr := callText(t, cs, "get_board", nil); isErr || !strings.Contains(text, "**Late**") {
+		t.Errorf("get_board: %s", text)
+	}
+	wantExit(t, cs, done, 0)
+}
+
+// TestRunMCPUntrustedCertificate: the reason names the certificate.
+func TestRunMCPUntrustedCertificate(t *testing.T) {
+	t.Parallel() // the bridge tries four times
+	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
+	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	tok := localToken(t, srv.URL, "Qm9hcmQxMjM0NTY3ODkwMQ", "tokenAAAAAA")
+	stderr := &syncBuf{}
+	cs, done := bridgeSession(t, []string{"--token", tok.String()}, noEnv, io.Discard, stderr)
+	if got := cs.InitializeResult().Instructions; !strings.Contains(got, "This computer does not trust the certificate of the Kanished server") {
+		t.Errorf("instructions: %s", got)
+	}
+	if !strings.Contains(stderr.String(), "kanished mcp: cannot reach the server (") || strings.Contains(stderr.String(), crypto.B64U(tok.Secret)) {
+		t.Errorf("stderr %q", stderr.String())
+	}
+	wantExit(t, cs, done, 1)
 }

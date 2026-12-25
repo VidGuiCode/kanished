@@ -281,6 +281,7 @@ type RoomClient interface {                                 // no Burn: agents c
     Applied(seq int64) (applied, known bool)                // did the reducer apply the event just appended? no request
     Info(ctx context.Context) (store.RoomMeta, error)
     Limits() events.Limits                                  // card and column limits of the room
+    Revoked() map[string]bool                               // member ids of the revoked agents as of the last Load; empty when not known
 }
 var ErrTokenInvalid, ErrRoomNotFound, ErrWrongKey, ErrOutdated, ErrServerMoved, ErrUnconfirmed, ErrNotApplied error // *ToolError values
 type APIError struct{ Status int; Code, Message string; RetryAfter int }    // a JSON error of the HTTP API (PROTOCOL.md §10)
@@ -307,6 +308,8 @@ type Tools struct{ … }                                      // tool methods on
 func NewTools(rc RoomClient, id Identity, now func() time.Time, log *slog.Logger) *Tools
 type Options struct{ Version string; Now func() time.Time; Logger *slog.Logger }
 func NewServer(rc RoomClient, id Identity, opts Options) *mcpsdk.Server // one board: the bridge
+func NewWaitingServer(rc RoomClient, cause error, identity func(ctx context.Context) (Identity, error), opts Options) *mcpsdk.Server
+                                                            // the bridge when its board could not be opened at the start: every tool tries identity again
 func NewBoardsServer(src BoardSource, opts Options) *mcpsdk.Server      // several boards (P3-18): list_boards lists them, every other tool takes `board`
 type BoardEntry struct{ ID, Name, Rights string; Closed, Failed bool }  // one board of a connection's list, without secret and key; Failed: could not be checked
 type Board struct{ Room RoomClient; Identity Identity; Listed, Asked string; Close func() } // opened for one call, closed after it (also after a panic)
@@ -321,6 +324,7 @@ var ErrBoardClosed error                                    // BoardList.Open: r
 // Tools and schemas are built once per process (toolDefs in server.go) and shared by all servers, so /mcp can make one server per
 // request without keeping memory. They hold nothing of a room.
 func ListBoardsText(st *events.State, roomID string) string; func BoardMarkdown(…) string; func CardMarkdown(…) string
+func RevokedAgents(st *events.State, active []string) map[string]bool // agents.go: agent members without an active token; who a name means
 // internal/mcp/page.go (P3-07) — page: a text that ends at a limit and says what is missing; answers of a server for several boards
 // have at most 256 KiB, those of the bridge have no limit. checkCount (tools.go) limits what one call for a web AI app names.
 // internal/mcp/mcptest — FakeRoom (in-memory RoomClient over the real reducer) and BoardFixture, for P3-04 … P3-07 tests

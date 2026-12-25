@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"fmt"
 	"sort"
 
 	"github.com/VidGuiCode/kanished/internal/events"
@@ -10,8 +11,16 @@ import (
 // NextTaskInput is the input of next_task (none).
 type NextTaskInput struct{}
 
-// noNextTask is the answer when no card qualifies.
-const noNextTask = "No unblocked task for you."
+// noNextTask is the answer when no card qualifies. It names the agent: a person who asks for "my next
+// task" can mean cards of their own.
+func (t *Tools) noNextTask(st *events.State) string {
+	me := "this token"
+	if m, ok := st.Members[t.id.MemberID()]; ok {
+		me = "the agent " + inline(m.Name)
+	}
+	return fmt.Sprintf("No unblocked task for you. Only cards assigned to %s (`%s`) or to any agent were looked at, "+
+		"not the cards of people: get_board shows them.", me, t.id.MemberID())
+}
 
 // priorityRank orders priorities for next_task: urgent first.
 var priorityRank = map[string]int{
@@ -67,8 +76,19 @@ func (t *Tools) NextTask(ctx context.Context, _ NextTaskInput) (string, error) {
 		return "", clientError(err, t.log)
 	}
 	cid, ok := pickNextTask(st, t.id.MemberID())
+	note := t.leftBehindNote(st)
 	if !ok {
-		return noNextTask, nil
+		if note != "" {
+			note = "\n\n" + note
+		}
+		return t.noNextTask(st) + note, nil
 	}
-	return "Next task for you:\n\n" + cardMarkdown(st, cid, t.today(), t.maxText()), nil
+	if note != "" { // before the card, whose texts come from people
+		note += "\n\n"
+	}
+	limit := t.maxText()
+	if limit > 0 {
+		limit -= len(note)
+	}
+	return note + "Next task for you:\n\n" + cardMarkdown(st, cid, t.rc.Revoked(), t.today(), limit), nil
 }

@@ -85,6 +85,43 @@ func TestLargeCardIsCut(t *testing.T) {
 	}
 }
 
+// TestLargeNextTaskIsCut: the note about the cards of a revoked agent counts as a part of the answer, so
+// the card after it is cut earlier and its history keeps its room.
+func TestLargeNextTaskIsCut(t *testing.T) {
+	const comments, left = 400, 60
+	f := board(t, "Big")
+	for _, id := range []string{mcptest.FixtureAgent, goneTwinA} {
+		f.Seed(t, mcptest.P(t, mcptest.FixtureAna, "", events.TypeMemberJoined, fmt.Sprintf(`{"memberId":%q,"name":"Claude","kind":"agent"}`, id)))
+	}
+	assign(t, f, "n0teCard001", mcptest.FixtureAgent)
+	seedEach(t, f, events.TypeCommentAdded, comments, func(i int) string {
+		return fmt.Sprintf(`{"cardId":"n0teCard001","commentId":"comm%07d","text":%q}`, i, strings.Repeat("€", 300))
+	})
+	seedEach(t, f, events.TypeCardCreated, left, func(i int) string {
+		return fmt.Sprintf(`{"cardId":"card%07d","columnId":"c0lNotes001","title":%q,"after":null}`, i, strings.Repeat("𝄞", 190))
+	})
+	seedEach(t, f, events.TypeCardAssigned, left, func(i int) string {
+		return fmt.Sprintf(`{"cardId":"card%07d","memberId":%q}`, i, goneTwinA)
+	})
+	f.Gone = map[string]bool{goneTwinA: true}
+	web, bridge := bothServers(t, f, "next_task", nil)
+	wantCut(t, web)
+	_, rest, _ := strings.Cut(web, "\n\n") // the board line
+	note, card, found := strings.Cut(rest, "\n\nNext task for you:\n\n# Buy milk\n")
+	if !found || !strings.HasPrefix(note, "60 open cards are still assigned") || len(note) < 7<<10 {
+		t.Fatalf("no long note before the card: %d bytes", len(note))
+	}
+	if !strings.Contains(card, " older comments._\n") {
+		t.Error("the comments are not cut")
+	}
+	if room := mostText - strings.Index(rest, "\n## History"); room < 15<<10 || room > mostText {
+		t.Errorf("%d bytes are left for the history", room)
+	}
+	if strings.Count(bridge, strings.Repeat("€", 300)) != comments || strings.Contains(bridge, "Not shown") {
+		t.Error("the bridge cuts the card")
+	}
+}
+
 func TestLargeBoardIsCut(t *testing.T) {
 	const cards = 900
 	f := board(t, "Big")

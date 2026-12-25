@@ -71,6 +71,7 @@ type webRoom struct {
 	cancel func()           // ends until
 	loader *mcp.Loader      // nil after close
 	noted  bool             // unreadable events of this room are in the log already
+	gone   map[string]bool  // the members whose token is not active any more, as of the last Load
 }
 
 // LogValue keeps the value out of every log line.
@@ -258,8 +259,16 @@ func (w *webRoom) Load(ctx context.Context) (*events.State, error) {
 	if err != nil {
 		return nil, w.toolError(ctx, err, errBoardFailed)
 	}
+	active, err := w.s.activeTokens(ctx, w.roomID) // after the board, so that a new agent is among them
+	if err != nil {
+		return nil, w.toolError(ctx, err, errBoardFailed)
+	}
+	w.gone = mcp.RevokedAgents(st, active)
 	return st, nil
 }
+
+// Revoked returns the member ids of the revoked agents, as of the last Load.
+func (w *webRoom) Revoked() map[string]bool { return w.gone }
 
 // Append encrypts p and stores it like POST …/events. Then it brings the board up to date for Applied
 // and writes a snapshot when one is due; a failure there is logged and never fails the change.

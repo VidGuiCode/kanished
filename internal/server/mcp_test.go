@@ -320,7 +320,7 @@ func TestMCPReadToken(t *testing.T) {
 	app := connectApp(t, s, b)
 	cs := app.session(t, newHTTP(t, s))
 	create := map[string]any{"title": "No", "column": "To do"}
-	if text, failed := callTool(t, cs, "create_card", create); !failed || !strings.HasSuffix(text, "This token is read-only.") {
+	if text, failed := callTool(t, cs, "create_card", create); !failed || !strings.HasSuffix(text, "This token is read-only. The owner of this board can give this AI app the right to edit in Kanished, under Room > API tokens.") {
 		t.Errorf("create_card: %v %q", failed, text)
 	}
 	if payloads, _ := b.stored(t); len(payloads) != 1 {

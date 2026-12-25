@@ -943,3 +943,23 @@ func TestAppendEventShared(t *testing.T) {
 		t.Errorf("%d messages were published, want 1", n)
 	}
 }
+
+// TestWebRoomRevokedAgents: every read of the board finds out anew which agents are revoked.
+func TestWebRoomRevokedAgents(t *testing.T) {
+	s := newMCPServer(t, io.Discard)
+	b := newWebBoard(t, s, "edit")
+	other, _ := mustToken(t, s, b.entry.RoomID, b.secrets[store.RoleOwner], "local", "edit")
+	for _, id := range []string{b.entry.TokenID, other} {
+		b.post(t, events.TypeMemberJoined, `{"memberId":"tok_`+id+`","name":"Agent","kind":"agent"}`)
+	}
+	w, _ := b.open(t, connection)
+	if _, err := w.Load(t.Context()); err != nil || len(w.Revoked()) != 0 {
+		t.Fatalf("both are active: %v, revoked %v", err, w.Revoked())
+	}
+	if rec := doReq(t, s, "DELETE", "/api/v1/rooms/"+b.entry.RoomID+"/tokens/"+other, nil, bearer(b.secrets[store.RoleOwner])); rec.Code != http.StatusNoContent {
+		t.Fatalf("revoke: %d", rec.Code)
+	}
+	if _, err := w.Load(t.Context()); err != nil || len(w.Revoked()) != 1 || !w.Revoked()["tok_"+other] {
+		t.Fatalf("after the revoke: %v, revoked %v", err, w.Revoked())
+	}
+}
