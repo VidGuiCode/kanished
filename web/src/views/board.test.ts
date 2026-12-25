@@ -606,6 +606,100 @@ describe("renderBoard header + device record (P2-04)", () => {
     closeMenu();
   });
 
+  describe("a room that this browser does not keep", () => {
+    const LINE = "This browser does not keep this room. Save the owner key now, or you can lose the room.";
+    function mountOwner(role: "owner" | "edit" = "owner") {
+      const root = document.createElement("div");
+      document.body.append(root);
+      const session = makeFakeSession(makeState(), role);
+      const secret = new Uint8Array(32).fill(2);
+      (session as unknown as { link: unknown }).link = { host: "http://localhost:8080", roomId: TEST_ROOM, key: new Uint8Array(32).fill(1), secret };
+      let guard: LeaveGuard | null = null;
+      renderBoard(root, session, { onGuard: (g) => (guard = g) });
+      return { root, session, guard: guard as unknown as LeaveGuard };
+    }
+    const banner = (root: HTMLElement): string | undefined => root.querySelector(".banner-sync")?.textContent ?? undefined;
+    const saveQr = (): void => (document.querySelector(".owner-key-qr-toggle") as HTMLElement).click();
+    const isHeldBack = (): boolean => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+
+    it("the storage refuses: the chip, the banner and the key dialog say so, and Rooms asks until the key is saved", async () => {
+      history.replaceState(null, "", `/r/${TEST_ROOM}`);
+      const { root, session, guard } = mountOwner();
+      expect(root.querySelector(".key-chip-open")?.textContent).toBe(`Key not saved. ${LINE}`);
+      expect(root.querySelector<HTMLElement>(".key-chip-open")?.title).toBe(LINE);
+      expect(banner(root)).toContain(LINE);
+      // The address still has the key here, so a reload loses nothing.
+      expect([guard.needed(), isHeldBack()]).toEqual([true, false]);
+
+      const button = root.querySelector<HTMLElement>(".banner-sync button");
+      session.notify({ kind: "sync" });
+      expect(root.querySelector(".banner-sync button")).toBe(button); // a focus on it stays
+
+      (root.querySelector(".all-rooms-button") as HTMLElement).click();
+      await flush();
+      expect(document.querySelector(".dialog p")?.textContent).toBe(LINE);
+      expect(Array.from(document.querySelectorAll(".dialog button"), (b) => b.textContent)).toEqual(["Stay", "Save owner key", "Leave"]);
+      expect(document.activeElement?.textContent).toBe("Stay");
+      document.querySelector<HTMLElement>(".dialog-save-key")?.click();
+      await flush();
+      expect(location.pathname).toBe(`/r/${TEST_ROOM}`);
+      expect(document.querySelector(".owner-key-dialog")?.textContent).toContain(LINE);
+      expect(document.querySelector(".owner-key-dialog")?.textContent).not.toContain("stored only in this browser");
+      saveQr();
+      expect([banner(root), root.querySelector<HTMLElement>(".key-chip")?.hidden, guard.needed()]).toEqual([undefined, true, false]);
+      expect(getRoom(TEST_ROOM)).toBeNull();
+      closeAllDialogs();
+    });
+
+    it.each<[string, (session: ReturnType<typeof makeFakeSession>) => void]>([
+      ["offline", (session) => session.notify({ kind: "status", status: "offline" })],
+      ["in the pause of a rate limit", (session) => void ((session as { rateLimitMessage: string | null }).rateLimitMessage = "Saving again in 30 s.")],
+    ])("%s with nothing unsaved: Rooms asks about the key and does not speak of lost changes", async (_how, stop) => {
+      const { session, guard } = mountOwner();
+      stop(session);
+      const asked = async (): Promise<string[]> => {
+        guard.leave(() => {});
+        await flush();
+        const lines = Array.from(document.querySelectorAll(".dialog p"), (p) => p.textContent ?? "");
+        closeAllDialogs();
+        await flush();
+        return lines;
+      };
+      expect(await asked()).toEqual([LINE]);
+      (session as { unsentCount: number }).unsentCount = 1;
+      expect(await asked()).toEqual([LINE, "Some of your changes are not saved yet. They are lost when you leave."]);
+    });
+
+    it.each([
+      ["another tab removed it", (): void => void window.dispatchEvent(new StorageEvent("storage", { key: "kanished.rooms.v1" }))],
+      ["the site data was cleared", (): void => void window.dispatchEvent(new Event("focus"))],
+    ])("%s while the board is open: it says so and never writes the room back", (_how, tell) => {
+      saveRoom(rec({ ownerKeyReminderOff: true }));
+      const { root, session, guard } = mountOwner();
+      expect([banner(root), guard.needed(), root.querySelector<HTMLElement>(".key-chip")?.hidden]).toEqual([undefined, false, true]);
+      localStorage.clear();
+      tell();
+      expect(banner(root)).toContain(LINE);
+      expect(root.querySelector<HTMLElement>(".key-chip")?.hidden).toBe(false);
+      expect([guard.needed(), isHeldBack()]).toEqual([true, true]); // a reload has no key any more
+      session.state.name = "Renamed";
+      session.notify();
+      expect(getRoom(TEST_ROOM)).toBeNull();
+      // "Hide" ends the reminder, not the question before the last way to the room is gone.
+      root.querySelector<HTMLElement>(".key-chip-dismiss")?.click();
+      expect([banner(root), guard.needed()]).toEqual([undefined, true]);
+    });
+
+    it("says nothing when the key was saved, or to a member, whose link somebody else can send again", () => {
+      saveRoom(rec({ ownerKeySaved: true }));
+      const owner = mountOwner();
+      localStorage.clear();
+      window.dispatchEvent(new Event("focus"));
+      const member = mountOwner("edit");
+      expect([banner(owner.root), owner.guard.needed(), banner(member.root), member.guard.needed()]).toEqual([undefined, false, undefined, false]);
+    });
+  });
+
   it("no reminder when the key was saved, when it was dismissed, or for a non-owner", () => {
     const chipHidden = (root: HTMLElement): boolean => (root.querySelector(".key-chip") as HTMLElement).hidden === true;
     const ownerKeyMeta = (root: HTMLElement): string | null => {
@@ -736,6 +830,40 @@ describe("renderBoard read-only view role (P2-05)", () => {
     expect(editRoot.querySelector(".add-column-button")).not.toBeNull();
     expect(editRoot.querySelector(".column-menu")).not.toBeNull();
     expect(editRoot.querySelector(".add-card")).not.toBeNull();
+  });
+
+  it("a card that the filter hides is not added without a word: the line offers to clear the filters, which shows it", async () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState());
+    renderBoard(root, session);
+    // The board answers like the real one: the new card is there before the save is over.
+    session.send.mockImplementation(async (_type: string, data: { cardId: string; title: string }) => {
+      session.state.cards[data.cardId] = makeCard({ title: data.title });
+      session.state.columns[0]!.cards.push(data.cardId);
+      session.notify();
+      return { ok: true, id: "x" };
+    });
+    const add = async (title: string): Promise<void> => {
+      root.querySelector<HTMLElement>(".add-card")?.click();
+      const field = root.querySelector(".add-card-input") as HTMLTextAreaElement;
+      field.value = title;
+      root.querySelector<HTMLElement>(".add-card-submit")?.click();
+      await flush();
+    };
+    const toast = (): string | undefined => document.querySelector(".toast-text")?.textContent ?? undefined;
+    const search = root.querySelector(".filter-search") as HTMLInputElement;
+    search.value = "cook";
+    search.dispatchEvent(new Event("input"));
+    await waitUntil(() => root.querySelectorAll(".card").length === 0, "the filtered board");
+    await add("Cook dinner");
+    expect([root.querySelectorAll(".card").length, toast()]).toEqual([1, undefined]);
+    await add("Drinks");
+    expect([root.querySelectorAll(".card").length, toast()]).toEqual([1, "Card added. The filter hides it."]);
+    document.querySelector<HTMLElement>(".toast-action")?.click();
+    expect([root.querySelectorAll(".card").length, search.value, toast()]).toEqual([4, "", undefined]);
+    expect(document.activeElement?.textContent).toContain("Drinks");
+    sessionStorage.clear();
   });
 
   it("view: dragging a card does not start a drag", async () => {
@@ -1391,24 +1519,88 @@ describe("what was typed for a card or a column that changes meanwhile (P2-FIX-5
     const root = document.createElement("div");
     document.body.append(root);
     const session = makeFakeSession(makeState());
-    renderBoard(root, session);
+    let guard: LeaveGuard | null = null;
+    renderBoard(root, session, { onGuard: (g) => (guard = g) });
     const texts = (): string[] => Array.from(root.querySelectorAll<HTMLTextAreaElement>(".unsaved-text-value")).map((t) => t.value);
-    return { root, session, texts };
+    return { root, session, texts, guard: () => guard as unknown as LeaveGuard };
   }
 
   it("text for a card that someone else deletes is shown above the columns, once", () => {
     const { root, session, texts } = mount();
     setDraft(session, "card1", "description", "My long text");
     setDraft(session, "card2", "comment-add", "Stays in its card");
-    delete session.state.cards.card1;
-    session.state.columns[0]!.cards = ["card2"];
+    // Like the session, which makes a new state for every change.
+    const next = { ...session.state, cards: { ...session.state.cards } };
+    delete next.cards.card1;
+    next.columns[0]!.cards = ["card2"];
+    Object.assign(session, { state: next, confirmedState: next });
     session.notify();
     expect(texts()).toEqual(["My long text"]);
-    expect(root.textContent).toContain("Description of a card that is gone");
-    expect(root.querySelector(".msg-bar")?.textContent).toContain("The card is no longer on the board.");
+    expect(root.querySelector(".unsaved-texts")?.textContent).toContain("Description: “First”");
+    // One sentence says what happened and where the text is; the box does not contradict it.
+    expect(root.querySelector(".msg-bar-text")?.textContent).toBe("“First” is no longer on the board. Your text is above the columns, ready to copy.");
+    expect(root.querySelector(".unsaved-texts > p")).toBeNull();
     expect(getDraft(session, "card2", "comment-add")).toBe("Stays in its card");
     session.notify();
     expect(texts()).toEqual(["My long text"]);
+  });
+
+  it("a deleted card with typed text is told about once; one without text has its own line", () => {
+    const { root, session } = mount();
+    const open = (id: string): void => root.querySelector<HTMLElement>(`.card-open[data-card-id="${id}"]`)?.click();
+    const remove = (id: string): void => {
+      const next = { ...session.state, cards: { ...session.state.cards }, columns: session.state.columns.map((c) => ({ ...c, cards: c.cards.filter((x) => x !== id) })) };
+      delete next.cards[id];
+      Object.assign(session, { state: next, confirmedState: next });
+      session.notify();
+    };
+    const line = (): string | undefined => root.querySelector(".save-status")?.textContent ?? undefined;
+    open("card1");
+    setDraft(session, "card1", "description", "My long text");
+    remove("card1");
+    expect(document.querySelector(".card-panel")).toBeNull();
+    expect(document.querySelector(".toast-text")?.textContent).toContain("“First” is no longer on the board.");
+    expect(line()).toBe("");
+    open("card2");
+    remove("card2");
+    expect(document.querySelector(".card-panel")).toBeNull();
+    expect(line()).toBe("This card was deleted.");
+  });
+
+  it("the text of a comment that someone else deletes while it is edited is given back over the open card", () => {
+    const { root, session, texts } = mount();
+    session.state.cards.card1!.comments = [{ commentId: "k1", by: "AAAAAAAAAAA", at: 1, text: "old", edited: false }];
+    session.notify();
+    root.querySelector<HTMLElement>('.card-open[data-card-id="card1"]')?.click();
+    document.querySelector<HTMLElement>(".comment-edit")?.click();
+    const field = document.querySelector(".comment-edit-input") as HTMLTextAreaElement;
+    field.value = "old, and a long addition";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    session.state.cards.card1!.comments = [];
+    session.notify();
+    expect(texts()).toEqual(["old, and a long addition"]);
+    const toast = document.querySelector(".toast-alert") as HTMLElement;
+    expect(toast.querySelector(".toast-text")?.textContent).toBe("The comment is no longer on the board. Your text is above the columns, ready to copy.");
+    // The card covers the text: the button goes there.
+    toast.querySelector<HTMLElement>(".toast-action")?.click();
+    expect(document.querySelector(".card-panel")).toBeNull();
+    expect(document.activeElement).toBe(root.querySelector(".unsaved-text-value"));
+  });
+
+  it("the text that an own change replaced unseen is given back, and the step out of the room does not call it typed", async () => {
+    const { root, session, texts, guard } = mount();
+    session.notify({ kind: "replaced", change: { type: "card.updated", data: { cardId: "card1", description: "Hers" } } });
+    expect(root.querySelector(".msg-bar-text")?.textContent).toBe(
+      "Your change replaced a text that you had not seen. That text is above the columns, ready to copy.",
+    );
+    expect(root.querySelector(".unsaved-texts")?.textContent).toContain("Description of “First”");
+    expect(texts()).toEqual(["Hers"]);
+    guard().leave(() => {});
+    await flush();
+    expect(document.querySelector(".dialog p")?.textContent).toBe("The text that your change replaced is still above the columns. It is lost when you leave.");
+    closeAllDialogs();
+    root.querySelector<HTMLElement>(".msg-bar [aria-label='Dismiss']")?.click();
+    expect(guard().needed()).toBe(false);
   });
 
   it("text for a card that the person deletes goes with the card", () => {
@@ -1478,7 +1670,7 @@ describe("the forms of a column that someone deletes", () => {
     card.dispatchEvent(new Event("input"));
     remove();
     expect(texts().sort()).toEqual(["A better name", "My card"]);
-    expect(root.querySelector(".msg-bar")?.textContent).toContain("The column was deleted. Your text is on the board, above the columns.");
+    expect(root.querySelector(".msg-bar")?.textContent).toContain("The column was deleted. Your text is above the columns, ready to copy.");
     expect(guard.needed()).toBe(true);
     root.querySelector<HTMLElement>(".msg-bar [aria-label='Dismiss']")?.click();
     expect(guard.needed()).toBe(false);
@@ -2513,9 +2705,45 @@ describe("the board speaks each message once (P2-FIX-28)", () => {
     // Back online and offline again is a new state: it is spoken again.
     (session as unknown as { pendingCount: number }).pendingCount = 0;
     session.notify({ kind: "status", status: "online" });
+    expect(politeText()).toBe("Back online.");
+    heard();
+    session.notify({ kind: "sync" });
     expect(politeText()).toBe("");
     session.notify({ kind: "status", status: "offline" });
     expect(politeText()).toBe("Offline — reconnecting…");
+  });
+
+  it("the connection that is back is spoken also when another banner follows", () => {
+    const { session } = mount();
+    const fake = session as unknown as { syncError: string | null; rateLimitMessage: string | null };
+    session.notify({ kind: "status", status: "offline" });
+    fake.syncError = "network";
+    session.notify({ kind: "status", status: "online" });
+    expect(politeText()).toBe("Back online. Some changes could not be loaded. Retrying…");
+    // The changes that are still missing are not called loaded.
+    fake.rateLimitMessage = "Saving again in 30 s.";
+    session.notify({ kind: "sync" });
+    expect(politeText()).toBe("Saving again in 30 s.");
+    session.notify({ kind: "status", status: "offline" });
+    session.notify({ kind: "status", status: "online" });
+    expect(politeText()).toBe("Back online. Saving again in 30 s.");
+  });
+
+  it("no line of a banner stays in the live region after the banner has gone", () => {
+    const { session } = mount();
+    const fake = session as unknown as { syncError: string | null; rateLimitMessage: string | null };
+    fake.syncError = "network";
+    session.notify({ kind: "sync" });
+    expect(politeText()).toBe("Some changes could not be loaded. Retrying…");
+    fake.syncError = null;
+    session.notify({ kind: "sync" });
+    expect(politeText()).toBe("All changes are loaded.");
+    fake.rateLimitMessage = "Saving again in 30 s.";
+    session.notify({ kind: "sync" });
+    expect(politeText()).toBe("Saving again in 30 s.");
+    fake.rateLimitMessage = null;
+    session.notify({ kind: "sync" });
+    expect(politeText()).toBe("");
   });
 
   it("the sync banner is spoken once while the sync keeps failing", () => {
@@ -2916,6 +3144,13 @@ describe("renderBoard: connecting an agent (P3-FIX-03)", () => {
   });
 
   it("Rooms with a new token asks first; without one it leaves at once", async () => {
+    // A room that this browser keeps: nothing else to ask about.
+    void saveRoom({
+      roomId: TEST_ROOM, host: "http://localhost:8080", role: "owner", name: "Uni project", memberId: "BBBBBBBBBBB", memberName: "Ana", joined: true,
+      link: formatLink({ host: "http://localhost:8080", roomId: TEST_ROOM, key: new Uint8Array(32).fill(1), secret: new Uint8Array(32).fill(2) }),
+      ownerKeySaved: false, ownerKeyReminderOff: false, addedAt: 1, lastOpenedAt: 1,
+    });
+    onTestFinished(() => localStorage.clear());
     history.replaceState(null, "", `/r/${TEST_ROOM}`);
     const { root, connect } = mountBoard("owner");
     connect();
@@ -3343,7 +3578,7 @@ describe("the message of a refused change", () => {
     expect(text()).toBe("Full. Your text is back in its field.");
     expect(root.querySelector<HTMLInputElement>(".add-column-input")?.value).toBe("Later");
     discard(root, () => session.notify());
-    expect(text()).toBe("Full. Your text is on the board, above the columns.");
+    expect(text()).toBe("Full. Your text is above the columns, ready to copy.");
     expect(root.querySelector<HTMLTextAreaElement>(".unsaved-text-value")?.value).toBe("typed card");
     cleanup();
     root.remove();

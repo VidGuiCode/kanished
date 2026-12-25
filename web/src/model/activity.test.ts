@@ -386,6 +386,23 @@ describe("P2-FIX-25 — entryDetail from real events, through cardHistory and ro
     ]);
   });
 
+  it("an agent that a person adds has not “joined”: the line names it, and nothing claims more than the event says", () => {
+    const token = "tok_abcdefghijk";
+    const { state, details } = run([
+      ...events.slice(0, 2),
+      [A, "member.joined", { memberId: token, name: " Claude ", kind: "agent" }],
+      [token, "member.joined", { memberId: token, name: "Claude", kind: "agent" }],
+      [B, "member.joined", { memberId: B, name: "Bob", kind: "human" }],
+    ]);
+    const lines = (d?: typeof details): string[] => roomActivity(state, 0, 9, d === undefined ? undefined : (seq) => d.get(seq)).map((l) => `${l.who} ${l.text}`);
+    expect(lines(details)).toEqual(["Bob joined the room", "Claude joined the room", "Ana added the AI agent “Claude”", "Ana joined the room", "Ana created the room"]);
+    // Older than the snapshot, an entry does not say who came, and a room with agents has both kinds.
+    expect(lines()).toEqual([
+      "Bob joined the room or added an AI agent", "Claude joined the room", "Ana joined the room or added an AI agent",
+      "Ana joined the room or added an AI agent", "Ana created the room",
+    ]);
+  });
+
   it("without the lookup (events older than the snapshot) the lines stay general", () => {
     const { state } = run(events);
     const lines = roomActivity(state, 0, 4).map((l) => l.text);
@@ -408,6 +425,7 @@ describe("P2-FIX-25 — entryDetail from real events, through cardHistory and ro
     // The member, column or label is unknown to the states: no names to show.
     expect(entryDetail(s, s, { type: "member.renamed", data: { memberId: B, name: "Bo" } })).toBeNull();
     expect(entryDetail(s, s, { type: "member.renamed", data: { memberId: 1 } })).toBeNull();
+    expect(entryDetail(s, s, { type: "member.joined", data: { memberId: 1 } })).toBeNull();
     expect(entryDetail(s, s, { type: "column.renamed", data: { columnId: todo, title: "X" } })).toBeNull();
     expect(entryDetail(s, s, { type: "column.updated", data: { columnId: todo, done: true } })).toBeNull();
     expect(entryDetail(s, s, { type: "label.updated", data: { labelId: label, name: "x" } })).toBeNull();

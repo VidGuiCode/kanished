@@ -19,14 +19,6 @@ export function renderLabelsSection(ctx: CardSectionContext): HTMLElement {
   const body: Node[] = [];
   let action: HTMLElement | null = null;
 
-  const chips = h("div", "label-chips");
-  for (const id of ctx.card.labels) {
-    const l = ctx.state.labels[id];
-    if (l !== undefined) chips.append(renderLabelChip(l));
-  }
-  if (ctx.card.labels.length === 0) body.push(h("p", "hint", "No labels."));
-  body.push(chips);
-
   if (ctx.editable) {
     action = picker.toggle("Edit labels", "label-edit quiet-button");
 
@@ -49,6 +41,15 @@ export function renderLabelsSection(ctx: CardSectionContext): HTMLElement {
       body.push(manage);
     }
   }
+
+  // Under the picker, as in the assignees section: a new row of labels moves nothing under the finger.
+  const chips = h("div", "label-chips");
+  for (const id of ctx.card.labels) {
+    const l = ctx.state.labels[id];
+    if (l !== undefined) chips.append(renderLabelChip(l));
+  }
+  if (ctx.card.labels.length === 0) body.push(h("p", "hint", "No labels."));
+  body.push(chips);
 
   const section = withAction(renderSection("Labels", ...body), action);
   picker.finish();

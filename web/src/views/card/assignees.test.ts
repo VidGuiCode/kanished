@@ -116,6 +116,20 @@ describe("renderAssigneesSection", () => {
     expect(root.querySelector(".assignee-assign")?.getAttribute("aria-expanded")).toBe("true");
   });
 
+  it("the open picker is above the list that grows with every tick, and comes into view as a whole", () => {
+    const intoView = vi.fn();
+    const before = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+    Element.prototype.scrollIntoView = intoView;
+    const root = mount(sessionWith([BO]));
+    (root.querySelector(".assignee-assign") as HTMLElement).click();
+    const parts = Array.from(root.querySelectorAll(".assignee-picker, .assignee-list"), (el) => el.className);
+    expect(parts).toEqual(["assignee-picker", "assignee-list"]);
+    expect(intoView.mock.contexts).toEqual([root.querySelector(".assignee-picker")]);
+    expect(intoView).toHaveBeenCalledWith({ block: "nearest" });
+    if (before === undefined) delete (Element.prototype as Partial<Element>).scrollIntoView;
+    else Object.defineProperty(Element.prototype, "scrollIntoView", before);
+  });
+
   it("checking a box sends card.assigned at once and the state follows; unchecking sends card.unassigned", async () => {
     const session = sessionWith([]);
     const root = mount(session);
@@ -218,6 +232,7 @@ describe("renderAssigneesSection", () => {
       requestFocus: () => {},
       consumeFocusRequest: () => false,
       rerender: () => {},
+      clearFilters: () => {},
       onCardGone: () => {},
       today: "2026-12-01",
     };

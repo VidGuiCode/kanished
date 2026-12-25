@@ -73,6 +73,13 @@ export function trimAscii(s: string): string {
   return s.slice(start, end);
 }
 
+// trimName trims a name or a title that a person types, and gives "" when nothing of it can be seen: a row
+// that shows no name helps nobody. It is only for forms: an event with such a name stays valid (§4.3).
+export function trimName(s: string): string {
+  const name = trimAscii(s);
+  return /[^\s\p{Z}\p{Cc}\p{DI}\u2800]/u.test(name) ? name : "";
+}
+
 // isAsciiSpace reports whether the UTF-16 unit is a space or one of \t, \n, \v, \f, \r.
 function isAsciiSpace(unit: number): boolean {
   return unit === 0x20 || (unit >= 0x09 && unit <= 0x0d);

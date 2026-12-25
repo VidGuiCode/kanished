@@ -2395,3 +2395,106 @@ test.describe("filters, sort and the way back (P2-FIX-53)", () => {
     expect(await focusIn(page)).not.toBe("body");
   });
 });
+
+test.describe("what a phone shows stays true and stays in place (P3-FIX-09)", () => {
+  test("the column in view stays in view when somebody deletes one before it", async ({ page, browser }) => {
+    const { edit } = await createRoom(page, { roomName: `Anchor ${mark()}` });
+    await addCard(page, "To do", `Kept ${mark()}`);
+    await waitForStoredChanges(page);
+    const context = await browser.newContext({ viewport: { width: 1200, height: 800 } });
+    try {
+      const bo = await context.newPage();
+      await openAndJoin(bo, edit, `Bo ${mark()}`);
+      const tab = page.locator(".column-tab", { hasText: "Done" });
+      const column = page.locator("section.column", { has: page.locator(".column-title", { hasText: "Done" }) });
+      const board = await boxOf(page.locator("main.board"));
+      await tab.tap();
+      await expect.poll(async () => Math.round((await boxOf(column)).x)).toBe(Math.round(board.x));
+      const deleteColumn = async (name: string): Promise<void> => {
+        await bo.locator("section.column", { has: bo.locator(".column-title", { hasText: name }) }).locator(".column-menu").click();
+        await bo.locator(".menu-item", { hasText: "Delete" }).click();
+      };
+      await deleteColumn("Doing");
+      await expect(page.locator(".column-tab")).toHaveCount(2);
+      await expect.poll(async () => Math.round((await boxOf(column)).x)).toBe(Math.round(board.x));
+      await expect(tab).toHaveAttribute("aria-current", "true");
+      await expectOnTop(column.locator(".add-card"));
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("the place in view stays in view when somebody adds or moves a column before it", async ({ page, browser }) => {
+    const { edit } = await createRoom(page, { roomName: `Places ${mark()}` });
+    await waitForStoredChanges(page);
+    const context = await browser.newContext({ viewport: { width: 1200, height: 800 } });
+    try {
+      const bo = await context.newPage();
+      await openAndJoin(bo, edit, `Bo ${mark()}`);
+      const add = async (name: string): Promise<void> => {
+        await bo.locator(".add-column-button").click();
+        await bo.locator(".add-column-input").fill(name);
+        await bo.locator(".add-column-submit").click();
+        await bo.locator(".add-column-cancel").click();
+        await expect(page.locator(".column-tab", { hasText: name })).toHaveCount(1);
+      };
+      const board = Math.round((await boxOf(page.locator("main.board"))).x);
+      const at = (place: Locator) => expect.poll(async () => Math.round((await boxOf(place)).x));
+
+      // The last page of the board, with a name being typed for a new column.
+      await page.locator("main.board").evaluate((el) => (el.scrollLeft = el.scrollWidth));
+      await page.locator(".add-column-button").tap();
+      const typed = page.locator(".add-column-input");
+      await typed.fill("Typed name");
+      await at(page.locator(".add-column")).toBe(board);
+      const added = `Added ${mark()}`;
+      await add(added);
+      await at(page.locator(".add-column")).toBe(board);
+      await expect(typed).toBeFocused();
+      await expect(typed).toHaveValue("Typed name");
+
+      // Done, while the new column comes in front of it.
+      const done = page.locator("section.column", { has: page.locator(".column-title", { hasText: "Done" }) });
+      await page.locator(".column-tab", { hasText: "Done" }).tap();
+      await at(done).toBe(board);
+      await bo.locator("section.column", { has: bo.locator(".column-title", { hasText: added }) }).locator(".column-menu").click();
+      await bo.locator(".menu-item", { hasText: "Move left" }).click();
+      await expect(page.locator(".column-tab").nth(2)).toContainText(added);
+      await at(done).toBe(board);
+      await expect(page.locator(".column-tab", { hasText: "Done" })).toHaveAttribute("aria-current", "true");
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("the open Assign list does not move under the finger and is not under the bar at the bottom", async ({ page, browser }) => {
+    const { edit } = await createRoom(page, { roomName: `Assign ${mark()}` });
+    const title = `Card ${mark()}`;
+    await addCard(page, "To do", title);
+    await waitForStoredChanges(page);
+    const people = ["Bo", "Carla", "Dan"].map((name) => `${name} ${mark()}`);
+    for (const name of people) {
+      const context = await browser.newContext();
+      const other = await context.newPage();
+      await openAndJoin(other, edit, name);
+      await waitForStoredChanges(other);
+      await context.close();
+    }
+    await page.locator(".card-open", { hasText: title }).tap();
+    await page.locator(".assignee-assign").tap();
+    const option = (name: string) => page.locator(".assignee-option", { hasText: name });
+    await expect(page.locator(".assignee-option")).toHaveCount(5);
+    const picker = await boxOf(page.locator(".assignee-picker"));
+    const bar = await boxOf(page.locator(".card-panel-footer"));
+    expect(picker.y + picker.height).toBeLessThanOrEqual(bar.y);
+    // Every tap goes to the place where the name was before the first one.
+    const places = await Promise.all(people.map((name) => boxOf(option(name))));
+    for (const [i, name] of people.entries()) {
+      const at = places[i] ?? picker;
+      await page.touchscreen.tap(at.x + 20, at.y + at.height / 2);
+      await expect(page.locator(".assignee-name", { hasText: name })).toHaveCount(1);
+    }
+    expect(await boxOf(page.locator(".assignee-picker"))).toEqual(picker);
+    await expect(page.locator(".assignee-name")).toHaveCount(3);
+  });
+});

@@ -23,12 +23,12 @@ describe("text typed into a card that the person deletes (P2-FIX-58)", () => {
     const { state, session } = room();
     setDraft(session, "c1", "comment-add", "typed");
     giveUpDrafts(session, "c1", true);
-    expect(takeLostDrafts(session)).toEqual([]); // the deletion is not on the board yet: the mark stays
+    expect(takeLostDrafts(session, state)).toEqual({ gone: "", texts: [] }); // the deletion is not on the board yet: the mark stays
     const without = { ...state, cards: { ...state.cards } };
     delete without.cards.c1;
     const now = session as unknown as { state: typeof state; confirmedState: typeof state };
     now.state = without;
-    expect(takeLostDrafts(session)).toEqual([]);
+    expect(takeLostDrafts(session, state)).toEqual({ gone: "", texts: [] });
     return { state, without, session, now };
   }
 
@@ -36,21 +36,63 @@ describe("text typed into a card that the person deletes (P2-FIX-58)", () => {
     const { state, without, session, now } = deleting();
     expect(getDraft(session, "c1", "comment-add")).toBe("typed");
     now.state = state; // refused: the card is back
-    expect(takeLostDrafts(session)).toEqual([]);
+    expect(takeLostDrafts(session, state)).toEqual({ gone: "", texts: [] });
     expect(getDraft(session, "c1", "comment-add")).toBe("typed");
     now.state = now.confirmedState = without;
-    expect(takeLostDrafts(session)).toEqual([{ label: "Comment of a card that is gone", text: "typed" }]);
+    expect(takeLostDrafts(session, state)).toEqual({ gone: "“Card one” is no longer on the board.", texts: [{ label: "Comment: “Card one”", text: "typed" }] });
   });
 
   it("goes with the card once the server has deleted it, and a card that a backup brings back is like every other", () => {
     const { state, without, session, now } = deleting();
     now.confirmedState = without;
-    expect(takeLostDrafts(session)).toEqual([]);
+    expect(takeLostDrafts(session, state)).toEqual({ gone: "", texts: [] });
     expect(getDraft(session, "c1", "comment-add")).toBeUndefined();
     now.state = now.confirmedState = state;
     setDraft(session, "c1", "comment-add", "again");
     now.state = now.confirmedState = without;
-    expect(takeLostDrafts(session).map((t) => t.text)).toEqual(["again"]);
+    // Not even the board before knew the card.
+    expect(takeLostDrafts(session, without)).toEqual({ gone: "The card is no longer on the board.", texts: [{ label: "Comment: a card that is gone", text: "again" }] });
+  });
+});
+
+describe("text typed into a comment or a checklist item that goes", () => {
+  // without returns the board with a card that has lost its comment and its checklist item.
+  const without = (state: ReturnType<typeof makeState>): typeof state => ({
+    ...state,
+    cards: { ...state.cards, c1: { ...(state.cards.c1 as NonNullable<typeof state.cards.c1>), comments: [], checklist: [] } },
+  });
+
+  it.each([
+    ["comment-edit:k1", "The comment", "Comment"],
+    ["checklist-edit:i1", "The checklist item", "Checklist item"],
+  ])("%s is handed out once when someone else deleted the entry; what still has its field stays", (field, gone, name) => {
+    const { state, session } = room();
+    setDraft(session, "c1", field, "a long text", "old");
+    setDraft(session, "c1", "comment-add", "another");
+    expect(takeLostDrafts(session, state).texts).toEqual([]);
+    const now = session as unknown as { state: typeof state; confirmedState: typeof state };
+    now.state = now.confirmedState = without(state);
+    expect(takeLostDrafts(session, state)).toEqual({ gone: `${gone} is no longer on the board.`, texts: [{ label: `${name}: “Card one”`, text: "a long text" }] });
+    expect(takeLostDrafts(session, now.state).texts).toEqual([]);
+    expect(getDraft(session, "c1", "comment-add")).toBe("another");
+  });
+
+  it("who deletes the entry gives the text up, but not before the server has deleted it", () => {
+    const { state, session } = room();
+    const now = session as unknown as { state: typeof state; confirmedState: typeof state };
+    const remove = (): void => {
+      now.state = without(state);
+      expect(takeLostDrafts(session, state).texts).toEqual([]);
+      expect(getDraft(session, "c1", "comment-edit:k1")).toBe("typed");
+    };
+    setDraft(session, "c1", "comment-edit:k1", "typed", "old comment");
+    remove();
+    now.state = state; // refused: the comment is back, and the text with it
+    expect(takeLostDrafts(session, now.state).texts).toEqual([]);
+    remove();
+    now.confirmedState = now.state;
+    expect(takeLostDrafts(session, now.state).texts).toEqual([]);
+    expect(getDraft(session, "c1", "comment-edit:k1")).toBeUndefined();
   });
 });
 
@@ -126,7 +168,8 @@ describe("renderUnsavedTexts", () => {
   it("shows each text in full with its own Copy button", async () => {
     const writeText = vi.fn(async () => {});
     vi.stubGlobal("navigator", { clipboard: { writeText } });
-    const el = renderUnsavedTexts("Not saved", [{ label: "Comment on “A”", text: "line 1\nline 2" }, { label: "New card", text: "B" }]);
+    const el = renderUnsavedTexts([{ label: "Comment on “A”", text: "line 1\nline 2" }, { label: "New card", text: "B" }], "Not saved");
+    expect(el.querySelector("p")?.textContent).toBe("Not saved");
     document.body.append(el);
     const fields = Array.from(el.querySelectorAll("textarea"));
     expect(fields.map((f) => f.value)).toEqual(["line 1\nline 2", "B"]);
@@ -140,7 +183,8 @@ describe("renderUnsavedTexts", () => {
 
   it("selects the text when the page may not use the clipboard", () => {
     vi.stubGlobal("navigator", {});
-    const el = renderUnsavedTexts("Not saved", [{ label: "New card", text: "B" }]);
+    const el = renderUnsavedTexts([{ label: "New card", text: "B" }]);
+    expect(el.querySelector("p")).toBeNull();
     document.body.append(el);
     el.querySelector<HTMLButtonElement>(".unsaved-text-copy")?.click();
     expect(document.activeElement).toBe(el.querySelector("textarea"));

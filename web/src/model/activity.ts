@@ -47,7 +47,8 @@ const FIELD_TEXT: Record<CardField, string> = {
 
 // EntryDetail is what one applied event says beyond its stored entry (P2-FIX-25). It lives only
 // in the session's memory, never in the board state, a snapshot or a log (rule 10).
-// - memberId: card.assigned / card.unassigned (the assignee), member.renamed (the renamed member)
+// - memberId: card.assigned / card.unassigned (the assignee), member.renamed (the renamed member),
+//   member.joined (the new member)
 // - fields: card.updated, the changed fields in CARD_FIELDS order
 // - from / to: the old and new name of member.renamed, room.renamed, column.renamed and a
 //   label.updated that carries a name; to alone is the label's name when only its colour changed
@@ -56,7 +57,7 @@ const FIELD_TEXT: Record<CardField, string> = {
 // - name: the thing a line is about (P2-FIX-36): the text of the checklist item of checklist.*
 //   (with from, the old text, when checklist.updated changed it), the link of link.* in its
 //   display form (the quoted title, or the host), the name of the label of label.created, label.deleted, card.labeled and
-//   card.unlabeled
+//   card.unlabeled, the name of an agent of member.joined
 // - ticked: checklist.updated carries done, the stored new value
 export interface EntryDetail {
   memberId?: string;
@@ -109,6 +110,11 @@ export function entryDetail(before: BoardState, after: BoardState, payload: unkn
     case "card.updated": {
       const fields = CARD_FIELDS.filter((f) => Object.hasOwn(data, f));
       return fields.length > 0 ? { fields } : null;
+    }
+    case "member.joined": {
+      if (typeof data.memberId !== "string") return null;
+      const joined = getOwn(after.members, data.memberId);
+      return { memberId: data.memberId, name: joined?.kind === "agent" ? joined.name : undefined };
     }
     case "member.renamed": {
       if (typeof data.memberId !== "string") return null;
@@ -257,7 +263,12 @@ function phrase(
     case "room.renamed":
       return renamed === null ? "renamed the room" : `renamed the room from ${renamed.from} to ${renamed.to}`;
     case "member.joined":
-      return "joined the room";
+      // Whoever makes the token of an AI agent writes this event for it. Whether it is a web app or a program
+      // on a computer is not in the event. Without a detail nothing tells an agent from a person.
+      if (thing !== null && d?.memberId !== e.by) return `added the AI agent ${thing}`;
+      return d === undefined && getOwn(state.members, e.by ?? "")?.kind === "human" && Object.values(state.members).some((m) => m.kind === "agent")
+        ? "joined the room or added an AI agent"
+        : "joined the room";
     case "member.renamed":
       if (renamed === null) return "changed their name";
       if (d?.memberId !== undefined && e.by !== undefined && d.memberId !== e.by) {

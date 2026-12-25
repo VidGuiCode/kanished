@@ -294,6 +294,10 @@ adds one line here with the task ID, in the right group. Delete lines that are n
 - `h(tag, "name")` sets the class; text is always the third argument, so `h("p", "Text")` shows nothing. Private class members are written `#name`, because esbuild shortens those and not `private` ones; only members that a unit test reads or sets stay `private`, because a cast to a `#name` gives `undefined` (P3-REVIEW).
 - A tab reads localStorage from a copy that can be some milliseconds old, so a read, change and write in two tabs loses one change. A function that changes the rooms, the code or the AI apps and returns no promise is called only inside `inStorage`. The tests of `device/` check it with `watchWrites` (P3-REVIEW).
 - The app stores a room a moment after the page shows the change, so an e2e test reads localStorage with `expect.poll`, or after something that only the next page has. The heading “Kanished” is on the error pages too (P3-REVIEW).
+- Safari lets a page write to the clipboard only during the press. A text that has to be asked for first goes there as a promise (`copyText` takes one), never after an `await` (P3-FIX-09).
+- The order of two changes of two people is the order of their `seq` in the log. A message like "your change replaced a text" is decided there, and only for a change that this page still had in its queue: then a reload and a catch-up say nothing about old changes (P3-FIX-09).
+- A dialog that builds its content again without a press of the person (another page reset a link) gives the focus back to the same control with `captureFocus` and `restoreFocus`. Otherwise it falls to the first button of the dialog, and the next Enter does something the person did not choose (P3-FIX-09).
+- The columns are built again on every change, so a scroll offset can point at another column afterwards. Keep the place by the column that was in view (`renderContent` in `views/board.ts`), not by the number (P3-FIX-09).
 
 **Docker**
 - Check the finished image with `docker image inspect kanished:dev --format '{{.Size}}'`.

@@ -21,6 +21,7 @@ import { clear, h, textButton } from "../ui/dom";
 import { announce, announceAlert } from "../ui/announce";
 import { copyHint, copyText, showCopied } from "../ui/copy";
 import { askDialog, openDialog } from "../ui/dialog";
+import { captureFocus, restoreFocus } from "../ui/focus-keep";
 import { isPhoneLayout } from "../ui/media";
 import { qrToggle } from "../ui/qr-toggle";
 import { inlineError, renderError, renderLoading } from "../ui/states";
@@ -52,6 +53,11 @@ export const LINKS_CHECKING = "Checking whether these links are the current ones
 // CHECK_GRACE_MS is how long the dialog waits for the server before it shows the last known links.
 // An answer within it, the normal case, shows the right links at once and moves nothing.
 const CHECK_GRACE_MS = 250;
+
+// CHECK_LIMIT_MS is how long a link that is to be copied waits for the server.
+const CHECK_LIMIT_MS = 3000;
+
+const NEW_LINK = "New link — the old one no longer works.";
 
 type LinkRole = "edit" | "view";
 const LINK_ROLES: readonly LinkRole[] = ["edit", "view"];
@@ -496,7 +502,7 @@ export async function openShareDialog(
   const api = o.api ?? new ApiClient({ secret: session.link.secret });
   const resets = resetsOf(session, api);
   const body = h("div", "dialog-body share-dialog");
-  const closeBtn = textButton("Close", "dialog-cancel share-close", () => close());
+  const closeBtn = textButton("Close", "dialog-cancel share-close", () => close(), "share:close");
   // The row whose Reset link was pressed, until its question is answered.
   let asking: LinkRole | null = null;
   // While the question is prepared and open the rows stay as they are: it is about the link they show.
@@ -510,12 +516,19 @@ export async function openShareDialog(
   const revokeBox = h("div", "share-revoke-status");
   body.append(renderLoading("Preparing links…"), h("div", "dialog-actions", closeBtn));
   const name = roomTitle(session.state.name);
-  // The first useful control is the first Copy button (on a phone "Share link"). The rows are built after the links were
-  // derived, and every rebuild takes the focused button out of the page: the dialog then puts the
-  // focus on that Copy button again, and on Close while there is none (P2-FIX-32).
-  const dialog = openDialog(`Share “${name}”`, body, () => body.querySelector<HTMLElement>(".share-native, .share-copy") ?? closeBtn, () => close());
+  // The first useful control is the first Copy button (on a phone "Share link"), and Close until the rows are
+  // there (P2-FIX-32). Close also has the focus while a link is reset: the pressed button is off then, and
+  // Copy of the other link must not get the next Enter.
+  const first = (): HTMLElement => (asking === null && !resets.sending() && body.querySelector<HTMLElement>(".share-native, .share-copy")) || closeBtn;
+  const dialog = openDialog(`Share “${name}”`, body, first, () => close());
   const view: ShareView = { idle: () => body.isConnected && asking === null, patch, update };
+  // Another page can reset a link while this dialog is open: the server then sends a "room" message, which a
+  // page without a connection misses.
+  const unsubscribe = session.subscribe((e) => {
+    if (session.role === "owner" && (e.kind === "room" || (e.kind === "status" && e.status === "online"))) void recheck();
+  });
   const close = (): void => {
+    unsubscribe();
     dialog.close();
     resets.close(view);
   };
@@ -606,6 +619,51 @@ export async function openShareDialog(
 
   const versionsKey = (): string => JSON.stringify(session.info.linkVersions ?? null);
 
+  // recheck asks the server whether the links in the rows are the current ones, and shows the new link when one
+  // was reset meanwhile. When no answer comes in time, the line over the links says so.
+  async function recheck(): Promise<void> {
+    const answer = resets.refresh().then(async () => {
+      patch();
+      if (asking !== null || resets.sending()) return;
+      await resets.settle(true);
+      const old = JSON.parse(shown || "null") as Record<LinkRole, number> | null;
+      const reset = LINK_ROLES.filter((role) => old !== null && old[role] !== resets.version(role));
+      if (reset.length === 0) return;
+      await update(reset);
+      announce(NEW_LINK);
+    });
+    const late = new Promise((_, reject) => setTimeout(reject, CHECK_LIMIT_MS));
+    try {
+      await Promise.race([answer, late]);
+    } catch {
+      if (resets.current() !== view) return;
+      resets.checked = "no";
+      patch();
+      announce(LINKS_NOT_CHECKED);
+    }
+  }
+
+  // part finds a control of a row, which can be a new one by now.
+  const part = <T extends HTMLElement>(role: LinkRole, name: string): T | null => body.querySelector<T>(`[data-role="${role}"] .${name}`);
+
+  // links builds the links of the versions that are known now.
+  const links = (): Promise<ShareLink[]> =>
+    shareLinks({
+      roomId: session.roomId,
+      host: session.link.host,
+      key: session.link.key,
+      role: session.role,
+      secret: session.link.secret,
+      linkVersions: session.info.linkVersions,
+    });
+
+  // toHandOut is the link of a row that is about to leave the page. A link that was reset must not, also when
+  // the row still shows it because the other link waits for its reset.
+  async function toHandOut(role: LinkRole): Promise<string> {
+    await recheck();
+    return (await links()).find((l) => l.role === role)?.link ?? "";
+  }
+
   // patch changes in place what does not need new rows: the buttons, the messages of failed resets,
   // the line over the links and the line about the tokens. A message that stays is not written again.
   function patch(): void {
@@ -618,6 +676,8 @@ export async function openShareDialog(
       const sending = run?.sending === true;
       button.disabled = sending || asking !== null;
       button.textContent = sending ? "Resetting…" : "Reset link";
+      // The link of the row is about to stop working, or did so already: it goes nowhere any more.
+      for (const el of row.querySelectorAll<HTMLButtonElement>(".share-actions button")) el.disabled = sending;
       patchStatus(status, role, run);
       const retry = status.querySelector<HTMLButtonElement>(".retry-button");
       if (retry !== null) retry.disabled = asking !== null;
@@ -638,7 +698,7 @@ export async function openShareDialog(
     const action = textButton(run.conflict ? "Reload" : "Try again", "retry-button", () => {
       if (run.sending || resets.runs[role] !== run) return;
       void (run.conflict ? resets.reload(role, run) : resets.send(role, run));
-    });
+    }, `share:${role}:retry`);
     status.append(inlineError(errorText(error)), action);
     if (body.isConnected && run.shown === "no") run.shown = "here";
   }
@@ -683,16 +743,9 @@ export async function openShareDialog(
   async function renderRows(): Promise<void> {
     const n = ++renders;
     const key = versionsKey();
-    let links: ShareLink[];
+    let built: ShareLink[];
     try {
-      links = await shareLinks({
-        roomId: session.roomId,
-        host: session.link.host,
-        key: session.link.key,
-        role: session.role,
-        secret: session.link.secret,
-        linkVersions: session.info.linkVersions,
-      });
+      built = await links();
     } catch (err) {
       if (n !== renders) return;
       clear(body);
@@ -713,9 +766,12 @@ export async function openShareDialog(
     const justReset = new Set(notes);
     notes.clear();
     shown = key;
+    // Somebody else's reset can rebuild the rows under a press: the focus stays on the same control of the same
+    // link. The first rows take it from Close.
+    const focus = body.querySelector(".share-row") === null ? null : captureFocus(body);
     clear(body);
     body.append(h("p", {}, "Anyone with a link can open this room. Send it only to people you trust."));
-    for (const l of links) body.append(shareRow(l, justReset.has(l.role)));
+    for (const l of built) body.append(shareRow(l, justReset.has(l.role)));
     body.append(revokeBox);
     if (session.role === "edit") {
       body.append(h("p", "hint", "Only the owner can share a view-only link."));
@@ -725,10 +781,12 @@ export async function openShareDialog(
       const ownerKey = textButton("Owner key…", "owner-key-button secondary-button", () => {
         close(); // closing drops all link strings of this dialog
         openKeyOf(session, () => o.onOwnerKeySaved?.());
-      });
+      }, "share:key");
       body.append(ownerKey);
     }
     body.append(h("div", "dialog-actions", closeBtn));
+    patch(); // the message of a failed reset has a button too
+    restoreFocus(body, focus);
   }
 
   if (session.role !== "owner") {
@@ -762,16 +820,17 @@ export async function openShareDialog(
   // the owner can reset). The owner also gets a Reset link button on every row.
   function shareRow(l: ShareLink, justReset: boolean): HTMLElement {
     const row = h("div", { class: "share-row", "data-role": l.role });
+    const key = (name: string): string => `share:${l.role}:${name}`;
     row.append(h("h3", {}, l.role === "edit" ? "Join link — can edit" : "View link — view only"));
     if (justReset) {
-      row.append(h("p", { class: "share-reset-note", role: "status" }, "New link — the old one no longer works."));
+      row.append(h("p", { class: "share-reset-note", role: "status" }, NEW_LINK));
     }
     const resetStatus = h("span", "share-reset-status");
     const addReset = (): void => {
       if (session.role !== "owner") return;
       // It disconnects everyone who uses the link: a gap from Copy (P2-FIX-37), and the quiet look
       // of a remove action (P2-FIX-54). The red button is the last step, in the question.
-      const btn = textButton("Reset link", "share-reset remove-button", () => void resetRow(l.role), undefined, l.role === "edit" ? "Reset the join link" : "Reset the view link");
+      const btn = textButton("Reset link", "share-reset remove-button", () => void resetRow(l.role), key("reset"), l.role === "edit" ? "Reset the join link" : "Reset the view link");
       row.append(btn, resetStatus);
     };
     if (l.link === null) {
@@ -787,34 +846,50 @@ export async function openShareDialog(
     }
     const link = l.link;
     // The heading above is no label of the field: a screen reader gets the name here (P2-FIX-37).
-    const input = h("input", { type: "text", readonly: true, class: "share-link", "aria-label": l.role === "edit" ? "Join link" : "View link" });
+    const input = h("input", { type: "text", readonly: true, class: "share-link", "data-focus-key": key("link"), "aria-label": l.role === "edit" ? "Join link" : "View link" });
     input.value = link;
     input.addEventListener("focus", () => input.select());
+    // The link of a member is their own: when it was reset, their page is gone.
+    const now = (): string | Promise<string> => (session.role === "owner" ? toHandOut(l.role) : link);
+    const say = (text: string): void => {
+      const note = part(l.role, "share-copy-note");
+      if (note !== null) note.textContent = text;
+    };
     const copy = textButton("Copy", "share-copy", () => {
       const copied = (): void => {
-        showCopied(copy, "Copy");
-        note.textContent = "";
+        const button = part(l.role, "share-copy");
+        if (button === null) return;
+        if (button !== copy) button.focus();
+        showCopied(button, "Copy");
+        say("");
       };
-      copyText(link, copied, byHand);
-    });
+      copyText(now(), copied, byHand);
+    }, key("copy"));
     const note = h("span", { class: "share-copy-note", role: "status" });
     const byHand = (): void => {
-      input.focus();
-      input.select();
-      note.textContent = copyHint();
+      part(l.role, "share-link")?.focus(); // which selects it
+      say(copyHint());
     };
     // On a phone the link mostly goes into another app: the phone's own share sheet (P2-FIX-54).
     let native: HTMLButtonElement | null = null;
     if (isPhoneLayout() && typeof navigator.share === "function") {
-      native = textButton("Share link", "share-native", () => {
-        note.textContent = "";
-        navigator.share({ url: link }).catch((err: unknown) => {
+      native = textButton("Share link", "share-native", async () => {
+        say("");
+        try {
+          await navigator.share({ url: await now() });
+        } catch (err) {
           // AbortError: the person closed the sheet. InvalidStateError: a second tap while it opens.
-          if (!(err instanceof DOMException && ["AbortError", "InvalidStateError"].includes(err.name))) note.textContent = "Sharing did not work. Use Copy.";
-        });
-      });
+          if (!(err instanceof DOMException && ["AbortError", "InvalidStateError"].includes(err.name))) say("Sharing did not work. Use Copy.");
+        }
+      }, key("native"));
     }
-    const qr = qrToggle("share-qr-toggle", link, `QR code of the ${l.role === "edit" ? "join" : "view"} link`);
+    const forQr = async (): Promise<string> => {
+      const text = await now();
+      if (!row.isConnected) part(l.role, "share-qr-toggle")?.click();
+      return text;
+    };
+    const qr = qrToggle("share-qr-toggle", session.role === "owner" ? forQr : link, `QR code of the ${l.role === "edit" ? "join" : "view"} link`);
+    qr.button.dataset.focusKey = key("qr");
     row.append(input, h("div", "share-actions", native, copy, qr.button, note), qr.box);
     addReset();
     return row;

@@ -1968,6 +1968,96 @@ describe("RoomSession live updates (P2-02)", () => {
     s.stop();
   });
 
+  // race lets the server hold own changes, stores the change of somebody else first or last, and then
+  // shows this page the log. It returns what the page says about replaced texts.
+  describe("two people save the same text at the same moment", () => {
+    const replacedBy = (events: SessionEvent[]): unknown[] => events.flatMap((e) => (e.kind === "replaced" ? [e.change] : []));
+
+    async function race(
+      mine: Record<string, unknown>[],
+      hers: Record<string, unknown>,
+      o: { hersAt?: number; by?: "stream" | "catch-up" } = {},
+    ): Promise<{ events: SessionEvent[]; s: RoomSession; fake: ReturnType<typeof fakeApi>; key: CryptoKey }> {
+      const fake = fakeApi("edit");
+      const { s, key } = await openRoomWithCard(newKey(), fake);
+      const events: SessionEvent[] = [];
+      s.subscribe((e) => events.push(e));
+      const base = fake.events.length;
+      const at = o.hersAt ?? 0;
+      let stored: () => void = () => {};
+      const go = new Promise<void>((resolve) => (stored = resolve));
+      const store = fake.mocks.postEvent.getMockImplementation()!;
+      fake.mocks.postEvent.mockImplementation(async (r: string, body: { id: string; blob: string }) => {
+        await go;
+        if (fake.events.length === base + at) await pushEvent(key, fake.events, payload("card.updated", MEMBER, { cardId: CARD, ...hers }), { seq: base + at + 1 });
+        return store(r, body);
+      });
+      const send = async (data: Record<string, unknown>): Promise<void> => {
+        expect((await s.send("card.updated", { cardId: CARD, ...data })).ok).toBe(true);
+      };
+      for (const data of mine) await send(data);
+      stored();
+      await waitUntil(() => s.unsentCount === 0, "the answers");
+      if (at === mine.length) await pushEvent(key, fake.events, payload("card.updated", MEMBER, { cardId: CARD, ...hers }));
+      if (o.by === "catch-up") await s.retrySync();
+      else for (const env of [...fake.events].slice(base)) await s.receive(env);
+      await waitUntil(() => s.pendingCount === 0, "the confirmed changes");
+      return { events, s, fake, key };
+    }
+
+    it.each(["stream", "catch-up"] as const)("the one whose change replaced a text they had not seen gets that text (%s)", async (by) => {
+      const { events, s } = await race([{ description: "Mine" }], { description: "Hers" }, { by });
+      expect(s.state.cards[CARD]?.description).toBe("Mine");
+      expect(replacedBy(events)).toEqual([{ type: "card.updated", data: { cardId: CARD, description: "Hers" } }]);
+      s.stop();
+    });
+
+    it("the one whose text was replaced later hears nothing: whether its author had seen it is not in the log", async () => {
+      const { events, s } = await race([{ description: "Mine" }], { description: "Hers" }, { hersAt: 1 });
+      expect(s.state.cards[CARD]?.description).toBe("Hers");
+      expect(replacedBy(events)).toEqual([]);
+      s.stop();
+    });
+
+    it("of two own changes in a row the first one says it, and the second one replaces only the own text", async () => {
+      const { events, s } = await race([{ description: "Mine" }, { description: "Mine 2" }], { description: "Hers" });
+      expect(replacedBy(events)).toHaveLength(1);
+      s.stop();
+    });
+
+    it.each<[string, Record<string, unknown>, Record<string, unknown>]>([
+      ["another field", { description: "Mine" }, { title: "Hers" }],
+      ["the same words", { description: "Same" }, { description: "Same" }],
+      ["an emptied text", { description: "Mine" }, { description: "" }],
+      ["the text as it was before", { title: "Mine" }, { title: "First" }],
+    ])("no false alarm: %s", async (_what, mine, hers) => {
+      const { events, s, fake } = await race([mine], hers);
+      expect(fake.events).toHaveLength(4);
+      expect(replacedBy(events)).toEqual([]);
+      s.stop();
+    });
+
+    it("no false alarm for a text that was on the board when the person saved (they agreed to replace it)", async () => {
+      const fake = fakeApi("edit");
+      const { s, key } = await openRoomWithCard(newKey(), fake);
+      const events: SessionEvent[] = [];
+      s.subscribe((e) => events.push(e));
+      await pushEvent(key, fake.events, payload("card.updated", MEMBER, { cardId: CARD, description: "Hers" }));
+      await s.receive(fake.events.at(-1)!);
+      await s.send("card.updated", { cardId: CARD, description: "Mine" });
+      await s.flush();
+      await s.retrySync();
+      expect([s.pendingCount, s.state.cards[CARD]?.description]).toEqual([0, "Mine"]);
+      // The same log read again, by this page and by one that opens now, says nothing about old changes.
+      const again = await RoomSession.open(s.link, { api: fake.api });
+      again.subscribe((e) => events.push(e));
+      await again.load();
+      expect(replacedBy(events)).toEqual([]);
+      s.stop();
+      again.stop();
+    });
+  });
+
   // An own change that the server stored after a change that made it impossible (PROTOCOL.md §4.5).
   async function lostRace(type: string, data: Record<string, unknown>, by: "stream" | "catch-up" | "reload"): Promise<SessionEvent[]> {
     const fake = fakeApi("edit");

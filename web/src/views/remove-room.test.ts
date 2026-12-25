@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { changeAiStore } from "../device/ai-store";
 import type { CodeState } from "../device/my-boards";
+import { formatLink } from "../crypto/link";
+import { getRoom, saveRoom } from "../device/rooms";
 import type { DeviceRoom } from "../device/rooms";
+import { waitUntil } from "../testutil/wait";
 import { closeAllDialogs } from "../ui/dialog";
 import { askRemoveRoom, onlyHere } from "./remove-room";
 
@@ -13,6 +16,7 @@ const state = (over: Partial<CodeState> = {}): CodeState => ({
   id: "list1", state: "on", saved: true, changing: false, refused: null, boards: 1, waiting: 0, onlyHere: { boards: [], apps: [] }, problem: null, ...over,
 });
 const text = (sel: string): string => document.querySelector(sel)?.textContent ?? "";
+const paragraphs = (): (string | null)[] => Array.from(document.querySelectorAll(".dialog p"), (p) => p.textContent);
 const press = (sel: string): void => (document.querySelector(sel) as HTMLElement).click();
 const flush = async (): Promise<void> => {
   for (let i = 0; i < 5; i++) await Promise.resolve();
@@ -50,15 +54,37 @@ describe("askRemoveRoom (P3-21)", () => {
     expect(await here).toBe(false);
     const everywhere = askRemoveRoom(room({ name: "", ownerKeySaved: false }), () => false);
     expect(text(".dialog h2")).toBe("Remove from all your devices?");
-    expect(text(".dialog p")).toBe(
-      "This takes “Unnamed board” out of your list on every device. You will need the link to open it again. The board itself is not deleted. You have not saved the owner key on its own. Without it you can no longer manage this board.",
-    );
+    // What cannot be undone comes first.
+    expect(paragraphs()).toEqual([
+      "You have not saved the owner key on its own. Without it you can no longer manage this board.",
+      "This takes “Unnamed board” out of your list on every device. You will need the link to open it again. The board itself is not deleted.",
+    ]);
     press(".dialog-confirm");
     expect(await everywhere).toBe(true);
     void askRemoveRoom(room({ ownerKeySaved: false }), () => true);
-    expect(text(".dialog p")).toBe(
-      "You will need the link to open “Küche” again. The room itself is not deleted. You have not saved the owner key. Without it you can no longer manage this room.",
-    );
+    expect(paragraphs()).toEqual([
+      "You have not saved the owner key. Without it you can no longer manage this room.",
+      "You will need the link to open “Küche” again. The room itself is not deleted.",
+    ]);
+  });
+
+  it("“Save owner key” opens the key of this room and removes nothing; a saved key is not asked about again", async () => {
+    const link = formatLink({ host: location.origin, roomId: room().roomId, key: new Uint8Array(32).fill(1), secret: new Uint8Array(32).fill(2) });
+    const unsaved = room({ link, ownerKeySaved: false });
+    await saveRoom(unsaved);
+    const answer = askRemoveRoom(unsaved, () => true);
+    expect(Array.from(document.querySelectorAll(".dialog button"), (b) => b.textContent)).toEqual(["Cancel", "Save owner key", "Remove"]);
+    expect(document.activeElement?.textContent).toBe("Cancel");
+    press(".dialog-save-key");
+    expect(await answer).toBe(false);
+    expect(text(".dialog h2")).toBe("Owner key");
+    press(".owner-key-qr-toggle");
+    await waitUntil(() => getRoom(unsaved.roomId)?.ownerKeySaved === true, "the saved key");
+    closeAllDialogs();
+    // The row of the list can still hold the record of before.
+    void askRemoveRoom(unsaved, () => true);
+    expect(paragraphs()).toHaveLength(1);
+    expect(document.querySelector(".dialog-save-key")).toBeNull();
   });
 
   it("names the AI apps that can still open the board, and where to end that (P3-REVIEW)", () => {

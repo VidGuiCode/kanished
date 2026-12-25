@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { makeCard, makeState } from "../testutil/fakes";
-import { isRelated, replacedTexts, seenTexts } from "./change";
+import { isRelated, replacedTexts, seenTexts, unseenTexts } from "./change";
 import type { Change } from "./change";
 
 function board() {
@@ -29,6 +29,15 @@ describe("what the author of a change knew of the texts it replaces", () => {
     ["comment.edited", { cardId: "c1", commentId: "gone", text: "new" }, {}],
   ])("%s %j replaces %j", (type, data, replaced) => {
     expect(replacedTexts(board(), { type, data })).toEqual(replaced);
+  });
+
+  it("a text that a stored change replaced counts only when its author did not know it", () => {
+    const mine = { type: "card.updated", data: { cardId: "c1", title: "new" } };
+    expect(unseenTexts({ title: "theirs" }, { title: ["Card one"] }, [mine])).toEqual({ title: "theirs" });
+    expect(unseenTexts({ title: "Card one" }, { title: ["Card one"] }, [mine])).toBeUndefined();
+    expect(unseenTexts({ title: " " }, { title: ["Card one"] }, [mine])).toBeUndefined();
+    // An own newer title that stands in the log already, before this one that was sent again.
+    expect(unseenTexts({ title: "newer" }, { title: ["Card one"] }, [mine, { ...mine, data: { cardId: "c1", title: "newer" } }])).toBeUndefined();
   });
 
   it("own changes of the same field that still wait add what they wrote and what they replaced", () => {

@@ -1132,11 +1132,13 @@ describe("typed text is never lost and the focus comes back (P2-FIX-31)", () => 
     const { session, state, returnFocus } = setup();
     openCardPanel(session, "card1", { returnFocus });
     type(".comment-add-input", "for a card that goes away");
+    const before = { ...state, cards: { ...state.cards } };
+    const title = state.cards.card1?.title ?? "";
     delete state.cards.card1;
     session.notify();
     expect(maybe(".card-panel")).toBeNull();
-    expect(takeLostDrafts(session)).toEqual([{ label: "Comment of a card that is gone", text: "for a card that goes away" }]);
-    expect(takeLostDrafts(session)).toEqual([]);
+    expect(takeLostDrafts(session, before).texts).toEqual([{ label: `Comment: “${title}”`, text: "for a card that goes away" }]);
+    expect(takeLostDrafts(session, before).texts).toEqual([]);
   });
 
   it("a view link never gets an editor from a draft", () => {

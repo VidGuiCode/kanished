@@ -44,10 +44,13 @@ describe("renderJoin", () => {
     submitForm(root);
     await flush();
     expect(root.querySelector(".field-error")?.textContent).toBe("Enter your name.");
-    input.value = "   ";
-    submitForm(root);
-    await flush();
-    expect(root.querySelector(".field-error")?.textContent).toBe("Enter your name.");
+    for (const nothingToSee of ["   ", "\u200b"]) {
+      input.value = nothingToSee;
+      input.dispatchEvent(new Event("input"));
+      submitForm(root);
+      await flush();
+      expect(root.querySelector(".field-error")?.textContent).toBe("Enter your name.");
+    }
     expect(onJoin).not.toHaveBeenCalled();
   });
 

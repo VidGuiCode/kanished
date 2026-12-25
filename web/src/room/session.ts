@@ -28,7 +28,7 @@ import { EventStream } from "../sync/stream";
 import type { EventStreamOptions, RoomMessage, StreamStatus } from "../sync/stream";
 import { PendingQueue } from "../sync/queue";
 import type { PendingItem, QueueOutcome } from "../sync/queue";
-import { isDone, isRelated, replacedTexts, seenTexts } from "./change";
+import { isDone, isRelated, replacedTexts, seenTexts, unseenTexts } from "./change";
 import type { Change } from "./change";
 import { backoffDelay } from "../sync/backoff";
 import { decodePresence, encodePresence, PresenceSender } from "../sync/presence";
@@ -130,6 +130,9 @@ export type SessionEvent =
   | { kind: "status"; status: StreamStatus }
   | { kind: "presence"; actor: string; blob: string }
   | { kind: "rejected"; message: string; code?: string; change?: Change }
+  // An own change was stored after a change of the same text that its author had not seen, and took its
+  // place. change is the own one, with the replaced texts in its data.
+  | { kind: "replaced"; change: Change }
   | { kind: "sync" } // Catch-up error or pending-save countdown changed.
   | { kind: "outdated" } // this page is older than the server's format version
   | { kind: "size" } // snapshotTooLarge changed
@@ -665,7 +668,12 @@ export class RoomSession {
   // be read; lastSeq moves on then too, and the board shows "Some data could not be read".
   async #applyStored(draft: BoardState, env: Envelope, details: Map<number, EntryDetail>, ignored: string[]): Promise<unknown> {
     try {
-      applyRecording(draft, env, await decryptEnvelope(this.#key, this.roomId, env), details, ignored);
+      const payload = await decryptEnvelope(this.#key, this.roomId, env);
+      // The log is in the order of the server, so what an own change finds here is what it replaces.
+      const items = this.#queue.items();
+      const own = items.find((x) => x.id === env.id);
+      if (own !== undefined) own.replaced = unseenTexts(replacedTexts(draft, changeOf(own)), own.seen, items.map(changeOf));
+      applyRecording(draft, env, payload, details, ignored);
       return null;
     } catch (err) {
       draft.lastSeq = Math.max(draft.lastSeq, env.seq);
@@ -869,10 +877,14 @@ export class RoomSession {
   // own events that are not among seen once more: their seqs belong to a log that is gone.
   #settle(ignored: string[], seen: ReadonlyMap<string, number> = new Map(), sendAgain = false): void {
     let lost: PendingItem[] = [];
+    let replaced: Change[] = [];
     this.#queue.batch(() => {
       this.#renewOvertaken(ignored, seen, sendAgain);
       const items = this.#queue.items();
       lost = items.filter((x) => ignored.includes(x.id) && !isDone(this._confirmed, x.payload));
+      replaced = items.flatMap((x) =>
+        x.replaced !== undefined && seen.has(x.id) && !ignored.includes(x.id) ? [{ type: x.payload.type, data: { ...x.payload.data, ...x.replaced } }] : [],
+      );
       for (const id of items.map((x) => x.id)) {
         if (!seen.has(id)) continue;
         this.#queue.confirm(id);
@@ -884,6 +896,7 @@ export class RoomSession {
     this.#recompute();
     this.#emit(lost.length > 0 ? { kind: "state", rollback: true } : { kind: "state" });
     for (const item of lost) this.#reject(item, "not_applied", messageFor("not_applied"));
+    for (const change of replaced) this.#emit({ kind: "replaced", change });
   }
 
   // renewOvertaken keeps the order in which this person made their changes. After a restored backup an

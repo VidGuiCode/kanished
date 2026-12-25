@@ -31,6 +31,9 @@ export function shouldShowOwnerKeyReminder(
   return device.ownerKeySaved !== true && device.ownerKeyReminderOff !== true;
 }
 
+// NOT_KEPT is what an owner reads who has not saved the key of a room that this browser cannot open again.
+export const NOT_KEPT = "This browser does not keep this room. Save the owner key now, or you can lose the room.";
+
 // roomKeyJson builds the PROTOCOL.md §2 room-key.json body, v2 (2-space indented, trailing newline).
 export function roomKeyJson(o: { host: string; roomId: string; ownerLink: string }): string {
   return JSON.stringify({ kanished: 2, host: o.host, roomId: o.roomId, owner: o.ownerLink }, null, 2) + "\n";
@@ -111,7 +114,7 @@ export function openOwnerKeyDialog(o: {
   const first = offer === "" ? closeBtn : codeBtn;
   const where = isKept
     ? "Your personal code keeps this key too."
-    : "It is stored only in this browser. Save it to manage the room from another device or after clearing this browser.";
+    : getRoom(o.roomId) === null ? NOT_KEPT : "It is stored only in this browser. Save it to manage the room from another device or after clearing this browser.";
   const body = h(
     "div",
     "dialog-body owner-key-dialog",

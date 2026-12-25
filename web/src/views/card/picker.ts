@@ -83,6 +83,8 @@ export function sectionPicker(name: string, parts: string, first: string): Secti
         if (isOpen) onOpen?.();
         rerenderPanel();
         (isOpen ? cardSection(name)?.querySelector<HTMLElement>(first) : toggleInDom())?.focus();
+        // All of it, above the bar at the lower edge of the card, not only the control with the focus.
+        if (isOpen) cardSection(name)?.querySelector(parts)?.scrollIntoView?.({ block: "nearest" });
       };
       const attrs = { class: className, "aria-expanded": String(isOpen), "data-focus-key": `${name}:toggle`, on: { click } };
       return h("button", attrs, label);

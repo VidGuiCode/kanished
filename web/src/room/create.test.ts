@@ -301,7 +301,8 @@ describe("RoomCreator retry after a flush timeout (P2-FIX-03b)", () => {
       flushTimeoutMs: 200,
     });
     await expect(creator.run()).rejects.toMatchObject({
-      name: "SessionError",
+      // "Cannot reach the server." and not "This change is not valid": nothing refused the room's name.
+      code: "network",
       message: expect.stringContaining("the first events were not stored in time"),
     });
     expect(server.rooms.size).toBe(1);

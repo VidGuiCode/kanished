@@ -2,7 +2,7 @@
 // posts member.joined and shows the board. The same browser never asks again for that room (the
 // device record's joined flag). A view link never shows this screen (OQ-02).
 import { messageFor } from "../api/messages";
-import { codePoints, trimAscii } from "../model/validate";
+import { codePoints, trimName } from "../model/validate";
 import type { SendResult } from "../room/session";
 import { renderBrandMark } from "../ui/brand";
 import { h } from "../ui/dom";
@@ -35,7 +35,7 @@ export function renderJoin(
     input.focus();
   };
   const onSubmit = async (): Promise<void> => {
-    const name = trimAscii(input.value);
+    const name = trimName(input.value);
     if (name === "") return refuse("Enter your name.");
     if (codePoints(name) > MAX_NAME) return refuse("Use at most 40 characters.");
     show("");

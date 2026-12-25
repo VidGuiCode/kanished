@@ -3,7 +3,7 @@
 // answers 403 create_password_required; the page then asks for it in a dialog (FR-LIMIT-05).
 import { ApiError } from "../api/client";
 import { errorCode, messageFor } from "../api/messages";
-import { codePoints, trimAscii } from "../model/validate";
+import { codePoints, trimName } from "../model/validate";
 import { navigate } from "../router";
 import { RoomCreator } from "../room/create";
 import type { CreatedRoom } from "../room/create";
@@ -79,8 +79,8 @@ export function renderStartView(root: HTMLElement): void {
   let pending: { room: string; name: string; creator: RoomCreator } | null = null;
   async function onSubmit(): Promise<void> {
     if (submit.disabled || passwordDialog !== null) return;
-    const room = trimAscii(roomField.input.value);
-    const name = trimAscii(nameField.input.value);
+    const room = trimName(roomField.input.value);
+    const name = trimName(nameField.input.value);
     const noRoom = room === "" ? "Please enter a room name." : codePoints(room) > MAX_ROOM_NAME ? "The room name is too long." : "";
     const noName = name === "" ? "Please enter your name." : codePoints(name) > MAX_DISPLAY_NAME ? "Your name is too long." : "";
     roomField.show(noRoom);

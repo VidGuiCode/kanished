@@ -17,6 +17,7 @@ export type PendingItem = {
   attempts: number;
   sentSeq: number | null;
   seen?: SeenTexts; // what its author knew of the texts it replaces (room/change.ts)
+  replaced?: Record<string, string>; // the texts it replaced in the log without its author knowing them
 };
 
 // QueueOutcome is what the queue reports per item.

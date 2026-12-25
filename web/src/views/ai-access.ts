@@ -31,7 +31,7 @@ import {
 import type { AiApp, AiAppBoard, AiFailure, AiLeft, AiResult } from "../device/ai";
 import { codeState, watchMyBoards } from "../device/my-boards";
 import { MAX_MEMBER_NAME } from "../model/types";
-import { codePoints, trimAscii } from "../model/validate";
+import { codePoints, trimName } from "../model/validate";
 import type { RoomSession } from "../room/session";
 import { announce, announceAlert } from "../ui/announce";
 import { confirmDialog } from "../ui/dialog";
@@ -170,7 +170,7 @@ export function renderAiAccess(
     const name = h("input", { type: "text", id: `${id}-name`, class: "ai-name", autocomplete: "off" });
     name.value = taken ? "" : "Claude";
     const nameErr = fieldError({ message: "" }, name);
-    const typed = (): string => trimAscii(name.value);
+    const typed = (): string => trimName(name.value);
     const back = (): void => {
       endStep();
       start.focus();

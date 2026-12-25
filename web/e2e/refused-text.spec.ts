@@ -207,7 +207,7 @@ test("the message of a refusal follows the text that is left when the other one 
   await expect(page.locator(".add-column-input")).toHaveValue(column);
   await expect(page.locator(".unsaved-text-value")).toHaveValue(typed);
   await page.locator(".add-column-cancel").click();
-  await expect(page.locator(".msg-bar-text")).toHaveText("This room is full (50 MB). Your text is on the board, above the columns.");
+  await expect(page.locator(".msg-bar-text")).toHaveText("This room is full (50 MB). Your text is above the columns, ready to copy.");
   await expect(page.locator(".unsaved-text-value")).toHaveValue(typed);
   await net.allow();
 });

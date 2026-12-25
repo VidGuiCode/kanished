@@ -22,10 +22,11 @@ import type { Change } from "../room/change";
 import type { RoomSession } from "../room/session";
 import { copyText } from "../ui/copy";
 import { h, textButton } from "../ui/dom";
-import { clearCardDrafts, draftCards, draftFields, gaveUpDrafts, getDraft, setDraft, settleGivenUp } from "./card/drafts";
+import { clearDraft, draftCards, draftFields, gaveUpDrafts, getDraft, setDraft, settleGivenUp } from "./card/drafts";
 
-// UnsavedText is one text with the words that say what it was meant for.
-export type UnsavedText = { label: string; text: string };
+// UnsavedText is one text with the words that say what it was meant for. replaced marks a stored text
+// that an own change replaced: the person did not type it.
+export type UnsavedText = { label: string; text: string; replaced?: boolean };
 
 // BoardForms are the forms of the board itself (new card, new column, column name). open puts text
 // into the form with that key and reports false when the form holds other typed text already.
@@ -110,30 +111,60 @@ const FIELD_NAMES: Record<string, string> = {
   "link-title": "Link title",
 };
 
+// draftOf is the text of a draft with the name of its field and of its card.
+function draftOf(session: RoomSession, cardId: string, field: string, title: string): UnsavedText {
+  return { label: `${FIELD_NAMES[field.split(":")[0] ?? ""] ?? "Text"}: ${title}`, text: getDraft(session, cardId, field) ?? "" };
+}
+
 // cardDrafts lists everything that is typed into the cards of a room and not saved.
 export function cardDrafts(session: RoomSession): UnsavedText[] {
   return Object.entries(session.state.cards).flatMap(([cardId, card]) =>
-    draftFields(session, cardId, "").map((field) => ({
-      label: `${FIELD_NAMES[field.split(":")[0] ?? ""] ?? "Text"}: “${card.title}”`,
-      text: getDraft(session, cardId, field) ?? "",
-    })),
+    draftFields(session, cardId, "").map((field) => draftOf(session, cardId, field, `“${card.title}”`)),
   );
 }
 
-// takeLostDrafts returns what was typed into cards that are gone now, and forgets the drafts: no field
-// can take these texts any more.
-export function takeLostDrafts(session: RoomSession): UnsavedText[] {
-  const out: UnsavedText[] = [];
-  const on = (state: BoardState) => (cardId: string): boolean => cardOf(state, cardId) !== undefined;
-  settleGivenUp(session, on(session.state), on(session.confirmedState));
+// hasField says whether a card has the field of a draft. The field of a comment or a checklist item goes
+// with that entry.
+function hasField(card: Card | undefined, field: string): boolean {
+  if (card === undefined) return false;
+  const [kind, id] = field.split(":");
+  if (kind === "comment-edit") return card.comments.some((c) => c.commentId === id);
+  return kind !== "checklist-edit" || card.checklist.some((i) => i.itemId === id);
+}
+
+// The fields of the comments and checklist items that this page is deleting, by session. Who deletes an entry gives
+// up what they typed into it, as with a card (card/drafts.ts).
+const ownDeletes = new WeakMap<RoomSession, Set<string>>();
+
+// takeLostDrafts returns what was typed into cards, comments and checklist items that are gone now, and
+// forgets the drafts: no field can take these texts any more. before is the board as it was shown last;
+// it still knows the title of the card. gone says what is gone, in a sentence, or is "" for nothing.
+export function takeLostDrafts(session: RoomSession, before: BoardState): { gone: string; texts: UnsavedText[] } {
+  const { state, confirmedState } = session;
+  const texts: UnsavedText[] = [];
+  let gone = "";
+  settleGivenUp(session, (id) => cardOf(state, id) !== undefined, (id) => cardOf(confirmedState, id) !== undefined);
+  const own = ownDeletes.get(session) ?? new Set();
+  ownDeletes.set(session, own);
   for (const cardId of draftCards(session)) {
-    if (cardOf(session.state, cardId) !== undefined || gaveUpDrafts(session, cardId)) continue;
+    if (gaveUpDrafts(session, cardId)) continue;
+    const card = cardOf(state, cardId);
+    const last = card ?? cardOf(before, cardId);
+    const title = last === undefined ? "a card that is gone" : `“${last.title}”`;
     for (const field of draftFields(session, cardId, "")) {
-      out.push({ label: `${FIELD_NAMES[field.split(":")[0] ?? ""] ?? "Text"} of a card that is gone`, text: getDraft(session, cardId, field) ?? "" });
+      const key = `${cardId} ${field}`;
+      if (hasField(card, field)) own.delete(key);
+      else if (card !== undefined && hasField(cardOf(confirmedState, cardId), field)) own.add(key);
+      else {
+        if (!own.delete(key)) {
+          texts.push(draftOf(session, cardId, field, title));
+          gone = `${card !== undefined ? (field.startsWith("comment") ? "The comment" : "The checklist item") : last === undefined ? "The card" : title} is no longer on the board.`;
+        }
+        clearDraft(session, cardId, field);
+      }
     }
-    clearCardDrafts(session, cardId);
   }
-  return out;
+  return { gone, texts };
 }
 
 // changeTexts lists the typed texts of a change that is not on the board.
@@ -189,15 +220,18 @@ function fits(session: RoomSession, p: Place): boolean {
   return cardOf(session.state, p.cardId) !== undefined && getDraft(session, p.cardId, p.field) === undefined;
 }
 
-// renderUnsavedTexts shows texts that have no field any more, each with its own Copy button.
-export function renderUnsavedTexts(title: string, texts: readonly UnsavedText[]): HTMLElement {
-  return h("section", { class: "unsaved-texts", "aria-label": title }, h("p", {}, title), ...texts.map(renderText));
+// renderUnsavedTexts shows texts that have no field any more, each with its own Copy button. title is a line
+// above them, for a page that has not said what they are.
+export function renderUnsavedTexts(texts: readonly UnsavedText[], title?: string): HTMLElement {
+  return h("section", { class: "unsaved-texts", "aria-label": title ?? "Text to copy" }, title && h("p", {}, title), ...texts.map(renderText));
 }
 
 function renderText(item: UnsavedText): HTMLElement {
   const field = h("textarea", { class: "unsaved-text-value", readonly: "", "aria-label": item.label });
-  field.rows = Math.min(8, item.text.split("\n").length + 1);
+  // About fifty letters fit in a line of a phone. The caret at the start shows the first line on a focus.
+  field.rows = Math.min(8, item.text.split("\n").length + 1 + Math.floor(item.text.length / 50));
   field.value = item.text;
+  field.setSelectionRange(0, 0);
   const copy = textButton("Copy", "unsaved-text-copy secondary-button compact-button", () => {
     const copied = (): void => {
       note.textContent = "Copied.";

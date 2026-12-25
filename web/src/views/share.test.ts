@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { RoomInfo } from "../api/client";
 import { b64u } from "../crypto/b64u";
 import { parseLink } from "../crypto/link";
@@ -6,7 +6,7 @@ import { deriveLinkSecret } from "../crypto/secrets";
 import type { DeviceRoom } from "../device/rooms";
 import { makeState, TEST_ROOM } from "../testutil/fakes";
 import { waitUntil } from "../testutil/wait";
-import type { RoomSession } from "../room/session";
+import type { RoomSession, SessionEvent } from "../room/session";
 import { ApiClient, ApiError } from "../api/client";
 import { messageFor } from "../api/messages";
 import { hashSecret } from "../crypto/secrets";
@@ -19,6 +19,12 @@ const OWNER = new Uint8Array(32).fill(2);
 
 // checkTokens of every fake session: asked after the old link's tokens were revoked (P2-FIX-36).
 const checkTokens = vi.fn(async () => {});
+
+// The subscribers of the fake sessions: tell gives them what the stream says.
+const listeners = new Set<(e: SessionEvent) => void>();
+const tell = (e: SessionEvent): void => {
+  for (const fn of [...listeners]) fn(e);
+};
 
 function fakeSession(role: "owner" | "edit" | "view", secret: Uint8Array = OWNER, linkVersions?: { view: number; edit: number }): RoomSession {
   const state = makeState();
@@ -33,6 +39,10 @@ function fakeSession(role: "owner" | "edit" | "view", secret: Uint8Array = OWNER
     },
     send: vi.fn(async () => ({ ok: true as const, id: "x" })),
     checkTokens,
+    subscribe: (fn: (e: SessionEvent) => void) => {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
   };
   return session as unknown as RoomSession;
 }
@@ -158,8 +168,9 @@ describe("openShareDialog", () => {
     expect((navigator.clipboard.writeText as ReturnType<typeof vi.fn>)).toHaveBeenCalledWith(link0);
 
     (rows[0]?.querySelector(".share-qr-toggle") as HTMLElement).click();
-    expect(rows[0]?.querySelector(".share-qr svg")).not.toBeNull();
+    await waitUntil(() => rows[0]?.querySelector(".share-qr svg") !== null, "the first QR code");
     (rows[1]?.querySelector(".share-qr-toggle") as HTMLElement).click();
+    await waitUntil(() => rows[1]?.querySelector(".share-qr svg") !== null, "the second QR code");
     expect(rows.map((r) => r.querySelector(".share-qr svg")?.getAttribute("aria-label"))).toEqual(["QR code of the join link", "QR code of the view link"]);
     (rows[0]?.querySelector(".share-qr-toggle") as HTMLElement).click();
     expect(rows[0]?.querySelector(".share-qr")?.getAttribute("style")).toContain("none");
@@ -216,8 +227,10 @@ describe("openShareDialog", () => {
     expect(button.textContent).toBe("Share link");
     expect(Array.from(row.querySelectorAll(".share-actions button")).map((b) => b.textContent)).toEqual(["Share link", "Copy", "Show QR code"]);
     button.click();
+    await waitUntil(() => share.mock.calls.length === 1, "the share sheet");
     expect(share).toHaveBeenCalledWith({ url: (row.querySelector(".share-link") as HTMLInputElement).value });
     button.click();
+    await waitUntil(() => share.mock.calls.length === 2, "the second tap");
     await new Promise((done) => setTimeout(done, 0));
     expect(row.querySelector(".share-copy-note")?.textContent).toBe("");
     button.click();
@@ -229,6 +242,7 @@ describe("openShareDialog", () => {
     const row = await openOnPhone({ share: undefined, clipboard: undefined });
     expect(row.querySelector(".share-native")).toBeNull();
     (row.querySelector(".share-copy") as HTMLElement).click();
+    await waitUntil(() => row.querySelector(".share-copy-note")?.textContent !== "", "the note");
     expect(row.querySelector(".share-copy-note")?.textContent).toBe("The link is selected. Touch and hold it, then choose Copy.");
     expect(document.activeElement).toBe(row.querySelector(".share-link"));
   });
@@ -1795,5 +1809,153 @@ describe("openShareDialog reset link (P2-18)", () => {
     await settled();
     await linkIs("edit", 2);
     expect(document.querySelector(".share-check")).toBeNull();
+  });
+
+  // ---- A reset on another page while this dialog is open ----
+
+  // openSynced opens Share with the versions the server has.
+  async function openSynced(o: Parameters<typeof roomServer>[0] = {}) {
+    const made = roomServer(o);
+    await openShare(fakeSession("owner", OWNER, { view: 1, edit: 1 }), made.api);
+    await linkIs("edit", 1);
+    await waitUntil(() => document.querySelector(".share-check") === null, "the answer");
+    await settled();
+    return made;
+  }
+  const secretIn = (link: string): string => b64u(parseLink(link).secret);
+
+  it.each<[string, SessionEvent]>([
+    ["the server's room message", { kind: "room" }],
+    ["the connection that is back", { kind: "status", status: "online" }],
+  ])("shows the new link at once, with its note: %s", async (_how, event) => {
+    const { server } = await openSynced();
+    const kept = rowOf("edit").querySelector<HTMLInputElement>(".share-link")?.value;
+    server.stored = { view: 2, edit: 1 };
+    tell(event);
+    await waitUntil(() => rowOf("view").querySelector(".share-reset-note") !== null, "the note");
+    await linkIs("view", 2);
+    expect(rowOf("view").querySelector(".share-reset-note")?.textContent).toBe("New link — the old one no longer works.");
+    expect(rowOf("edit").querySelector(".share-reset-note")).toBeNull();
+    expect(rowOf("edit").querySelector<HTMLInputElement>(".share-link")?.value).toBe(kept);
+  });
+
+  it.each<["edit" | "view" | "", string]>([
+    ["view", ".share-copy"],
+    ["view", ".share-qr-toggle"],
+    ["view", ".share-reset"],
+    ["edit", ".share-link"],
+    ["", ".owner-key-button"],
+    ["", ".share-close"],
+  ])("the focus stays where it was when another page resets a link: %s %s", async (role, name) => {
+    const { server } = await openSynced();
+    const control = (): HTMLElement | null => document.querySelector(role === "" ? name : `[data-role="${role}"] ${name}`);
+    const before = control();
+    before?.focus();
+    server.stored = { view: 2, edit: 1 };
+    tell({ kind: "room" });
+    await waitUntil(() => rowOf("view").querySelector(".share-reset-note") !== null, "the new rows");
+    await settled();
+    expect(control()).not.toBeNull();
+    if (name !== ".share-close") expect(control()).not.toBe(before);
+    expect(document.activeElement).toBe(control());
+  });
+
+  it("a link that waits for its reset cannot be copied; the other link can, and it is the current one", async () => {
+    const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue();
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    const hold = gate();
+    const { calls, server } = await openSynced({ fate: () => hold.wait });
+    press("view");
+    await waitUntil(questionOpen, "the question");
+    answer(".dialog-confirm");
+    await waitUntil(() => resets(calls).length === 1, "the reset");
+    const off = (role: "edit" | "view"): boolean[] => Array.from(rowOf(role).querySelectorAll<HTMLButtonElement>(".share-actions button"), (b) => b.disabled);
+    expect([off("view"), off("edit")]).toEqual([[true, true], [false, false]]);
+
+    // Another page resets the join link meanwhile. The rows wait, the clipboard gets the new link.
+    server.stored = { view: 2, edit: 2 };
+    rowOf("edit").querySelector<HTMLElement>(".share-copy")?.click();
+    await waitUntil(() => writeText.mock.calls.length === 1, "the copy");
+    expect(secretIn(writeText.mock.calls[0]?.[0] ?? "")).toBe(b64u(await deriveLinkSecret(OWNER, "edit", 2)));
+    hold.open();
+    await waitUntil(() => rowOf("view").querySelector(".share-reset-note") !== null, "the new view link");
+    expect([off("view"), off("edit")]).toEqual([[false, false], [false, false]]);
+  });
+
+  it("a room message without a reset changes nothing, and a closed dialog asks nothing", async () => {
+    const { calls } = await openSynced();
+    const row = rowOf("edit");
+    const before = calls.length;
+    tell({ kind: "room" });
+    await waitUntil(() => calls.length === before + 1, "the question");
+    await settled();
+    expect(rowOf("edit")).toBe(row);
+    closeShare();
+    tell({ kind: "room" });
+    await settled();
+    expect(calls.length).toBe(before + 1);
+  });
+
+  it("Copy, the QR code and the share sheet ask first and hand out only the current link", async () => {
+    const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue();
+    const share = vi.fn<(data: { url: string }) => Promise<void>>().mockResolvedValue();
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText }, share });
+    const { server } = await openSynced();
+    const click = (role: "edit" | "view", name: string): void => rowOf(role).querySelector<HTMLElement>(name)?.click();
+    // No message came: the connection had gone for a moment.
+    server.stored = { view: 2, edit: 1 };
+    click("view", ".share-copy");
+    await waitUntil(() => writeText.mock.calls.length === 1, "the copy");
+    expect(secretIn(writeText.mock.calls[0]?.[0] ?? "")).toBe(b64u(await deriveLinkSecret(OWNER, "view", 2)));
+    await waitUntil(() => rowOf("view").querySelector(".share-copy")?.textContent === "Copied", "the word on the new row");
+    expect(document.activeElement).toBe(rowOf("view").querySelector(".share-copy"));
+
+    server.stored = { view: 3, edit: 1 };
+    click("view", ".share-native");
+    await waitUntil(() => share.mock.calls.length === 1, "the share sheet");
+    expect(secretIn(share.mock.calls[0]?.[0].url ?? "")).toBe(b64u(await deriveLinkSecret(OWNER, "view", 3)));
+
+    server.stored = { view: 4, edit: 1 };
+    const old = rowOf("view");
+    click("view", ".share-qr-toggle");
+    await waitUntil(() => rowOf("view").querySelector(".share-qr svg") !== null, "the QR code of the new row");
+    expect(rowOf("view")).not.toBe(old);
+    await linkIs("view", 4);
+  });
+
+  it("without an answer the last known link goes out, and the dialog says that it could not be checked", async () => {
+    const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue();
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    const { server } = await openSynced();
+    server.down = true;
+    const row = rowOf("edit");
+    row.querySelector<HTMLElement>(".share-copy")?.click();
+    await waitUntil(() => writeText.mock.calls.length === 1, "the copy");
+    expect(writeText).toHaveBeenCalledWith(row.querySelector<HTMLInputElement>(".share-link")?.value);
+    expect(document.querySelector(".share-unchecked")?.textContent).toBe(LINKS_NOT_CHECKED);
+    server.down = false;
+    tell({ kind: "status", status: "online" });
+    await waitUntil(() => document.querySelector(".share-check") === null, "the check after the connection is back");
+  });
+
+  it("a server that takes its time holds a copy up for three seconds at most", async () => {
+    const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue();
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    const { server } = await openSynced();
+    const hold = gate();
+    server.gate = hold.wait;
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    rowOf("edit").querySelector<HTMLElement>(".share-copy")?.click();
+    await vi.advanceTimersByTimeAsync(2900);
+    expect(writeText).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(document.querySelector(".share-unchecked")).not.toBeNull();
+    vi.useRealTimers();
+    await waitUntil(() => writeText.mock.calls.length === 1, "the copy without an answer");
+    server.stored = { view: 1, edit: 1 };
+    hold.open(); // the late answer still counts
+    await waitUntil(() => document.querySelector(".share-check") === null, "the answer");
   });
 });

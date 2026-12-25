@@ -153,7 +153,7 @@ describe("renderStartView", () => {
     const root = document.createElement("div");
     document.body.append(root);
     renderStartView(root);
-    fill(root, "", "");
+    fill(root, "\u200b", "\u2060");
     submitForm(root);
     expect(root.querySelector("#room-name-error")?.textContent).toBe("Please enter a room name.");
     expect(root.querySelector("#display-name-error")?.textContent).toBe("Please enter your name.");

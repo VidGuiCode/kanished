@@ -52,6 +52,16 @@ export function seenTexts(replaced: Record<string, string>, change: Change, earl
   return out;
 }
 
+// unseenTexts keeps of the texts that a stored change replaced those its author had not seen: someone
+// else stored them while the change was on its way. seen are the texts the author knew (SeenTexts), own
+// their changes that still wait, this one too: a newer one can stand in the log before an older one that is sent again.
+// An empty text is no loss. undefined when nothing is left.
+export function unseenTexts(replaced: Record<string, string>, seen: SeenTexts | undefined, own: readonly Change[]): Record<string, string> | undefined {
+  const mine = own.flatMap((c) => Object.values(c.data));
+  const out = Object.entries(replaced).filter(([key, text]) => text.trim() !== "" && !seen?.[key]?.includes(text) && !mine.includes(text));
+  return out.length === 0 ? undefined : Object.fromEntries(out);
+}
+
 // REFERENCES are the keys of a change's data that name a thing of the board. An item, comment or link
 // always comes with its card.
 const REFERENCES = ["cardId", "columnId", "labelId", "memberId", "blockedBy", "after"];

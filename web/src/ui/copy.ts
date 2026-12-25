@@ -8,9 +8,16 @@ import { mediaMatches } from "./media";
 const COPIED_MS = 2000;
 const timers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
 
-// copyText copies text and then runs copied, or byHand when the browser does not let the page copy.
-export function copyText(text: string, copied: () => void, byHand: () => void): void {
-  if (navigator.clipboard === undefined) byHand();
+// copyText copies text and then runs copied, or byHand when the browser does not let the page copy. A text
+// that is still on its way goes to the clipboard as a promise: Safari takes nothing from a page that comes
+// with it a moment after the press.
+export function copyText(text: string | Promise<string>, copied: () => void, byHand: () => void): void {
+  if (typeof text !== "string") {
+    const blob = text.then((t) => new Blob([t], { type: "text/plain" }));
+    void (async () => navigator.clipboard.write([new ClipboardItem({ "text/plain": blob })]))()
+      .catch(async () => navigator.clipboard.writeText(await text))
+      .then(copied, () => text.then(byHand));
+  } else if (navigator.clipboard === undefined) byHand();
   else void navigator.clipboard.writeText(text).then(copied, byHand);
 }
 

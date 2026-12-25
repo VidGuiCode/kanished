@@ -22,7 +22,7 @@ import { onEnter } from "./keys";
 import { leave } from "./motion";
 import { topPanel } from "./panels";
 import { closeNote } from "./toast";
-import { codePoints, trimAscii } from "../model/validate";
+import { codePoints, trimAscii, trimName } from "../model/validate";
 
 // Every dialog gets a unique id prefix, so a second dialog on top of the first never repeats the
 // title, label or error ids (P2-FIX-05).
@@ -320,7 +320,7 @@ export function promptDialog(opts: PromptOpts): Promise<string | null> {
       resolve(value);
     };
     const submit = async (): Promise<void> => {
-      const value = trimAscii(input.value);
+      const value = opts.allowEmpty === true || input.value === opts.initial ? trimAscii(input.value) : trimName(input.value);
       const refused =
         value === "" && opts.allowEmpty !== true
           ? (opts.messages?.empty ?? "Please enter a text.")

@@ -134,7 +134,8 @@ export class RoomCreator {
           session.retryPending();
         }
         if (!(await session.flush(timeout)) || session.unsentCount > 0) {
-          throw new SessionError("invalid_event", "the first events were not stored in time");
+          // Nothing refused them: they did not get through, or the server asks to wait.
+          throw session.rateLimitMessage === null ? new ApiError(0, "network", "the first events were not stored in time") : new ApiError(429, "rate_limited", session.rateLimitMessage);
         }
         if (!applied()) throw refusal ?? new SessionError("invalid_event");
       } finally {

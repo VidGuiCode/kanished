@@ -4,7 +4,7 @@
 import { isLabelNameTaken, sortedLabels } from "../model/labels";
 import { getOwn } from "../model/records";
 import { newId } from "../crypto/secrets";
-import { codePoints, trimAscii } from "../model/validate";
+import { codePoints, trimName } from "../model/validate";
 import { LABEL_COLORS, MAX_LABEL_NAME, T_LABEL_CREATED, T_LABEL_DELETED, T_LABEL_UPDATED } from "../model/types";
 import type { Label, LabelColor } from "../model/types";
 import type { RoomSession } from "../room/session";
@@ -206,7 +206,7 @@ function newLabelForm(
   });
   const create = textButton("Create", "label-create", () => submit(), "label:create");
   const submit = () => {
-    const name = trimAscii(input.value);
+    const name = trimName(input.value);
     const refusal =
       name === "" ? "Enter a name."
       : codePoints(name) > MAX_LABEL_NAME ? "Use at most 40 characters."

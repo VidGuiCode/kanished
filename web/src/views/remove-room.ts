@@ -3,8 +3,11 @@
 // link that was replaced.
 import { appsOn } from "../device/ai";
 import { codeState } from "../device/my-boards";
+import { getRoom, roomTitle, updateRoom } from "../device/rooms";
 import type { DeviceRoom } from "../device/rooms";
-import { confirmDialog } from "../ui/dialog";
+import { askDialog } from "../ui/dialog";
+import { h } from "../ui/dom";
+import { openOwnerKeyDialog } from "./owner-key";
 
 // onlyHere returns the test for the rooms that no other device gets from the person's list. For a page with many
 // rooms: the state of the code is read once.
@@ -21,9 +24,8 @@ export async function askRemoveRoom(r: DeviceRoom, isHere: () => boolean): Promi
   const what = here ? "room" : "board";
   const name = `“${r.name || `Unnamed ${what}`}”`;
   let message = `${here ? "" : `This takes ${name} out of your list on every device. `}You will need the link to open ${here ? name : "it"} again. The ${what} itself is not deleted.`;
-  if (r.role === "owner" && !r.ownerKeySaved) {
-    message += ` You have not saved the owner key${here ? "" : " on its own"}. Without it you can no longer manage this ${what}.`;
-  }
+  // What cannot be undone stands first, with a way to save the key from here.
+  const unsaved = r.role === "owner" && !(getRoom(r.roomId) ?? r).ownerKeySaved;
   // Its link leaves with the board, and with it the way to end this access (P3-REVIEW).
   const apps = appsOn(r.roomId).map((app) => `“${app}”`);
   if (apps.length > 0) {
@@ -31,6 +33,25 @@ export async function askRemoveRoom(r: DeviceRoom, isHere: () => boolean): Promi
     message += ` The AI ${word} ${apps.join(", ")} can still open this board. End ${their} access first under API tokens.`;
   }
   const title = here ? "Remove from this device?" : "Remove from all your devices?";
-  if (!(await confirmDialog({ title, message, confirmLabel: "Remove", danger: true }))) return false;
+  const answer = await askDialog({
+    title,
+    content: [
+      unsaved
+        ? h("p", "dialog-warning", `You have not saved the owner key${here ? "" : " on its own"}. Without it you can no longer manage this ${what}.`)
+        : null,
+      h("p", {}, message),
+    ],
+    answers: [
+      { label: "Cancel", look: "dialog-cancel", value: "cancel" },
+      ...(unsaved ? [{ label: "Save owner key", look: "secondary-button dialog-save-key", value: "save" }] : []),
+      { label: "Remove", look: "dialog-confirm danger", value: "remove" },
+    ],
+    start: 0,
+  });
+  if (answer === "save") {
+    const { roomId, host, link: ownerLink } = r;
+    openOwnerKeyDialog({ roomName: roomTitle(r.name), ownerLink, host, roomId, onSaved: () => void updateRoom(roomId, { ownerKeySaved: true }) });
+  }
+  if (answer !== "remove") return false;
   return isHere() === here || askRemoveRoom(r, isHere);
 }

@@ -248,7 +248,7 @@ func (e RoomEvent) MarshalJSON() ([]byte, error) {
 }
 
 // PublishRoom sends an "event: room" message with info to every stream of roomID (P3-01: after a
-// web connector token is created or revoked).
+// web connector token is created or revoked, and after a link reset).
 func (h *Hub) PublishRoom(roomID string, info RoomEvent) {
 	data, err := json.Marshal(info)
 	if err != nil {

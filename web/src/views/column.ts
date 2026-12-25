@@ -52,6 +52,7 @@ export interface ColumnCtx {
   onManageLabels?: () => void; // the board's label manager (P2-09)
   today: string; // the board's local date, refreshed daily (P2-10)
   rerender: () => void;
+  clearFilters: () => void;
 }
 
 // formError builds the error line of the inline form `key`. Its message is kept with the board's
@@ -217,10 +218,18 @@ function quickMoves(ctx: ColumnCtx, cardId: string): MenuItem[] {
 // The add-card form that has added a card since it was opened (its form key).
 let addedIn: string | null = null;
 
-// showTile scrolls a long column to the card that was just added at its end (P2-FIX-50).
-function showTile(cardId: string): void {
-  const tile = document.querySelector<HTMLElement>(focusKeySelector(`card:${cardId}`));
-  if (tile !== null && typeof tile.scrollIntoView === "function") tile.scrollIntoView({ block: "nearest" });
+// showTile scrolls a long column to the card that was just added at its end (P2-FIX-50). A card that the
+// filter hides would seem to be lost, so a line says where it is and how to see it.
+function showTile(ctx: ColumnCtx, cardId: string): void {
+  const find = (): HTMLElement | null => document.querySelector(focusKeySelector(`card:${cardId}`));
+  if (find() === null && ctx.state.cards[cardId]?.archived === false) {
+    const onSelect = (): void => {
+      ctx.clearFilters();
+      find()?.focus(); // which scrolls to it
+    };
+    showToast({ text: "Card added. The filter hides it.", action: { label: "Clear filters", onSelect } });
+  }
+  find()?.scrollIntoView?.({ block: "nearest" });
 }
 
 // deleteColumn deletes a column and asks first while it holds cards (FR-BOARD-02). It reads the
@@ -333,7 +342,7 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
     const err = formError(ctx, renameKey, input);
     const commit = (byKey: boolean) => {
       const raw = input.value;
-      const c = checkText(raw, MAX_COLUMN_TITLE, true, "Enter a column title.");
+      const c = checkText(raw, MAX_COLUMN_TITLE, raw !== edit.base, "Enter a column title.");
       if (!c.ok) {
         err.show(c.message);
         input.focus();
@@ -575,7 +584,7 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
             { cardId, columnId: col.columnId, title: c.value, after: lastCard },
             newId(16),
           );
-          if (ok) showTile(cardId);
+          if (ok) showTile(ctx, cardId);
           if (!ok && ctx.draft(addKey) === "") {
             ctx.setDraft(addKey, raw);
             ctx.rerender();

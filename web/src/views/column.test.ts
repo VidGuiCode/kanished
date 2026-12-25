@@ -35,6 +35,7 @@ function makeCtx(role: "owner" | "edit" | "view" = "edit") {
     onCardGone: vi.fn(),
     today: "2026-12-01",
     rerender: vi.fn(),
+    clearFilters: vi.fn(),
   };
   return { session, ctx, forms, drafts };
 }

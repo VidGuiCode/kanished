@@ -76,7 +76,7 @@ export function textEditor(edit: CardEdit, input: HTMLInputElement | HTMLTextAre
   };
   const commit = (byKey?: boolean): void => {
     edit.value = typed();
-    const c = o.check(edit.value);
+    const c: TextCheck = edit.value === edit.base ? { ok: true, value: edit.base } : o.check(edit.value);
     if (!c.ok) {
       error.show(c.message);
       if (o.keepFocus === true) input.focus();
@@ -155,14 +155,13 @@ export function entryEditor(o: EntryEditorOpts): EntryEditor {
   onPanelClose(() => put(null));
   return {
     // start is the first render of a card: an entry that still holds unsaved text opens in its editor
-    // again (the first one; the others give their text back when "Edit" is chosen). The draft of an
-    // entry that is gone has no field to come back to.
+    // again (the first one; the others give their text back when "Edit" is chosen). The text of an
+    // entry that is gone is for the board to give back (views/unsaved-text.ts).
     start: (ctx, entries) => {
       put(null);
       for (const field of draftFields(ctx.session, ctx.cardId, prefix)) {
         const entry = entries.find((e) => prefix + e.id === field);
-        if (entry === undefined) clearDraft(ctx.session, ctx.cardId, field);
-        else if (edit === null && ctx.editable) edit = openEdit(ctx.session, ctx.cardId, field, entry.text);
+        if (entry !== undefined && edit === null && ctx.editable) edit = openEdit(ctx.session, ctx.cardId, field, entry.text);
       }
     },
     isOpen: (id) => edit !== null && (id === undefined || edit.field === prefix + id),

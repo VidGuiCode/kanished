@@ -29,7 +29,7 @@ function device(over: Partial<DeviceRoom> = {}): DeviceRoom {
 // actionsFor builds what the board gives the header: every way is a spy. The owner key and the
 // filter keep their state in the object the test gets back, so a test can change it.
 function actionsFor(role: "owner" | "edit" | "view") {
-  const key = { saved: false, off: false };
+  const key = { saved: false, off: false, unkept: false };
   const filter = { count: 0, sort: "manual" as CardSort };
   const page = { tokensOpen: false };
   const spies = {
@@ -57,7 +57,7 @@ function actionsFor(role: "owner" | "edit" | "view") {
     filters: { open: spies.filtersOpen, count: () => filter.count, sort: () => filter.sort, setSort: spies.setSort },
     ownerKey:
       role === "owner"
-        ? { reminder: () => !key.saved && !key.off, saved: () => key.saved, open: spies.keyOpen, dismiss: spies.keyDismiss }
+        ? { unkept: () => key.unkept, reminder: () => !key.saved && !key.off, saved: () => key.saved, open: spies.keyOpen, dismiss: spies.keyDismiss }
         : undefined,
   };
   return { actions, spies, key, filter, page };
@@ -472,6 +472,11 @@ describe("the owner-key chip (FR-ROOM-03, OQ-34)", () => {
     expect(open.querySelector(".sr-only")?.textContent).toBe(`. ${OWNER_KEY_HELP}`);
     expect(open.title).toBe(OWNER_KEY_HELP);
     expect(open.querySelector(".dot-ember")?.getAttribute("aria-hidden")).toBe("true");
+    // A room that this browser does not keep is not "only in this browser".
+    m.key.unkept = true;
+    m.header.refresh();
+    expect(open.title).toBe("This browser does not keep this room. Save the owner key now, or you can lose the room.");
+    expect(open.querySelector(".sr-only")?.textContent).toBe(`. ${open.title}`);
     // Nothing here is a live region: the chip is redrawn with the board (CONVENTIONS, Gotchas).
     expect(chip.querySelector("[role]")).toBeNull();
     open.click();

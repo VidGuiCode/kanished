@@ -18,7 +18,7 @@ import { columnIdOf, columnsOf } from "../ui/board-dom";
 import { clear, h, textButton } from "../ui/dom";
 import { captureFocus, focusKeySelector, focusOr, nothingFocused, rebuilding, restoreFocus } from "../ui/focus-keep";
 import { onEnter, onEscape } from "../ui/keys";
-import { closeAllDialogs, confirmDialog, promptDialog } from "../ui/dialog";
+import { askDialog, closeAllDialogs, promptDialog } from "../ui/dialog";
 import { closeMenu, menuHead, moreButton } from "../ui/menu";
 import { closeToast, showToast } from "../ui/toast";
 import { raiseDrawer } from "../ui/drawer";
@@ -57,7 +57,7 @@ import { cardDrafts, changeTexts, placeBack, renderUnsavedTexts, takeLostDrafts 
 import type { UnsavedText } from "./unsaved-text";
 import { confirmColumnLimit, saysOtherColumn } from "./column-limit";
 import { localToday } from "../model/dates";
-import { openKeyOf, shouldShowOwnerKeyReminder } from "./owner-key";
+import { NOT_KEPT, openKeyOf, shouldShowOwnerKeyReminder } from "./owner-key";
 import { memoryAddress } from "./page-address";
 import type { PageAddress } from "./page-address";
 import { renderTokensView } from "./tokens";
@@ -83,8 +83,12 @@ const LEAVE_FLUSH_MS = 1000;
 // FORM_NAMES are the inline forms of the board that hold typed text, by the start of their key.
 const FORM_NAMES: Record<string, string> = { addcard: "New card", rename: "Column name", "add-column": "New column" };
 
-// TEXT_PLACES say where the typed text of a refused change is now.
-const TEXT_PLACES = { field: "Your text is back in its field.", above: "Your text is on the board, above the columns." };
+// TEXT_PLACES say where the typed text of a refused change is now, or the text that an own change replaced.
+const TEXT_PLACES = {
+  field: "Your text is back in its field.",
+  above: "Your text is above the columns, ready to copy.",
+  replaced: "That text is above the columns, ready to copy.",
+};
 type TextPlace = keyof typeof TEXT_PLACES;
 
 // LeaveGuard stands before every way out of the board inside the app: needed says whether leaving
@@ -126,6 +130,10 @@ export function renderBoard(
   // the Room menu, the Share role and the owner-key reminder.
   const device = getRoom(session.roomId);
   let reminderDismissed = false;
+  // unkept says that this browser cannot open the room again and its owner has not saved the key: the
+  // storage refuses, or the record was removed or cleared while the board is open.
+  let keySaved = device?.ownerKeySaved === true;
+  const unkept = (): boolean => session.role === "owner" && !keySaved && getRoom(session.roomId) === null;
   const address = o.address ?? memoryAddress();
   // Who is online (P2-17, FR-LINK-06): one list for the header's avatar stack, the Room menu and
   // the People panel.
@@ -133,12 +141,20 @@ export function renderBoard(
   // The owner key was saved (the owner-key dialog, or Share): the device remembers it and the
   // reminder goes. Storage is optional: on failure the reminder comes back on the next visit.
   const markOwnerKeySaved = (): void => {
+    keySaved = true;
     if (device !== null) {
       device.ownerKeySaved = true;
       void updateRoom(session.roomId, { ownerKeySaved: true });
     }
-    boardHeader.refresh();
+    showKept();
   };
+  // showKept shows again what follows whether this browser keeps the room and its key.
+  const showKept = (): void => {
+    boardHeader.refresh();
+    renderBanner();
+  };
+  // What opened the dialog, the chip or the banner, goes when the key or the code is saved.
+  const openKey = (): void => openKeyOf(session, markOwnerKeySaved, () => (nothingFocused() ? boardHeader.menuButton().focus() : undefined));
   let closeTokensPage: (() => void) | null = null;
   const boardHeader = renderBoardHeader(session, {
     navigate: (url) => guard.leave(() => navigate(url)),
@@ -167,16 +183,14 @@ export function renderBoard(
       ownerKey:
         session.role === "owner"
           ? {
-              reminder: () => shouldShowOwnerKeyReminder(session.role, device, reminderDismissed, boardKept(session.roomId)),
-              saved: () => device?.ownerKeySaved === true || boardKept(session.roomId) !== "no",
-              open: () => {
-                // The chip that opened the dialog goes when the code is saved.
-                openKeyOf(session, markOwnerKeySaved, () => (nothingFocused() ? boardHeader.menuButton().focus() : undefined));
-              },
+              unkept,
+              reminder: () => (unkept() ? !reminderDismissed : !keySaved && shouldShowOwnerKeyReminder(session.role, device, reminderDismissed, boardKept(session.roomId))),
+              saved: () => keySaved || boardKept(session.roomId) !== "no",
+              open: openKey,
               dismiss: () => {
                 if (device !== null) device.ownerKeyReminderOff = true;
                 reminderDismissed = true;
-                boardHeader.refresh();
+                showKept();
                 // Storage is optional: without it the reminder is off for this page view.
                 void updateRoom(session.roomId, { ownerKeyReminderOff: true }).then((saved) => (reminderDismissed = !saved));
               },
@@ -192,11 +206,13 @@ export function renderBoard(
   const stopCode = watchMyBoards(() => {
     const now = getRoom(session.roomId);
     if (device !== null && now !== null) {
-      device.ownerKeySaved ||= now.ownerKeySaved;
+      device.ownerKeySaved = keySaved ||= now.ownerKeySaved;
       device.ownerKeyReminderOff = now.ownerKeyReminderOff;
     }
-    boardHeader.refresh();
+    showKept();
   });
+  // Site data that is cleared in the browser's settings tells no open page.
+  const stopFocusWatch = listen(window, "focus", showKept);
   // menuOpener is the control a panel or a page gives the focus back to: the header control that
   // has the focus now (a menu that closes puts the focus on its button first; the avatar stack
   // opens People itself), or else the menu button of the current layout.
@@ -338,7 +354,7 @@ export function renderBoard(
   // What was already spoken (P2-FIX-28): the notes of the save status by their text, the banner by
   // its kind, and the "no cards match" line. A redraw that shows the same thing again says nothing.
   const spokenNotes = new Set<string>();
-  type Banner = "" | "offline" | "sync" | "limited";
+  type Banner = "" | "offline" | "sync" | "limited" | "key";
   let bannerSpoken: Banner = "";
   let filterEmptySpoken = false;
 
@@ -701,12 +717,16 @@ export function renderBoard(
       focusRequest = null;
       return true;
     },
-    onCardGone: () => setStatus({ kind: "info", text: "This card was deleted." }),
+    onCardGone: () => {
+      // The message about the text typed into it names the card already.
+      if (lostAt !== session.state) setStatus({ kind: "info", text: "This card was deleted." });
+    },
     onManageLabels: openLabelManager,
     get today() {
       return today;
     },
     rerender: () => renderContent(),
+    clearFilters: () => filterBar.clear(),
   };
 
   // setStatus is the one place a save status is spoken, once per change of status (P2-FIX-28):
@@ -733,9 +753,15 @@ export function renderBoard(
         ? ["limited", limit, h("div", "banner-sync", h("div", {}, limit))]
         : session.syncError !== null
           ? ["sync", SYNC_BANNER_TEXT, renderSyncBanner(() => void session.retrySync())]
-          : ["", ""];
+          : unkept() && !reminderDismissed
+            ? ["key", NOT_KEPT, h("div", "banner-sync", h("div", {}, NOT_KEPT), textButton("Save owner key", "banner-sync-retry secondary-button", openKey))]
+            : ["", ""];
+    // This one stays as it is, with the focus on its button.
+    if (kind === "key" && bannerSpoken === kind) return;
     bannerSlot.replaceChildren(...(banner === undefined ? [] : [banner]));
-    if (banner !== undefined && bannerSpoken !== kind) announce(words);
+    // What is over is spoken too, before the words of a banner that takes its place.
+    const over = bannerSpoken === "offline" ? "Back online. " : bannerSpoken === "sync" && session.syncError === null ? "All changes are loaded. " : "";
+    if (bannerSpoken !== kind) announce(`${offline ? "" : over}${words}`.trim());
     bannerSpoken = kind;
   }
 
@@ -831,12 +857,12 @@ export function renderBoard(
       announceAlert(text);
       return;
     }
-    showToast({
-      text,
-      alert: true,
-      ms: 12_000,
-      ...(cardId === null ? {} : { action: { label: "Show text", onSelect: () => openCard(cardId) } }),
-    });
+    // The panel covers the texts above the columns; the last one belongs to this message.
+    const show = cardId !== null ? () => openCard(cardId) : where === null || where === "field" ? null : () => {
+      closeAllPanels();
+      Array.from(msgSlot.querySelectorAll("textarea")).pop()?.focus();
+    };
+    showToast({ text, alert: true, ms: 12_000, ...(show === null ? {} : { action: { label: "Show text", onSelect: show } }) });
   }
 
   // typedInForm is the text that is typed into a form of the board and not saved, "" for none. key
@@ -867,13 +893,18 @@ export function renderBoard(
     if (found) showRefusal("The column was deleted.", "above", null);
   }
 
-  // keepLostDrafts shows what was typed into a card that someone else deleted, or that is not in a
-  // restored backup, above the columns (P2-FIX-58). It runs before the panel of the card closes.
+  // keepLostDrafts shows what was typed into a card, a comment or a checklist item that someone else
+  // deleted, or that is not in a restored backup, above the columns (P2-FIX-58). It runs before the panel of
+  // the card closes. shown is the board before the change.
+  let shown = session.state;
+  let lostAt: typeof shown | null = null; // the board of that message
   function keepLostDrafts(): void {
-    const lost = takeLostDrafts(session);
-    if (lost.length === 0) return;
-    refused = refused.concat(lost);
-    showRefusal("The card is no longer on the board.", "above", null);
+    const { gone, texts } = takeLostDrafts(session, shown);
+    shown = session.state;
+    if (gone === "") return;
+    lostAt = shown;
+    refused = refused.concat(texts);
+    showRefusal(gone, "above", null);
   }
 
   // openCard opens a card that is not reached by its tile: from a side panel, or because it holds
@@ -913,7 +944,7 @@ export function renderBoard(
       hideRefusal();
       return;
     }
-    if (!inField) place = "above";
+    if (!inField && place === "field") place = "above";
     renderRefusal();
   }
 
@@ -928,7 +959,7 @@ export function renderBoard(
     const dismiss = textButton("×", "icon-button", hideRefusal, "refused:dismiss", "Dismiss");
     bar.append(dismiss);
     msgSlot.append(bar);
-    if (refused.length > 0) msgSlot.append(renderUnsavedTexts("This text is not on the board. Copy what you need.", refused));
+    if (refused.length > 0) msgSlot.append(renderUnsavedTexts(refused));
     restoreFocus(msgSlot, snap);
   }
 
@@ -1012,6 +1043,15 @@ export function renderBoard(
     const colScroll = new Map<string, number>();
     for (const list of main.querySelectorAll(".cards")) colScroll.set(columnIdOf(list), list.scrollTop);
     const mainScrollLeft = main.scrollLeft;
+    // The columns in view keep their place on the screen when one before them comes, goes or moves.
+    // The place for a new column is one of them; its key is "".
+    const places = (): HTMLElement[] => columnsOf(main).concat(Array.from(main.querySelectorAll<HTMLElement>(".add-column")));
+    const inView = new Map<string, number>();
+    const cols = places();
+    for (const col of cols) {
+      const middle = col.offsetLeft - (cols[0]?.offsetLeft ?? 0) + col.offsetWidth / 2 - mainScrollLeft;
+      if (middle >= 0 && middle <= main.clientWidth) inView.set(columnIdOf(col), col.offsetLeft);
+    }
     // The nodes are not removed by the user: a blur handler must ignore the blur this causes.
     rebuilding(() => clear(main));
     const visible = visibleCards(session.state, filterState.filter, filterState.sort, today);
@@ -1032,7 +1072,13 @@ export function renderBoard(
       main.append(renderAddColumn());
     }
     for (const list of main.querySelectorAll(".cards")) list.scrollTop = colScroll.get(columnIdOf(list)) ?? 0;
-    main.scrollLeft = mainScrollLeft;
+    // Columns in view that changed their order among each other leave no common shift: the board stays then.
+    const shifts = new Set<number>();
+    for (const col of places()) {
+      const x = inView.get(columnIdOf(col));
+      if (x !== undefined) shifts.add(col.offsetLeft - x);
+    }
+    main.scrollLeft = mainScrollLeft + (shifts.size === 1 ? Math.max(...shifts) : 0);
     renderTabs(visible);
     restoreFocus(main, snap);
     applyOffline();
@@ -1160,14 +1206,14 @@ export function renderBoard(
   const holdsToken = (): boolean => tokensView !== null && tokensView.holdsToken();
   const holdsWork = (): boolean => session.unsentCount > 0 || unsavedTexts().length > 0;
   const guard: LeaveGuard = {
-    needed: () => !closed && (holdsToken() || holdsWork()),
+    needed: () => !closed && (holdsToken() || holdsWork() || unkept()),
     leave: (go) => {
       if (tokensView !== null && tokensView.holdsToken()) tokensView.leave(() => leaveWork(go));
       else leaveWork(go);
     },
   };
   function leaveWork(go: () => void): void {
-    if (closed || !holdsWork()) {
+    if (closed || !(holdsWork() || unkept())) {
       go();
       return;
     }
@@ -1176,21 +1222,35 @@ export function renderBoard(
     const agreed = async (): Promise<boolean> => {
       const before = refusals;
       const wait = unsavedTexts().length === 0 && !offline && !session.rateLimitMessage;
-      if (wait && (await session.flush(LEAVE_FLUSH_MS)) && refusals === before && !holdsWork()) return true;
+      if (wait) await session.flush(LEAVE_FLUSH_MS);
+      // Decided by what is held, also without the wait: a browser that keeps no room asks with nothing to save.
+      const allSaved = refusals === before && !holdsWork();
+      const risk = unkept();
+      if (allSaved && !risk) return true;
       if (closed) return false;
-      return confirmDialog({
-        title: "Leave this room?",
-        // Read after the wait: a refusal may have given typed text back.
-        message:
-          unsavedTexts().length > 0
-            ? "You typed text that is not saved. It is lost when you leave."
+      // Read after the wait: a refusal may have given typed text back.
+      const texts = unsavedTexts();
+      const lost = allSaved
+        ? ""
+        : texts.some((t) => !t.replaced)
+          ? "You typed text that is not saved. It is lost when you leave."
+          : texts.length > 0
+            ? "The text that your change replaced is still above the columns. It is lost when you leave."
             : session.unsentCount > 0
               ? "Some of your changes are not saved yet. They are lost when you leave."
-              : "Some of your changes could not be saved. They are lost when you leave.",
-        confirmLabel: "Leave",
-        cancelLabel: "Stay",
-        danger: true, // starts on "Stay": one Enter loses nothing
+              : "Some of your changes could not be saved. They are lost when you leave.";
+      const answer = await askDialog({
+        title: "Leave this room?",
+        content: [risk ? h("p", {}, NOT_KEPT) : null, lost === "" ? null : h("p", {}, lost)],
+        answers: [
+          { label: "Stay", look: "dialog-cancel", value: "stay" },
+          ...(risk ? [{ label: "Save owner key", look: "secondary-button dialog-save-key", value: "save" }] : []),
+          { label: "Leave", look: "dialog-confirm danger", value: "leave" },
+        ],
+        start: 0, // one Enter loses nothing
       });
+      if (answer === "save") openKey();
+      return answer === "leave";
     };
     void agreed()
       .then((yes) => {
@@ -1219,7 +1279,8 @@ export function renderBoard(
   // The same question protects a new token that is still on screen (P3-FIX-03) and typed text that
   // is not saved: a reload loses both.
   const onBeforeUnload = (ev: BeforeUnloadEvent): void => {
-    if (!guard.needed()) return;
+    // A board that this browser never kept has its key in the address, which a reload keeps.
+    if (!guard.needed() || (device === null && !holdsToken() && !holdsWork())) return;
     ev.preventDefault();
     ev.returnValue = "";
   };
@@ -1273,6 +1334,9 @@ export function renderBoard(
       awaitingSave = false;
       if (status.kind === "saving" || status.kind === "saved") setStatus({ kind: "idle" });
       showRejected(e.message, e.change);
+    } else if (e.kind === "replaced") {
+      refused = refused.concat(changeTexts(session.state, e.change).map((t) => ({ ...t, replaced: true })));
+      showRefusal("Your change replaced a text that you had not seen.", "replaced", null);
     } else if (e.kind === "fatal") {
       // Nothing can be saved in this room any more. What was typed and what was still waiting is
       // shown below the page, to be copied.
@@ -1292,7 +1356,7 @@ export function renderBoard(
         navigate,
         onRetry: () => window.location.reload(),
       });
-      if (texts.length > 0) root.append(renderUnsavedTexts("This text was not saved. Copy it before you leave this page.", texts));
+      if (texts.length > 0) root.append(renderUnsavedTexts(texts, "This text was not saved. Copy it before you leave this page."));
     }
   });
   // dropCard sends a drag-and-drop card move. Going over the target column's limit needs the
@@ -1363,6 +1427,7 @@ export function renderBoard(
     boardHeader.destroy();
     stopHeaderLayout();
     stopCode();
+    stopFocusWatch();
     stopLayout();
     stopTabsWatch?.();
     stopLanding();

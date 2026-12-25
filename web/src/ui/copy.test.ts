@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { copyHint, showCopied } from "./copy";
+import { copyHint, copyText, showCopied } from "./copy";
 
 describe("copyHint (P2-FIX-54)", () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -24,6 +24,48 @@ describe("copyHint (P2-FIX-54)", () => {
   it("without matchMedia it is the desktop line", () => {
     vi.stubGlobal("matchMedia", undefined);
     expect(copyHint()).toBe("Press Ctrl+C to copy.");
+  });
+});
+
+describe("copyText of a text that is still on its way", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  // copy gives the page a clipboard and says how the copy ended.
+  async function copy(clipboard: Record<string, unknown> | undefined): Promise<string> {
+    vi.stubGlobal("navigator", { clipboard });
+    let arrive: (text: string) => void = () => {};
+    const text = new Promise<string>((resolve) => (arrive = resolve));
+    const end = new Promise<string>((resolve) => copyText(text, () => resolve("copied"), () => resolve("by hand")));
+    arrive("the link");
+    return end;
+  }
+
+  it("goes to the clipboard as a promise during the press, or as text where a browser cannot do that", async () => {
+    vi.stubGlobal("ClipboardItem", class {
+      constructor(readonly parts: Record<string, Promise<Blob>>) {}
+    });
+    let written = "";
+    const write = vi.fn(async ([item]: { parts: Record<string, Promise<Blob>> }[]) => {
+      const blob = (await item?.parts["text/plain"]) as Blob;
+      written = await new Promise<string>((resolve) => {
+        const reader = new FileReader();
+        reader.addEventListener("load", () => resolve(String(reader.result)));
+        reader.readAsText(blob);
+      });
+    });
+    const writeText = vi.fn(async () => {});
+    expect(await copy({ write, writeText })).toBe("copied");
+    expect(written).toBe("the link");
+    expect(writeText).not.toHaveBeenCalled();
+
+    vi.stubGlobal("ClipboardItem", undefined);
+    expect(await copy({ writeText })).toBe("copied");
+    expect(writeText).toHaveBeenCalledWith("the link");
+  });
+
+  it("is copied by hand when the browser refuses or has no clipboard", async () => {
+    expect(await copy({ writeText: () => Promise.reject(new Error("denied")) })).toBe("by hand");
+    expect(await copy(undefined)).toBe("by hand");
   });
 });
 

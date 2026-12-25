@@ -1,10 +1,10 @@
 // Shared text validation for form fields: ASCII-trim, code-point limit, required — in plain words.
-import { codePoints, trimAscii } from "../model/validate";
+import { codePoints, trimAscii, trimName } from "../model/validate";
 
 export type TextCheck = { ok: true; value: string } | { ok: false; message: string };
 
 // checkText trims ASCII whitespace and checks the code-point limit (a "🚀" counts as 1). `empty` is
-// the message for a required field that is empty; a field says what it wants ("Enter a card
+// the message for a required field with nothing to see in it; a field says what it wants ("Enter a card
 // title."), and only a caller without a name for its field keeps the general words (P2-FIX-34). `long` is the message for a text over the limit.
 export function checkText(
   value: string,
@@ -13,7 +13,7 @@ export function checkText(
   empty = "Please enter a text.",
   long = `Too long — ${max} characters max.`,
 ): TextCheck {
-  const v = trimAscii(value);
+  const v = required ? trimName(value) : trimAscii(value);
   if (required && v === "") return { ok: false, message: empty };
   if (codePoints(v) > max) return { ok: false, message: long };
   return { ok: true, value: v };

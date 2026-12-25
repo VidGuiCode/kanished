@@ -718,7 +718,10 @@ data: {}
 - A link reset or a token revoke ends the credential's streams at once, also one that is just being
   opened (`401`) or still sends stored events: nothing stored afterwards reaches it.
 - A link reset (§6.1) closes every stream of that link role; its client reconnects, gets `401`,
-  stops and shows "This link was replaced". Every other role's streams stay open.
+  stops and shows "This link was replaced". Every other role's streams stay open and get a `room` message.
+- **Room** (`event: room`): what the room info (§6.1) says about the timer and the web apps, sent when a `web`
+  token is created or revoked and after a link reset. The message itself does not name the reset: a page of the
+  owner that shows the links reads their versions again.
 - Reconnect: exponential backoff 1 s → 30 s with jitter, resume with `after=lastSeq`.
 
 ## 8. Timer and burn

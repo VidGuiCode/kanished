@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { codePoints, trimAscii, validatePayload, validDate, validMemberId, validShortId } from "./validate";
+import { codePoints, trimAscii, trimName, validatePayload, validDate, validMemberId, validShortId } from "./validate";
 
 const ana = "memberAna01";
 
@@ -219,6 +219,14 @@ describe("field helpers", () => {
   it("trimAscii of only whitespace is empty", () => {
     expect(trimAscii("")).toBe("");
     expect(trimAscii(" \t\n\v\f\r ")).toBe("");
+  });
+
+  it("trimName gives a name that shows nothing as an empty one; every other name stays as it is", () => {
+    // Zero-width space, no-break space, word joiner and soft hyphen, Hangul filler, empty Braille cell, a tag character.
+    for (const s of ["", " \t", "\u200b", "\u00a0\u3000", "\u2060\u00ad", "\u3164", "\u2800", "\u{e0041}", "\u0007"]) expect(trimName(s)).toBe("");
+    for (const s of ["Ana", "李", "🚀", "-", "\u200bA", "👩\u200d💻", "عمر", "٣"]) expect(trimName(` ${s}\n`)).toBe(s);
+    // Only the forms ask for it: an event of another client with such a name is valid.
+    expect(validatePayload(pl("room.renamed", ana, { name: "\u200b" })).ok).toBe(true);
   });
 
   // The trim runs before the length check, so its cost must not grow with the square of an inner

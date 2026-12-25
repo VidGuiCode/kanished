@@ -162,8 +162,11 @@ failing item becomes a `P2-FIX-NN` line in PROGRESS.md above the OWNER box (docs
       one, move one up and delete one from the item's `⋯` menu → **A** sees every step live; the tile shows
       the progress.
 - [ ] 13. **A** writes a comment with Markdown and a link → **B** sees it with "Ana" and the time;
-      **B** cannot edit Ana's comment; **A** (owner) can delete **B**'s comment.
-- [ ] 14. **A** assigns a card to Bo and to "Any agent" → the tile shows both on **B**. **B**
+      **B** cannot edit Ana's comment; **A** (owner) can delete **B**'s comment. Do that while **B** edits
+      it → **B** reads "The comment is no longer on the board. Your text is above the columns, ready to
+      copy."; "Show text" goes to the text, and "Copy" copies it.
+- [ ] 14. **A** assigns a card to Bo and to "Any agent" → the tile shows both on **B**. On **B** (phone)
+      tick two people one after the other → the list does not move under the finger. **B**
       changes their name to "Bob" in People → **A** shows "Bob".
 - [ ] 15. **A** creates labels "bug" (red) and "ui" (blue) and puts "bug" on a card → **B** sees the
       red chip; creating a second "BUG" is refused.
@@ -181,22 +184,28 @@ failing item becomes a `P2-FIX-NN` line in PROGRESS.md above the OWNER box (docs
       colour; adding a third card asks first; "Add anyway" shows "3 / 2".
 - [ ] 21. On **A**, filter by text, label, priority, due "This week" and "Blocked" → only matching
       cards show, with "Showing N of M cards"; sort by priority puts Urgent first; the address bar
-      never shows the filter; reloading the tab keeps the filter.
+      never shows the filter; reloading the tab keeps the filter. Add a card that the filter does not
+      show → "Card added. The filter hides it."; "Clear filters" shows the card.
 - [ ] 22. Open a card that was created, moved and commented on → its History lists those changes
       with names and times (no "via …" there). **A** opens "Activity" → every change in the room,
-      newest first, each with "via owner link" or "via edit link"; **B** and **C** have no "Activity"
-      in the Room menu.
+      newest first, each with "via owner link" or "via edit link"; after "API tokens" → "Create token" for
+      "Helper" a line says "added the AI agent “Helper”"; **B** and **C** have no "Activity" in the Room menu.
 - [ ] 23. Keyboard only on **A**: Tab to a card, Space, arrow right, Space → the card moves to the
       next column and **B** sees it; "Move to…" moves a card to a chosen position.
 - [ ] 24. **A** renames the room → all headers show the new name. On **B**, the start page lists the
       room under "Rooms on this device"; opening it works without the link; "Remove" asks first and
-      removes it.
-- [ ] 25. **A** resets the view link in Share → **C** shows "This link was replaced" within a few
-      seconds; Share on **A** and on the second owner browser (item 6) both show the new view link;
+      removes it. In a fresh browser create a room "Lost", do not save the owner key, open the start page in a
+      second tab and press "Remove" → the question begins with "You have not saved the owner key." and offers
+      "Save owner key". Press "Remove" → the open board says "This browser does not keep this room. Save the
+      owner key now, or you can lose the room.", and "Rooms" asks before it leaves.
+- [ ] 25. Open Share on the second owner browser (item 6) too. **A** resets the view link in Share → **C** shows
+      "This link was replaced" within a few seconds; Share on **A** and the open Share of the second owner
+      browser both show the new view link with "New link — the old one no longer works.";
       it works in a fresh browser; **B** is not affected.
 - [ ] 26. On **B** (phone, 360 px or more): one column per screen with swipe and a column switcher;
       the card opens full screen; buttons are easy to tap; no sideways page scroll; long-press drag
-      moves a card to the next column.
+      moves a card to the next column. **B** looks at Done and **A** deletes a column before it → **B** still
+      sees Done.
 - [ ] 27. Switch **A** and **B** to dark mode → every screen, panel, dialog, date picker and label
       is readable; the QR codes stay black on white.
 - [ ] 28. On the VPS, search the room file for "Milestone 2", "Bo", the comment text and a label

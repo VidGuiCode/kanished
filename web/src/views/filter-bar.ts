@@ -58,6 +58,7 @@ export function renderFilterBar(
 ): {
   el: HTMLElement;
   update: (state: BoardState) => void;
+  clear: () => void; // takes every filter off and keeps the sort
   // openSheet opens the phone's filter sheet; returnFocus gets the focus when the sheet closes.
   openSheet: (returnFocus: HTMLElement) => void;
   activeCount: () => number; // how many filters are on
@@ -451,6 +452,7 @@ export function renderFilterBar(
   return {
     el,
     update,
+    clear: resetFilter,
     openSheet,
     activeCount: () => activeFilterCount(filter),
     setSort: (next) => {

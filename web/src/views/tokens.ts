@@ -22,7 +22,7 @@ import { hashSecret, newId, newSecret } from "../crypto/secrets";
 import { formatToken } from "../crypto/token";
 import { T_MEMBER_JOINED } from "../model/types";
 import { isObject, wellFormed } from "../model/json";
-import { codePoints, trimAscii } from "../model/validate";
+import { codePoints, trimName } from "../model/validate";
 import type { RoomSession } from "../room/session";
 import { announce, announceAlert } from "../ui/announce";
 import { confirmDialog } from "../ui/dialog";
@@ -82,7 +82,7 @@ export async function createTokenFlow(
   input: CreateTokenInput,
   origin: string = location.origin,
 ): Promise<CreateTokenResult> {
-  const name = wellFormed(trimAscii(input.name)); // sealed here, not by session.send
+  const name = wellFormed(trimName(input.name)); // sealed here, not by session.send
   if (name === "" || codePoints(name) > MAX_TOKEN_NAME) return { ok: false, field: "name", message: TOKEN_NAME_ERROR };
   const secret = newSecret();
   let tokenId: string;

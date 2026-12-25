@@ -63,6 +63,8 @@ func (s *Server) handleReplaceLink(w http.ResponseWriter, r *http.Request) {
 	// The old link's open streams end here: they reconnect, get 401 and the client shows the
 	// replaced page (P2-18).
 	s.hub.DisconnectActor(roomID, "link:"+string(role))
+	// Another page of the owner may still show the old link: the message makes it ask for the versions.
+	s.publishRoomInfo(r.Context(), roomID)
 	// No room activity: the list in PROTOCOL.md §6 "Room activity" is exclusive ("Only these reset
 	// a room's last-activity time") and does not name a link reset, so a reset leaves
 	// lastActivityAt unchanged — like the stream, presence and the GETs do. A reset changes a hash,

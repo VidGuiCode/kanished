@@ -671,7 +671,7 @@ describe("showCreatedRoom", () => {
     // "Key not saved" chip (P2-FIX-39).
     const chip = root.querySelector(".key-chip") as HTMLElement;
     expect(chip.hidden).toBe(false);
-    expect(chip.querySelector(".key-chip-open")?.textContent).toContain("Save your owner key");
+    expect(chip.querySelector(".key-chip-open")?.textContent).toContain("This browser does not keep this room. Save the owner key now");
     expect(root.querySelector(".board")).not.toBeNull();
   });
 });

@@ -31,6 +31,7 @@ import { isPhoneLayout } from "../ui/media";
 import { countWords } from "../ui/text";
 import { formatDate } from "../ui/time";
 import { ROLE_BADGE } from "./device-rooms";
+import { NOT_KEPT } from "./owner-key";
 import { renderAvatarStack } from "./online";
 import type { Presence } from "./online";
 import { SORT_LABELS } from "./filter-bar";
@@ -61,7 +62,8 @@ export interface HeaderActions {
   // The owner key (FR-ROOM-03), owner only. reminder says whether this device still reminds
   // (the key is not saved and the reminder was not dismissed); saved whether the key was saved, or a
   // personal code keeps it too.
-  ownerKey?: { reminder(): boolean; saved(): boolean; open(): void; dismiss(): void };
+  // unkept: this browser does not keep the room at all.
+  ownerKey?: { unkept(): boolean; reminder(): boolean; saved(): boolean; open(): void; dismiss(): void };
 }
 
 export interface BoardHeader {
@@ -132,15 +134,10 @@ export function renderBoardHeader(
   // replaces. The menu item "Save owner key" stays and says "Not saved" until the key is saved.
   const ownerKey = session.role === "owner" ? (o.actions.ownerKey ?? null) : null;
   const chip = h("span", "key-chip");
+  const chipHelp = h("span", "sr-only");
+  const chipOpen = h("button", "key-chip-open", renderDot("ember"), "Key not saved", chipHelp);
   if (ownerKey !== null) {
-    const open = h(
-      "button",
-      { class: "key-chip-open", title: OWNER_KEY_HELP },
-      renderDot("ember"),
-      "Key not saved",
-      h("span", "sr-only", `. ${OWNER_KEY_HELP}`),
-    );
-    open.addEventListener("click", () => ownerKey.open());
+    chipOpen.addEventListener("click", () => ownerKey.open());
     const hide = "Hide this reminder on this device";
     const dismiss = textButton("×", "key-chip-dismiss", () => {
       ownerKey.dismiss();
@@ -148,7 +145,7 @@ export function renderBoardHeader(
       menuButton().focus();
     }, undefined, hide);
     dismiss.title = hide;
-    chip.append(open, dismiss);
+    chip.append(chipOpen, dismiss);
     left.append(chip);
   }
 
@@ -377,6 +374,9 @@ export function renderBoardHeader(
 
   const refresh = (): void => {
     const remind = ownerKey !== null && ownerKey.reminder();
+    const help = ownerKey?.unkept() ? NOT_KEPT : OWNER_KEY_HELP;
+    chipHelp.textContent = `. ${help}`;
+    chipOpen.title = help;
     chip.hidden = !remind;
     phoneDot.hidden = !remind;
     // The dot alone says nothing to a screen reader: the button's name says it in words.

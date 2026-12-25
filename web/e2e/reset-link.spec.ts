@@ -306,7 +306,10 @@ test.describe("a reset whose answer gets lost", () => {
   const question = (page: Page, role: "join" | "view") => page.locator(".dialog", { hasText: `Reset the ${role} link?` });
 
   // loseReset answers "Reset and revoke these" for the member's token; the connection breaks after
-  // the server stored the reset, or before it got the request.
+  // the server stored the reset, or before it got the request. After a stored one the server tells the
+  // page about it, and the page then asks for the versions: these questions break too, until the way
+  // of the test goes on.
+  const roomInfo = /\/api\/v1\/rooms\/[^/]+$/;
   async function loseReset(page: Page, browser: Browser, stored: boolean) {
     const { owner, edit } = await createRoom(page, { roomName: `Lost ${mark()}` });
     const name = `Agent ${mark()}`;
@@ -315,7 +318,10 @@ test.describe("a reset whose answer gets lost", () => {
     await page.route("**/links/edit", async (route) => {
       if (!first) return route.continue();
       first = false;
-      if (stored) await route.fetch();
+      if (stored) {
+        await page.route(roomInfo, (asked) => asked.abort("connectionfailed"));
+        await route.fetch();
+      }
       await route.abort("connectionfailed");
     });
     await page.click(".share-button");
@@ -323,6 +329,8 @@ test.describe("a reset whose answer gets lost", () => {
     await expect(question(page, "join").locator(".share-reset-tokens")).toContainText(name);
     await question(page, "join").locator(".dialog-confirm").click();
     await expect(joinRow(page).locator(".retry-button")).toHaveText("Try again");
+    if (stored) await expect(page.locator(".share-unchecked")).toBeVisible();
+    await page.unroute(roomInfo);
     expect(await status()).toBe(200);
     return { owner, edit, name, status };
   }
@@ -354,6 +362,22 @@ test.describe("a reset whose answer gets lost", () => {
       expect(await status()).toBe(401);
     });
   }
+
+  test("stored, and the page still hears from the server: the new link shows without a press", async ({ page, browser }) => {
+    const { owner, edit } = await createRoom(page, { roomName: `Heard ${mark()}` });
+    const status = await memberToken(browser, edit, `Agent ${mark()}`);
+    await page.route("**/links/edit", async (route) => {
+      await route.fetch();
+      await route.abort("connectionfailed");
+    });
+    await page.click(".share-button");
+    await joinRow(page).locator(".share-reset").click();
+    await question(page, "join").locator(".dialog-confirm").click();
+    await expect(page.locator(".share-revoke-status")).toHaveText("The API tokens of the old link were revoked.");
+    await expect(joinRow(page).locator(".share-link")).toHaveValue(await linkAtVersion(owner, "edit", 2));
+    await expect(joinRow(page).locator(".retry-button")).toHaveCount(0);
+    expect(await status()).toBe(401);
+  });
 
   for (const way of [
     { name: "Share opened again", go: reopen },
@@ -391,7 +415,7 @@ test.describe("a reset whose answer gets lost", () => {
     });
     let answerNow = (): void => {};
     const held = new Promise<void>((resolve) => (answerNow = resolve));
-    await page.route(/\/api\/v1\/rooms\/[^/]+$/, async (route) => {
+    await page.route(roomInfo, async (route) => {
       await held;
       await route.continue();
     });

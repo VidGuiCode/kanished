@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -136,6 +137,11 @@ func TestReplaceLink(t *testing.T) {
 
 	// The old join link's stream ended; the view stream is untouched and still receives events.
 	waitStreamClosed(t, editConn, time.Second)
+	// The others learn of the reset by one room message, without the versions or the hash; the refused
+	// reset sent none, so the event is the next message.
+	if m := viewConn.nextEvent(t, 2*time.Second); m.event != "room" || strings.Contains(m.data, "ersion") || strings.Contains(m.data, newHash) {
+		t.Errorf("message after the reset: %+v, want room without link data", m)
+	}
 	postBody, _ := json.Marshal(map[string]any{"id": newEventID(t), "blob": sealTestBlob(t, roomID)})
 	if rec := doReq(t, s, "POST", base+"/events", postBody, bearer(newSecret)); rec.Code != http.StatusCreated {
 		t.Fatalf("post event: %d %s", rec.Code, rec.Body.String())
