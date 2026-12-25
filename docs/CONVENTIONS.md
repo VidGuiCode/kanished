@@ -185,6 +185,7 @@ adds one line here with the task ID, in the right group. Delete lines that are n
 - `State.CanonicalJSON` and `JSONSize` write the struct fields in their order in the code. That order is the one of the JSON names, so put a new field of `State` or of a type in it at its place; `TestCanonicalJSONKeyOrder` guards it (P3-07).
 - Never make a large thing to find out its size: a board that is over the snapshot limit was turned into text again after every 500th change. Count first (`JSONSize`), and take memory from a budget before you make it (P3-07).
 - The vector files are indented JSON, so a payload read as `json.RawMessage` holds newlines: compact it (`json.Compact`) before joining payloads one per line. The fuzz seeds were split into fragments and held no whole event until P3-03; `TestFuzzSeedsCoverAllTypes` now guards it (P3-03).
+- `go test` prints an old result as `(cached)` while the files that the test process itself reads are the same. It does not see what a child process reads: a test that starts `go build` or the built program has to look at the sources itself (`TestSourcesAreAnInput` in `internal/e2e`), and in a test, not in `TestMain`, where Go does not watch yet (P3-09).
 
 **Web**
 - A generic `dist/` line in `.gitignore` excludes the `web/dist` directory itself, which blocks `!/web/dist/.gitkeep` from re-including the file — scope it to `/dist/` (P0-02).

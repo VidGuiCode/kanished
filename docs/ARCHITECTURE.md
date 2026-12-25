@@ -41,6 +41,7 @@ stable (add, do not renumber).
 | `internal/limits` (P3-12; Phase 4 adds more) | quotas and rate limits | `config` |
 | `internal/mcp` (Phase 3) | MCP tool definitions shared by bridge and `/mcp` | `events`, `crypto`, `store` (types only: `RoomMeta`) |
 | `internal/bridge` (Phase 3) | local stdio MCP server talking HTTPS to an instance | `mcp`, `crypto`, `events`, `store` (types only: `RoomMeta`) |
+| `internal/e2e` (P3-09) | only tests: the built program over all three MCP transports, from outside | in tests `crypto`, `ailist`, `events`, never `server`, `store`, `mcp` or `bridge` |
 
 ## 3. Layer rules
 
