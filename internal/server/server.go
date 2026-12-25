@@ -1,6 +1,6 @@
 // Package server wires Kanished's HTTP server: routing, /healthz, middleware (request log,
-// panic recovery) and graceful shutdown. It serves ciphertext only; content handling starts in
-// Phase 1.
+// panic recovery) and graceful shutdown. It stores and relays ciphertext, with one exception: /mcp
+// decrypts one board in memory for the length of a call (FR-TOKEN-04).
 package server
 
 import (
@@ -58,6 +58,7 @@ type Server struct {
 	st             *store.Store
 	writer         roomWriter                                       // st, or a test wrapper
 	instance       *store.Instance                                  // instance.db; nil: it could not be opened (SetInstance)
+	clockDoubt     atomic.Bool                                      // the clock may be wrong: until expireFirst after the start (doubtClock)
 	storage        *storageCache                                    // cached total size of the data folder (P3-15)
 	createMu       sync.Mutex                                       // serialises the limit checks and the creation of rooms and records (P3-15)
 	records        *recordLimits                                    // new sealed records and replaced codes per day
@@ -67,12 +68,14 @@ type Server struct {
 	hub            *room.Hub                                        // live fan-out to the rooms' open SSE streams (P2-01)
 	keepAlive      time.Duration                                    // SSE keep-alive period; tests set a shorter value
 	writeTimeout   time.Duration                                    // per-write deadline of every response; tests set a shorter value
-	apiBodies      *uploads                                         // memory of request bodies, without snapshots (memory.go)
+	apiBodies      *uploads                                         // memory of request bodies, without snapshots and /mcp (memory.go)
 	snapshotBodies *uploads                                         // memory of snapshot uploads
+	mcpBodies      *uploads                                         // memory of the bodies of /mcp
 	loads          *limits.Budget                                   // memory of snapshots while they are read (api_events.go)
 	pieces         *limits.Budget                                   // memory of large pieces of snapshots while they are sent
 	boards         *limits.Budget                                   // boards that /mcp has decrypted at the moment (mcp_room.go)
 	turns          *limits.Budget                                   // calls of /mcp that have a place in boards or are the next of their connection
+	waiting        waitingCalls                                     // calls of /mcp that wait for a place in boards
 	answers        *answers                                         // memory of large answers of /mcp while they are sent (answers.go)
 	callTime       time.Duration                                    // how long a call of /mcp may work on its board; tests set a shorter value
 	stopGrace      time.Duration                                    // how long it may go on when the server stops; tests set a shorter value
@@ -88,10 +91,12 @@ type Server struct {
 	runListener    func(network, addr string) (net.Listener, error) // nil → net.Listen; tests inject a known listener
 	rl             *rateLimits                                      // request budgets
 	version        string                                           // what /mcp tells AI apps (SetVersion)
+	health         healthProbe                                      // the last look at the data directory (/healthz)
 	mcpDone        func(*mcpCall)                                   // nil; tests look at a /mcp call that is over
 	handler        http.Handler
 
-	// When Run deletes expired records for the first time, and how often then; tests set shorter values.
+	// When Run trusts the clock and deletes expired records for the first time, and how often then; tests set
+	// shorter values.
 	expireFirst, expireEvery time.Duration
 }
 
@@ -113,10 +118,12 @@ func New(cfg config.Config, log *slog.Logger, webFS fs.FS, st *store.Store) *Ser
 		writeTimeout:   writeTimeout,
 		apiBodies:      newUploads(apiBodyMemory, apiBodyMemoryPerClient),
 		snapshotBodies: newUploads(snapshotBodyMemory, snapshotBodyMemory),
+		mcpBodies:      newUploads(mcpBodyMemory, mcpBodyMemoryPerClient),
 		loads:          limits.NewBudget(loadMemory, loadMemory),
 		pieces:         limits.NewBudget(pieceMemory, pieceMemoryPerClient),
 		boards:         limits.NewBudget(maxOpenBoards, maxOpenBoardsPerConnection),
 		turns:          limits.NewBudget(math.MaxInt64, 1),
+		waiting:        newWaitingCalls(),
 		answers:        newAnswers(answerMemory, answerMemoryPerConnection),
 		callTime:       maxCallTime,
 		stopGrace:      stopGrace,
@@ -181,36 +188,49 @@ func (s *Server) Handler() http.Handler {
 	return s.handler
 }
 
-// handleHealthz reports OK when the data directory is writable: it creates and deletes a probe
-// file there (FR-OPS-02).
+// healthEvery is how long the result of a look at the data directory is used again.
+const healthEvery = time.Second
+
+// healthProbe is the last look at the data directory. Anybody can ask for /healthz without a limit, so not
+// every request may write to the disk (P3-REVIEW).
+type healthProbe struct {
+	mu   sync.Mutex
+	at   time.Time // when it was; zero: never
+	fail bool
+}
+
+// handleHealthz reports OK when the data directory is writable (FR-OPS-02).
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
-	f, err := os.CreateTemp(s.cfg.DataDir, ".healthz-*")
-	if err != nil {
-		s.log.Error("healthz: data directory not writable", "error", err)
-		httpx.WriteError(w, http.StatusServiceUnavailable, "storage_unavailable", "data directory is not writable")
-		return
-	}
-	name := f.Name()
-	// In the error paths below, cleanup is best effort: the probe itself already failed.
-	if _, err := f.WriteString("ok"); err != nil {
-		_ = f.Close()
-		_ = os.Remove(name)
-		s.log.Error("healthz: data directory not writable", "error", err)
-		httpx.WriteError(w, http.StatusServiceUnavailable, "storage_unavailable", "data directory is not writable")
-		return
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(name)
-		s.log.Error("healthz: data directory not writable", "error", err)
-		httpx.WriteError(w, http.StatusServiceUnavailable, "storage_unavailable", "data directory is not writable")
-		return
-	}
-	if err := os.Remove(name); err != nil {
-		s.log.Error("healthz: data directory not writable", "error", err)
+	if !s.dataWritable() {
 		httpx.WriteError(w, http.StatusServiceUnavailable, "storage_unavailable", "data directory is not writable")
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// dataWritable reports whether the data directory was writable within the last healthEvery. Requests that
+// come during a look wait for its result: on a disk that hangs, none may say that all is well.
+func (s *Server) dataWritable() bool {
+	s.health.mu.Lock()
+	defer s.health.mu.Unlock()
+	if age := s.now().Sub(s.health.at); s.health.at.IsZero() || age < 0 || age >= healthEvery {
+		err := probeDir(s.cfg.DataDir)
+		if err != nil {
+			s.log.Error("healthz: data directory not writable", "error", err)
+		}
+		s.health.at, s.health.fail = s.now(), err != nil // the time after it: those that waited need no other look
+	}
+	return !s.health.fail
+}
+
+// probeDir creates and deletes a file in dir.
+func probeDir(dir string) error {
+	f, err := os.CreateTemp(dir, ".healthz-*")
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString("ok")
+	return errors.Join(err, f.Close(), os.Remove(f.Name()))
 }
 
 // statusWriter captures the response status for the request log and sets a write deadline before
@@ -350,6 +370,9 @@ func (s *Server) recover(next http.Handler) http.Handler {
 // 10 s timeout. It returns nil on a clean shutdown. Open SSE streams are ended by Shutdown via
 // RegisterOnShutdown(hub.CloseAll), so shutdown does not wait out the timeout on them.
 func (s *Server) Run(ctx context.Context) error {
+	s.doubtClock(true)
+	trust := time.AfterFunc(s.expireFirst, func() { s.doubtClock(false) })
+	defer trust.Stop()
 	srv := &http.Server{
 		Addr:              s.cfg.Addr,
 		Handler:           s.handler,

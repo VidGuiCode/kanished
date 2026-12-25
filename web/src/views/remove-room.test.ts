@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { changeAiStore } from "../device/ai-store";
 import type { CodeState } from "../device/my-boards";
 import type { DeviceRoom } from "../device/rooms";
 import { closeAllDialogs } from "../ui/dialog";
@@ -20,6 +21,7 @@ const flush = async (): Promise<void> => {
 afterEach(() => {
   closeAllDialogs();
   document.body.replaceChildren();
+  localStorage.clear();
 });
 
 describe("onlyHere (P3-21)", () => {
@@ -57,6 +59,27 @@ describe("askRemoveRoom (P3-21)", () => {
     expect(text(".dialog p")).toBe(
       "You will need the link to open “Küche” again. The room itself is not deleted. You have not saved the owner key. Without it you can no longer manage this room.",
     );
+  });
+
+  it("names the AI apps that can still open the board, and where to end that (P3-REVIEW)", () => {
+    const app = (c: string, n: string, r: string, off?: true): void =>
+      changeAiStore((store) => {
+        store.ai.push({ c, x: [1, "A".repeat(43)], n, u: "", at: 1, ...(off && { off }) });
+        store.known[c] = [{ r, t: "tokenid0001", n: "" }];
+      });
+    app("CCCCCCCCCCCCCCCCCCCCCA", "Other", "AQIDBAUGBwgJCgsMDQ4PEA");
+    app("CCCCCCCCCCCCCCCCCCCCCQ", "Ended", room().roomId, true);
+    const end = (): string => text(".dialog p").split("is not deleted.")[1] ?? "";
+    void askRemoveRoom(room(), () => true);
+    expect(end()).toBe("");
+    closeAllDialogs();
+    app("CCCCCCCCCCCCCCCCCCCCCg", "Claude", room().roomId);
+    void askRemoveRoom(room(), () => true);
+    expect(end()).toBe(" The AI app “Claude” can still open this board. End its access first under API tokens.");
+    closeAllDialogs();
+    app("CCCCCCCCCCCCCCCCCCCCCw", "ChatGPT", room().roomId);
+    void askRemoveRoom(room(), () => false);
+    expect(end()).toBe(" The AI apps “Claude”, “ChatGPT” can still open this board. End their access first under API tokens.");
   });
 
   it("asks again when another tab changed meanwhile what a yes would do", async () => {

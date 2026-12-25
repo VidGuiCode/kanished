@@ -16,7 +16,7 @@ import (
 var (
 	// ErrInvalidPayload is returned when a payload fails shape or limit validation.
 	ErrInvalidPayload = errors.New("invalid payload")
-	// ErrUnknownType is returned when the payload type is not a Phase 1 event type.
+	// ErrUnknownType is returned when the payload type is not one of AllTypes.
 	ErrUnknownType = errors.New("unknown event type")
 )
 
@@ -243,7 +243,7 @@ func Validate(p Payload) error {
 	if p.V != 1 {
 		return fmt.Errorf("%w: v must be 1", ErrInvalidPayload)
 	}
-	if !phase1Types[p.Type] {
+	if !allTypes[p.Type] {
 		return ErrUnknownType
 	}
 	if !validMemberID(p.By) {

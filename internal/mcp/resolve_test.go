@@ -52,7 +52,7 @@ func TestFindColumn(t *testing.T) {
 		{"TO DO", "colTodo0001", ""},
 		{"  to do ", "colTodo0001", ""},
 		{"Doing", "", `More than one column is named "Doing"; use a column id: colDoing001, colDoing002.`},
-		{"Done", "", `Column "Done" not found. Columns: To do (colTodo0001), Doing (colDoing001), doing (colDoing002).`},
+		{"Done", "", "Column \"Done\" not found. Columns: To do (`colTodo0001`), Doing (`colDoing001`), doing (`colDoing002`)."},
 	}
 	for _, c := range cases {
 		got, err := findColumn(st, c.ref)
@@ -116,6 +116,8 @@ func TestInline(t *testing.T) {
 		"ends with \\":                          `ends with \\`,
 		`\*\*`:                                  `\\\*\\\*`, // else it would read as an escaped "**"
 		"two\r\nlines":                          "two  lines",
+		"a\tb\vc\fd\x00e\x1bf\x1cg\x1dh\x1ei\x7fj\u0085k\u009bl\u2028m\u2029n": "a b c d e f g h i j k l m n",
+		"no\u00a0break, \u200bnothing":                                         "no\u00a0break, \u200bnothing",
 	} {
 		if got := inline(in); got != want {
 			t.Errorf("inline(%q) = %q, want %q", in, got, want)

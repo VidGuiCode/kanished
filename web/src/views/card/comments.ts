@@ -81,10 +81,10 @@ export function renderCommentsSection(ctx: CardSectionContext, now: () => number
   const body: Node[] = [];
 
   if (comments.length === 0 && edit === null) {
-    body.push(h("p", { class: "hint" }, "No comments yet."));
+    body.push(h("p", "hint", "No comments yet."));
   }
 
-  const list = h("ul", { class: "comment-list" });
+  const list = h("ul", "comment-list");
   for (const c of comments) list.append(renderComment(ctx, c, now()));
   body.push(list);
 
@@ -134,7 +134,7 @@ export function renderCommentsSection(ctx: CardSectionContext, now: () => number
       setDraft(ctx.session, ctx.cardId, ADD_FIELD, ta.value);
     });
     onEnter(ta, submit, withCtrl);
-    body.push(h("div", { class: "comment-add panel-form" }, h("label", { class: "field-label", for: "comment-add-input" }, "Add a comment"), ta, err.el, add));
+    body.push(h("div", "comment-add panel-form", h("label", { class: "field-label", for: "comment-add-input" }, "Add a comment"), ta, err.el, add));
   }
 
   return renderSection(`Comments (${comments.length})`, ...body, changes.errorLine());
@@ -223,7 +223,7 @@ function renderComment(ctx: CardSectionContext, c: Comment, now: number): HTMLEl
     };
     if (changed) li.append(renderChangedNote(field, "comment", c.text, takeStored));
     else if (mine.restored) li.append(renderDraftNote(field, takeStored));
-    li.append(h("div", { class: "comment-actions" }, save, cancel));
+    li.append(h("div", "comment-actions", save, cancel));
     if (focusEdit) {
       focusEdit = false;
       queueMicrotask(() => ta.focus());
@@ -233,18 +233,18 @@ function renderComment(ctx: CardSectionContext, c: Comment, now: number): HTMLEl
 
   const own = c.by === ctx.memberId;
   const author = memberLabel(ctx.state, c.by, ctx.session.isRevoked);
-  const meta = h("p", { class: "comment-meta" }, h("strong", { class: "comment-author" }, own ? `${author} (you)` : author));
+  const meta = h("p", "comment-meta", h("strong", "comment-author", own ? `${author} (you)` : author));
   const time = h("time", { class: "comment-time", datetime: isoDateTime(c.at), title: formatDateTime(c.at) }, formatRelative(c.at, now));
   meta.append(" ", time);
   if (c.edited) meta.append(" ", "(edited)");
   li.append(meta);
 
-  const text = h("div", { class: "comment-text md" });
+  const text = h("div", "comment-text md");
   text.append(renderMarkdown(c.text));
   li.append(text);
 
   if (ctx.editable && (own || ctx.session.role === "owner")) {
-    const actions = h("div", { class: "comment-actions" });
+    const actions = h("div", "comment-actions");
     if (own) {
       const editBtn = textButton("Edit", "comment-edit quiet-button", () => {
         edit = openEdit(ctx, c.commentId, c.text);

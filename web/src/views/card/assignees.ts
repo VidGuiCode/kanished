@@ -18,12 +18,12 @@ export function renderAssigneesSection(ctx: CardSectionContext): HTMLElement {
   const body: Node[] = [];
   let action: HTMLElement | null = null;
 
-  const list = h("ul", { class: "assignee-list" });
+  const list = h("ul", "assignee-list");
   for (const id of ctx.card.assignees) {
     // An agent whose token was revoked stays on the card until someone removes it, and says so.
     const name = memberLabel(ctx.state, id, ctx.session.isRevoked);
-    const row = h("li", { class: "assignee-row" });
-    row.append(renderAvatar(memberLabel(ctx.state, id), id), h("span", { class: "assignee-name" }, name));
+    const row = h("li", "assignee-row");
+    row.append(renderAvatar(memberLabel(ctx.state, id), id), h("span", "assignee-name", name));
     if (ctx.editable) {
       const rm = textButton("Remove", "assignee-remove remove-button", () => {
         void ctx.session.send(T_CARD_UNASSIGNED, { cardId: ctx.cardId, memberId: id });
@@ -32,7 +32,7 @@ export function renderAssigneesSection(ctx: CardSectionContext): HTMLElement {
     }
     list.append(row);
   }
-  if (ctx.card.assignees.length === 0) body.push(h("p", { class: "hint" }, "Nobody assigned."));
+  if (ctx.card.assignees.length === 0) body.push(h("p", "hint", "Nobody assigned."));
   body.push(list);
 
   if (ctx.editable) {
@@ -49,7 +49,7 @@ export function renderAssigneesSection(ctx: CardSectionContext): HTMLElement {
         const check = picker.check(id, "assignee-check", ctx.card.assignees.includes(id), (on) => {
           void ctx.session.send(on ? T_CARD_ASSIGNED : T_CARD_UNASSIGNED, { cardId: ctx.cardId, memberId: id });
         });
-        box.append(h("label", { class: "assignee-option" }, check, h("span", {}, label)));
+        box.append(h("label", "assignee-option", check, h("span", {}, label)));
       }
       body.push(box);
     }

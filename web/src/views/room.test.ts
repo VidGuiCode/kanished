@@ -28,6 +28,7 @@ import { changeCode, readCode } from "../device/code";
 import { EMPTY } from "../device/code-rules";
 import { changeRooms, getRoom, saveRoom, updateRoom } from "../device/rooms";
 import type { DeviceRoom } from "../device/rooms";
+import { FakeLocks } from "../testutil/ai-server";
 import { makeFakeSession, makeState, TEST_ROOM } from "../testutil/fakes";
 import type { CreatedRoom } from "../room/create";
 import { waitUntil } from "../testutil/wait";
@@ -509,6 +510,7 @@ describe("a remembered link that no longer works", () => {
 describe("the link stops working on the join screen", () => {
   afterEach(() => {
     openMock.mockReset();
+    vi.unstubAllGlobals();
     localStorage.clear();
     document.body.replaceChildren();
     history.replaceState(null, "", "/");
@@ -549,6 +551,79 @@ describe("the link stops working on the join screen", () => {
     await flush();
     expect(root.querySelector(".board")).toBeNull();
     expect(root.querySelector(".link-replaced")).not.toBeNull();
+  });
+
+  it("a link that dies while another tab keeps the joined name from being stored opens no board (P3-REVIEW)", async () => {
+    const { root, session } = await joinScreen();
+    const locks = new FakeLocks();
+    vi.stubGlobal("navigator", { locks });
+    void locks.request("kanished.storage", { signal: new AbortController().signal }, () => new Promise(() => {}));
+    (root.querySelector("#join-name") as HTMLInputElement).value = "Bo";
+    root.querySelector("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await flush();
+    expect(session.send).toHaveBeenCalledTimes(1);
+    expect(root.querySelector("#join-name")).not.toBeNull(); // the name waits for the lock
+    Object.assign(session, { fatalCode: "unauthorized" });
+    session.notify({ kind: "fatal", code: "unauthorized" });
+    locks.closeTab();
+    await waitUntil(() => getRoom(TEST_ROOM)?.joined === true, "the stored name");
+    await flush();
+    expect(root.querySelector(".board")).toBeNull();
+    expect(root.querySelector(".link-replaced h2")?.textContent).toBe("This link was replaced");
+  });
+});
+
+describe("another tab writes while a link opens (P3-REVIEW)", () => {
+  afterEach(() => {
+    openMock.mockReset();
+    vi.unstubAllGlobals();
+    localStorage.clear();
+    document.body.replaceChildren();
+    history.replaceState(null, "", "/");
+  });
+
+  // waiting opens a link while another tab has the lock of the storage; go gives the lock back.
+  async function waiting(role: "edit" | "view") {
+    const locks = new FakeLocks();
+    vi.stubGlobal("navigator", { locks });
+    void locks.request("kanished.storage", { signal: new AbortController().signal }, () => new Promise(() => {}));
+    history.replaceState(null, "", `/r/${TEST_ROOM}#${FRAG}`);
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState(), role);
+    openMock.mockResolvedValueOnce(session);
+    openRoom(root, TEST_ROOM, FRAG);
+    await waitUntil(() => vi.mocked(session.start).mock.calls.length === 1, "the session");
+    await flush();
+    expect([getRoom(TEST_ROOM), location.hash]).toEqual([null, `#${FRAG}`]); // nothing is stored, so the key stays
+    const go = async (): Promise<void> => {
+      locks.closeTab();
+      await new Promise((r) => setTimeout(r, 0));
+    };
+    return { root, session, go };
+  }
+
+  it("the key leaves the address only when the board is stored", async () => {
+    const { root, go } = await waiting("view");
+    await go();
+    expect([getRoom(TEST_ROOM)?.role, location.hash]).toEqual(["view", ""]);
+    expect(root.querySelector(".board")).not.toBeNull();
+  });
+
+  it("a person who left meanwhile stores nothing and changes no address", async () => {
+    const { root, session, go } = await waiting("view");
+    leaveRoom(root);
+    root.replaceChildren();
+    await go();
+    expect([getRoom(TEST_ROOM), location.hash, root.childElementCount]).toEqual([null, `#${FRAG}`, 0]);
+    expect(session.stop).toHaveBeenCalled();
+  });
+
+  it.each(["edit", "view"] as const)("a link that is reset meanwhile shows its page, not the board or the name prompt (%s)", async (role) => {
+    const { root, session, go } = await waiting(role);
+    Object.assign(session, { fatalCode: "unauthorized" });
+    await go();
+    expect(root.querySelector(".board, #join-name")).toBeNull();
+    expect(root.querySelector(".link-replaced h2")?.textContent).toBe("This link was replaced");
   });
 });
 

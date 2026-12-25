@@ -84,7 +84,7 @@ test.describe("reset the join or view link (P2-18)", () => {
 
     // "Remove from this device" drops the dead record and goes back to the start page.
     await memberPage.locator(".link-replaced-remove").click();
-    await expect(memberPage.locator("h1")).toHaveText("Kanished");
+    await expect(memberPage.locator(".device-rooms")).toBeVisible(); // the page before it says "Kanished" too
     const records = await memberPage.evaluate(() => JSON.parse(localStorage.getItem("kanished.rooms.v1") ?? "[]") as unknown[]);
     expect(records).toEqual([]);
 

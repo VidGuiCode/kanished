@@ -50,9 +50,9 @@ export function renderDependenciesSection(ctx: CardSectionContext): HTMLElement 
   let action: HTMLElement | null = null;
 
   if (ctx.card.blockedBy.length === 0) {
-    body.push(h("p", { class: "hint" }, "Not blocked by any card."));
+    body.push(h("p", "hint", "Not blocked by any card."));
   }
-  const list = h("ul", { class: "dep-list" });
+  const list = h("ul", "dep-list");
   for (const b of blockers(ctx.state, ctx.cardId)) {
     const card = ctx.state.cards[b.cardId];
     if (card !== undefined) list.append(renderBlockerRow(ctx, card, b));
@@ -85,10 +85,10 @@ export function renderDependenciesSection(ctx: CardSectionContext): HTMLElement 
   // "Blocks": the cards this card blocks, read-only, hidden when empty.
   const blocks = blocking(ctx.state, ctx.cardId);
   if (blocks.length > 0) {
-    body.push(h("h4", { class: "dep-blocks-heading" }, "Blocks"));
-    const blocksList = h("ul", { class: "dep-list" });
+    body.push(h("h4", "dep-blocks-heading", "Blocks"));
+    const blocksList = h("ul", "dep-list");
     for (const id of blocks) {
-      blocksList.append(h("li", { class: "dep-item" }, cardButton(ctx, id, "dep-blocked-by")));
+      blocksList.append(h("li", "dep-item", cardButton(ctx, id, "dep-blocked-by")));
     }
     body.push(blocksList);
   }
@@ -99,13 +99,13 @@ export function renderDependenciesSection(ctx: CardSectionContext): HTMLElement 
 // renderBlockerRow renders one blocker: a button with its title (opens that card's panel), its
 // column, and the note when it no longer blocks; editable sessions get a Remove button.
 function renderBlockerRow(ctx: CardSectionContext, card: Card, b: { cardId: string; active: boolean }): HTMLElement {
-  const li = h("li", { class: "dep-item" });
+  const li = h("li", "dep-item");
   const btn = cardButton(ctx, b.cardId, "dep-blocker");
   li.append(btn);
-  li.append(h("span", { class: "dep-column" }, columnTitle(ctx.state, card.columnId)));
+  li.append(h("span", "dep-column", columnTitle(ctx.state, card.columnId)));
   if (!b.active) {
     li.append(
-      h("span", { class: "dep-inactive" }, card.archived ? "(archived — no longer blocks)" : "(done — no longer blocks)"),
+      h("span", "dep-inactive", card.archived ? "(archived — no longer blocks)" : "(done — no longer blocks)"),
     );
   }
   if (ctx.editable) {
@@ -135,7 +135,7 @@ function cardButton(ctx: CardSectionContext, cardId: string, cls: string): HTMLB
 // Typing and the arrow keys rebuild the option list only: the field is never replaced under the
 // text a person (or an input method) is writing.
 function renderPicker(ctx: CardSectionContext): HTMLElement {
-  const box = h("div", { class: "dep-picker" });
+  const box = h("div", "dep-picker");
   const input = h("input", {
     type: "text",
     class: "dep-filter",
@@ -213,9 +213,9 @@ function renderOptions(ctx: CardSectionContext, matches: string[], active: numbe
         id: `dep-option-${i}`,
         "aria-selected": String(i === active),
       },
-      h("span", { class: "dep-title" }, card.title),
-      h("span", { class: "dep-column" }, columnTitle(ctx.state, card.columnId)),
-      cycle ? h("span", { class: "dep-cycle-note" }, "would create a cycle") : null,
+      h("span", "dep-title", card.title),
+      h("span", "dep-column", columnTitle(ctx.state, card.columnId)),
+      cycle ? h("span", "dep-cycle-note", "would create a cycle") : null,
     );
     if (cycle) {
       opt.setAttribute("aria-disabled", "true");
@@ -224,7 +224,7 @@ function renderOptions(ctx: CardSectionContext, matches: string[], active: numbe
     }
     out.push(opt);
   });
-  if (matches.length === 0) out.push(h("li", { class: "dep-no-match" }, "No matching card."));
+  if (matches.length === 0) out.push(h("li", "dep-no-match", "No matching card."));
   return out;
 }
 

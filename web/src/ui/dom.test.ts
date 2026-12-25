@@ -34,6 +34,14 @@ describe("h", () => {
     expect(el.textContent).toBe("hi");
   });
 
+  it("takes plain text as the class", () => {
+    const el = h("p", "hint small", "hi");
+    expect(el.getAttribute("class")).toBe("hint small");
+    expect(el.getAttributeNames()).toEqual(["class"]);
+    expect(el.textContent).toBe("hi");
+    expect(h("button", "x").getAttribute("type")).toBe("button");
+  });
+
   it("wires on listeners", () => {
     const onClick = vi.fn();
     const el = h("button", { on: { click: onClick } }, "b");

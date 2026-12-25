@@ -122,7 +122,7 @@ function boardRow(id: string, here: string | undefined, b: Board, onPick: (row: 
 // all stand in the list. id begins the ids of the rows, word is what the line calls the boards with access.
 export function boardPicker(id: string, here: string | undefined, boards: Board[], word: "open" | "chosen", onPick: (row: Row) => void, opened = false) {
   const warning = h("p", { class: "ai-warning", hidden: true }, AI_MIX_WARNING);
-  const count = h("span", { class: "ai-others-count" });
+  const count = h("span", "ai-others-count");
   const rows: Row[] = [];
   const update = (): void => {
     const has = (r: Row): boolean => r.choice() !== "none";
@@ -132,8 +132,8 @@ export function boardPicker(id: string, here: string | undefined, boards: Board[
     if (mixed && warning.hidden) announce(AI_MIX_WARNING);
     warning.hidden = !mixed;
   };
-  const el = h("div", { class: "ai-boards" });
-  const others = h("div", { class: "fold-body" });
+  const el = h("div", "ai-boards");
+  const others = h("div", "fold-body");
   for (const b of boards) {
     const row = boardRow(id, here, b, (r) => {
       update();
@@ -145,7 +145,7 @@ export function boardPicker(id: string, here: string | undefined, boards: Board[
   const fold = h("details", { class: "fold ai-others", open: opened }, h("summary", { "data-focus-key": `${id}:others` }, "Other boards ", count), others);
   if (others.childElementCount > 0) el.append(fold);
   el.append(warning);
-  const quiet = rows.length === 0 ? h("p", { class: "ai-row-note" }, AI_OWNER_ONLY) : null;
+  const quiet = rows.length === 0 ? h("p", "ai-row-note", AI_OWNER_ONLY) : null;
   if (quiet !== null) el.prepend(quiet);
   warning.hidden = false; // the first look says nothing aloud
   update();
@@ -241,8 +241,8 @@ export function connectForm(o: {
   };
   const connect = textButton("Connect", "ai-submit", () => void submit());
   const cancel = textButton("Cancel", "ai-cancel secondary-button", () => o.cancel());
-  const fields = h("fieldset", { class: "token-choice" }, h("legend", { class: "field-label" }, "What may it do?"), picker.el);
-  const actions = h("div", { class: "ai-actions" }, connect, cancel);
+  const fields = h("fieldset", "token-choice", h("legend", "field-label", "What may it do?"), picker.el);
+  const actions = h("div", "ai-actions", connect, cancel);
   const el = h(
     "section",
     { class: "token-form ai-form", "aria-labelledby": o.title.id },

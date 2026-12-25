@@ -1,6 +1,7 @@
 // The question before a board leaves this browser. A board of the person's list leaves it on every device, so
 // the question says which of the two it is (FR-CODE). Used by the list on the start page and by the page of a
 // link that was replaced.
+import { appsOn } from "../device/ai";
 import { codeState } from "../device/my-boards";
 import type { DeviceRoom } from "../device/rooms";
 import { confirmDialog } from "../ui/dialog";
@@ -22,6 +23,12 @@ export async function askRemoveRoom(r: DeviceRoom, isHere: () => boolean): Promi
   let message = `${here ? "" : `This takes ${name} out of your list on every device. `}You will need the link to open ${here ? name : "it"} again. The ${what} itself is not deleted.`;
   if (r.role === "owner" && !r.ownerKeySaved) {
     message += ` You have not saved the owner key${here ? "" : " on its own"}. Without it you can no longer manage this ${what}.`;
+  }
+  // Its link leaves with the board, and with it the way to end this access (P3-REVIEW).
+  const apps = appsOn(r.roomId).map((app) => `“${app}”`);
+  if (apps.length > 0) {
+    const [word, their] = apps.length === 1 ? ["app", "its"] : ["apps", "their"];
+    message += ` The AI ${word} ${apps.join(", ")} can still open this board. End ${their} access first under API tokens.`;
   }
   const title = here ? "Remove from this device?" : "Remove from all your devices?";
   if (!(await confirmDialog({ title, message, confirmLabel: "Remove", danger: true }))) return false;

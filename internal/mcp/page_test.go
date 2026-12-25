@@ -130,7 +130,7 @@ func TestLargeErrorIsCut(t *testing.T) {
 	c := newConnection(mcp.BoardEntry{ID: roomA, Name: "Big", Rights: "edit"})
 	c.add(f, roomA, mcptest.FixtureToken, "edit")
 	text, failed := callOn(t, connectBoards(t, c.list, nil), "assign_card", "", map[string]any{"cardId": "n0teCard001", "add": []string{"Zoe"}})
-	if !failed || len(text) > 9<<10 || !strings.Contains(text, " more, any agent (ai).") {
+	if !failed || len(text) > 9<<10 || !strings.Contains(text, " more, any agent (`ai`).") {
 		t.Errorf("%v, %d bytes: ...%s", failed, len(text), text[max(0, len(text)-100):])
 	}
 }

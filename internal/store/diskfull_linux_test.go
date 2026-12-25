@@ -73,6 +73,80 @@ func fillDisk(t *testing.T, dir string) string {
 	return filler
 }
 
+// TestReplaceLinkOnFullDisk: a reset that cannot be stored says why and leaves the old link, and the same
+// reset works once there is space.
+func TestReplaceLinkOnFullDisk(t *testing.T) {
+	onFullDisk(t, func(t *testing.T, dir string) {
+		ctx := t.Context()
+		st, err := Open(dir, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+		hashes := createTestRoom(t, st, testRoomID)
+		owner, next := linkCred(st, testRoomID, RoleOwner), newHash(t)
+		st.closeIdle(time.Now().Add(time.Hour), time.Minute) // no space is left over in the -wal file
+		filler := fillDisk(t, dir)
+		if err := st.ReplaceLink(ctx, testRoomID, owner, RoleEdit, next, 1); !errors.Is(err, ErrStorageFull) {
+			t.Errorf("ReplaceLink on a full disk: %v, want ErrStorageFull", err)
+		}
+		if _, err := st.Authenticate(ctx, testRoomID, hashes[RoleEdit]); err != nil {
+			t.Errorf("the old link: %v", err)
+		}
+		if _, err := st.Authenticate(ctx, testRoomID, next); !errors.Is(err, ErrUnauthorized) {
+			t.Errorf("the link that was not stored: %v, want ErrUnauthorized", err)
+		}
+		if err := os.Remove(filler); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.ReplaceLink(ctx, testRoomID, owner, RoleEdit, next, 1); err != nil {
+			t.Errorf("the same reset with space again: %v", err)
+		}
+		if _, err := st.Authenticate(ctx, testRoomID, next); err != nil {
+			t.Errorf("the new link: %v", err)
+		}
+	})
+}
+
+// TestCreateRoomOnFullDisk: a room that cannot be made leaves no file, however far it came.
+func TestCreateRoomOnFullDisk(t *testing.T) {
+	onFullDisk(t, func(t *testing.T, dir string) {
+		st, err := Open(dir, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+		hashes := map[Role]string{RoleView: newHash(t), RoleEdit: newHash(t), RoleOwner: newHash(t)}
+		filler := fillDisk(t, dir)
+		info, err := os.Stat(filler)
+		if err != nil {
+			t.Fatal(err)
+		}
+		made := false
+		for space := int64(0); space <= 256<<10 && !made; space += 4 << 10 {
+			if err := os.Truncate(filler, info.Size()-space); err != nil {
+				t.Fatal(err)
+			}
+			err := st.CreateRoom(t.Context(), testRoomID, hashes, 1, 1)
+			if made = err == nil; made {
+				break
+			}
+			if !errors.Is(err, ErrStorageFull) {
+				t.Errorf("with %d KiB: %v, want ErrStorageFull", space>>10, err)
+			}
+			if left, err := os.ReadDir(filepath.Join(dir, "rooms")); err != nil || len(left) != 0 {
+				t.Errorf("with %d KiB these files are left: %v, %v", space>>10, left, err)
+			}
+		}
+		if !made {
+			t.Fatal("no room could be made")
+		}
+		if _, err := st.Authenticate(t.Context(), testRoomID, hashes[RoleOwner]); err != nil {
+			t.Errorf("the room that was made: %v", err)
+		}
+	})
+}
+
 func closedRoomOnFullDisk(t *testing.T, dir string) {
 	ctx := t.Context()
 	st, err := Open(dir, slog.New(slog.NewTextHandler(io.Discard, nil)))

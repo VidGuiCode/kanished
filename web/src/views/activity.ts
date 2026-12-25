@@ -32,13 +32,13 @@ export function renderActivityPanel(session: RoomSession, o: ActivityPanelOpts):
     session,
     body: ({ refresh }) => {
       const lines = roomActivity(session.state, 0, shown, (seq) => session.entryDetail(seq), session.isRevoked);
-      const list = h("ul", { class: "activity-list" });
+      const list = h("ul", "activity-list");
       for (const line of lines) list.append(renderLine(session, line, o));
       if (session.state.audit.length === 0) {
-        list.append(h("li", { class: "hint" }, "No activity yet."));
+        list.append(h("li", "hint", "No activity yet."));
       }
 
-      const more = h("div", { class: "activity-more-row" });
+      const more = h("div", "activity-more-row");
       if (shown < session.state.audit.length) {
         const btn = textButton("Show more", "activity-more muted-button", () => {
           shown += PAGE;
@@ -46,7 +46,7 @@ export function renderActivityPanel(session: RoomSession, o: ActivityPanelOpts):
         }, "activity:more");
         more.append(btn);
       }
-      const note = h("p", { class: "activity-note" }, "Only the last 2,000 changes of the room are kept.");
+      const note = h("p", "activity-note", "Only the last 2,000 changes of the room are kept.");
       return [list, more, note];
     },
     onClose: o.onClose,
@@ -57,10 +57,10 @@ export function renderActivityPanel(session: RoomSession, o: ActivityPanelOpts):
 // renderLine is one activity line: the actor in strong, the phrase (the card title part becomes a
 // button that opens the card), the relative time (title = the absolute one) and the via note.
 function renderLine(session: RoomSession, line: ActivityLine, o: ActivityPanelOpts): HTMLElement {
-  const li = h("li", { class: "activity-line" });
+  const li = h("li", "activity-line");
   li.append(h("strong", {}, line.who), " ");
   appendTextWithCardButton(session, li, line, o);
-  li.append(h("span", { class: "line-sep" }, " · "), renderWhen("activity", line, o.now()));
+  li.append(h("span", "line-sep", " · "), renderWhen("activity", line, o.now()));
   return li;
 }
 

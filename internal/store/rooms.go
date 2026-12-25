@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
-	"time"
 
 	"github.com/VidGuiCode/kanished/internal/crypto"
 )
@@ -27,10 +27,11 @@ var linkActors = map[Role]string{
 	RoleOwner: "link:owner",
 }
 
-// CreateRoom creates a new room file with its schema, room row and three link credentials in one
-// transaction. linkVersion (0 or 1, PROTOCOL.md §2) is stored on the view and edit credentials —
-// the owner row keeps 0. On any failure the file (and -wal/-shm) is removed again. A full disk →
-// ErrStorageFull.
+// CreateRoom creates a new room file with its schema, room row and three link credentials.
+// linkVersion (0 or 1, PROTOCOL.md §2) is stored on the view and edit credentials — the owner row
+// keeps 0. The file gets its name when it is complete, so a server that is killed meanwhile leaves
+// nothing that counts as a room (P3-REVIEW). On any failure the files are removed again. A full
+// disk → ErrStorageFull.
 func (st *Store) CreateRoom(ctx context.Context, roomID string, hashes map[Role]string, linkVersion int, now int64) (err error) {
 	defer func() { err = mapDiskFull(err) }()
 	st.mu.Lock()
@@ -58,7 +59,8 @@ func (st *Store) CreateRoom(ctx context.Context, roomID string, hashes map[Role]
 	}
 
 	path := st.roomPath(roomID)
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	building := path + newRoomSuffix
+	f, err := os.OpenFile(building, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		if os.IsExist(err) {
 			return ErrRoomExists
@@ -66,33 +68,61 @@ func (st *Store) CreateRoom(ctx context.Context, roomID string, hashes map[Role]
 		return fmt.Errorf("create room file: %w", err)
 	}
 	_ = f.Close()
-
-	db, err := sql.Open("sqlite", dsn(path, true))
-	if err != nil {
-		st.removeRoomFiles(roomID)
-		return fmt.Errorf("open new room: %w", err)
+	// Only who has the new file can make the room, so this answer holds until the rename, which would
+	// replace a room.
+	if _, err := os.Stat(path); err == nil {
+		st.removeFiles(roomID, building)
+		return ErrRoomExists
+	} else if !os.IsNotExist(err) {
+		st.removeFiles(roomID, building)
+		return fmt.Errorf("look for the room file: %w", err)
 	}
-	db.SetMaxOpenConns(1)
-	// fail closes db and removes the files again.
-	fail := func(err error) error {
-		_ = db.Close()
-		st.removeRoomFiles(roomID)
+	if err := buildRoom(ctx, building, roomID, hashes, linkVersion, now); err != nil {
+		st.removeFiles(roomID, building)
 		return err
 	}
-
-	if err := createSchema(ctx, db); err != nil {
-		return fail(err)
+	if err := os.Rename(building, path); err != nil {
+		st.removeFiles(roomID, building)
+		return fmt.Errorf("name the room file: %w", err)
 	}
+	syncDir(filepath.Dir(path))
 
+	// The room exists now. Its first requests come soon, so it is opened already.
+	r, err := st.acquire(ctx, roomID)
+	if err != nil {
+		st.log.Warn("open the new room", "room", roomID, "err", err)
+		return nil
+	}
+	r.memAct.CompareAndSwap(0, now)
+	st.release(r)
+	return nil
+}
+
+// buildRoom writes a complete room into the empty file at path and closes it. Then everything is in
+// that one file and nothing in a -wal file, which would not follow when the file is renamed.
+func buildRoom(ctx context.Context, path, roomID string, hashes map[Role]string, linkVersion int, now int64) (err error) {
+	db, err := sql.Open("sqlite", dsn(path, true))
+	if err != nil {
+		return fmt.Errorf("open new room: %w", err)
+	}
+	defer func() {
+		if closeErr := db.Close(); closeErr != nil && err == nil {
+			err = fmt.Errorf("close new room: %w", closeErr)
+		}
+	}()
+	db.SetMaxOpenConns(1)
+	if err := createSchema(ctx, db); err != nil {
+		return err
+	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return fail(fmt.Errorf("begin: %w", err))
+		return fmt.Errorf("begin: %w", err)
 	}
+	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO room (id, room_id, created_at, last_activity_at, inactivity_days, last_seq) VALUES (1, ?, ?, ?, 30, 0)`,
 		roomID, now, now); err != nil {
-		_ = tx.Rollback()
-		return fail(fmt.Errorf("insert room row: %w", err))
+		return fmt.Errorf("insert room row: %w", err)
 	}
 	for _, role := range []Role{RoleView, RoleEdit, RoleOwner} {
 		// Only the view and edit rows carry the link version; the owner row keeps 0.
@@ -103,31 +133,20 @@ func (st *Store) CreateRoom(ctx context.Context, roomID string, hashes map[Role]
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO credentials (id, hash, role, link_version, created_at) VALUES (?, ?, ?, ?, ?)`,
 			linkActors[role], hashes[role], string(role), lv, now); err != nil {
-			_ = tx.Rollback()
-			return fail(fmt.Errorf("insert credential: %w", err))
+			return fmt.Errorf("insert credential: %w", err)
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return fail(fmt.Errorf("commit: %w", err))
+		return fmt.Errorf("commit: %w", err)
 	}
-
-	r := &roomDB{db: db, lastUsed: time.Now()}
-	if err := st.loadSize(ctx, r, roomID, db); err != nil {
-		return fail(err)
+	// Closing does the same but reports no failure.
+	var busy, frames, moved int
+	if err := db.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &frames, &moved); err != nil {
+		return fmt.Errorf("empty the WAL: %w", err)
 	}
-	// Keep the new room open in the cache.
-	var evicted []idleRoom
-	defer func() { st.closeRooms(evicted) }() // runs after st.mu is free
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	if st.closed {
-		_ = db.Close()
-		st.removeRoomFiles(roomID)
-		return ErrClosed
+	if busy != 0 {
+		return errors.New("empty the WAL: the new room is in use")
 	}
-	r.memAct.Store(now)
-	evicted = st.evictLocked()
-	st.rooms[roomID] = r
 	return nil
 }
 

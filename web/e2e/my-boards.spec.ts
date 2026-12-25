@@ -297,6 +297,26 @@ test.describe("the personal code (P3-21)", () => {
     await page.context().close();
   });
 
+  // P3-REVIEW: this browser has the only copy of a code that was not saved, and the server can have its list again.
+  test("a list that ends before its code was saved: the start page shows the code beside what forgets it", async ({ browser }) => {
+    const page = await device(browser, PHONE);
+    await newBoard(page, "Später");
+    await start(page);
+    await button(page, SAVE).click();
+    const code = await shownCode(page);
+    await button(page, "Save later").click();
+    await page.route("**/api/v1/my-boards", (r) => r.fulfill({ status: 404, json: { error: { code: "not_found", message: "x" } } }));
+    await start(page);
+    const notice = page.locator(".code-notice");
+    await expect(notice).toContainText("You had not saved this code.", { timeout: T });
+    await expect(notice.locator(".code-box")).toHaveText(code);
+    await fits(page);
+    await button(page, "Go on without a code").click();
+    await expect(page.locator(".toast")).toHaveText("This browser does not use a code any more.");
+    expect(await storedCode(page)).toBeNull();
+    await page.context().close();
+  });
+
   test("without a connection, over a limit and with an unknown code the page says what to do", async ({ page }) => {
     await newBoard(page, "Störung");
     const answer = (status: number, code: string) => page.route("**/api/v1/my-boards", (r) => r.fulfill({ status, json: { error: { code, message: "x" } } }));

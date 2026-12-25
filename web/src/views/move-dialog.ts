@@ -143,11 +143,11 @@ export function openMoveDialog(session: RoomSession, cardId: string): Promise<vo
     });
     const body = h(
       "div",
-      { class: "dialog-body" },
-      h("label", { class: "dialog-field" }, "Column", colSelect),
-      h("label", { class: "dialog-field" }, "Position", posSelect),
+      "dialog-body",
+      h("label", "dialog-field", "Column", colSelect),
+      h("label", "dialog-field", "Position", posSelect),
       err.el,
-      h("div", { class: "dialog-actions" }, cancel, move),
+      h("div", "dialog-actions", cancel, move),
     );
 
     const dialog = openDialog(`Move “${card.title}”`, body, colSelect, resolve); // Escape: nothing sent

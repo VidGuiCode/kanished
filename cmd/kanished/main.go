@@ -1,4 +1,4 @@
-// Command kanished is the single binary behind the server and (from Phase 3) the MCP bridge.
+// Command kanished is the single binary behind the server and the MCP bridge.
 // Subcommands: serve, mcp, healthcheck, version.
 package main
 

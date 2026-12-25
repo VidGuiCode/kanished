@@ -54,7 +54,7 @@ export function renderTokenOnce(o: {
       };
       copyText(value, copied, byHand);
     }, undefined, label);
-    const note = h("span", { class: "token-copy-note" });
+    const note = h("span", "token-copy-note");
     const byHand = (): void => {
       if (target instanceof HTMLInputElement) {
         target.focus();
@@ -80,7 +80,7 @@ export function renderTokenOnce(o: {
     field.value = value();
     field.addEventListener("focus", () => field.select());
     const copy = copyButton(copyLabel, value, field);
-    return { field, copy, line: h("div", { class: "token-once-field" }, field, copy.button) };
+    return { field, copy, line: h("div", "token-once-field", field, copy.button) };
   }
 
   const main = valueField("token-value", o.address === undefined ? "API token" : "Token", "Copy the token", () => token);
@@ -88,13 +88,13 @@ export function renderTokenOnce(o: {
     "section",
     { class: "token-once", "aria-labelledby": heading.id },
     heading,
-    h("p", { class: "token-once-lead" }, o.lead),
+    h("p", "token-once-lead", o.lead),
   );
   if (o.address !== undefined) {
     const address = o.address;
     const place = valueField("token-address", "Address", "Copy the address", () => address);
     const pair = (label: string, f: typeof place): HTMLElement =>
-      h("div", { class: "token-once-pair" }, h("label", { class: "field-label", for: f.field.id }, label), f.line, f.copy.note);
+      h("div", "token-once-pair", h("label", { class: "field-label", for: f.field.id }, label), f.line, f.copy.note);
     panel.append(pair("Address", place), pair("Token", main));
   } else {
     panel.append(main.line, main.copy.note);
@@ -107,18 +107,18 @@ export function renderTokenOnce(o: {
     const copy = copyButton(snippet.copyLabel ?? `Copy: ${snippet.title}`, () => snippets[i]?.text ?? "", pre);
     let steps: HTMLElement | null = null;
     if (snippet.steps?.length === 1) {
-      steps = h("p", { class: "token-snippet-steps" }, ...withCode(snippet.steps[0] ?? "")); // one step needs no number
+      steps = h("p", "token-snippet-steps", ...withCode(snippet.steps[0] ?? "")); // one step needs no number
     } else if (snippet.steps !== undefined) {
-      steps = h("ol", { class: "token-snippet-steps" });
+      steps = h("ol", "token-snippet-steps");
       for (const step of snippet.steps) steps.append(h("li", {}, ...withCode(step)));
     }
-    const note = snippet.note === undefined ? null : h("p", { class: "hint token-snippet-note" }, snippet.note);
+    const note = snippet.note === undefined ? null : h("p", "hint token-snippet-note", snippet.note);
     panel.append(
       h(
         "details",
         { class: "token-snippet fold", open: i === 0 },
-        h("summary", { class: "token-snippet-title" }, snippet.title),
-        h("div", { class: "fold-body" }, steps, note, pre, h("div", { class: "token-snippet-copy" }, copy.button, copy.note)),
+        h("summary", "token-snippet-title", snippet.title),
+        h("div", "fold-body", steps, note, pre, h("div", "token-snippet-copy", copy.button, copy.note)),
       ),
     );
   });
@@ -154,7 +154,7 @@ function withCode(text: string): (string | HTMLElement)[] {
 function fillSnippet(pre: HTMLElement, text: string): void {
   const lines = text.split("\n");
   lines.forEach((line, i) => {
-    const span = h("span", { class: "token-snippet-line" }, i < lines.length - 1 ? `${line}\n` : line);
+    const span = h("span", "token-snippet-line", i < lines.length - 1 ? `${line}\n` : line);
     const indent = line.length - line.trimStart().length;
     if (indent > 0) {
       span.classList.add("is-indented");

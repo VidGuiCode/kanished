@@ -57,7 +57,7 @@ export function renderColumnTabs(
     // CSS and the count stays in view. The text of the button is still "<name> (<count>)", so the
     // whole name is its accessible name.
     const setText = (count: string): void => {
-      b.append(h("span", { class: "column-tab-name" }, col.title), h("span", { class: "column-tab-count" }, ` (${count})`));
+      b.append(h("span", "column-tab-name", col.title), h("span", "column-tab-count", ` (${count})`));
     };
     if (col.done) {
       const tick = renderIcon("check");

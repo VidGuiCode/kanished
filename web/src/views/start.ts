@@ -26,10 +26,10 @@ const NOT_THE_CODE = "This is your personal code. This server asks for its own p
 export function renderStartView(root: HTMLElement): void {
   clear(root);
   root.append(
-    h("div", { class: "start-brand" }, renderBrandMark(32), h("h1", {}, "Kanished")),
+    h("div", "start-brand", renderBrandMark(32), h("h1", {}, "Kanished")),
     h(
       "p",
-      { class: "start-lead" },
+      "start-lead",
       "A kanban board for one project, shared with people and AI agents. Everything on the board is encrypted in your browser — the server cannot read it.",
     ),
   );
@@ -73,7 +73,7 @@ export function renderStartView(root: HTMLElement): void {
     nameErr,
     h("label", { for: "display-name" }, "Your name"),
     displayName,
-    h("p", { class: "hint" }, "Shown to people you share the room with."),
+    h("p", "hint", "Shown to people you share the room with."),
     displayErr,
     submit,
     formError,
@@ -220,12 +220,12 @@ function openPasswordDialog(
   const confirm = textButton("Create room", "dialog-confirm", () => submit());
   const body = h(
     "div",
-    { class: "dialog-body" },
+    "dialog-body",
     h("p", {}, message),
     h("label", { class: "dialog-label", for: "create-password" }, "Room creation password"),
     input,
     error,
-    h("div", { class: "dialog-actions" }, cancel, confirm),
+    h("div", "dialog-actions", cancel, confirm),
   );
   let closed = false;
   const finish = (): void => {

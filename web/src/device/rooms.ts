@@ -5,11 +5,13 @@
 // try/catch: when storage is missing or blocked (private mode, disabled), the functions report
 // "not available" / return false and never throw to the caller. saveRoom, updateRoom and removeRoom are
 // what the person does: with a personal code they note the change for the list of their boards first
-// (device/code.ts noteRoom). changeRooms is what the list does here, and notes nothing.
+// (device/code.ts noteRoom). changeRooms is what the list does here, and notes nothing. It and the …Now
+// functions are called only inside inStorage (device/run.ts), for a change that belongs together with others.
 import { isObject, wellFormed } from "../model/json";
 import { parseLink } from "../crypto/link";
 import { newId, validRoomId, validShortId } from "../crypto/secrets";
 import { noteRoom } from "./code";
+import { inStorage } from "./run";
 
 export type DeviceRole = "view" | "edit" | "owner";
 
@@ -27,6 +29,8 @@ export interface DeviceRoom {
   addedAt: number; // ms
   lastOpenedAt: number; // ms; 0: it came with a list and was not opened here yet
 }
+
+export type RoomPatch = Partial<Omit<DeviceRoom, "roomId">>;
 
 export const ROOMS_KEY = "kanished.rooms.v1";
 const LEGACY_PREFIX = "kanished.member."; // Phase 1 per-room member id, adopted once (P2-03)
@@ -184,9 +188,11 @@ export function changeRooms(change: (rooms: DeviceRoom[]) => DeviceRoom[]): bool
   }
 }
 
-// saveRoom inserts or replaces the record by roomId. Returns false when the entry is invalid or
-// storage fails.
-export function saveRoom(room: DeviceRoom): boolean {
+// saveRoom inserts or replaces the record by roomId. The answer is false when the entry is invalid or
+// storage fails. Neither it nor updateRoom or removeRoom ever rejects.
+export const saveRoom = (room: DeviceRoom): Promise<boolean> => inStorage(() => saveRoomNow(room));
+
+export function saveRoomNow(room: DeviceRoom): boolean {
   try {
     if (parseEntry(room) === null) return false;
     const all = readAll();
@@ -199,8 +205,11 @@ export function saveRoom(room: DeviceRoom): boolean {
 }
 
 // updateRoom patches the stored record of roomId (roomId itself cannot change). byLink: the person has
-// just opened the room by a link. Returns false when there is no record or storage fails.
-export function updateRoom(roomId: string, patch: Partial<Omit<DeviceRoom, "roomId">>, byLink = false): boolean {
+// just opened the room by a link. The answer is false when there is no record or storage fails.
+export const updateRoom = (roomId: string, patch: RoomPatch, byLink?: boolean): Promise<boolean> =>
+  inStorage(() => updateRoomNow(roomId, patch, byLink));
+
+export function updateRoomNow(roomId: string, patch: RoomPatch, byLink = false): boolean {
   try {
     const all = readAll();
     const before = all.find((r) => r.roomId === roomId);
@@ -213,8 +222,10 @@ export function updateRoom(roomId: string, patch: Partial<Omit<DeviceRoom, "room
   }
 }
 
-// removeRoom deletes the record of roomId. Returns false when storage fails.
-export function removeRoom(roomId: string): boolean {
+// removeRoom deletes the record of roomId. The answer is false when storage fails.
+export const removeRoom = (roomId: string): Promise<boolean> => inStorage(() => removeRoomNow(roomId));
+
+export function removeRoomNow(roomId: string): boolean {
   try {
     const all = readAll();
     const before = all.find((r) => r.roomId === roomId) ?? null;

@@ -43,10 +43,10 @@ export function renderJoin(
     h("label", { for: "join-name" }, "Your name"),
     input,
     err,
-    h("p", { class: "hint" }, "Your name is shown to everyone in this room."),
+    h("p", "hint", "Your name is shown to everyone in this room."),
     submit,
   );
-  root.append(h("div", { class: "start-brand join-brand" }, renderBrandMark(28), heading), form);
+  root.append(h("div", "start-brand join-brand", renderBrandMark(28), heading), form);
   input.focus();
 
   // showError is the one refusal path: plain words, the typed name kept, the button usable again.

@@ -159,6 +159,8 @@ describe("openShareDialog", () => {
 
     (rows[0]?.querySelector(".share-qr-toggle") as HTMLElement).click();
     expect(rows[0]?.querySelector(".share-qr svg")).not.toBeNull();
+    (rows[1]?.querySelector(".share-qr-toggle") as HTMLElement).click();
+    expect(rows.map((r) => r.querySelector(".share-qr svg")?.getAttribute("aria-label"))).toEqual(["QR code of the join link", "QR code of the view link"]);
     (rows[0]?.querySelector(".share-qr-toggle") as HTMLElement).click();
     expect(rows[0]?.querySelector(".share-qr")?.getAttribute("style")).toContain("none");
 

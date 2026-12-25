@@ -49,7 +49,7 @@ export function cardSection(name: string): HTMLElement | null {
 export function withAction(section: HTMLElement, action: HTMLElement | null): HTMLElement {
   const heading = section.querySelector("h3");
   if (action === null || heading === null) return section;
-  const head = h("div", { class: "card-section-head" });
+  const head = h("div", "card-section-head");
   heading.replaceWith(head);
   head.append(heading, action);
   return section;

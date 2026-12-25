@@ -22,6 +22,7 @@ import (
 
 	"github.com/VidGuiCode/kanished/internal/config"
 	"github.com/VidGuiCode/kanished/internal/crypto"
+	"github.com/VidGuiCode/kanished/internal/limits"
 	"github.com/VidGuiCode/kanished/internal/store"
 )
 
@@ -639,6 +640,131 @@ func TestRecordDailyLimits(t *testing.T) {
 		auth, _ := newAuth(t)
 		wantVersion(t, "connection", sendJSON(t, s, "POST", aiPath, auth, newAIConnection(t, roomID, secrets[store.RoleOwner])), 201, 1)
 		wantVersion(t, "list", sendJSON(t, s, "POST", listPath, auth, newList(t, roomID, secrets[store.RoleOwner])), 201, 1)
+	}
+}
+
+// TestRecordDailyLimitOfViewLink: who has only the view link of a board cannot use up what the people with
+// a better link may save with that board.
+func TestRecordDailyLimitOfViewLink(t *testing.T) {
+	s, _ := newRecordServer(t, io.Discard, nil)
+	roomID, secrets := newTestRoom(t, s)
+	peer := 0
+	create := func(role store.Role) *httptest.ResponseRecorder {
+		t.Helper()
+		peer++ // the count of the address is another matter
+		auth, _ := newAuth(t)
+		b, _ := json.Marshal(newList(t, roomID, secrets[role]))
+		return reqFrom(s, "POST", listPath, fmt.Sprintf("192.0.2.%d:1", peer), string(b), "Authorization: Bearer "+auth)
+	}
+	refused := func(role store.Role) {
+		t.Helper()
+		if msg := wantError(t, "with the "+string(role)+" link", create(role), 429, "rate_limited"); !strings.Contains(msg, "with this board today") {
+			t.Errorf("with the %s link: %q", role, msg)
+		}
+	}
+	for range recordsPerRoom {
+		wantVersion(t, "with the view link", create(store.RoleView), 201, 1)
+	}
+	refused(store.RoleView)
+	for i := range recordsPerRoom {
+		role := []store.Role{store.RoleOwner, store.RoleEdit}[i%2]
+		wantVersion(t, "with the "+string(role)+" link", create(role), 201, 1)
+	}
+	refused(store.RoleOwner)
+	refused(store.RoleEdit)
+}
+
+// TestClockAheadAtStart: until the first clean-up after the start, a record that is only too old by the
+// clock is "try again later" on every route, and it is as before when the clock was set right. "Not found"
+// would make a browser forget it for good.
+func TestClockAheadAtStart(t *testing.T) {
+	const ahead = 5 * 365 * 24 * time.Hour
+	s, clock := newRecordServer(t, io.Discard, nil)
+	roomID, secrets := newTestRoom(t, s)
+	owner := secrets[store.RoleOwner]
+	_, webToken := mustToken(t, s, roomID, owner, "web", "edit")
+	auths := map[string]string{}
+	connection := newAIConnection(t, roomID, owner)
+	for _, path := range []string{aiPath, listPath} {
+		auth, _ := newAuth(t)
+		auths[path] = auth
+		body := connection
+		if path == listPath {
+			body = newList(t, roomID, owner)
+		}
+		wantVersion(t, "create", sendJSON(t, s, "POST", path, auth, body), 201, 1)
+	}
+	authOf := func(r recordRequest) string {
+		if strings.HasPrefix(r.path, aiPath) {
+			return auths[aiPath]
+		}
+		return auths[listPath]
+	}
+	s.expireFirst = time.Hour
+	addr := runServer(t, s)
+	if got := getStatus(t, addr, listPath, auths[listPath]); got != 200 { // Run has begun
+		t.Fatalf("a list after the start: %d", got)
+	}
+
+	clock.add(ahead)
+	s.rl.ip = limits.NewLimiter(config.RateLimit{N: 3, Per: 1000 * time.Hour}, limits.DefaultMaxKeys, s.now)
+	for _, r := range recordRequests(t, roomID, owner) {
+		if msg := wantError(t, r.name(), sendJSON(t, s, r.method, r.path, authOf(r), r.body), 503, "storage_unavailable"); msg != recordsTooEarlyMessage {
+			t.Errorf("%s: %q", r.name(), msg)
+		}
+	}
+	// Only the two that make a record were charged like a wrong secret, as always.
+	unknown, _ := newAuth(t)
+	wantError(t, "an unknown list", sendJSON(t, s, "GET", listPath, unknown, nil), 404, "not_found")
+	mustToken(t, s, roomID, owner, "local", "read") // ends no other token
+	// Who knows a value of the connection cannot put another one in its place.
+	for _, value := range []string{"connectionId", "tokenHash"} {
+		other := newAIConnection(t, roomID, owner)
+		other[value] = connection[value]
+		body, _ := json.Marshal(other)
+		rec := reqFrom(s, "POST", aiPath, "198.51.100.7:1", string(body), "Authorization: Bearer "+unknown)
+		wantError(t, "a new connection with the same "+value, rec, 409, "conflict")
+	}
+
+	clock.add(-ahead)
+	for _, path := range []string{aiPath, listPath} {
+		rec := sendJSON(t, s, "GET", path, auths[path], nil)
+		if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"version":1,`) {
+			t.Errorf("%s when the clock is right: %d %.200s", path, rec.Code, rec.Body.String())
+		}
+	}
+	// The room knows the token; it only serves it behind /mcp.
+	if rec := doReq(t, s, "GET", "/api/v1/rooms/"+roomID, nil, bearer(webToken)); rec.Code != 403 {
+		t.Errorf("the web token when the clock is right: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestClockTrusted: some time after the start the clock counts, also on a server without an instance.db:
+// what is too old is gone, whether it is deleted already or not.
+func TestClockTrusted(t *testing.T) {
+	for _, withInstance := range []bool{true, false} {
+		s, clock := newRecordServer(t, io.Discard, nil)
+		roomID, secrets := newTestRoom(t, s)
+		owner := secrets[store.RoleOwner]
+		_, webToken := mustToken(t, s, roomID, owner, "web", "edit")
+		auth, _ := newAuth(t)
+		wantVersion(t, "create", sendJSON(t, s, "POST", listPath, auth, newList(t, roomID, owner)), 201, 1)
+		if !withInstance {
+			s.SetInstance(nil)
+		}
+		s.doubtClock(true)
+		s.expireFirst = time.Millisecond
+		runServer(t, s)
+		waitFor(t, 5*time.Second, func() bool { return !s.clockDoubt.Load() }, "the clock stays in doubt")
+		clock.add(400 * 24 * time.Hour)
+		if withInstance {
+			wantError(t, "an expired list", sendJSON(t, s, "GET", listPath, auth, nil), 404, "not_found")
+		}
+		mustToken(t, s, roomID, owner, "local", "read")
+		clock.add(-400 * 24 * time.Hour)
+		if rec := doReq(t, s, "GET", "/api/v1/rooms/"+roomID, nil, bearer(webToken)); rec.Code != 401 {
+			t.Errorf("the ended web token: %d, want 401", rec.Code)
+		}
 	}
 }
 

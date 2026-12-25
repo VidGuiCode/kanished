@@ -12,6 +12,7 @@ import (
 	"github.com/VidGuiCode/kanished/internal/ailist"
 	"github.com/VidGuiCode/kanished/internal/crypto"
 	"github.com/VidGuiCode/kanished/internal/events"
+	"github.com/VidGuiCode/kanished/internal/limits"
 	"github.com/VidGuiCode/kanished/internal/mcp"
 	"github.com/VidGuiCode/kanished/internal/store"
 )
@@ -21,6 +22,16 @@ import (
 const (
 	maxOpenBoards              = 2
 	maxOpenBoardsPerConnection = 1
+	// maxWaitingCalls is how many calls may wait for a place. A call that waits keeps its connection to
+	// the server, so without a bound they would take all of them from everybody else (P3-REVIEW). It is
+	// well below the connections that are left beside maxStreams. An AI app sends some calls at the same
+	// time, and maxWaitingCallsPerConnection is above that.
+	maxWaitingCalls              = 32
+	maxWaitingCallsPerConnection = 16
+	// firstWaitingCalls of these places are only for the first waiting call of a connection: some busy AI
+	// apps cannot take every place, and an app with a single call still waits. They are more than the
+	// connections that one address can make in a day (recordsPerAddress).
+	firstWaitingCalls = 11
 	// maxCallTime is how long a call may work on its board: another one waits for the place. What it saved
 	// until then stays, and the tool says so.
 	maxCallTime = 20 * time.Second
@@ -106,17 +117,21 @@ func (s *Server) openBoard(ctx context.Context, connectionID string, b *ailist.B
 	}, nil
 }
 
-// takeBoardPlace waits until the connection may have one more board open. The calls of one connection
-// wait for each other first (turns): only one of them tries to get a place of the server, so a
-// connection with many calls is not served before one with a single call. release gives the place back and
-// can be called more than once.
+// takeBoardPlace waits until the connection may have one more board open; when too many calls wait
+// already, it answers errServerBusy at once. The calls of one connection wait for each other first (turns):
+// only one of them tries to get a place of the server, so a connection with many calls is not served
+// before one with a single call. release gives the place back and can be called more than once.
 func (s *Server) takeBoardPlace(ctx context.Context, connectionID string) (release func(), err error) {
-	wait, cancel := context.WithTimeout(ctx, s.memoryWait)
-	defer cancel()
-	ok := s.turns.Acquire(wait, connectionID, 1)
+	ok := s.turns.TryAcquire(connectionID, 1)
 	if ok {
-		if ok = s.boards.Acquire(wait, connectionID, 1); !ok {
+		if ok = s.boards.TryAcquire(connectionID, 1); !ok {
 			s.turns.Release(connectionID, 1)
+		}
+	}
+	if !ok {
+		if stopWaiting, mayWait := s.waiting.take(connectionID); mayWait {
+			ok = s.waitForPlace(ctx, connectionID)
+			stopWaiting()
 		}
 	}
 	release = sync.OnceFunc(func() {
@@ -134,6 +149,45 @@ func (s *Server) takeBoardPlace(ctx context.Context, connectionID string) (relea
 	default:
 		return nil, errServerBusy
 	}
+}
+
+// waitingCalls counts the calls that wait for a board: first has the places for the first waiting call of
+// each connection, more those for all others.
+type waitingCalls struct{ first, more *limits.Budget }
+
+func newWaitingCalls() waitingCalls {
+	return waitingCalls{
+		first: limits.NewBudget(firstWaitingCalls, 1),
+		more:  limits.NewBudget(maxWaitingCalls-firstWaitingCalls, maxWaitingCallsPerConnection-1),
+	}
+}
+
+// take counts one more call of the connection, or returns false when too many wait. The caller calls
+// giveBack when the call does not wait any more.
+func (w waitingCalls) take(connectionID string) (giveBack func(), ok bool) {
+	for _, places := range []*limits.Budget{w.first, w.more} {
+		if places.TryAcquire(connectionID, 1) {
+			return func() { places.Release(connectionID, 1) }, true
+		}
+	}
+	return nil, false
+}
+
+// Used returns how many calls wait.
+func (w waitingCalls) Used() int64 { return w.first.Used() + w.more.Used() }
+
+// waitForPlace waits for a place in turns and then for one in boards, for at most memoryWait.
+func (s *Server) waitForPlace(ctx context.Context, connectionID string) bool {
+	wait, cancel := context.WithTimeout(ctx, s.memoryWait)
+	defer cancel()
+	if !s.turns.Acquire(wait, connectionID, 1) {
+		return false
+	}
+	if !s.boards.Acquire(wait, connectionID, 1) {
+		s.turns.Release(connectionID, 1)
+		return false
+	}
+	return true
 }
 
 // endWith returns a context that ends with ctx and with each of the others, for the cause of the one

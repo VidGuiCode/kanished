@@ -256,6 +256,12 @@ test.describe("Claude and other web apps (P3-19)", () => {
     await expect(dialog.locator(".share-reset-apps")).toHaveText(`The AI app ${name} stays connected. You can disconnect it on the API tokens page.`);
     await expect(dialog.locator(".share-reset-tokens")).toHaveCount(0);
     await dialog.locator(".dialog-cancel").click();
+
+    // Whoever takes the board out of this browser hears that the app keeps its access (P3-REVIEW).
+    await page.goto(baseUrl());
+    await page.locator(".device-rooms-remove").click();
+    await expect(page.locator(".dialog")).toContainText(`The AI app “${name}” can still open this board. End its access first under API tokens.`);
+    await page.locator(".dialog-cancel").click();
   });
 
   test("with the keyboard alone: connect, change, disconnect", async ({ page }) => {
@@ -372,6 +378,21 @@ test.describe("Claude and other web apps (P3-19)", () => {
     await expect(own.locator(".ai-row-note")).toHaveText("", { timeout: T });
     places.push(await place());
     expect(places[2]).toBe(places[1]);
+    // The host of an app that signed in is a word of any length, which the app chose.
+    await page.evaluate(() => {
+      const store = JSON.parse(localStorage.getItem("kanished.ai.v1") ?? "") as { ai: { u: string; n: string }[] };
+      for (const app of store.ai) Object.assign(app, { u: `https://${"a".repeat(60)}.${"b".repeat(60)}.example/cb`, n: `…${"b".repeat(31)}.example` });
+      localStorage.setItem("kanished.ai.v1", JSON.stringify(store));
+    });
+    await page.reload();
+    await expect(card(page).locator(".ai-app-line").first()).toContainText("Signed in from aaaa", { timeout: T });
+    await fits();
+    // Its name also stands in the question before a board leaves the browser.
+    await page.goto(baseUrl());
+    await page.locator(".device-rooms-remove").first().click();
+    const question = page.locator(".dialog-body");
+    await expect(question).toContainText("can still open this board");
+    expect(await question.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
     await ctx.close();
   });
 });

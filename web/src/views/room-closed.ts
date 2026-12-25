@@ -79,8 +79,8 @@ export function renderRoomClosed(root: HTMLElement, o: RoomClosedOpts): void {
       const now = getRoom(roomId);
       return now === null || isHere() ? null : askRemoveRoom(now, isHere);
     },
-    remove: () => {
-      removed = removeFailed(o.link);
+    remove: async () => {
+      removed = await removeFailed(o.link);
     },
   });
   if (o.roomName === undefined) return; // views/room.ts has looked in the list already

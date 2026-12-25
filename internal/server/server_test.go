@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -105,6 +106,48 @@ func TestHealthzReadOnlyDir(t *testing.T) {
 	if rec.Result().StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503", rec.Result().StatusCode)
 	}
+}
+
+// TestHealthzLooksOnceASecond: however many requests come, the data directory is looked at once a second.
+// The ones in between get the last result.
+func TestHealthzLooksOnceASecond(t *testing.T) {
+	var log syncBuffer
+	s, clock := newRecordServer(t, &log, nil)
+	dir := filepath.Join(t.TempDir(), "data")
+	s.cfg.DataDir = dir
+	ask := func(what string, status, looks int) {
+		t.Helper()
+		var all sync.WaitGroup
+		for range 20 {
+			all.Go(func() {
+				if rec := doReq(t, s, "GET", "/healthz", nil, ""); rec.Code != status {
+					t.Errorf("%s: %d, want %d", what, rec.Code, status)
+				}
+			})
+		}
+		all.Wait()
+		// A look that fails is in the log.
+		if n := strings.Count(log.String(), "data directory not writable"); n != looks {
+			t.Errorf("%s: %d looks failed, want %d", what, n, looks)
+		}
+	}
+	ask("no directory", 503, 1)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	clock.add(healthEvery - time.Millisecond)
+	ask("within the same second", 503, 1)
+	clock.add(time.Millisecond)
+	ask("a second later", 200, 1)
+	if left, err := os.ReadDir(dir); err != nil || len(left) != 0 {
+		t.Errorf("left in the directory: %v, %v", left, err)
+	}
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	ask("the last look was good", 200, 1)
+	clock.add(-time.Hour) // the clock was set right
+	ask("an earlier time", 503, 2)
 }
 
 func TestUnknownAssetPath404(t *testing.T) {

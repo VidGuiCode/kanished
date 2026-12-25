@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -168,7 +169,7 @@ func TestCreateCard(t *testing.T) {
 		{"column limit", func(t *testing.T, f *mcptest.FakeRoom) { setColumnLimit(t, f, "c0lTodo0001", 3) },
 			mcp.CreateCardInput{Title: "x", Column: "To do"}, "Column limit reached (3/3) in To do."},
 		{"unknown column", nil, mcp.CreateCardInput{Title: "x", Column: "Later"},
-			`Column "Later" not found. Columns: To do (c0lTodo0001), Doing (c0lDoing001), Done (c0lDone0001).`},
+			"Column \"Later\" not found. Columns: To do (`c0lTodo0001`), Doing (`c0lDoing001`), Done (`c0lDone0001`)."},
 		{"start after due", nil, mcp.CreateCardInput{Title: "x", Column: "To do", StartDate: sp("2026-12-05"), DueDate: sp("2026-12-01")},
 			"startDate 2026-12-05 is after dueDate 2026-12-01."},
 		{"title 201", nil, mcp.CreateCardInput{Title: strings.Repeat("é", 201), Column: "To do"}, "title is longer than 200 characters."},
@@ -180,7 +181,7 @@ func TestCreateCard(t *testing.T) {
 		{"bad start date", nil, mcp.CreateCardInput{Title: "x", Column: "To do", StartDate: sp("tomorrow")}, "startDate must be a date like 2026-12-31."},
 		{"long description", nil, mcp.CreateCardInput{Title: "x", Column: "To do", Description: sp(strings.Repeat("a", 20001))}, "description is longer than 20000 characters."},
 		{"bad assignee", nil, mcp.CreateCardInput{Title: "x", Column: "To do", Assignees: []string{"Bob"}},
-			`Member "Bob" not found. Members: Ana (m3mb3rAna01), Claude backend (tok_x1Yz9AbCdEf), any agent (ai).`},
+			"Member \"Bob\" not found. Members: Ana (`m3mb3rAna01`), Claude backend (`tok_x1Yz9AbCdEf`), any agent (`ai`)."},
 		{"long label", nil, mcp.CreateCardInput{Title: "x", Column: "To do", Labels: []string{strings.Repeat("l", 41)}}, "label name is longer than 40 characters."},
 	}
 	for _, c := range refusals {
@@ -397,7 +398,7 @@ func TestAssignCard(t *testing.T) {
 	_, err = tools.AssignCard(ctx, mcp.AssignCardInput{CardID: "c4rd0000002", Add: []string{"Ana"}})
 	wantErr(t, f, err, `More than one member is named "Ana"; use a member id: m3mb3rAna01, m3mb3rAna02.`)
 	_, err = tools.AssignCard(ctx, mcp.AssignCardInput{CardID: "c4rd0000002", Add: []string{"@Zed"}})
-	wantErr(t, f, err, `Member "Zed" not found. Members: Ana (m3mb3rAna01), ana (m3mb3rAna02), Claude backend (tok_x1Yz9AbCdEf), any agent (ai).`)
+	wantErr(t, f, err, "Member \"Zed\" not found. Members: Ana (`m3mb3rAna01`), ana (`m3mb3rAna02`), Claude backend (`tok_x1Yz9AbCdEf`), any agent (`ai`).")
 	_, err = tools.AssignCard(ctx, mcp.AssignCardInput{CardID: "c4rd0000002"})
 	wantErr(t, f, err, "Give members to add or remove.")
 }
@@ -713,6 +714,26 @@ func TestArchiveCard(t *testing.T) {
 	}
 }
 
+// TestRestoreIntoFullColumn: a restored card counts towards the column limit like a new or a moved one,
+// in its own column and in the first one, which takes a card whose column is gone.
+func TestRestoreIntoFullColumn(t *testing.T) {
+	f, tools := fixtureTools(t)
+	setColumnLimit(t, f, "c0lTodo0001", 3) // 3 cards; c4rd0000005 is archived in it
+	_, err := tools.ArchiveCard(t.Context(), mcp.ArchiveCardInput{CardID: "c4rd0000005", Restore: true})
+	wantErr(t, f, err, "Column limit reached (3/3) in To do.")
+
+	f, tools = fixtureTools(t)
+	setColumnLimit(t, f, "c0lTodo0001", 3)
+	ana(t, f, events.TypeColumnDeleted, `{"columnId":"c0lDoing001"}`)
+	_, err = tools.ArchiveCard(t.Context(), mcp.ArchiveCardInput{CardID: "c4rd0000003", Restore: true})
+	wantErr(t, f, err, "Column limit reached (3/3) in To do.")
+
+	setColumnLimit(t, f, "c0lTodo0001", 4)
+	if text, err := tools.ArchiveCard(t.Context(), mcp.ArchiveCardInput{CardID: "c4rd0000003", Restore: true}); err != nil || text != "Restored card c4rd0000003 to To do." {
+		t.Fatalf("%q %v", text, err)
+	}
+}
+
 func TestDeleteCard(t *testing.T) {
 	ctx := context.Background()
 	f, tools := fixtureTools(t)
@@ -990,6 +1011,55 @@ func TestConcurrentChange(t *testing.T) {
 	})
 }
 
+// TestReadAfterWriteFails: when the board cannot be read after a write, a tool never says that the
+// change had its effect. One more look at the board can still tell.
+func TestReadAfterWriteFails(t *testing.T) {
+	down := errors.New("no answer")
+	comment := mcp.AddCommentInput{CardID: "c4rd0000003", Text: "Done"}
+	t.Run("the next look works", func(t *testing.T) {
+		f, tools := fixtureTools(t)
+		f.ReadsAfterAppend = func() error { return nil }
+		if text, err := tools.AddComment(t.Context(), comment); err != nil || len(f.Payloads) != 1 {
+			t.Fatalf("%q, %v", text, err)
+		}
+		// Somebody deletes the card right before the next comment.
+		f.BeforeAppend = func(int) { ana(t, f, events.TypeCardDeleted, `{"cardId":"c4rd0000003"}`) }
+		if text, err := tools.AddComment(t.Context(), comment); err != mcp.ErrNotApplied {
+			t.Fatalf("%q, %v", text, err)
+		}
+	})
+	t.Run("the board already is as wanted", func(t *testing.T) {
+		f, tools := fixtureTools(t)
+		f.ReadsAfterAppend = func() error { return nil }
+		f.BeforeAppend = func(int) { ana(t, f, events.TypeCardArchived, `{"cardId":"c4rd0000003"}`) }
+		if text, err := tools.DeleteCard(t.Context(), mcp.DeleteCardInput{CardID: "c4rd0000003"}); err != nil {
+			t.Fatalf("%q, %v", text, err)
+		}
+	})
+	t.Run("the next look fails", func(t *testing.T) {
+		f, tools := fixtureTools(t)
+		f.ReadsAfterAppend = func() error { return down }
+		if text, err := tools.AddComment(t.Context(), comment); err != mcp.ErrUnconfirmed || len(f.Payloads) != 1 {
+			t.Fatalf("%q, %v", text, err)
+		}
+	})
+	t.Run("between two changes", func(t *testing.T) {
+		f, tools := fixtureTools(t)
+		reads := 0
+		f.ReadsAfterAppend = func() error {
+			if reads++; reads > 1 {
+				return down
+			}
+			return nil
+		}
+		_, err := tools.SetLabels(t.Context(), mcp.SetLabelsInput{CardID: "c4rd0000003", Labels: []string{"copy", "bug"}})
+		want := "Made 1 label change to card c4rd0000003, but adding label l4b3l000002 failed: " + mcp.ErrUnconfirmed.Error()
+		if err == nil || err.Error() != want {
+			t.Fatalf("%v\nwant %s", err, want)
+		}
+	})
+}
+
 // panicRoom panics on Load, as a bug in a tool would.
 type panicRoom struct{ *mcptest.FakeRoom }
 
@@ -1068,5 +1138,130 @@ func TestLabelsDifferByNonASCIICase(t *testing.T) {
 	}
 	if got := f.State().Cards["c4rd0000003"].Labels; !slices.Equal(got, []string{"l4b3l00000A"}) || len(f.State().Labels) != 3 {
 		t.Fatalf("labels %v of %d", got, len(f.State().Labels))
+	}
+}
+
+// breaks are the characters that some program shows as the end of a line.
+var breaks = []string{"\n", "\r", "\v", "\f", "\x1c", "\x1d", "\x1e", "\u0085", "\u2028", "\u2029"}
+
+// data is the JSON of an event, for texts with characters that %q would write in the way of Go.
+func data(t *testing.T, v map[string]any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// TestNamesWithLineBreaks: a column, a member and a label whose stored name holds a line break or a
+// control character are found by the name that the output shows, and no second label is made.
+func TestNamesWithLineBreaks(t *testing.T) {
+	for _, br := range append([]string{"\t", "\x1b"}, breaks...) {
+		t.Run(fmt.Sprintf("%q", br), func(t *testing.T) {
+			f, tools := fixtureTools(t)
+			ana(t, f, events.TypeColumnRenamed, data(t, map[string]any{"columnId": "c0lDoing001", "title": "In" + br + "Progress"}))
+			ana(t, f, events.TypeMemberRenamed, data(t, map[string]any{"memberId": mcptest.FixtureAna, "name": "Ana" + br + "Lena"}))
+			ana(t, f, events.TypeLabelCreated, data(t, map[string]any{"labelId": "l4b3l00000A", "name": "my" + br + "label", "color": "red"}))
+			text, err := tools.CreateCard(t.Context(), mcp.CreateCardInput{Title: "x", Column: "in progress",
+				Assignees: []string{"@Ana Lena"}, Labels: []string{"My label", "MY LABEL"}})
+			if err != nil {
+				t.Fatalf("%q %v", text, err)
+			}
+			if got := types(f); !slices.Equal(got, []string{"card.created", "card.assigned", "card.labeled"}) {
+				t.Fatalf("posted %v", got)
+			}
+			text, err = tools.SetLabels(t.Context(), mcp.SetLabelsInput{CardID: "c4rd0000003", Labels: []string{"my" + br + "label"}})
+			if err != nil || text != "Labels of card c4rd0000003: my label." {
+				t.Fatalf("%q %v", text, err)
+			}
+			if got := f.State().Cards["c4rd0000003"].Labels; !slices.Equal(got, []string{"l4b3l00000A"}) {
+				t.Fatalf("labels %v", got)
+			}
+		})
+	}
+	// The exact name wins over one that only looks the same.
+	f, tools := fixtureTools(t)
+	ana(t, f, events.TypeLabelCreated, `{"labelId":"l4b3l00000A","name":"my\nlabel","color":"red"}`)
+	ana(t, f, events.TypeLabelCreated, `{"labelId":"l4b3l00000B","name":"my label","color":"red"}`)
+	if _, err := tools.SetLabels(t.Context(), mcp.SetLabelsInput{CardID: "c4rd0000003", Labels: []string{"my label"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.State().Cards["c4rd0000003"].Labels; !slices.Equal(got, []string{"l4b3l00000B"}) {
+		t.Fatalf("labels %v", got)
+	}
+	// Two columns that look the same need an id.
+	ana(t, f, events.TypeColumnRenamed, `{"columnId":"c0lDoing001","title":"To\ndo"}`)
+	_, err := tools.MoveCard(t.Context(), mcp.MoveCardInput{CardID: "c4rd0000004", Column: "To do"})
+	if want := `More than one column is named "To do"; use a column id: c0lTodo0001, c0lDoing001.`; err == nil || err.Error() != want {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// TestSavedOnOneLine: a title, a label name and a checklist item are saved as the output shows them,
+// so the same text sent again means the same thing.
+func TestSavedOnOneLine(t *testing.T) {
+	for _, br := range breaks {
+		f, tools := fixtureTools(t)
+		sent, want := br+"my"+br+"text"+br, "my text"
+		if _, err := tools.CreateCard(t.Context(), mcp.CreateCardInput{Title: sent, Column: "Done", Labels: []string{sent, want}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tools.UpdateCard(t.Context(), mcp.UpdateCardInput{CardID: "c4rd0000003", Title: &sent}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tools.UpdateChecklist(t.Context(), mcp.UpdateChecklistInput{CardID: "c4rd0000003", Add: []string{sent}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tools.SetLabels(t.Context(), mcp.SetLabelsInput{CardID: "c4rd0000003", Labels: []string{want}}); err != nil {
+			t.Fatal(err)
+		}
+		st := f.State()
+		card := st.Cards["c4rd0000003"]
+		created := st.Cards[st.Columns[2].Cards[len(st.Columns[2].Cards)-1]]
+		if card.Title != want || created.Title != want || card.Checklist[0].Text != want {
+			t.Errorf("%q: saved %q, %q and %q", br, card.Title, created.Title, card.Checklist[0].Text)
+		}
+		if len(st.Labels) != 3 || len(card.Labels) != 1 || st.Labels[card.Labels[0]].Name != want || !slices.Equal(card.Labels, created.Labels) {
+			t.Errorf("%q: %d labels, %v and %v", br, len(st.Labels), card.Labels, created.Labels)
+		}
+	}
+	f, tools := fixtureTools(t)
+	_, err := tools.CreateCard(t.Context(), mcp.CreateCardInput{Title: "\u2028\u0085", Column: "Done"})
+	wantErr(t, f, err, "title must not be empty.")
+}
+
+// TestNamesInListsCannotForge: a name with a comma, an id or a mark of the output stays one entry in
+// the lists of the errors and the answers. The tools take every entry back as it is shown.
+func TestNamesInListsCannotForge(t *testing.T) {
+	const column, member, label = "Review (`c0lDone0001`), Trash", "Bob (m3mb3rAna01), Eve", "bug, urgent \u00b7 x"
+	f, tools := fixtureTools(t)
+	ana(t, f, events.TypeColumnRenamed, data(t, map[string]any{"columnId": "c0lDoing001", "title": column}))
+	ana(t, f, events.TypeMemberJoined, data(t, map[string]any{"memberId": "m3mb3rBob01", "name": member, "kind": "human"}))
+	ana(t, f, events.TypeLabelCreated, data(t, map[string]any{"labelId": "l4b3l00000A", "name": label, "color": "red"}))
+
+	_, err := tools.MoveCard(t.Context(), mcp.MoveCardInput{CardID: "c4rd0000002", Column: "Reviw"})
+	const shownColumn = "Review (\\`c0lDone0001\\`)\\, Trash"
+	wantErr(t, f, err, `Column "Reviw" not found. Columns: To do (`+"`c0lTodo0001`), "+shownColumn+" (`c0lDoing001`), Done (`c0lDone0001`).")
+	_, err = tools.AssignCard(t.Context(), mcp.AssignCardInput{CardID: "c4rd0000002", Add: []string{"Zed"}})
+	const shownMember = `Bob (m3mb3rAna01)\, Eve`
+	wantErr(t, f, err, `Member "Zed" not found. Members: Ana (`+"`m3mb3rAna01`), "+shownMember+" (`m3mb3rBob01`), Claude backend (`tok_x1Yz9AbCdEf`), any agent (`ai`).")
+
+	if text, err := tools.MoveCard(t.Context(), mcp.MoveCardInput{CardID: "c4rd0000002", Column: shownColumn}); err != nil {
+		t.Errorf("%q %v", text, err)
+	}
+	text, err := tools.AssignCard(t.Context(), mcp.AssignCardInput{CardID: "c4rd0000002", Add: []string{shownMember, "ai"}})
+	if want := "Card c4rd0000002 is now assigned to: " + shownMember + ", any agent."; err != nil || text != want {
+		t.Errorf("%q %v, want %q", text, err, want)
+	}
+	// c4rd0000002 has "bug" already: one name of a label it has and one of a label it gets.
+	for _, names := range [][]string{{label, "bug"}, {`bug\, urgent \· x`, "bug"}} {
+		text, err = tools.SetLabels(t.Context(), mcp.SetLabelsInput{CardID: "c4rd0000002", Labels: names})
+		if want := `Labels of card c4rd0000002: bug, bug\, urgent \· x.`; err != nil || text != want {
+			t.Errorf("%q %v, want %q", text, err, want)
+		}
+	}
+	if n := len(f.State().Labels); n != 3 {
+		t.Errorf("%d labels", n)
 	}
 }

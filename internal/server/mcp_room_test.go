@@ -125,6 +125,9 @@ func free(t *testing.T, s *Server) {
 	if n := s.turns.Used(); n != 0 {
 		t.Errorf("%d calls still count for their connection", n)
 	}
+	if n := s.waiting.Used(); n != 0 {
+		t.Errorf("%d calls still count as waiting", n)
+	}
 	if n := s.loads.Used() + s.snapshotBodies.budget.Used(); n != 0 {
 		t.Errorf("%d bytes of snapshot memory are still taken", n)
 	}
@@ -858,7 +861,7 @@ func TestBoardsAtOnce(t *testing.T) {
 	var open, most atomic.Int64
 	perConn := map[string]*atomic.Int64{connection: {}, otherConn: {}, thirdConn: {}}
 	var wg sync.WaitGroup
-	const calls = 30
+	const calls = 24 // 8 of each connection: so many may wait
 	for i := range calls {
 		wg.Go(func() {
 			conn := conns[i%len(conns)]

@@ -1,7 +1,7 @@
 // The room view (P2-03): openRoom resolves the link — the fragment when there is one, else the
 // record on this device ("Rooms on this device") — then opens the session, starts its live
-// stream, renders the board and saves/updates the device record, stripping the fragment from the
-// address bar only when the record was saved. showCreatedRoom renders a just-created room with
+// stream, saves/updates the device record, strips the fragment from the address bar only when the
+// record was saved, and renders the board. showCreatedRoom renders a just-created room with
 // the session the creator already holds (no second load, no key card — OQ-07).
 import { ApiClient, permanentCode } from "../api/client";
 import { errorCode } from "../api/messages";
@@ -13,8 +13,9 @@ import type { SendResult } from "../room/session";
 import type { CreatedRoom } from "../room/create";
 import { linkFromList } from "../device/code-sync";
 import { codeState } from "../device/my-boards";
-import { adoptLegacyMemberId, getRoom, newMemberId, roleRank, saveRoom, updateRoom } from "../device/rooms";
-import type { DeviceRoom } from "../device/rooms";
+import { adoptLegacyMemberId, getRoom, newMemberId, roleRank, saveRoomNow, updateRoom, updateRoomNow } from "../device/rooms";
+import type { DeviceRoom, RoomPatch } from "../device/rooms";
+import { inStorage } from "../device/run";
 import { closeAllDialogs } from "../ui/dialog";
 import { clear, h, textButton } from "../ui/dom";
 import { renderLoading } from "../ui/states";
@@ -238,22 +239,34 @@ async function openAndRender(
     session.stop(); // no stream request outlives a room the user left
     return;
   }
-  const record = rememberRoom(root, link, session, opened);
+  // The write and the end of the key in the address are one step: a tab that takes the key away before the
+  // record is surely stored can lose the only way into the room (P3-REVIEW).
+  const record = await inStorage(() => (cancelled() ? null : rememberRoom(root, link, session, opened)));
+  if (record === null || cancelled()) {
+    session.stop();
+    return;
+  }
+  // The live stream runs already: the link can be reset, or the room can go, before the board is on
+  // screen and while the name prompt is open. The page then says so instead of showing or joining a
+  // board that saves nothing.
+  const closed = (code: string): void => {
+    clear(content);
+    renderRoomClosed(content, {
+      code,
+      link,
+      roomName: session.state.name,
+      navigate: navigateWithoutReload,
+      onRetry: () => retryOpen(root, content, link, opened, token),
+    });
+  };
+  if (session.fatalCode !== null) {
+    session.stop();
+    closed(session.fatalCode);
+    return;
+  }
   // P2-05 join gate (FR-LINK-04): a view link goes straight to the read-only board; an edit/owner
   // link asks once for a display name — until the record is joined and the member is in the state.
   if (canEdit(session) && !(record.joined && session.state.members[record.memberId] !== undefined)) {
-    // The live stream runs already: the link can be reset, or the room can go, while the name
-    // prompt is open. The page then says so instead of joining a board that saves nothing.
-    const closed = (code: string): void => {
-      clear(content);
-      renderRoomClosed(content, {
-        code,
-        link,
-        roomName: session.state.name,
-        navigate: navigateWithoutReload,
-        onRetry: () => retryOpen(root, content, link, opened, token),
-      });
-    };
     const unsubscribe = session.subscribe((e) => {
       if (e.kind === "fatal") closed(e.code);
     });
@@ -268,23 +281,21 @@ async function openAndRender(
       record.memberName = name;
       // Storage optional: when it fails the in-memory record still carries this page view.
       // The id too: a sync can have changed the stored one meanwhile.
-      updateRoom(session.roomId, { joined: true, memberId: record.memberId, memberName: name });
+      await updateRoom(session.roomId, { joined: true, memberId: record.memberId, memberName: name });
       if (cancelled()) {
         session.stop(); // the user left while the join was on its way
         return res;
       }
+      if (session.fatalCode !== null) return res; // while the storage was busy: its page is on screen
       unsubscribe(); // the board follows the session from here
       showBoard(root, content, session);
       return res;
     };
-    if (session.fatalCode !== null) closed(session.fatalCode);
-    else {
-      renderJoin(content, {
-        roomName: session.state.name,
-        initialName: record.memberName === "" ? undefined : record.memberName,
-        onJoin: join,
-      });
-    }
+    renderJoin(content, {
+      roomName: session.state.name,
+      initialName: record.memberName === "" ? undefined : record.memberName,
+      onJoin: join,
+    });
     return;
   }
   showBoard(root, content, session);
@@ -321,8 +332,10 @@ function checkStoredLink(root: HTMLElement, link: Link, session: RoomSession, ha
         if (isCurrent()) strip();
       },
       (err: unknown) => {
-        if (permanentCode(err) !== "unauthorized" || !isCurrent()) return;
-        if (updateRoom(link.roomId, { link: formatLink(link), role: session.role })) strip();
+        if (permanentCode(err) !== "unauthorized") return;
+        return inStorage(() => {
+          if (isCurrent() && updateRoomNow(link.roomId, { link: formatLink(link), role: session.role })) strip();
+        });
       },
     );
 }
@@ -340,7 +353,7 @@ function mayBeDead(record: DeviceRoom, openedAs: RoomSession["role"]): boolean {
 // higher that opens the room (checkStoredLink asks where that is not sure). When storage fails,
 // the new record still lives in memory for this page view (P2-05). A room that was opened from its record
 // (opened) and has none any more was removed meanwhile, here or on another device: it stays open for this
-// page view and does not come back.
+// page view and does not come back. Only inside inStorage.
 function rememberRoom(root: HTMLElement, link: Link, session: RoomSession, opened: DeviceRoom | null): DeviceRoom {
   const roomId = link.roomId;
   const hadFragment = opened === null;
@@ -375,16 +388,16 @@ function rememberRoom(root: HTMLElement, link: Link, session: RoomSession, opene
       addedAt: now,
       lastOpenedAt: now,
     };
-    saved = saveRoom(record);
+    saved = saveRoomNow(record);
   } else {
     record = existing;
-    const patch: Partial<Omit<DeviceRoom, "roomId">> = { lastOpenedAt: now, name, joined: joined || existing.joined };
+    const patch: RoomPatch = { lastOpenedAt: now, name, joined: joined || existing.joined };
     if (roleRank(role) >= roleRank(existing.role)) {
       patch.link = formatLink(link);
       patch.role = role;
     }
     if (memberName !== "") patch.memberName = memberName;
-    saved = updateRoom(roomId, patch, hadFragment);
+    saved = updateRoomNow(roomId, patch, hadFragment);
     if (saved) Object.assign(existing, patch);
   }
   if (hadFragment && saved) {

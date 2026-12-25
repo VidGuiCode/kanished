@@ -208,7 +208,7 @@ failing item becomes a `P2-FIX-NN` line in PROGRESS.md above the OWNER box (docs
 The owner runs this list after P3-REVIEW, on the VPS behind the reverse proxy, with the image built
 from `main`. Each item: do the steps, compare with the expected result, tick only on a full match.
 A failing item becomes a fix line in PROGRESS.md above the OWNER box
-(`- [ ] P3-FIX-NN <what fails> (_MILESTONE item N)`).
+(`- [ ] P3-FIX-NN <what fails> (TESTING §5 P3 item N)`).
 
 **Before you start**
 - Deploy the image from `main` on the VPS. Set `KANISHED_PUBLIC_URL=https://<your host>` in
@@ -263,8 +263,8 @@ A failing item becomes a fix line in PROGRESS.md above the OWNER box
       list; "Milestone 3b" is unchanged.
 - [ ] 12. Change "Milestone 3b" to **Read** on the API tokens page → "Saved". Without any change in Claude Code, ask it to
       create a card there → Claude reports "This token is read-only." and no card appears. Set it to
-      **No access** and ask for the board → "The board "Milestone 3b" is not open to this AI app any
-      more."; "Milestone 3" still works.
+      **No access** and ask for the board → `No board "Milestone 3b" is open to this AI app.`, and
+      "Milestone 3" is offered instead; "Milestone 3" still works.
 
 #### claude.ai with OAuth
 
@@ -291,13 +291,15 @@ A failing item becomes a fix line in PROGRESS.md above the OWNER box
 #### Disconnect, burn, privacy
 
 - [ ] 16. Disconnect "Claude HTTP" in Kanished → the next request from `kanished-web` fails with "This
-      token is not valid any more."; claude.ai still works. Disconnect claude.ai too → its next request
+      token is not valid any more."; claude.ai still works. In Share (owner) of "Milestone 3" press "Reset
+      link" at the join link → the question says that the AI app from claude.ai stays connected and that you can
+      disconnect it on the API tokens page. Press "Cancel". Now disconnect claude.ai too → its next request
       fails; the header shows `AI connector was used since <today's date>` on desktop and phone, and it
       stays.
 - [ ] 17. Open the tokens page with the **join** link in a browser that owns no board. "Connect with a token"
       is off there ("Only the owner can allow this"); a local token works. In Share (owner), reset the join link. The
-      dialog lists the local token created with the old join link and names the AI connections that stay
-      open. Choose `Reset and revoke these`. That token stops working at once.
+      dialog lists the local token created with the old join link. Choose `Reset and revoke these`. That token
+      stops working at once.
 - [ ] 18. On the VPS: `docker compose logs kanished | grep -c -e kan_local_ -e kan_ai_ -e "Agent test" -e "Hello from claude.ai"`
       → `0`.
 - [ ] 19. `docker image ls` on the VPS → the kanished image is under 20 MB; `docker run --rm -i <image> mcp`
@@ -319,8 +321,8 @@ often on one day, it says so.
       iPhone, once with an Android phone if you have both) → "This code opens 2 boards." with both names, and
       the address bar shows no code. A red box asks whether someone else sent you this link. Press "This is my
       code" → "My boards" lists both.
-- [ ] 23. **P**: create a room "From the phone" → within 5 minutes, or at once after you switch to another tab on
-      **L** and back, **L** lists it. **L**: rename one "Team" → **P** shows the new name the same way.
+- [ ] 23. **P**: create a room "From the phone" → within 5 minutes, or within 10 seconds after you switch to another
+      tab on **L** and back, **L** lists it. **L**: rename one "Team" → **P** shows the new name the same way.
 - [ ] 24. **L**: "Remove" at "From the phone" → the question says "Remove from all your devices?". Press "Cancel" →
       nothing changes. Do it again with "Remove" → the board also leaves the list on **P**.
 - [ ] 25. **L**: copy the address of a board, then clear the site data of Kanished in the browser settings.

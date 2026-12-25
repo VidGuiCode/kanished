@@ -55,16 +55,17 @@ func archivedCount(st *events.State) int {
 // BoardMarkdown is the get_board answer: every column with its cards in board order, then the
 // members and the labels. today is YYYY-MM-DD (for "overdue").
 func BoardMarkdown(st *events.State, id Identity, today string, includeArchived bool) string {
-	return boardMarkdown(st, id, today, includeArchived, 0)
+	return boardMarkdown(st, id, today, "", includeArchived, 0)
 }
 
 // boardMarkdown is BoardMarkdown with a limit in bytes (0: none). The cards get three quarters of it.
-func boardMarkdown(st *events.State, id Identity, today string, includeArchived bool, limit int) string {
+// zone stands behind the date of today.
+func boardMarkdown(st *events.State, id Identity, today, zone string, includeArchived bool, limit int) string {
 	b := page{max: limit}
 	const cardsEnd, membersEnd = pageParts * 3 / 4, pageParts - 1
 	fmt.Fprintf(&b, "# %s\n\n", inline(st.Name))
-	fmt.Fprintf(&b, "Last change: #%d · Today: %s · You are: %s (`%s`)\n",
-		st.LastSeq, today, inlineMember(st, id.MemberID()), id.MemberID())
+	fmt.Fprintf(&b, "Last change: #%d · Today: %s%s · You are: %s (`%s`)\n",
+		st.LastSeq, today, zone, inlineMember(st, id.MemberID()), id.MemberID())
 	for i, col := range st.Columns {
 		if b.left(cardsEnd) == 0 {
 			b.WriteString("\n")
@@ -296,9 +297,9 @@ func (p *page) writeCardSections(st *events.State, c *events.Card) {
 		p.rows(len(c.Links), linksEnd, "link", func(i int) string {
 			l := c.Links[i]
 			if l.Title == "" {
-				return fmt.Sprintf("- %s\n", l.URL)
+				return fmt.Sprintf("- %s\n", linkAddress(l.URL))
 			}
-			return fmt.Sprintf("- [%s](%s)\n", linkText(l.Title), l.URL)
+			return fmt.Sprintf("- [%s](%s)\n", linkText(l.Title), linkAddress(l.URL))
 		})
 	}
 	if len(c.Comments) == 0 {

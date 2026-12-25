@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { askerOf, plainName } from "./ai-asker";
+import { addressName, askerOf, plainName } from "./ai-asker";
+import type { Asker } from "./ai-asker";
 
 const CLAUDE = "https://claude.ai/api/mcp/auth_callback";
 
@@ -43,9 +44,11 @@ describe("askerOf", () => {
     expect(askerOf(address)).toEqual({ at: new URL(address).host, short: new URL(address).host, isLocal: true, isKnown: true });
   });
 
-  it("an app with an address scheme of its own is named by it, and nobody knows it", () => {
-    expect(askerOf("com.example.app:/cb")).toEqual({ at: "an app on this device (com.example.app)", short: "com.example.app", isLocal: false, isKnown: false });
-    expect(askerOf("com.example.app://localhost/cb")).toMatchObject({ isLocal: false, isKnown: false });
+  // Any program can take such a scheme, also "claude.ai:". The colon says that it is no website.
+  it("an app with an address scheme of its own is a program on this device, named by the scheme with its colon, and nobody knows it", () => {
+    expect(askerOf("com.example.app:/cb")).toEqual({ at: "an app on this device (com.example.app:)", short: "com.example.app:", isLocal: true, isKnown: false });
+    expect(askerOf("claude.ai:/api/mcp/auth_callback")).toEqual({ at: "an app on this device (claude.ai:)", short: "claude.ai:", isLocal: true, isKnown: false });
+    expect(askerOf("com.example.app://localhost/cb")).toMatchObject({ isLocal: true, isKnown: false });
   });
 
   // The server lets the first three through (PROTOCOL.md §12); the others never come from it.
@@ -53,6 +56,23 @@ describe("askerOf", () => {
     "%j is no address to go to", (address) => {
       expect(askerOf(address)).toBeNull();
     });
+});
+
+describe("addressName (P3-REVIEW)", () => {
+  // Each name has at most 40 characters, written out by hand.
+  it.each([
+    ["https://claude.ai.evil.example/cb", "claude.ai.evil.example"],
+    ["https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example/cb", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example"], // 40
+    // The end of a host is its domain. The beginning can say anything.
+    ["https://chatgpt-connector-by-openai-official-app.evil.example/cb", "…tor-by-openai-official-app.evil.example"],
+    ["https://platform.agentstudio.productivitytools.example:8443/cb", "…ntstudio.productivitytools.example:8443"],
+    // With a scheme it is the beginning.
+    ["com.example.app:/cb", "com.example.app:"],
+    ["com.example.the-official-connector-for-claude:/cb", "com.example.the-official-connector-for…:"],
+  ])("%s is called %s", (address, name) => {
+    expect(addressName(askerOf(address) as Asker)).toBe(name);
+    expect(name.length).toBeLessThanOrEqual(40);
+  });
 });
 
 describe("plainName", () => {

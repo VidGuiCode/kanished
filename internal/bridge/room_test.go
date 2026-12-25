@@ -137,12 +137,26 @@ func (f *fakeAPI) seed(t *testing.T, k crypto.Key, n int) {
 			p = events.Payload{V: 1, Type: events.TypeRoomCreated, By: "memberAna01", At: 1,
 				Data: []byte(`{"name":"Room","columns":[{"columnId":"colTodo0001","title":"To do","done":false}]}`)}
 		}
-		blob, err := events.Encrypt(k, testRoomID, p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		f.envs = append(f.envs, events.Envelope{Seq: seq, ID: fmt.Sprintf("evt%019d", seq), Actor: events.ActorLinkOwner, TS: 1795770000000 + seq, Blob: blob})
+		f.store(t, k, p)
 	}
+}
+
+// add stores one event that "another client" posted.
+func (f *fakeAPI) add(t *testing.T, k crypto.Key, p events.Payload) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.store(t, k, p)
+}
+
+// store seals an event and puts it at the end of the log. The caller holds mu.
+func (f *fakeAPI) store(t *testing.T, k crypto.Key, p events.Payload) {
+	seq := int64(len(f.envs) + 1)
+	blob, err := events.Encrypt(k, testRoomID, p)
+	if err != nil {
+		t.Errorf("seal: %v", err) // not Fatal: a handler calls this as well
+		return
+	}
+	f.envs = append(f.envs, events.Envelope{Seq: seq, ID: fmt.Sprintf("evt%019d", seq), Actor: events.ActorLinkOwner, TS: 1795770000000 + seq, Blob: blob})
 }
 
 // snapshot seals the state of the first n events.
@@ -502,6 +516,58 @@ func TestApplied(t *testing.T) {
 		if _, known := r.Applied(seq + 1); known {
 			t.Fatal("an event after the state is known")
 		}
+	}
+}
+
+// TestReadAfterWriteFails: a person deletes the card at the moment the agent comments on it, and the
+// bridge cannot read the board after its POST. The tool must not say that the comment is there.
+func TestReadAfterWriteFails(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int // of the reads after the POST (0: they work)
+		reads  int // how many of them fail (0: all)
+		want   error
+	}{
+		{"works", 0, 0, mcp.ErrNotApplied},
+		{"works again", http.StatusTooManyRequests, 1, mcp.ErrNotApplied},
+		{"unavailable", http.StatusServiceUnavailable, 0, mcp.ErrUnconfirmed},
+		{"bad gateway", http.StatusBadGateway, 0, mcp.ErrUnconfirmed},
+		{"rate limit", http.StatusTooManyRequests, 0, mcp.ErrUnconfirmed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeAPI("edit")
+			var key crypto.Key
+			posted, failed := false, 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					posted = true
+					deleted := events.Payload{V: 1, Type: events.TypeCardDeleted, By: "memberAna01", At: 1, Data: []byte(`{"cardId":"card0000002"}`)}
+					f.add(t, key, deleted)
+				} else if posted && tc.status != 0 && (tc.reads == 0 || failed < tc.reads) {
+					failed++
+					w.WriteHeader(tc.status)
+					_, _ = io.WriteString(w, `{"error":{"code":"x","message":"not now"}}`)
+					return
+				}
+				f.ServeHTTP(w, r)
+			}))
+			defer srv.Close()
+			tok := testToken(t, srv.URL)
+			key = tok.Key
+			f.seed(t, key, 3)
+			r, _ := newTestRoom(t, srv, tok, nil)
+			id, err := r.Identity(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			text, err := mcp.NewTools(r, id, nil, nil).AddComment(t.Context(), mcp.AddCommentInput{CardID: "card0000002", Text: "Done"})
+			if err != tc.want {
+				t.Fatalf("%q, %v; want %v", text, err, tc.want)
+			}
+			if len(f.ids) != 1 {
+				t.Fatalf("%d events posted", len(f.ids))
+			}
+		})
 	}
 }
 

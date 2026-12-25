@@ -49,14 +49,14 @@ export function renderMembersPanel(session: RoomSession, o: { onClose: () => voi
   void session.checkTokens(); // the list says which agents were revoked (P2-FIX-36)
   // onlineMark is the "Online" mark of a row: a dot and the word, so colour is not the only sign.
   const onlineMark = (): HTMLElement =>
-    h("span", { class: "member-online" }, renderDot("live"), "Online");
+    h("span", "member-online", renderDot("live"), "Online");
   // words are the two lines of a row (P2-FIX-54): the name, and under it "Online · Person".
   const words = (name: string, online: boolean, kind: string): HTMLElement =>
     h(
       "div",
-      { class: "member-words" },
-      h("span", { class: "member-name" }, name),
-      h("span", { class: "member-meta" }, online ? onlineMark() : null, online ? " · " : null, h("span", { class: "member-kind" }, kind)),
+      "member-words",
+      h("span", "member-name", name),
+      h("span", "member-meta", online ? onlineMark() : null, online ? " · " : null, h("span", "member-kind", kind)),
     );
   let stopPresence = (): void => {};
   const sp = renderSidePanel({
@@ -65,7 +65,7 @@ export function renderMembersPanel(session: RoomSession, o: { onClose: () => voi
     title: "People",
     session,
     body: ({ refresh, error }) => {
-      const list = h("ul", { class: "members-list" });
+      const list = h("ul", "members-list");
       const ids = memberIdsSorted(session);
       for (const id of ids) {
         const m = session.state.members[id];
@@ -74,7 +74,7 @@ export function renderMembersPanel(session: RoomSession, o: { onClose: () => voi
         // and in the history — with "(revoked)" after its name and in muted text (P2-FIX-36).
         const gone = session.isRevoked(id);
         const online = o.presence?.isOnline(id) === true;
-        const row = h("li", { class: gone ? "member-row is-revoked" : "member-row" });
+        const row = h("li", gone ? "member-row is-revoked" : "member-row");
         const avatar = renderAvatar(m.name, id);
         if (online) avatar.classList.add("is-online");
         row.append(avatar);
@@ -95,14 +95,14 @@ export function renderMembersPanel(session: RoomSession, o: { onClose: () => voi
         list.append(
           h(
             "li",
-            { class: "member-row is-viewer" },
+            "member-row is-viewer",
             avatar,
             words(p.self ? `${p.name} (you)` : p.name, true, "View only"),
           ),
         );
       }
-      if (ids.length === 0 && viewers.length === 0) list.append(h("li", { class: "hint" }, "No members yet."));
-      return [list, h("p", { class: "hint" }, "Assign a card to “Any agent” (@ai) to let any AI agent pick it up.")];
+      if (ids.length === 0 && viewers.length === 0) list.append(h("li", "hint", "No members yet."));
+      return [list, h("p", "hint", "Assign a card to “Any agent” (@ai) to let any AI agent pick it up.")];
     },
     onClose: () => {
       stopPresence();
@@ -147,6 +147,6 @@ async function changeName(session: RoomSession, refresh: () => void, report: (me
     return;
   }
   report("");
-  updateRoom(session.roomId, { memberName: name }); // storage optional: failure ignored
+  await updateRoom(session.roomId, { memberName: name }); // storage optional: failure ignored
   refresh();
 }

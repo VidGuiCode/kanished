@@ -171,9 +171,9 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
   const renderWhere = (card: Card, editable: boolean): HTMLElement => {
     const column = columnTitle(session, cardId);
     if (card.archived) {
-      return h("p", { class: "card-panel-column" }, column !== "" ? `Was in ${column}` : "Was in a deleted column");
+      return h("p", "card-panel-column", column !== "" ? `Was in ${column}` : "Was in a deleted column");
     }
-    if (!editable) return h("p", { class: "card-panel-column" }, `In ${column}`);
+    if (!editable) return h("p", "card-panel-column", `In ${column}`);
     const button = h(
       "button",
       {
@@ -183,7 +183,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
         title: "Move to another column",
         "data-focus-key": "panel:column",
       },
-      h("span", { class: "card-panel-column-name" }, `In ${column}`),
+      h("span", "card-panel-column-name", `In ${column}`),
       renderIcon("chevron-down"),
     );
     button.addEventListener("click", () => {
@@ -213,7 +213,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
     const scrollBack = captureScroll(panel);
     rebuilding(() => clear(panel));
     if (sendErrorCode !== null) {
-      panel.append(h("p", { class: "state-error" }, messageFor(sendErrorCode)));
+      panel.append(h("p", "state-error", messageFor(sendErrorCode)));
     }
     // The panel covers the board's banner on a phone, so it carries the offline state itself.
     if (session.status === "offline") panel.append(renderOfflineBanner(session.pendingCount));
@@ -225,7 +225,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
     // title and every other control, so nobody edits it as if it were on the board. The panel
     // stays open after a restore.
     if (card.archived) {
-      const banner = h("div", { class: "archived-banner" }, h("p", {}, "This card is archived."));
+      const banner = h("div", "archived-banner", h("p", {}, "This card is archived."));
       if (editable) {
         const restore = textButton("Restore", "archived-banner-restore secondary-button", () => {
           void (async () => {
@@ -246,8 +246,8 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
     const closeBtn = textButton("×", "card-panel-close icon-button", close, "panel:close", "Close");
     // The top bar stays in view while the card scrolls: where the card is, and Close. The title is
     // under it and scrolls away: a long title used to cover half a phone (P2-FIX-50).
-    panel.append(h("div", { class: "card-panel-top" }, renderWhere(card, editable), closeBtn));
-    const heading = h("div", { class: "card-panel-heading" });
+    panel.append(h("div", "card-panel-top", renderWhere(card, editable), closeBtn));
+    const heading = h("div", "card-panel-heading");
 
     // A refused text came back into the field of the open editor.
     if (editing !== null && missesDraft(editing, getDraft(session, cardId, editing.field))) editing = openEditor(editing.field);
@@ -321,7 +321,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
         if (inEditorNote((ev as FocusEvent).relatedTarget)) return;
         commit(false);
       });
-      const titleRow = h("div", { class: "card-panel-title-row" }, input, err.el);
+      const titleRow = h("div", "card-panel-title-row", input, err.el);
       const takeStored = (): void => {
         clearDraft(session, cardId, "title");
         editing = openEditor("title");
@@ -363,7 +363,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
     panel.append(heading);
 
     // Description: rendered Markdown, or the edit form. "Edit" stands beside the heading.
-    const descHead = h("div", { class: "card-section-head" }, h("h3", {}, "Description"));
+    const descHead = h("div", "card-section-head", h("h3", {}, "Description"));
     panel.append(descHead);
     if (editing?.field === "description") {
       const mine = editing;
@@ -419,7 +419,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
         focusOpener();
         render();
       }, "panel:cancel");
-      const editor = h("div", { class: "card-panel-desc-editor" }, ta, err.el);
+      const editor = h("div", "card-panel-desc-editor", ta, err.el);
       const takeStored = (): void => {
         clearDraft(session, cardId, "description");
         editing = openEditor("description");
@@ -429,8 +429,8 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
       if (changed) editor.append(renderChangedNote("description", "description", card.description, takeStored));
       else if (mine.restored) editor.append(renderDraftNote("description", takeStored));
       editor.append(
-        h("p", { class: "hint" }, "Markdown: **bold**, *italic*, `code`, lists, links"),
-        h("div", { class: "card-panel-actions" }, saveBtn, cancelBtn),
+        h("p", "hint", "Markdown: **bold**, *italic*, `code`, lists, links"),
+        h("div", "card-panel-actions", saveBtn, cancelBtn),
       );
       // Escape anywhere in the editor (the text box, Save, Cancel) leaves the editor and keeps the
       // card open and the text as a draft, as in every other editor of the panel (P2-FIX-31).
@@ -456,7 +456,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
           panel.append(addDesc);
         }
       } else {
-        const md = h("div", { class: "md" });
+        const md = h("div", "md");
         md.append(renderMarkdown(card.description));
         panel.append(md);
         if (editable) {
@@ -489,7 +489,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
 
     // The card's own actions sit in one row with the normal gap, after every section (P2-FIX-23).
     // The row stays at the lower edge of the drawer while the card scrolls (P2-FIX-40).
-    const footer = h("div", { class: "card-panel-footer" });
+    const footer = h("div", "card-panel-footer");
 
     // Move to… (P2-16): the keyboard-accessible move, also available while the board is sorted.
     if (editable && !card.archived) {

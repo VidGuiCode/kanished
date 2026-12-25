@@ -59,8 +59,8 @@ function buildContent(
   const shown = expanded ? lines : lines.slice(0, MAX_SHOWN);
   const out: Node[] = [];
   if (lines.length === 0) {
-    out.push(h("p", { class: "hint" }, "No history yet."));
-    out.push(h("p", { class: "history-note" }, "Only the last 100 changes of a card are kept."));
+    out.push(h("p", "hint", "No history yet."));
+    out.push(h("p", "history-note", "Only the last 100 changes of a card are kept."));
     return out;
   }
   const list = h("ol", { class: "history-list", tabindex: "-1", "data-focus-key": `history:list:${ctx.cardId}` });
@@ -75,15 +75,15 @@ function buildContent(
     }, "history:more");
     out.push(btn);
   }
-  out.push(h("p", { class: "history-note" }, "Only the last 100 changes of a card are kept."));
+  out.push(h("p", "history-note", "Only the last 100 changes of a card are kept."));
   return out;
 }
 
 // renderLine is one history line: the actor in strong, the phrase, " · ", the relative time
 // (title = the absolute one) and the via note in muted text.
 function renderLine(line: ActivityLine, now: number): HTMLElement {
-  const li = h("li", { class: "history-line" });
-  li.append(h("strong", {}, line.who), ` ${line.text}`, h("span", { class: "line-sep" }, " · "), renderWhen("history", line, now));
+  const li = h("li", "history-line");
+  li.append(h("strong", {}, line.who), ` ${line.text}`, h("span", "line-sep", " · "), renderWhen("history", line, now));
   return li;
 }
 
@@ -93,9 +93,9 @@ function renderLine(line: ActivityLine, now: number): HTMLElement {
 export function renderWhen(kind: "history" | "activity", line: ActivityLine, now: number): HTMLElement {
   const when = h(
     "span",
-    { class: `${kind}-when line-when` },
+    `${kind}-when line-when`,
     h("time", { class: `${kind}-time`, datetime: isoDateTime(line.at), title: formatDateTime(line.at) }, formatRelative(line.at, now)),
   );
-  if (line.via !== "") when.append(h("span", { class: `${kind}-via` }, ` ${line.via}`));
+  if (line.via !== "") when.append(h("span", `${kind}-via`, ` ${line.via}`));
   return when;
 }

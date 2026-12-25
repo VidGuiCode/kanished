@@ -469,6 +469,7 @@ func TestWrongClockAtStart(t *testing.T) {
 	}
 	for kind, hash := range hashes {
 		wantRecordErr(t, in, kind, hash, days(5*365), ErrRecordNotFound)
+		wantRecordErr(t, in, kind, hash, days(5*365), ErrRecordExpired)
 		addRecord(t, in, kind, days(5*365)) // with a limit of 1: the expired record does not count
 		if err := in.CreateRecord(ctx, kind, randomHash(t), randomRecord(t, kind, 100), days(5*365)); !errors.Is(err, ErrRecordLimit) {
 			t.Errorf("a second %s: %v, want ErrRecordLimit", kind, err)
@@ -517,6 +518,31 @@ func TestCreateOverExpired(t *testing.T) {
 	next.TokenHash = rec.TokenHash
 	if err := in.CreateRecord(ctx, AIConnections, randomHash(t), next, days(90)); err != nil {
 		t.Errorf("token hash of an expired connection: %v", err)
+	}
+}
+
+// TestCreateOverExpiredInDoubt: while the clock is in doubt, no new record takes the place of one that is
+// only too old by it. With the right clock that one is there again.
+func TestCreateOverExpiredInDoubt(t *testing.T) {
+	ctx := t.Context()
+	in := openTestInstance(t, t.TempDir())
+	in.DoubtClock(true)
+	for _, kind := range []RecordKind{AIConnections, MyBoards} {
+		hash, rec := addRecord(t, in, kind, day0)
+		later := days(recordLife[kind].keep)
+		if err := in.CreateRecord(ctx, kind, hash, randomRecord(t, kind, 100), later); !errors.Is(err, ErrRecordExpired) {
+			t.Errorf("%s with the same hash: %v, want ErrRecordExpired", kind, err)
+		}
+		if kind == AIConnections {
+			sameID, sameToken := randomRecord(t, kind, 100), randomRecord(t, kind, 100)
+			sameID.ConnectionID, sameToken.TokenHash = rec.ConnectionID, rec.TokenHash
+			for what, next := range map[string]Record{"connection id": sameID, "token hash": sameToken} {
+				if err := in.CreateRecord(ctx, kind, randomHash(t), next, later); !errors.Is(err, ErrRecordInUse) {
+					t.Errorf("the same %s: %v, want ErrRecordInUse", what, err)
+				}
+			}
+		}
+		wantRecord(t, in, kind, hash, day0, stored(rec))
 	}
 }
 

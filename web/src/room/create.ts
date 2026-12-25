@@ -37,22 +37,25 @@ const DEFAULT_COLUMNS = [
   { title: "Done", done: true },
 ];
 
+type LinkSecrets = { view: Uint8Array; edit: Uint8Array; owner: Uint8Array };
+type FirstEventIds = { roomCreated: string; memberJoined: string };
+
 export class RoomCreator {
-  private readonly input: CreateInput;
-  private readonly deps: CreateDeps;
+  readonly #input: CreateInput;
+  readonly #deps: CreateDeps;
   // Step 1 results, generated once.
-  private key: Uint8Array | null = null;
-  private secrets: { view: Uint8Array; edit: Uint8Array; owner: Uint8Array } | null = null;
-  private columnIds: string[] | null = null;
-  private memberId: string | null = null;
-  private eventIds: { roomCreated: string; memberJoined: string } | null = null;
+  #key: Uint8Array | null = null;
+  #secrets: LinkSecrets | null = null;
+  #columnIds: string[] | null = null;
+  #memberId: string | null = null;
+  #eventIds: FirstEventIds | null = null;
   // Later step results.
-  private api: ApiClient | null = null;
-  private roomId: string | null = null;
-  private session: RoomSession | null = null;
+  #api: ApiClient | null = null;
+  #roomId: string | null = null;
+  #session: RoomSession | null = null;
   constructor(input: CreateInput, deps: CreateDeps = {}) {
-    this.input = input;
-    this.deps = deps;
+    this.#input = input;
+    this.#deps = deps;
   }
 
   // run executes the pending steps in order and resolves with the created room. Safe to call
@@ -61,32 +64,32 @@ export class RoomCreator {
   async run(createPassword?: string): Promise<CreatedRoom> {
     // The links name this address. When it cannot stand in a link, say so before the server
     // makes a room nobody could open.
-    if (parseOrigin(this.input.origin) === null) throw new SessionError("bad_origin");
-    if (this.key === null) {
-      this.key = newKey();
+    if (parseOrigin(this.#input.origin) === null) throw new SessionError("bad_origin");
+    if (this.#key === null) {
+      this.#key = newKey();
       const owner = newSecret();
       // Link version 1: the join (edit) and view secrets are derived from the owner secret, so
       // the owner link alone can rebuild every link later (PROTOCOL.md §2).
-      this.secrets = {
+      this.#secrets = {
         owner,
         edit: await deriveLinkSecret(owner, "edit", LINK_VERSION),
         view: await deriveLinkSecret(owner, "view", LINK_VERSION),
       };
-      this.columnIds = [newId(8), newId(8), newId(8)];
-      this.memberId = newId(8);
-      this.eventIds = { roomCreated: newId(16), memberJoined: newId(16) };
+      this.#columnIds = [newId(8), newId(8), newId(8)];
+      this.#memberId = newId(8);
+      this.#eventIds = { roomCreated: newId(16), memberJoined: newId(16) };
     }
-    const key = this.key;
-    const secrets = this.secrets as NonNullable<typeof this.secrets>;
-    const columnIds = this.columnIds as string[];
-    const memberId = this.memberId as string;
-    const eventIds = this.eventIds as NonNullable<typeof this.eventIds>;
+    const key = this.#key;
+    const secrets = this.#secrets as LinkSecrets;
+    const columnIds = this.#columnIds as string[];
+    const memberId = this.#memberId as string;
+    const eventIds = this.#eventIds as FirstEventIds;
 
-    if (this.api === null) this.api = this.deps.api ?? new ApiClient({});
-    const api = this.api;
+    if (this.#api === null) this.#api = this.#deps.api ?? new ApiClient({});
+    const api = this.#api;
 
-    if (this.roomId === null) {
-      this.roomId = await api.createRoom(
+    if (this.#roomId === null) {
+      this.#roomId = await api.createRoom(
         {
           view: await hashSecret(secrets.view),
           edit: await hashSecret(secrets.edit),
@@ -96,25 +99,25 @@ export class RoomCreator {
         createPassword,
       );
     }
-    const roomId = this.roomId;
+    const roomId = this.#roomId;
 
     const links = {
-      owner: formatLink({ host: this.input.origin, roomId, key, secret: secrets.owner }),
-      edit: formatLink({ host: this.input.origin, roomId, key, secret: secrets.edit }),
-      view: formatLink({ host: this.input.origin, roomId, key, secret: secrets.view }),
+      owner: formatLink({ host: this.#input.origin, roomId, key, secret: secrets.owner }),
+      edit: formatLink({ host: this.#input.origin, roomId, key, secret: secrets.edit }),
+      view: formatLink({ host: this.#input.origin, roomId, key, secret: secrets.view }),
     };
     const ownerLink = parseLink(links.owner);
 
-    if (this.session === null) {
-      this.session = await RoomSession.open(ownerLink, { api: api.withSecret(secrets.owner) });
-      this.session.setMemberId(memberId); // in memory; the device record is saved below
+    if (this.#session === null) {
+      this.#session = await RoomSession.open(ownerLink, { api: api.withSecret(secrets.owner) });
+      this.#session.setMemberId(memberId); // in memory; the device record is saved below
     }
-    const session = this.session;
+    const session = this.#session;
 
     // A drained queue can also mean a permanent refusal. The creator is the only
     // writer here. Wait for the room before joining, and check each result after
     // rollback. On retry, pending or stored steps are already in the displayed state.
-    const timeout = this.deps.flushTimeoutMs ?? 15_000;
+    const timeout = this.#deps.flushTimeoutMs ?? 15_000;
     const store = async (type: string, data: Record<string, unknown>, id: string, applied: () => boolean) => {
       let refusal: ApiError | null = null;
       const stop = session.subscribe((event) => {
@@ -139,24 +142,24 @@ export class RoomCreator {
       }
     };
     await store("room.created", {
-      name: this.input.roomName,
+      name: this.#input.roomName,
       columns: DEFAULT_COLUMNS.map((c, i) => ({ columnId: columnIds[i], title: c.title, done: c.done })),
     }, eventIds.roomCreated, () => session.state.columns.length > 0);
     await store("member.joined", {
-      memberId, name: this.input.displayName, kind: "human",
+      memberId, name: this.#input.displayName, kind: "human",
     }, eventIds.memberJoined, () => session.state.members[memberId] !== undefined);
 
     // Remember the room on this device with the owner link (FR-ROOM-04). Storage blocked →
     // saved=false, creation still succeeds; the caller keeps the full link in the address bar.
     const now = Date.now();
-    const saved = saveRoom({
+    const saved = await saveRoom({
       roomId,
-      host: this.input.origin,
+      host: this.#input.origin,
       link: links.owner,
       role: "owner",
-      name: this.input.roomName,
+      name: this.#input.roomName,
       memberId,
-      memberName: this.input.displayName,
+      memberName: this.#input.displayName,
       joined: true,
       ownerKeySaved: false,
       ownerKeyReminderOff: false,

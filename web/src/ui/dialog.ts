@@ -155,7 +155,7 @@ export function openDialog(
     h("h2", { id: titleId }, title),
     body,
   );
-  const overlay = h("div", { class: "dialog-backdrop" }, dialog);
+  const overlay = h("div", "dialog-backdrop", dialog);
   let closed = false;
   const entry: OpenDialog = {
     dialog,
@@ -215,7 +215,7 @@ export function askDialog<T>(o: {
       resolve(value);
     };
     const buttons = o.answers.map((a) => textButton(a.label, a.look, () => answer(a.value)));
-    const body = h("div", { class: `dialog-body ${o.bodyClass ?? ""}`.trim() }, ...o.content, h("div", { class: `dialog-actions ${o.actionsClass ?? ""}`.trim() }, ...buttons));
+    const body = h("div", `dialog-body ${o.bodyClass ?? ""}`.trim(), ...o.content, h("div", `dialog-actions ${o.actionsClass ?? ""}`.trim(), ...buttons));
     const dialog = openDialog(o.title, body, () => buttons[o.start] ?? null, () => resolve((o.answers[0] as Answer<T>).value));
   });
 }
@@ -285,11 +285,11 @@ export function promptDialog(opts: PromptOpts): Promise<string | null> {
     const confirm = textButton(opts.confirmLabel, "dialog-confirm", () => void submit());
     const body = h(
       "div",
-      { class: "dialog-body" },
+      "dialog-body",
       h("label", { class: "dialog-label", for: inputId }, opts.label),
       input,
       error,
-      h("div", { class: "dialog-actions" }, cancel, confirm),
+      h("div", "dialog-actions", cancel, confirm),
     );
     // Showing an error marks the field invalid until the user types again.
     const showError = (text: string): void => {

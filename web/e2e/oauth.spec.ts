@@ -234,6 +234,15 @@ test.describe("An AI app signs in (P3-08c)", () => {
     await page.getByRole("button", { name: "Cancel" }).click();
     await expect(page.getByRole("heading", { name: "The AI app" })).toBeVisible();
     expect(Object.fromEntries(got[0]?.searchParams ?? [])).toEqual({ error: "access_denied", state: STATE, iss: baseUrl() });
+    // A link with a mistake in it sends nobody there unasked: anybody can write one (P3-REVIEW).
+    await page.goto(url.replace("code_challenge_method=S256", "code_challenge_method=plain"));
+    const back = page.getByRole("button", { name: "Back to localhost:47999" });
+    await expect(back).toBeVisible();
+    await expect(page.locator(".problem-page")).toContainText("The AI app sent something wrong. Start again in the AI app.");
+    expect(got).toHaveLength(1);
+    await back.click();
+    await expect(page.getByRole("heading", { name: "The AI app" })).toBeVisible();
+    expect(got[1]?.searchParams.get("error")).toBe("invalid_request");
   });
 
   test("an app that Kanished does not know: a warning, a second question, and nobody is sent away unasked", async ({ page }) => {

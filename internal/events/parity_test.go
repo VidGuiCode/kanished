@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -198,8 +199,23 @@ func TestVectorParity(t *testing.T) {
 	})
 
 	t.Run("ValidateAcceptsAll", func(t *testing.T) {
-		if err := sameTypeSet("phase1Types", phase1Types, "allTypes", allTypes); err != nil {
-			t.Error(err)
+		doc, err := os.ReadFile(protocolPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		types, err := protocolTypes(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for typ := range types {
+			p := Payload{V: 1, Type: typ, By: "memberAna01", At: 1, Data: json.RawMessage(samplePayloads[typ])}
+			if err := Validate(p); err != nil {
+				t.Errorf("Validate refuses %q: %v", typ, err)
+			}
+			p.Type += "x"
+			if err := Validate(p); !errors.Is(err, ErrUnknownType) {
+				t.Errorf("Validate(%q) = %v, want ErrUnknownType", p.Type, err)
+			}
 		}
 	})
 
@@ -278,9 +294,12 @@ func TestVectorParityDetectsGaps(t *testing.T) {
 		t.Errorf("a new §4.3 row is not reported: %v", err)
 	}
 
+	if got, err = protocolTypes(doc); err != nil {
+		t.Fatal(err)
+	}
 	fewer := maps.Clone(allTypes)
 	delete(fewer, TypeLinkAdded)
-	if err := sameTypeSet("phase1Types", phase1Types, "allTypes", fewer); err == nil ||
+	if err := sameTypeSet("PROTOCOL.md §4.3", got, "allTypes", fewer); err == nil ||
 		!strings.Contains(err.Error(), TypeLinkAdded) {
 		t.Errorf("a type removed from allTypes is not reported: %v", err)
 	}

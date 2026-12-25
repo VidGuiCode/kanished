@@ -11,7 +11,7 @@ describe("qrToggle (P3-21)", () => {
     const into = vi.fn<(o?: unknown) => void>();
     Element.prototype.scrollIntoView = into; // jsdom has none
     const shown = vi.fn();
-    const { button, box } = qrToggle("x", "https://example.com", { note: "Scan it.", label: "QR code", shown });
+    const { button, box } = qrToggle("x", "https://example.com", "QR code", { note: "Scan it.", shown });
     document.body.append(button, box);
     button.click();
     expect([button.textContent, box.querySelector("svg")?.getAttribute("aria-label"), box.querySelector(".share-qr-note")?.textContent]).toEqual(["Hide QR code", "QR code", "Scan it."]);
@@ -22,7 +22,7 @@ describe("qrToggle (P3-21)", () => {
   });
 
   it("works where the page cannot scroll to it", () => {
-    const { button, box } = qrToggle("x", "https://example.com");
+    const { button, box } = qrToggle("x", "https://example.com", "QR code");
     button.click();
     expect(box.querySelector("svg")).not.toBeNull();
   });

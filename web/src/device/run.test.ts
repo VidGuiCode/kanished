@@ -4,7 +4,7 @@ import { ApiError } from "../api/client";
 import { ListFullError } from "../crypto/record";
 import { FakeLocks } from "../testutil/ai-server";
 import { DeviceError } from "./errors";
-import { Again, codeOf, failure, isOffline, oneAtATime, refused, retry } from "./run";
+import { Again, codeOf, failure, inStorage, isOffline, oneAtATime, refused, retry } from "./run";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -43,6 +43,55 @@ describe("oneAtATime", () => {
     await waiting;
     locks.closeTab(); // the browser gives the lock of a closed tab to the next one
     await expect(oneAtATime("kanished.code", "code_busy", async () => 1)).resolves.toBe(1);
+  });
+});
+
+describe("inStorage", () => {
+  const waitsFor = (locks: FakeLocks): void => {
+    vi.stubGlobal("navigator", { locks });
+    void oneAtATime("kanished.storage", "", () => new Promise(() => {}));
+  };
+
+  it("runs work alone, also inside the two other locks, and gives back what it returns or throws", async () => {
+    const locks = new FakeLocks();
+    vi.stubGlobal("navigator", { locks });
+    const held = (): boolean => locks.isHeld("kanished.storage");
+    const got = oneAtATime("kanished.ai", "ai_busy", () => oneAtATime("kanished.code", "code_busy", () => inStorage(held)));
+    await expect(got).resolves.toBe(true);
+    let n = 0;
+    await expect(inStorage(() => { n++; throw new DeviceError("browser_storage"); })).rejects.toMatchObject({ code: "browser_storage" });
+    expect([n, held()]).toEqual([1, false]); // not a second time without the lock
+  });
+
+  it("waits for the tab that writes", async () => {
+    const locks = new FakeLocks();
+    waitsFor(locks);
+    let done = false;
+    const mine = inStorage(() => (done = true));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(done).toBe(false);
+    locks.closeTab();
+    await expect(mine).resolves.toBe(true);
+  });
+
+  it("goes on without the lock after 5 seconds: a tab that sleeps must not keep a board from opening", async () => {
+    vi.useFakeTimers();
+    waitsFor(new FakeLocks());
+    const work = vi.fn(() => 1);
+    const mine = inStorage(work);
+    await vi.advanceTimersByTimeAsync(4_900);
+    expect(work).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(mine).resolves.toBe(1);
+    expect(work).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["has no locks", {}],
+    ["refuses them", { locks: { request: () => Promise.reject(new DOMException("blocked", "SecurityError")) } }],
+  ])("runs work in a browser that %s", async (_, navigator) => {
+    vi.stubGlobal("navigator", navigator);
+    await expect(inStorage(() => 1)).resolves.toBe(1);
   });
 });
 

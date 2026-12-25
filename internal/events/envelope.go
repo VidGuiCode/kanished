@@ -26,8 +26,8 @@ type Payload struct {
 	Data json.RawMessage `json:"data"`
 }
 
-// Phase 1 event types (PROTOCOL.md §4.3). Phase 2 types are added by the Phase 2 tasks; until
-// then the reducer ignores them and counts them in State.Ignored.
+// Event types (PROTOCOL.md §4.3). A new one also goes into allTypes: the reducer ignores a type that
+// is not there and counts it in State.Ignored.
 const (
 	TypeRoomCreated   = "room.created"
 	TypeRoomRenamed   = "room.renamed"
@@ -73,10 +73,8 @@ const (
 	TypeDependencyRemoved = "dependency.removed"
 )
 
-// phase1Types lists the event types Validate accepts (Phase 1 plus the checklist of P2-06, the
-// comments of P2-07, the assignees of P2-08 and the labels of P2-09; later Phase 2 tasks add
-// theirs here).
-var phase1Types = map[string]bool{
+// allTypes lists every event type of PROTOCOL.md §4.3. Validate accepts exactly these.
+var allTypes = map[string]bool{
 	TypeRoomCreated: true, TypeRoomRenamed: true,
 	TypeMemberJoined: true, TypeMemberRenamed: true,
 	TypeColumnCreated: true, TypeColumnRenamed: true, TypeColumnMoved: true,
@@ -91,25 +89,6 @@ var phase1Types = map[string]bool{
 	TypeCommentAdded: true, TypeCommentEdited: true, TypeCommentDeleted: true,
 	TypeLinkAdded: true, TypeLinkDeleted: true,
 	TypeDependencyAdded: true, TypeDependencyRemoved: true,
-}
-
-// allTypes lists every event type of PROTOCOL.md §4.3 (Phase 1 and Phase 2); the vector runner
-// uses it to reject unknown types in vector files other than invalid.json.
-var allTypes = map[string]bool{
-	"room.created": true, "room.renamed": true,
-	"member.joined": true, "member.renamed": true,
-	"column.created": true, "column.renamed": true, "column.moved": true,
-	"column.updated": true, "column.deleted": true,
-	"card.created": true, "card.moved": true, "card.updated": true,
-	"card.archived": true, "card.restored": true, "card.deleted": true,
-	"card.assigned": true, "card.unassigned": true,
-	"label.created": true, "label.updated": true, "label.deleted": true,
-	"card.labeled": true, "card.unlabeled": true,
-	"checklist.added": true, "checklist.updated": true,
-	"checklist.moved": true, "checklist.deleted": true,
-	"comment.added": true, "comment.edited": true, "comment.deleted": true,
-	"link.added": true, "link.deleted": true,
-	"dependency.added": true, "dependency.removed": true,
 }
 
 // AllTypes returns every event type of PROTOCOL.md §4.3, sorted. It is built from allTypes, the

@@ -1,9 +1,11 @@
 package mcp
 
 import (
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/VidGuiCode/kanished/internal/events"
 )
@@ -47,11 +49,12 @@ func findColumn(st *events.State, ref string) (string, error) {
 	}
 }
 
-// columnsTitled returns the ids of the columns with the title (case-insensitive).
+// columnsTitled returns the ids of the columns with the title. Titles that the output shows alike
+// count as the same one: the agent cannot tell them apart and has to use an id.
 func columnsTitled(st *events.State, title string) []string {
 	var ids []string
 	for _, c := range st.Columns {
-		if strings.EqualFold(c.Title, title) {
+		if sameName(c.Title, title) {
 			ids = append(ids, c.ColumnID)
 		}
 	}
@@ -70,10 +73,31 @@ func memberName(st *events.State, id string) string {
 	return id
 }
 
-// oneLine puts a title or a name on one line: every CR and LF becomes a space.
+// oneLine puts a title or a name on one line. Every character that some program shows as the end of a
+// line and every other control character becomes a space.
 func oneLine(s string) string {
-	return strings.NewReplacer("\r", " ", "\n", " ").Replace(s)
+	return strings.Map(func(r rune) rune {
+		if isLineBreak(r) || unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
 }
+
+// isLineBreak reports whether some program ends a line at the character.
+func isLineBreak(r rune) bool {
+	switch r {
+	case '\n', '\v', '\f', '\r', '\x1c', '\x1d', '\x1e', '\u0085', '\u2028', '\u2029':
+		return true
+	}
+	return false
+}
+
+// plainName is a name as a person reads it: on one line and without spaces at the ends.
+func plainName(name string) string { return strings.TrimSpace(oneLine(name)) }
+
+// sameName compares two names as a person reads them, ignoring case.
+func sameName(a, b string) bool { return strings.EqualFold(plainName(a), plainName(b)) }
 
 // escaper marks the characters that could end the place of a text in a line of get_board or
 // get_card. unescapable holds the same ones, the comma of listed and the brackets of linkText.
@@ -128,6 +152,21 @@ func fromListed(s string) string { return fromInline(strings.ReplaceAll(s, `\,`,
 // linkText is a title inside the brackets of a Markdown link.
 func linkText(s string) string {
 	return strings.NewReplacer(`[`, `\[`, `]`, `\]`).Replace(escaper.Replace(oneLine(s)))
+}
+
+// linkAddress is the address of a link as the output prints it. The rule for addresses (PROTOCOL.md
+// §4.3) allows characters that would end the Markdown link or its line, so these are percent-encoded.
+// "(" is one of them because a "(" without its ")" breaks the link as well.
+func linkAddress(address string) string {
+	var b strings.Builder
+	for _, r := range address {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || strings.ContainsRune("()*`", r) {
+			b.WriteString(url.PathEscape(string(r)))
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // unescapeInline takes every escape out, for a name an agent copied from the text.

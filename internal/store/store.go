@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -111,6 +112,7 @@ type LinkVersions struct {
 type Store struct {
 	maxRoomSize atomic.Int64
 	clock       atomic.Pointer[func() time.Time] // when web tokens end (SetClock)
+	doubt       atomic.Bool                      // the clock may be wrong (DoubtClock)
 	dataDir     string
 	log         *slog.Logger
 
@@ -136,8 +138,8 @@ type roomDB struct {
 	memAct    atomic.Int64 // newest activity time seen while open; written to disk at most once a minute
 }
 
-// Open creates the rooms directory and starts the janitor (every minute, closes rooms idle for
-// 5 minutes with no operation in progress).
+// Open creates the rooms directory, removes unfinished rooms and starts the janitor (every minute, closes
+// rooms idle for 5 minutes with no operation in progress).
 func Open(dataDir string, log *slog.Logger) (*Store, error) {
 	abs, err := filepath.Abs(dataDir)
 	if err != nil {
@@ -155,6 +157,7 @@ func Open(dataDir string, log *slog.Logger) (*Store, error) {
 		stop:    make(chan struct{}),
 	}
 	st.SetClock(time.Now)
+	st.removeUnfinished()
 	st.wg.Add(1)
 	go st.janitor()
 	return st, nil
@@ -163,6 +166,11 @@ func Open(dataDir string, log *slog.Logger) (*Store, error) {
 // SetClock sets the clock that decides when a web token ends. The server passes its own, so that
 // both agree on the time.
 func (st *Store) SetClock(now func() time.Time) { st.clock.Store(&now) }
+
+// DoubtClock says whether the clock may be wrong, as it can be after the start of a machine. While it is in
+// doubt, a web token that is only too old by the clock does not work, but it keeps its row and its name,
+// so it works again when the clock is right (P3-REVIEW).
+func (st *Store) DoubtClock(on bool) { st.doubt.Store(on) }
 
 // webTokenLife is how long a web token works after its last use, or after its creation when it was
 // never used (PROTOCOL.md §9.1).
@@ -373,11 +381,50 @@ func dsnFullDisk(path string) string {
 }
 
 // removeRoomFiles removes the room's .db, -wal and -shm; missing files are fine (PROTOCOL.md §8).
-func (st *Store) removeRoomFiles(roomID string) {
-	base := st.roomPath(roomID)
-	for _, p := range []string{base, base + "-wal", base + "-shm"} {
+func (st *Store) removeRoomFiles(roomID string) { st.removeFiles(roomID, st.roomPath(roomID)) }
+
+// removeFiles removes a database file of the room and the files that SQLite keeps beside it.
+func (st *Store) removeFiles(roomID, base string) {
+	for _, p := range []string{base, base + "-wal", base + "-shm", base + "-journal"} {
 		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 			st.log.Warn("remove room file", "room", roomID, "err", err)
 		}
 	}
+}
+
+// newRoomSuffix ends the name of a room file that is not complete yet: CountRooms does not count it, and
+// no request opens it.
+const newRoomSuffix = ".new"
+
+// newRoomRe matches the files of a room that is not complete yet.
+var newRoomRe = regexp.MustCompile(`^[A-Za-z0-9_-]{22}\.db\.new(-wal|-shm|-journal)?$`)
+
+// removeUnfinished removes what a server left that was killed while it made a room. Nobody has a link to
+// such a room. A .db file is never removed for looking empty: what a real room holds can be in its -wal
+// file only. A failure is logged and does not stop the start.
+func (st *Store) removeUnfinished() {
+	dir := filepath.Join(st.dataDir, "rooms")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		st.log.Warn("look for unfinished rooms", "err", err)
+	}
+	for _, e := range entries {
+		if e.IsDir() || !newRoomRe.MatchString(e.Name()) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, e.Name())); err != nil && !os.IsNotExist(err) {
+			st.log.Warn("remove an unfinished room", "err", err)
+		}
+	}
+}
+
+// syncDir makes a new name in the folder survive a power loss. Not every system can do that for a folder;
+// as in SQLite, that is no error.
+func syncDir(dir string) {
+	d, err := os.Open(dir)
+	if err != nil {
+		return
+	}
+	_ = d.Sync()
+	_ = d.Close()
 }

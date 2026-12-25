@@ -60,8 +60,24 @@ type GetCardInput struct {
 	CardID string `json:"cardId" jsonschema:"the card id, as shown by get_board"`
 }
 
-// today is the current date in YYYY-MM-DD (the server's local time zone, like the browser's).
-func (t *Tools) today() string { return t.now().Format("2006-01-02") }
+// today is the current date in YYYY-MM-DD. The bridge runs on the person's own computer and takes its
+// local date, like the browser. A server does not know the time zone of the person, so for a web AI
+// app the date is the one in UTC, and get_board says so (zone).
+func (t *Tools) today() string {
+	now := t.now()
+	if t.web {
+		now = now.UTC()
+	}
+	return now.Format("2006-01-02")
+}
+
+// zone is what get_board prints behind the date of today.
+func (t *Tools) zone() string {
+	if t.web {
+		return " (UTC)"
+	}
+	return ""
+}
 
 // ListBoards answers list_boards.
 func (t *Tools) ListBoards(ctx context.Context, _ ListBoardsInput) (string, error) {
@@ -82,7 +98,7 @@ func (t *Tools) GetBoard(ctx context.Context, in GetBoardInput) (string, error) 
 	if err != nil {
 		return "", clientError(err, t.log)
 	}
-	return boardMarkdown(st, t.id, t.today(), in.IncludeArchived, t.maxText()), nil
+	return boardMarkdown(st, t.id, t.today(), t.zone(), in.IncludeArchived, t.maxText()), nil
 }
 
 // GetCard answers get_card.

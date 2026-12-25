@@ -116,7 +116,7 @@ export function renderFilterBar(
     return b;
   };
   // The controls of the desktop layout. A phone hides them and has the filter sheet (openSheet).
-  const groups = h("div", { class: "filter-groups" });
+  const groups = h("div", "filter-groups");
   groups.append(
     search,
     ...KINDS.map(([kind, label]) => mkButton(kind, label)),
@@ -130,7 +130,7 @@ export function renderFilterBar(
     sort = sortSelect.value as CardSort;
     commit();
   });
-  const sortLabel = h("label", { class: "filter-sort" }, "Sort", sortSelect);
+  const sortLabel = h("label", "filter-sort", "Sort", sortSelect);
   el.append(sortLabel);
 
   const clearBtn = textButton("Clear filters", "filter-clear", () => resetFilter());
@@ -250,7 +250,7 @@ export function renderFilterBar(
       itemButtons.length = 0;
       values = list.map((e) => e.value);
       if (empty !== undefined && list.length === 0) {
-        popup.append(h("p", { class: "menu-empty" }, empty));
+        popup.append(h("p", "menu-empty", empty));
         placeMenu(popup, anchor);
         return;
       }
@@ -261,7 +261,7 @@ export function renderFilterBar(
             role: multi ? "menuitemcheckbox" : "menuitemradio",
             class: "menu-item",
           },
-          e.chip === true ? renderLabelChip({ name: e.label, color: labelColorOf(e.value) }) : h("span", { class: "menu-label" }, e.label),
+          e.chip === true ? renderLabelChip({ name: e.label, color: labelColorOf(e.value) }) : h("span", "menu-label", e.label),
         );
         b.setAttribute("aria-checked", String(e.checked()));
         b.addEventListener("click", () => {
@@ -348,15 +348,15 @@ export function renderFilterBar(
     });
     field.value = filter.text;
     field.addEventListener("input", () => onSearchInput(field));
-    const choices = h("div", { class: "filter-choices" });
-    const show = h("button", { class: "filter-sheet-done" });
+    const choices = h("div", "filter-choices");
+    const show = h("button", "filter-sheet-done");
     const panel = h(
       "div",
       { class: "filter-sheet", role: "dialog", "aria-labelledby": title.id },
-      h("div", { class: "filter-sheet-head" }, title, clearAll, closeBtn),
+      h("div", "filter-sheet-head", title, clearAll, closeBtn),
       field,
       choices,
-      h("div", { class: "filter-sheet-foot" }, show),
+      h("div", "filter-sheet-foot", show),
     );
 
     let chips: { button: HTMLButtonElement; checked: () => boolean }[] = [];
@@ -386,7 +386,7 @@ export function renderFilterBar(
         clear(choices);
         chips = [];
         for (const g of groups) {
-          const row = h("div", { class: "filter-chips" });
+          const row = h("div", "filter-chips");
           for (const e of g.list) {
             if (e.value === "any") continue; // no chip pressed means "Any"
             const b = textButton(e.chip === true ? renderLabelChip({ name: e.label, color: labelColorOf(e.value) }) : e.label, "filter-chip secondary-button", () => {
@@ -398,7 +398,7 @@ export function renderFilterBar(
             chips.push({ button: b, checked: e.checked });
             row.append(b);
           }
-          if (g.list.length === 0) row.append(h("p", { class: "hint" }, g.empty ?? ""));
+          if (g.list.length === 0) row.append(h("p", "hint", g.empty ?? ""));
           const heading = h("h3", { id: `${id}-${g.kind}`, class: "filter-choice-title" }, g.label);
           choices.append(h("div", { role: "group", "aria-labelledby": heading.id }, heading, row));
         }

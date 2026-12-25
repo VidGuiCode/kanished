@@ -31,7 +31,7 @@ export function sectionSender(): SectionSender {
       rerenderPanel();
       return false;
     },
-    errorLine: () => (error === null ? null : h("p", { class: "field-error" }, error)),
+    errorLine: () => (error === null ? null : h("p", "field-error", error)),
     reset,
   };
 }

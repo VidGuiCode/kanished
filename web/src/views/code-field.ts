@@ -90,6 +90,6 @@ export function renderCodeField(): CodeField {
     paint();
   });
   paint();
-  const el = h("div", { class: "code-field" }, h("label", { class: "field-label", for: id }, "Personal code"), input, hint, preview, count, line.el);
+  const el = h("div", "code-field", h("label", { class: "field-label", for: id }, "Personal code"), input, hint, preview, count, line.el);
   return { el, input, read: () => readTyped(input.value), error };
 }

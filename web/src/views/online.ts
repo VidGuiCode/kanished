@@ -125,7 +125,7 @@ export interface AvatarStack {
 // renderAvatarStack renders the header's stack of avatars: the people who are online first, each
 // with a dot, then the other members of the room. onOpen opens the People panel.
 export function renderAvatarStack(session: RoomSession, presence: Presence, o: { onOpen: () => void }): AvatarStack {
-  const el = h("span", { class: "people-stack" });
+  const el = h("span", "people-stack");
   const button = h("button", { class: "people-stack-button", "aria-haspopup": "dialog" });
   const avatars = h("span", { class: "avatar-stack", "aria-hidden": "true" });
   button.append(avatars);
@@ -184,23 +184,23 @@ export function renderAvatarStack(session: RoomSession, presence: Presence, o: {
       avatars.append(avatar);
     }
     if (faces.length > visible.length) {
-      avatars.append(h("span", { class: "avatar people-stack-more" }, `+${String(faces.length - visible.length)}`));
+      avatars.append(h("span", "avatar people-stack-more", `+${String(faces.length - visible.length)}`));
     }
 
     clear(tip);
     if (offline) {
-      tip.append(h("span", { class: "people-tip-head" }, "You are offline"));
+      tip.append(h("span", "people-tip-head", "You are offline"));
     } else if (online.length === 0) {
-      tip.append(h("span", { class: "people-tip-head" }, "No one online"));
+      tip.append(h("span", "people-tip-head", "No one online"));
     } else {
-      tip.append(h("span", { class: "people-tip-head" }, "Online now"));
+      tip.append(h("span", "people-tip-head", "Online now"));
       for (const p of online) {
         tip.append(
-          h("span", { class: "people-tip-entry" }, renderAvatar(p.name, p.memberId), h("span", { class: "people-tip-name" }, onlineLabel(p))),
+          h("span", "people-tip-entry", renderAvatar(p.name, p.memberId), h("span", "people-tip-name", onlineLabel(p))),
         );
       }
     }
-    tip.append(h("span", { class: "people-tip-foot" }, `${countWords(memberCount, "member")} in this room`));
+    tip.append(h("span", "people-tip-foot", `${countWords(memberCount, "member")} in this room`));
   }
 
   render();

@@ -96,16 +96,16 @@ export function renderBoardHeader(
     onOwnerKeySaved?: () => void;
   },
 ): BoardHeader {
-  const el = h("header", { class: "board-header" });
-  const left = h("div", { class: "board-header-left" });
+  const el = h("header", "board-header");
+  const left = h("div", "board-header-left");
   // The words sit in their own element: a phone shows only the arrow and keeps the word as the
   // button's accessible name (P2-FIX-24).
   const allRooms = h(
     "button",
-    { class: "all-rooms-button" },
+    "all-rooms-button",
     headerIcon("chevron-left"),
     renderBrandMark(20),
-    h("span", { class: "all-rooms-text" }, "Rooms"),
+    h("span", "all-rooms-text", "Rooms"),
   );
   // On a phone the arrow is the one way back (P2-FIX-53): from the API tokens page it leads to the
   // board, and only from the board to the rooms.
@@ -120,9 +120,9 @@ export function renderBoardHeader(
     if (toBoard !== null) toBoard();
     else o.navigate("/");
   });
-  const nameEl = h("h1", { class: "board-name" }, session.state.name === "" ? "Unnamed room" : session.state.name);
+  const nameEl = h("h1", "board-name", session.state.name === "" ? "Unnamed room" : session.state.name);
   nameEl.title = nameEl.textContent;
-  const badge = h("span", { class: `role-badge role-${session.role}` }, ROLE_BADGE[session.role]);
+  const badge = h("span", `role-badge role-${session.role}`, ROLE_BADGE[session.role]);
   if (session.role === "view") badge.setAttribute("aria-label", "You have a view-only link");
   left.append(allRooms, h("span", { class: "header-divider", "aria-hidden": "true" }), nameEl, badge);
 
@@ -130,14 +130,14 @@ export function renderBoardHeader(
   // dialog; the small × hides the chip on this device for good, as "Not now" did in the banner it
   // replaces. The menu item "Save owner key" stays and says "Not saved" until the key is saved.
   const ownerKey = session.role === "owner" ? (o.actions.ownerKey ?? null) : null;
-  const chip = h("span", { class: "key-chip" });
+  const chip = h("span", "key-chip");
   if (ownerKey !== null) {
     const open = h(
       "button",
       { class: "key-chip-open", title: OWNER_KEY_HELP },
       renderDot("ember"),
       "Key not saved",
-      h("span", { class: "sr-only" }, `. ${OWNER_KEY_HELP}`),
+      h("span", "sr-only", `. ${OWNER_KEY_HELP}`),
     );
     open.addEventListener("click", () => ownerKey.open());
     const hide = "Hide this reminder on this device";
@@ -151,9 +151,9 @@ export function renderBoardHeader(
     left.append(chip);
   }
 
-  const right = h("div", { class: "board-header-right" });
-  const saveSlot = h("span", { class: "header-save" });
-  const status = h("span", { class: "header-status" });
+  const right = h("div", "board-header-right");
+  const saveSlot = h("span", "header-save");
+  const status = h("span", "header-status");
   // The AI connector state (P3-02, FR-TOKEN-05, OQ-09): nothing while the room was never open to
   // a web AI app, a badge while it is, and a lasting note after the last one lost access. The element stays in the page and is written only when the state changes, so a screen
   // reader hears a change once and a redraw says nothing.
@@ -176,7 +176,7 @@ export function renderBoardHeader(
         { class: active ? "badge badge-ai" : "badge badge-ai-used", title: help },
         active ? renderDot("live") : null,
         text,
-        h("span", { class: "sr-only" }, `. ${help}`),
+        h("span", "sr-only", `. ${help}`),
       ),
     );
   };
@@ -189,7 +189,7 @@ export function renderBoardHeader(
   const stack = renderAvatarStack(session, o.presence, { onOpen: () => o.actions.people() });
 
   const share = textButton(headerIcon("share"), "share-button", () => void openShareDialog(session, { device: o.device, onOwnerKeySaved: o.onOwnerKeySaved }));
-  share.append(h("span", { class: "share-text" }, "Share"));
+  share.append(h("span", "share-text", "Share"));
 
   // The Room menu: one button on the desktop layout, the three-line button on a phone.
   const roomButton = h(
@@ -213,18 +213,18 @@ export function renderBoardHeader(
     const memberId = session.memberId;
     const member = memberId !== null ? getOwn(session.state.members, memberId) : undefined;
     const name = member !== undefined && member.name !== "" ? member.name : (o.device?.memberName ?? "");
-    const head = h("div", { class: "menu-head" });
+    const head = h("div", "menu-head");
     if (name !== "") {
       head.append(
         renderAvatar(name, memberId ?? ""),
-        h("span", { class: "menu-head-words" }, h("strong", { class: "menu-head-name" }, name), h("span", { class: "menu-head-you" }, "You")),
+        h("span", "menu-head-words", h("strong", "menu-head-name", name), h("span", "menu-head-you", "You")),
       );
     } else {
       // A view link has no name (OQ-02).
-      head.append(h("span", { class: "menu-head-words" }, h("strong", { class: "menu-head-name" }, session.role === "view" ? "Viewer" : "You")));
+      head.append(h("span", "menu-head-words", h("strong", "menu-head-name", session.role === "view" ? "Viewer" : "You")));
     }
     // A phone has no room for the role badge in the bar, so the head line carries it.
-    if (phone) head.append(h("span", { class: `role-badge role-${session.role}` }, ROLE_BADGE[session.role]));
+    if (phone) head.append(h("span", `role-badge role-${session.role}`, ROLE_BADGE[session.role]));
     return head;
   };
 
@@ -365,8 +365,8 @@ export function renderBoardHeader(
   phoneButton.addEventListener("click", () => openRoomMenu(phoneButton));
 
   right.append(saveSlot, status, stack.el, share, roomButton, phoneButton);
-  const tabsSlot = h("div", { class: "header-tabs" });
-  const usage = h("div", { class: "board-usage" });
+  const tabsSlot = h("div", "header-tabs");
+  const usage = h("div", "board-usage");
   const updateUsage = (state: BoardState): void => {
     const limits = session.limits;
     const hints: string[] = [];

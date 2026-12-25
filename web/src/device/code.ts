@@ -1,7 +1,8 @@
 // What this browser keeps of the personal code (PROTOCOL.md §9.5), in localStorage under
 // "kanished.code.v1": the code, its own copy of the person's list, the changes that are not in the list
 // yet, and what stays on this device. device/rooms.ts notes every change of a room here before it writes
-// the room, so a closed tab or a lost connection leaves the change for the next sync.
+// the room, so a closed tab or a lost connection leaves the change for the next sync. The functions here that
+// change the store are called only inside inStorage (device/run.ts).
 import { parseMyBoards } from "../crypto/my-boards";
 import type { MyBoards } from "../crypto/my-boards";
 import { newId } from "../crypto/secrets";
@@ -23,6 +24,9 @@ export interface CodeStore {
   next?: string; // a new code that the server has not confirmed: the first one, or one in place of code
   nextAt?: number; // when the last request that makes the first list was sent
   ended?: true; // the server does not have the list any more: code and next are gone, nothing is sent
+  // The code of a list that ended before the person had saved it. The server can be wrong (a clock that jumped, an
+  // old backup), and nobody else has this code, so it stays readable until another code is in use (P3-REVIEW).
+  unsaved?: string;
   refused?: string; // error code: the server refused the last new code, which does not work
   list: MyBoards; // the list as it was at the last sync
   // Changes that are not in the list yet, in the form of a list, but the times mean something else: each
@@ -49,7 +53,7 @@ export function readCode(): CodeStore | null {
   if (!isObject(x)) return null;
   const isText = (v: unknown): v is string | undefined => v === undefined || typeof v === "string";
   if (
-    x.v !== 1 || typeof x.id !== "string" || typeof x.saved !== "boolean" || !isText(x.code) || !isText(x.next) || !isText(x.refused) ||
+    x.v !== 1 || typeof x.id !== "string" || typeof x.saved !== "boolean" || !isText(x.code) || !isText(x.next) || !isText(x.refused) || !isText(x.unsaved) ||
     (x.nextAt !== undefined && !Number.isSafeInteger(x.nextAt)) || (x.ended !== undefined && x.ended !== true) ||
     !Array.isArray(x.only) || !x.only.every((id) => typeof id === "string")
   ) {
@@ -83,8 +87,8 @@ function write(store: CodeStore): void {
   }
 }
 
-// changeCode reads what is stored now, applies change and writes it back, all at once: another tab
-// cannot write in between. When nothing is stored, change gets a store without a code.
+// changeCode reads what is stored now, applies change and writes it back. When nothing is stored, change gets a
+// store without a code. Only inside inStorage no other tab writes in between.
 export function changeCode(change: (store: CodeStore) => void): void {
   const store = readCode() ?? { v: 1, id: newId(8), saved: false, list: EMPTY, todo: EMPTY, only: [] };
   change(store);

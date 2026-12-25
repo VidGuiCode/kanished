@@ -25,7 +25,7 @@ import { renderHold } from "../ui/render-hold";
 import { renderLoading } from "../ui/states";
 import { closeToast, showToast } from "../ui/toast";
 import { renderCodeField } from "./code-field";
-import { CODE_SAVING, codeNotice, listGone, NOT_READY, RELOAD, reloadButton, renderCodeProblem, tryButton } from "./code-notice";
+import { CODE_SAVING, codeNotice, listGone, NOT_READY, RELOAD, reloadButton, renderCodeProblem, tryButton, unsavedCode } from "./code-notice";
 import { renderBrandLine, renderErrorPage } from "./error-page";
 import { countWords } from "./online";
 import { NEW_WORKS, NO_BOARDS, OLD_WORKS, onlyHereText, openNewCode, openSaveCode } from "./save-code";
@@ -168,10 +168,10 @@ function choiceList(choices: Choice[], locked = false): { el: HTMLElement; lock(
     const id = `code-choice-${++choiceSeq}`;
     b.setAttribute("aria-describedby", id);
     const line = h("p", { class: "hint", id }, hint);
-    return name === undefined ? h("div", {}, b, line) : h("div", { class: "code-row" }, h("div", { class: "token-row-main" }, h("strong", { class: "token-row-name" }, name), line), b);
+    return name === undefined ? h("div", {}, b, line) : h("div", "code-row", h("div", "token-row-main", h("strong", "token-row-name", name), line), b);
   });
   lock(locked);
-  return { el: h("div", { class: choices[0]?.name === undefined ? "code-choices" : "code-rows" }, ...rows), lock };
+  return { el: h("div", choices[0]?.name === undefined ? "code-choices" : "code-rows", ...rows), lock };
 }
 
 // renderMyBoards renders the page into root.
@@ -191,11 +191,11 @@ export function renderMyBoards(root: HTMLElement, o: MyBoardsOpts): void {
 
   const isHere = (): boolean => page.isConnected;
   const toStart = (): void => o.navigate("/");
-  const head = (text: string): HTMLElement => h("div", { class: "tokens-head code-head" }, title(text), button("Back to start", "secondary-button", toStart));
+  const head = (text: string): HTMLElement => h("div", "tokens-head code-head", title(text), button("Back to start", "secondary-button", toStart));
 
   function show(...parts: (HTMLElement | null)[]): void {
     entry = null;
-    page.replaceChildren(renderBrandLine(), h("section", { class: "my-boards" }, ...parts));
+    page.replaceChildren(renderBrandLine(), h("section", "my-boards", ...parts));
   }
   const focusTitle = (): void => page.querySelector<HTMLElement>("h2")?.focus();
   // reveal brings a line into view that a phone may not show: what is under way, or why it did not work.
@@ -257,7 +257,7 @@ export function renderMyBoards(root: HTMLElement, o: MyBoardsOpts): void {
         h("p", { role: "status" }, s.problem === null || doing !== "" ? CODE_SAVING : NOT_READY),
         notice === "" ? null : codeNotice(notice),
         s.problem === null ? null : codeNotice(s.problem.message),
-        h("div", { class: "code-actions" }, tryButton(() => void act(CODE_SAVING, syncMyBoards), doing !== ""), button("Enter another code", "secondary-button", () => enter(true))),
+        h("div", "code-actions", tryButton(() => void act(CODE_SAVING, syncMyBoards), doing !== ""), button("Enter another code", "secondary-button", () => enter(true))),
       );
     } else enter(false);
   }
@@ -324,8 +324,8 @@ export function renderMyBoards(root: HTMLElement, o: MyBoardsOpts): void {
     if (only !== "") choices.unshift({ name: "Not added yet", text: "Add to my list", hint: only, pick: () => join(s, home) });
     show(
       head("Your personal code"),
-      s.changing ? null : h("p", { class: "code-lead" }, s.boards === 0 ? NO_BOARDS : `It opens your list of ${countWords(s.boards, "board")} in any browser.`),
-      s.saved ? null : h("p", { class: "code-unsaved" }, renderDot("ember"), "Not saved yet. Nobody can restore a lost code."),
+      s.changing ? null : h("p", "code-lead", s.boards === 0 ? NO_BOARDS : `It opens your list of ${countWords(s.boards, "board")} in any browser.`),
+      s.saved ? null : h("p", "code-unsaved", renderDot("ember"), "Not saved yet. Nobody can restore a lost code."),
       ...notices,
       showCode,
       busy ? h("p", { role: "status" }, doing) : null,
@@ -389,7 +389,7 @@ export function renderMyBoards(root: HTMLElement, o: MyBoardsOpts): void {
     const field = renderCodeField();
     const send = h("button", { type: "submit", "data-focus-key": "code:send" }, "Show my boards");
     const cancel = button("Cancel", "secondary-button", home);
-    const form = h("form", { class: "token-form", novalidate: true }, field.el, h("div", { class: "code-actions" }, send));
+    const form = h("form", { class: "token-form", novalidate: true }, field.el, h("div", "code-actions", send));
     let reloads = false;
     let busy = false;
     const submit = async (): Promise<void> => {
@@ -445,12 +445,13 @@ export function renderMyBoards(root: HTMLElement, o: MyBoardsOpts): void {
         head(isEnded ? "Enter your new code" : "Enter your personal code"),
         instead || notice === "" || notice === messageFor("code_ended") ? null : codeNotice(notice),
         news === "" ? null : codeNotice(news),
+        ...(isEnded ? unsavedCode() : []),
         hasTouchKeyboard() ? h("p", {}, "Easier: on your other device open “Your code”, show the QR code, and scan it with this device's camera.") : null,
       ];
       const below = isEnded
         ? h(
             "div",
-            { class: "code-actions" },
+            "code-actions",
             hasBoards ? button("Save my boards with a new code", "secondary-button", fresh) : null,
             button("Go on without a code", "secondary-button", () => void forget(now.id)),
           )
@@ -539,11 +540,11 @@ export function renderMyBoards(root: HTMLElement, o: MyBoardsOpts): void {
     };
   }
 
-  // arrive ends the way of a code into this browser. all: how many boards it brought, 0 when that is not sure. came:
+  // arrive ends the way of a code into this browser. all: how many boards it brought; none: what to say for 0. came:
   // which code of the list before works. After that the text must not take the entered one for one of those.
-  function arrive(all: number, came = ""): void {
+  function arrive(all: number, none: string, came = ""): void {
     toStart();
-    showToast({ text: came !== "" ? `${came} This browser now uses the code you entered.` : all === 0 ? "This browser uses your code now." : `${countWords(all, "board")} from the code ${all === 1 ? "is" : "are"} in this browser now.`, ...longer(came) });
+    showToast({ text: came !== "" ? `${came} This browser now uses the code you entered.` : all === 0 ? none : `${countWords(all, "board")} from the code ${all === 1 ? "is" : "are"} in this browser now.`, ...longer(came) });
     document.querySelector<HTMLElement>(".device-rooms-open")?.focus();
   }
 
@@ -565,7 +566,7 @@ export function renderMyBoards(root: HTMLElement, o: MyBoardsOpts): void {
       `This code opens ${countWords(boards.length, "board")}.`,
       boards.length > 0 ? [mine, copy, cancel] : [mine, cancel],
       boards.length > 0 ? nameList(boards.map(boardName).sort(compareNames)) : null,
-      byLink ? h("p", { class: "dialog-warning" }, "Did someone else send you this link? Then do not choose “This is my code”: they could open every board you add to it.") : null,
+      byLink ? h("p", "dialog-warning", "Did someone else send you this link? Then do not choose “This is my code”: they could open every board you add to it.") : null,
       boards.length === 0 ? null : h("p", {}, `If you go on, anyone who uses this browser can open ${isOne ? "this board" : "these boards"}.`),
     );
 
@@ -589,7 +590,7 @@ export function renderMyBoards(root: HTMLElement, o: MyBoardsOpts): void {
       const s = codeState();
       const end = (): void => {
         const now = codeState();
-        arrive(now.problem === null ? now.boards : 0, r.came);
+        arrive(now.problem === null ? now.boards : 0, "This browser uses your code now.", r.came); // 0 also when it is not sure
       };
       if (onlyHereText(s.onlyHere) === "") end();
       else join(s, end);
@@ -608,7 +609,7 @@ export function renderMyBoards(root: HTMLElement, o: MyBoardsOpts): void {
       q.run("Copying the boards…");
       const r = await copyBoards(found);
       if (!q.isOpen()) return;
-      if (r.ok) arrive(boards.length);
+      if (r.ok) arrive(r.count, "The boards from the code were in this browser already.");
       else q.stop(r.message);
     };
   }

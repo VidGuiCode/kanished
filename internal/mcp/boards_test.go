@@ -133,7 +133,7 @@ func connectTo(t testing.TB, srv *mcpsdk.Server) *mcpsdk.ClientSession {
 
 func connectBoards(t *testing.T, src mcp.BoardSource, log *bytes.Buffer) *mcpsdk.ClientSession {
 	t.Helper()
-	opts := mcp.Options{Version: "test", Now: fixedNow}
+	opts := mcp.Options{Version: "test", Now: func() time.Time { return time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC) }}
 	if log != nil {
 		opts.Logger = logging.New(log, "debug")
 	}
@@ -183,6 +183,8 @@ var boardTools = map[string]struct {
 
 const ask = "If it is not clear which board is meant, ask the person instead of guessing."
 
+const olderNames = "A board that was renamed can stand here under its older name. "
+
 const allItems = "\n" +
 	"\n- **Website relaunch** (`" + roomA + "`)" +
 	"\n- **Notes** (`" + roomNotes + "`)" +
@@ -191,7 +193,7 @@ const allItems = "\n" +
 	"\n- **Old plan** (`" + roomOld + "`)" +
 	"\n- **Before** (`" + roomMoved + "`)"
 
-const whichBoard = "Which board? Set board to the id or the name of one of these. " + ask + allItems
+const whichBoard = "Which board? Set board to the id or the name of one of these. " + olderNames + ask + allItems
 
 func TestEveryToolChoosesItsBoard(t *testing.T) {
 	if len(boardTools) != 16 {
@@ -244,7 +246,13 @@ func TestEveryToolChoosesItsBoard(t *testing.T) {
 	}
 }
 
-// TestSameAnswerAsOneBoard: below the board line every answer is the one of a server with one board.
+// withZone is the get_board answer of a server with one board as a server for several boards gives it.
+func withZone(board string) string {
+	return strings.Replace(board, " · Today: 2026-11-27 · ", " · Today: 2026-11-27 (UTC) · ", 1)
+}
+
+// TestSameAnswerAsOneBoard: below the board line every answer is the one of a server with one board. Only
+// the date of get_board also has its zone.
 func TestSameAnswerAsOneBoard(t *testing.T) {
 	c := manyBoards(t)
 	many := connectBoards(t, c.list, nil)
@@ -263,6 +271,9 @@ func TestSameAnswerAsOneBoard(t *testing.T) {
 		{"archive_card", map[string]any{"cardId": "c4rd0000001"}},
 	} {
 		want, wantErr := callOn(t, one, call.tool, "", call.args)
+		if call.tool == "get_board" {
+			want = withZone(want)
+		}
 		got, gotErr := callOn(t, many, call.tool, roomA, call.args)
 		if gotErr != wantErr || got != lineA+want {
 			t.Errorf("%s: isError %v\n got %q\nwant %q", call.tool, gotErr, got, lineA+want)
@@ -749,7 +760,7 @@ func TestListSeveralBoards(t *testing.T) {
 		"\n- **twin** (`" + roomTwin2 + "`): read and edit" +
 		"\n- **Old plan** (`" + roomOld + "`): closed, not open to this AI app any more" +
 		"\n- **Before** (`" + roomMoved + "`): read and edit" +
-		"\n\nSet board to one of these ids in the other tools. " + ask
+		"\n\nSet board to one of these ids in the other tools. " + olderNames + ask
 	if text, isErr := callOn(t, cs, "list_boards", "", nil); isErr || text != want {
 		t.Errorf("isError %v\n got %s\nwant %s", isErr, text, want)
 	}
@@ -861,7 +872,7 @@ func TestNullBoardIsMissing(t *testing.T) {
 		t.Errorf("several boards: isError %v %q", isErr, text)
 	}
 	c.list.Entries = c.list.Entries[:1]
-	if text, isErr := callOn(t, connectBoards(t, c.list, nil), "get_board", "", null); isErr || text != lineA+goldenBoard {
+	if text, isErr := callOn(t, connectBoards(t, c.list, nil), "get_board", "", null); isErr || text != lineA+withZone(goldenBoard) {
 		t.Errorf("one entry: isError %v %q", isErr, text)
 	}
 	one := connectTo(t, mcp.NewServer(mcptest.BoardFixture(t), agentID, mcp.Options{Version: "test", Now: fixedNow}))
@@ -1166,5 +1177,33 @@ func TestBoardEntryStaysOutOfLogs(t *testing.T) {
 	logging.New(&log, "debug").Info("entry", "board", mcp.BoardEntry{ID: roomA, Name: "Website relaunch"})
 	if strings.Contains(log.String(), "relaunch") || strings.Contains(log.String(), roomA) {
 		t.Fatalf("log: %s", log.String())
+	}
+}
+
+// TestTodayOnAServer: a server for web AI apps takes the date in UTC and says so, whatever its own zone
+// is. The bridge takes the local date of its computer.
+func TestTodayOnAServer(t *testing.T) {
+	f := mcptest.BoardFixture(t)
+	ana(t, f, events.TypeCardUpdated, `{"cardId":"c4rd0000002","dueDate":"2026-12-25"}`)
+	c := newConnection(mcp.BoardEntry{ID: roomA, Name: "Website relaunch", Rights: "read"})
+	c.add(f, roomA, mcptest.FixtureToken, "read")
+	newYork := time.FixedZone("New York", -5*60*60)
+	for _, tc := range []struct {
+		now         time.Time
+		web, bridge string
+		late        bool // overdue on the server
+	}{
+		{time.Date(2026, 12, 25, 18, 0, 0, 0, newYork), "Today: 2026-12-25 (UTC) ·", "Today: 2026-12-25 ·", false},
+		{time.Date(2026, 12, 25, 20, 0, 0, 0, newYork), "Today: 2026-12-26 (UTC) ·", "Today: 2026-12-25 ·", true},
+	} {
+		opts := mcp.Options{Version: "test", Now: func() time.Time { return tc.now }}
+		web, _ := callOn(t, connectTo(t, mcp.NewBoardsServer(c.list, opts)), "get_board", "", nil)
+		if !strings.Contains(web, tc.web) || strings.Contains(web, "due 2026-12-25 (overdue)") != tc.late {
+			t.Errorf("web at %v:\n%s", tc.now, web)
+		}
+		bridge, _ := callOn(t, connectTo(t, mcp.NewServer(f, agentID, opts)), "get_board", "", nil)
+		if !strings.Contains(bridge, tc.bridge) || strings.Contains(bridge, "due 2026-12-25 (overdue)") {
+			t.Errorf("bridge at %v:\n%s", tc.now, bridge)
+		}
 	}
 }

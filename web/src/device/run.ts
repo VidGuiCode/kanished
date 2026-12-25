@@ -8,6 +8,7 @@ import { DeviceError } from "./errors";
 // MAX_RETRIES is how often a change is made again after another device changed the list.
 const MAX_RETRIES = 5;
 const LOCK_WAIT_MS = 30_000;
+const STORAGE_WAIT_MS = 5_000;
 
 // Failure says why an operation did not work. roomId is the board it happened on; unsure: it may have
 // worked all the same, because the server's answer is missing.
@@ -49,10 +50,11 @@ export function isOffline(err: unknown): boolean {
   return code === "network" || code === "timeout";
 }
 
-// quietly runs a write to this browser's storage whose failure changes nothing for the person.
-export function quietly(work: () => void): void {
+// quietly runs a write to this browser's storage whose failure changes nothing for the person. Work that does
+// not wait is done when quietly returns, also without an await.
+export async function quietly(work: () => unknown): Promise<void> {
   try {
-    work();
+    await work();
   } catch {
     // the next visit finds the work again
   }
@@ -82,15 +84,15 @@ export async function retry(attempt: () => Promise<void>): Promise<void> {
   }
 }
 
-type LockName = "kanished.ai" | "kanished.code";
+type LockName = "kanished.ai" | "kanished.code" | "kanished.storage";
 
 const queues = new Map<LockName, Promise<unknown>>();
 
-// oneAtATime waits until no other operation with this lock runs in any tab of this browser; after 30
-// seconds it throws busy. The browser gives the lock back when a tab closes, so a step that is stored
+// oneAtATime waits until no other operation with this lock runs in any tab of this browser; after waitMs
+// it throws busy. The browser gives the lock back when a tab closes, so a step that is stored
 // while nobody has the lock was left behind. Every browser that can open a board has these locks;
 // without them only this page is in line. An operation that needs both locks takes "kanished.ai" first.
-export async function oneAtATime<T>(name: LockName, busy: string, work: () => Promise<T>): Promise<T> {
+export async function oneAtATime<T>(name: LockName, busy: string, work: () => Promise<T>, waitMs = LOCK_WAIT_MS): Promise<T> {
   const locks = (navigator as Partial<Navigator>).locks;
   if (locks === undefined) {
     const next = (queues.get(name) ?? Promise.resolve()).then(work);
@@ -98,7 +100,7 @@ export async function oneAtATime<T>(name: LockName, busy: string, work: () => Pr
     return next;
   }
   const wait = new AbortController();
-  const timer = setTimeout(() => wait.abort(), LOCK_WAIT_MS);
+  const timer = setTimeout(() => wait.abort(), waitMs);
   try {
     return await locks.request(name, { signal: wait.signal }, () => {
       clearTimeout(timer);
@@ -109,4 +111,27 @@ export async function oneAtATime<T>(name: LockName, busy: string, work: () => Pr
   } finally {
     clearTimeout(timer);
   }
+}
+
+// inStorage runs work while no other tab changes what this browser keeps: the rooms, the code and the AI apps.
+// A tab reads localStorage from a copy of its own that can be some milliseconds old, so of two tabs that read,
+// change and write at the same moment one would lose its change (P3-REVIEW). Every function that changes one of
+// the three and returns no promise is called only in here; one that returns a promise comes here by itself.
+//
+// This is the innermost lock: work does not wait for anything, so it takes no other lock and sends no request.
+// When there is no lock to get, work runs without it: the browser has none, it blocks them together with the
+// storage, or a tab that sleeps has it. A board has to open then too.
+export async function inStorage<T>(work: () => T): Promise<T> {
+  let began = false;
+  if ((navigator as Partial<Navigator>).locks !== undefined) {
+    try {
+      return await oneAtATime("kanished.storage", "", async () => {
+        began = true;
+        return work();
+      }, STORAGE_WAIT_MS);
+    } catch (err) {
+      if (began) throw err;
+    }
+  }
+  return work();
 }

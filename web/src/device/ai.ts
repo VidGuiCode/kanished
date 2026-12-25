@@ -34,14 +34,14 @@ import { encryptPayload } from "../model/codec";
 import { wellFormed } from "../model/json";
 import { MAX_MEMBER_NAME, MAX_ROOM_NAME, T_MEMBER_JOINED } from "../model/types";
 import { codePoints, cut } from "../model/validate";
-import { changeAiStore, dropStep, nextAt, readAiStore, saveStep, stepsForList, takeSecret } from "./ai-store";
+import { changeAiStore, changeApps, dropStep, nextAt, readAiStore, saveStep, stepsForList, takeSecret } from "./ai-store";
 import type { AiStep, AiStore, KnownBoard } from "./ai-store";
 import { changeCode, noteChange, readCode, staysHere, useOf } from "./code";
 import { hasApp, syncList } from "./code-sync";
 import { DeviceError } from "./errors";
 import { getRoom } from "./rooms";
 import type { DeviceRoom } from "./rooms";
-import { Again, codeOf, failure, isConflict, isOffline, oneAtATime, quietly, refused, retry } from "./run";
+import { Again, codeOf, failure, inStorage, isConflict, isOffline, oneAtATime, quietly, refused, retry } from "./run";
 import type { Failure } from "./run";
 
 export { watchAiStore as watchAiApps } from "./ai-store";
@@ -127,6 +127,21 @@ export function mayAllow(room: DeviceRoom): boolean {
   return room.role === "owner" && room.host === location.origin;
 }
 
+// mayEnd reports whether this browser has a link of a board that may end the access of an AI app there.
+export function mayEnd(roomId: string): boolean {
+  return linkOf(roomId, "edit") !== null;
+}
+
+// appsOn returns the names of the connected AI apps that have a board, as far as this browser knows.
+export function appsOn(roomId: string): string[] {
+  const names: string[] = [];
+  void quietly(() => {
+    const { ai, known } = readAiStore();
+    for (const a of ai) if (a.off !== true && known[a.c]?.some((b) => b.r === roomId)) names.push(a.n || DEFAULT_NAME);
+  });
+  return names;
+}
+
 // readAiApp reads the boards of an AI app and asks every board what the app may do there. That is no
 // use of a board: its timer goes on. A board that cannot be checked does not fail the others.
 export async function readAiApp(id: string, api = new ApiClient()): Promise<{ ok: true; app: AiAppState } | AiFailure> {
@@ -150,6 +165,9 @@ export async function readAiApp(id: string, api = new ApiClient()): Promise<{ ok
     // only when its token is surely closed. A tab that closed in between can have left it open.
     const removed = (b: AiBoard): boolean => steps.some((s) => s.do === "remove" && s.r === b.r && s.t === b.t);
     const boards = checked.filter(({ b, board }) => !(isOver(board) && removed(b))).map(({ board }) => board);
+    // A token that was revoked on its board: the app has that board no more (appsOn).
+    const over = new Set(checked.filter(({ board }) => isOver(board)).map(({ b }) => b.t));
+    if (over.size > 0) await quietly(() => changeApps(({ known }) => void (known[id] = (known[id] ?? []).filter((b) => !over.has(b.t)))));
     return { ok: true, app: { ...base, gone: false, lastUsedDay: info.lastUsedDay, tokenUnseen, boards } };
   } catch (err) {
     return failure(err);
@@ -201,7 +219,7 @@ export function connectAiApp(
     const c = newId(16);
     const x = newSecret();
     const step: StepOf<"connect"> = { id: newId(8), do: "connect", c, at: Date.now(), x: b64u(x) };
-    changeAiStore((store) => {
+    await changeApps((store) => {
       if (store.ai.filter((a) => a.off !== true).length >= MAX_AI) throw new DeviceError("ai_full");
       store.steps.push(step);
     });
@@ -219,7 +237,7 @@ export function connectAiApp(
       };
       step.sent = true;
       step.at = Date.now();
-      saveStep(step);
+      await saveStep(step);
       const client = api.withSecret(await aiAuth(x));
       await client.createAiConnection(body).catch(async (err: unknown) => {
         if (refused(err)) delete step.sent;
@@ -227,13 +245,15 @@ export function connectAiApp(
         throw err;
       });
       // One that opens a board which stays on this device stays here too, before any sync can see it.
-      if (boards.some((b) => staysHere(b.roomId))) changeCode((s) => void s.only.push(c));
-      changeAiStore((store) => {
-        const at = Date.now();
-        store.ai.push({ c, x: [at, b64u(x)], n: cut(input.name, MAX_ROOM_NAME), u: address, at });
-        store.known[c] = list.boards.map(({ r, t, n }) => ({ r, t, n }));
-        store.steps = store.steps.filter((s) => s.c !== c);
-        store.steps.push({ id: newId(8), do: "new-token", c, at, m: body.mine }); // nobody has seen it yet
+      await inStorage(() => {
+        if (boards.some((b) => staysHere(b.roomId))) changeCode((s) => void s.only.push(c));
+        changeAiStore((store) => {
+          const at = Date.now();
+          store.ai.push({ c, x: [at, b64u(x)], n: cut(input.name, MAX_ROOM_NAME), u: address, at });
+          store.known[c] = list.boards.map(({ r, t, n }) => ({ r, t, n }));
+          store.steps = store.steps.filter((s) => s.c !== c);
+          store.steps.push({ id: newId(8), do: "new-token", c, at, m: body.mine }); // nobody has seen it yet
+        });
       });
       noteChange();
       return { id: c, token };
@@ -263,7 +283,7 @@ export function setAiBoard(id: string, roomId: string, access: AiAccess, api = n
           // The board is in the list: by this browser before, or by another device a moment ago. When
           // its token still works, that one stays and only its rights change.
           if (await setRights(api, own, now.t, access)) {
-            keepToken(id, now);
+            await keepToken(id, now);
             await settle(made, (s) => takeBack(api, s));
             add.board = null;
             return null;
@@ -281,7 +301,7 @@ export function setAiBoard(id: string, roomId: string, access: AiAccess, api = n
       const closed = await settle(made, (s) => takeBack(api, s));
       throw add.sent && !closed ? unsure(err, roomId) : err;
     }
-    if (add.board !== null) for (const s of made) quietly(() => dropStep(s));
+    if (add.board !== null) for (const s of made) await quietly(() => dropStep(s));
     return {};
   });
 }
@@ -294,7 +314,7 @@ export function setAiRights(id: string, roomId: string, access: AiAccess, api = 
     const { list } = await openForChange(api, id);
     const board = list.boards.find((b) => b.r === roomId);
     if (board === undefined || !(await setRights(api, own, board.t, access))) throw new DeviceError("ai_board_closed", { roomId });
-    keepToken(id, board);
+    await keepToken(id, board);
     return {};
   });
 }
@@ -316,13 +336,11 @@ export function removeAiBoard(id: string, roomId: string, api = new ApiClient())
     const { board } = found;
     if (board === undefined) return { later: false };
     const step: StepOf<"remove"> = { id: newId(8), do: "remove", c: id, at: Date.now(), r: roomId, n: board.n, t: board.t };
-    quietly(() => { // a browser that cannot save can still end access
-      changeAiStore((store) => {
-        // Another token that was made for this board and is not in the list has to end too.
-        for (const s of store.steps) if (s.do === "token" && s.c === id && s.r === roomId && s.t !== board.t) s.end = true;
-        store.steps.push(step);
-      });
-    });
+    await quietly(() => changeApps((store) => { // a browser that cannot save can still end access
+      // Another token that was made for this board and is not in the list has to end too.
+      for (const s of store.steps) if (s.do === "token" && s.c === id && s.r === roomId && s.t !== board.t) s.end = true;
+      store.steps.push(step);
+    }));
     let closed: boolean | undefined;
     let reopened: boolean;
     try {
@@ -331,11 +349,11 @@ export function removeAiBoard(id: string, roomId: string, api = new ApiClient())
     } catch (err) {
       if (closed === true) return { later: true };
       if (closed === undefined) {
-        quietly(() => dropStep(step)); // the board is still open, and the person is told so
+        await quietly(() => dropStep(step)); // the board is still open, and the person is told so
         throw err;
       }
       // Its token stays open, and it can have left the list all the same: it is named from now on.
-      quietly(() => endRemoval(step, false));
+      await quietly(() => endRemoval(step, false));
       throw unsure(err, roomId);
     }
     if (reopened) throw unsure(new DeviceError("conflict"), roomId); // it is open again with another token
@@ -360,7 +378,7 @@ export function newAiAppToken(id: string, api = new ApiClient()): Promise<AiResu
         if (now?.x !== b64u(x)) {
           now = made.now = await newKeys(id, x); // again when another browser replaced the secret meanwhile
           step.m = now.keys.mine;
-          saveStep(step);
+          await saveStep(step);
         }
         const body = { ...now.keys, ifVersion: info.version, list: await now.sealList(list) };
         await write(client.replaceAiToken(body).catch((err: unknown) => {
@@ -370,26 +388,22 @@ export function newAiAppToken(id: string, api = new ApiClient()): Promise<AiResu
       });
     } catch (err) {
       if (!sure) throw unsure(err);
-      quietly(() => dropStep(step));
+      await quietly(() => dropStep(step));
       throw err;
     }
-    quietly(() => {
-      changeAiStore((store) => {
-        store.steps = store.steps.filter((s) => s.do !== "new-token" || s.c !== id || s.id === step.id);
-      });
-    });
+    await quietly(() => changeApps((store) => {
+      store.steps = store.steps.filter((s) => s.do !== "new-token" || s.c !== id || s.id === step.id);
+    }));
     return { token: made.now?.token ?? "" };
   });
 }
 
 // aiTokenShown says that the person sees the token of an AI app now. Until then the next visit says that
-// it was never shown (AiAppState.tokenUnseen).
-export function aiTokenShown(id: string): void {
-  quietly(() => {
-    changeAiStore((store) => {
-      store.steps = store.steps.filter((s) => s.do !== "new-token" || s.c !== id);
-    });
-  });
+// it was never shown (AiAppState.tokenUnseen). A page that leaves for another website waits for it.
+export function aiTokenShown(id: string): Promise<void> {
+  return quietly(() => changeApps((store) => {
+    store.steps = store.steps.filter((s) => s.do !== "new-token" || s.c !== id);
+  }));
 }
 
 // disconnectAiApp ends an AI app: every board is closed, then the connection is deleted. A board that
@@ -435,7 +449,7 @@ export function finishAiSteps(api = new ApiClient(), end = false): Promise<AiRes
       const tokens = steps.filter((s) => s.do === "token");
       for (const s of tokens) s.end = true;
       // Kept for the next visit, but a browser that cannot save can still end access.
-      quietly(() => changeAiStore((store) => void (store.steps = store.steps.map((s) => tokens.find((t) => t.id === s.id) ?? s))));
+      await quietly(() => changeApps((store) => void (store.steps = store.steps.map((s) => tokens.find((t) => t.id === s.id) ?? s))));
     }
     steps.sort((a, b) => order.indexOf(a.do) - order.indexOf(b.do));
     if (await finishSteps(api, steps)) noteChange();
@@ -463,7 +477,7 @@ export async function finishForList(api: ApiClient): Promise<boolean> {
   };
   let changed = false;
   let idle = true; // nothing to do, or it cannot be read
-  quietly(() => (idle = open().length === 0));
+  void quietly(() => (idle = open().length === 0));
   if (idle) return false;
   await run(async () => {
     changed = await finishSteps(api, open());
@@ -473,12 +487,10 @@ export async function finishForList(api: ApiClient): Promise<boolean> {
 }
 
 // forgetAiLeft stops naming a board that this browser cannot close, when the person says so.
-export function forgetAiLeft(left: AiLeft): void {
-  quietly(() => {
-    changeAiStore((store) => {
-      store.steps = store.steps.filter((s) => s.do !== "token" || s.c !== left.connectionId || s.r !== left.roomId);
-    });
-  });
+export function forgetAiLeft(left: AiLeft): Promise<void> {
+  return quietly(() => changeApps((store) => {
+    store.steps = store.steps.filter((s) => s.do !== "token" || s.c !== left.connectionId || s.r !== left.roomId);
+  }));
 }
 
 // ---- The list of a connection ------------------------------------------------------------------
@@ -511,7 +523,8 @@ async function findConnection(api: ApiClient, id: string): Promise<Found> {
   const planned = readAiStore().steps.find((s) => s.do === "new-secret" && s.c === id);
   if (planned?.do === "new-secret" && (found = await findWith(api, planned.x)) !== null) {
     const { mine } = found.info;
-    quietly(() => takeSecret(id, planned.x, mine));
+    const { x } = planned;
+    await quietly(() => inStorage(() => takeSecret(id, x, mine)));
     noteChange();
     return found;
   }
@@ -582,12 +595,12 @@ async function openList(id: string, found: Found): Promise<Opened> {
 // is a help for later: no operation, least of all one that ends access, fails because it cannot be saved.
 async function openForChange(api: ApiClient, id: string): Promise<Opened> {
   const opened = await openConnection(api, id);
-  quietly(() => saveKnown(id, opened.list.boards));
+  await quietly(() => saveKnown(id, opened.list.boards));
   return opened;
 }
 
-function saveKnown(c: string, boards: KnownBoard[]): void {
-  changeAiStore((store) => {
+function saveKnown(c: string, boards: KnownBoard[]): Promise<void> {
+  return changeApps((store) => {
     store.known[c] = boards.map(({ r, t, n }) => ({ r, t, n }));
   });
 }
@@ -609,7 +622,7 @@ async function changeList(
     if (boards === null) return;
     const blob = await sealList(listKey, id, { ...list, boards });
     await write(client.replaceAiList({ ifVersion: info.version, list: blob }));
-    quietly(() => saveKnown(id, boards));
+    await quietly(() => saveKnown(id, boards));
   });
 }
 
@@ -718,17 +731,17 @@ async function openBoard(
   const secretHash = await hashSecret(secret);
   const n = cut(room.name, MAX_ROOM_NAME);
   const step: StepOf<"token"> = { id: newId(8), do: "token", c, at: Date.now(), r: roomId, n, t: "", b: nameBlob };
-  saveStep(step);
+  await saveStep(step);
   made.push(step);
-  const answer = client.createToken(roomId, { secretHash, kind: "web", rights: access, nameBlob }).catch((err: unknown) => {
+  const answer = client.createToken(roomId, { secretHash, kind: "web", rights: access, nameBlob }).catch(async (err: unknown) => {
     if (refused(err)) {
       made.splice(made.indexOf(step), 1); // there is no token
-      quietly(() => dropStep(step));
+      await quietly(() => dropStep(step));
     }
     throw err;
   });
   step.t = (await onBoard(roomId, answer)).tokenId;
-  saveStep(step);
+  await saveStep(step);
   // Who announces it: this person, or the token itself when they never set a name on this board.
   const memberId = `tok_${step.t}`;
   const payload = { v: 1, type: T_MEMBER_JOINED, by: room.joined ? room.memberId : memberId, at: Date.now(), data: { memberId, name, kind: "agent" } };
@@ -775,11 +788,10 @@ async function settle<S extends AiStep>(steps: readonly S[], finish: (step: S) =
     try {
       const done = await finish(step);
       all = all && done;
-      if (done) dropStep(step);
-      else saveStep(step);
+      await (done ? dropStep(step) : saveStep(step));
     } catch (err) {
       all = false;
-      quietly(() => saveStep(step));
+      await quietly(() => saveStep(step));
       if (isOffline(err)) return false;
     }
   }
@@ -788,9 +800,9 @@ async function settle<S extends AiStep>(steps: readonly S[], finish: (step: S) =
 
 // keepToken ends the steps that would close the token of a board again. The person has just opened that
 // board, so an earlier try that was not finished must not close it on the next visit.
-function keepToken(c: string, board: { r: string; t: string }): void {
+async function keepToken(c: string, board: { r: string; t: string }): Promise<void> {
   if (readAiStore().steps.some((s) => isStepOf(s, c, board))) {
-    changeAiStore((store) => {
+    await changeApps((store) => {
       store.steps = store.steps.filter((s) => !isStepOf(s, c, board));
     });
   }
@@ -887,14 +899,14 @@ async function takeFromList(api: ApiClient, step: StepOf<"remove">, closed: bool
   } catch (err) {
     if (codeOf(err) !== "ai_gone") throw err; // else there is no list any more
   }
-  endRemoval(step, closed);
+  await endRemoval(step, closed);
   return reopened;
 }
 
 // endRemoval ends a "remove" step and what earlier tries left for the same token. One "token" step names
 // the token when it could not be closed.
-function endRemoval(step: StepOf<"remove">, closed: boolean): void {
-  changeAiStore((store) => {
+function endRemoval(step: StepOf<"remove">, closed: boolean): Promise<void> {
+  return changeApps((store) => {
     store.steps = store.steps.filter((s) => !isStepOf(s, step.c, step));
     if (!closed) store.steps.push(openToken(step.c, step));
   });
@@ -922,9 +934,9 @@ async function renewSecret(api: ApiClient, step: StepOf<"new-secret">): Promise<
       if (b64u(present) === secret) return; // done, only the answer got lost
       const mine = await sealListKey(await importKey(await aiOwnerKey(x)), c, "ai-owner-key", raw);
       step.m = info.mine;
-      saveStep(step);
+      await saveStep(step);
       await write(client.replaceAiSecret({ ifVersion: info.version, newAuthHash: await hashSecret(await aiAuth(x)), mine }));
-      takeSecret(c, secret, mine);
+      await inStorage(() => takeSecret(c, secret, mine));
     });
   } catch (err) {
     if (codeOf(err) !== "ai_gone") throw err;
@@ -963,13 +975,14 @@ async function disconnect(api: ApiClient, step: StepOf<"disconnect">, remove = f
       let boards: KnownBoard[] = readAiStore().known[c] ?? [];
       if (found !== null) {
         try {
-          boards = (await openList(c, found)).list.boards;
-          quietly(() => saveKnown(c, boards));
+          const { list } = await openList(c, found);
+          boards = list.boards;
+          await quietly(() => saveKnown(c, list.boards));
         } catch {
           // a list that does not open: the boards that this browser saw last are closed
         }
       }
-      quietly(() => saveStep(step)); // a browser that cannot save can still end access
+      await quietly(() => saveStep(step)); // a browser that cannot save can still end access
       for (const b of boards.filter(({ t }) => !tried.has(t))) {
         tried.add(b.t);
         const closed = !offline && (await closeToken(api, b.r, b.t).catch((err: unknown) => {
@@ -981,11 +994,11 @@ async function disconnect(api: ApiClient, step: StepOf<"disconnect">, remove = f
       allTried = true;
       if (found === null) return;
       step.x = b64u(found.x);
-      quietly(() => saveStep(step));
-      await inRecord(found.client.deleteAiConnection(found.info.version)).catch((err: unknown) => {
+      await quietly(() => saveStep(step));
+      await inRecord(found.client.deleteAiConnection(found.info.version)).catch(async (err: unknown) => {
         if (refused(err) || isConflict(err)) {
           delete step.x;
-          quietly(() => saveStep(step));
+          await quietly(() => saveStep(step));
         }
         // Another browser can have replaced the secret just now: reading again decides that too.
         throw isConflict(err) || codeOf(err) === "ai_gone" ? new Again(err) : err;
@@ -993,16 +1006,16 @@ async function disconnect(api: ApiClient, step: StepOf<"disconnect">, remove = f
     });
   } catch (err) {
     if (allTried && open.length === 0 && !isConflict(err)) return "later";
-    if (open.length > 0) quietly(() => changeAiStore((store) => addOpen(store, open)));
+    if (open.length > 0) await quietly(() => changeApps((store) => addOpen(store, open)));
     throw err;
   }
   // The list has the app as before, also one whose answer is still missing: it must not bring it back here.
   if (gone && remove) {
-    quietly(() => {
+    await quietly(() => inStorage(() => {
       if (useOf(readCode()) !== "off" && !staysHere(c)) changeCode((s) => void s.only.push(c));
-    });
+    }));
   }
-  changeAiStore((store) => {
+  await changeApps((store) => {
     if (!gone) store.ai = store.ai.map((a) => (a.c === c && a.off !== true ? { ...a, off: true, at: nextAt(a) } : a));
     else if (remove) store.ai = store.ai.filter((a) => a.c !== c);
     else store.steps = store.steps.filter((s) => s.do !== "disconnect" || s.c !== c);
@@ -1014,7 +1027,7 @@ async function disconnect(api: ApiClient, step: StepOf<"disconnect">, remove = f
 // leftOpen returns the boards that may still be open to an AI app although no list should have them.
 export function leftOpen(): AiLeft[] {
   const left = new Map<string, AiLeft>();
-  quietly(() => {
+  void quietly(() => {
     for (const s of readAiStore().steps) {
       if (s.do !== "token" || s.none === true) continue;
       const { name } = boardOf(s, "unknown");

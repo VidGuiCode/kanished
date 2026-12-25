@@ -128,17 +128,24 @@ export function draftOf(s: BoardState): BoardState {
   return next;
 }
 
-// insertAfter inserts id into a new array per PROTOCOL.md §4.5 rule 5: after null at index 0,
+// insertItemAfter inserts item into a new array per PROTOCOL.md §4.5 rule 5: after null at index 0,
 // directly after the reference when found, at the end when the reference is missing.
-export function insertAfter(list: readonly string[], id: string, after: string | null): string[] {
+function insertItemAfter<T>(list: readonly T[], item: T, after: string | null, idOf: (item: T) => string): T[] {
   let idx = 0;
   if (after !== null) {
-    idx = list.length;
-    const i = list.indexOf(after);
-    if (i >= 0) idx = i + 1;
+    const i = list.findIndex((other) => idOf(other) === after);
+    idx = i >= 0 ? i + 1 : list.length;
   }
-  return [...list.slice(0, idx), id, ...list.slice(idx)];
+  return [...list.slice(0, idx), item, ...list.slice(idx)];
 }
+
+// insertAfter is insertItemAfter for a list of ids.
+export function insertAfter(list: readonly string[], id: string, after: string | null): string[] {
+  return insertItemAfter(list, id, after, (other) => other);
+}
+
+const columnIdOf = (c: Column): string => c.columnId;
+const itemIdOf = (it: ChecklistItem): string => it.itemId;
 
 // removeID returns a new array without id.
 function removeID(list: readonly string[], id: string): string[] {
@@ -169,16 +176,6 @@ function setColumn(s: BoardState, id: string, mutate: (c: Column) => void): bool
   return true;
 }
 
-// setCard replaces the card with id by a copy with the mutation applied; false when missing.
-function setCard(s: BoardState, id: string, mutate: (c: Card) => void): boolean {
-  const c = getOwn(s.cards, id);
-  if (!c) return false;
-  const nc: Card = { ...c, history: [...c.history] };
-  mutate(nc);
-  s.cards[id] = nc;
-  return true;
-}
-
 // historyEntry builds an entry with the optional context fields set only when defined.
 function historyEntry(env: Envelope, p: Payload, cardId?: string, columnId?: string): HistoryEntry {
   const e: HistoryEntry = { seq: env.seq, type: p.type, by: p.by, at: env.ts };
@@ -199,6 +196,29 @@ function auditEntry(env: Envelope, p: Payload, cardId?: string, columnId?: strin
 function pushCapped<T>(list: readonly T[], item: T, cap: number): T[] {
   const out = [...list, item];
   return out.length > cap ? out.slice(out.length - cap) : out;
+}
+
+// removeFromColumn takes the card out of the list of its column, if that column still exists.
+function removeFromColumn(s: BoardState, columnId: string, cardID: string): void {
+  setColumn(s, columnId, (col) => {
+    col.cards = removeID(col.cards, cardID);
+  });
+}
+
+// Applied is what became of an event: whether it fitted the board, and the card and column it names.
+type Applied = { ok: boolean; cardID?: string; columnID?: string };
+
+// editCard applies an event to the card it names: mutate changes a copy, and the event joins the
+// card's history. mutate returns false for an event that does not fit the card, which stays as it was.
+function editCard(s: BoardState, env: Envelope, p: Payload, mutate: (c: Card) => boolean): Applied {
+  const cardID = p.data.cardId as string;
+  const card = getOwn(s.cards, cardID);
+  if (!card) return { ok: false };
+  const next = { ...card };
+  if (!mutate(next)) return { ok: false };
+  next.history = pushCapped(card.history, historyEntry(env, p, cardID), MAX_HISTORY_PER_CARD);
+  s.cards[cardID] = next;
+  return { ok: true, cardID };
 }
 
 // apply applies one event to the state in seq order (PROTOCOL.md §4.5). A duplicate seq returns
@@ -230,121 +250,93 @@ export function applyToDraft(next: BoardState, env: Envelope, payload: unknown):
     next.ignored += 1;
     return false;
   }
-  let cardID: string | undefined;
-  let columnID: string | undefined;
-  let ok = false;
+  let result: Applied;
   try {
-    switch (p.type) {
-      case T_ROOM_CREATED:
-        ok = applyRoomCreated(next, env, p);
-        break;
-      case T_ROOM_RENAMED:
-        ok = applyRoomRenamed(next, env, p);
-        break;
-      case T_MEMBER_JOINED:
-        ok = applyMemberJoined(next, p);
-        break;
-      case T_MEMBER_RENAMED:
-        ok = applyMemberRenamed(next, p);
-        break;
-      case T_COLUMN_CREATED:
-        ({ ok, columnID } = applyColumnCreated(next, p));
-        break;
-      case T_COLUMN_RENAMED:
-        ({ ok, columnID } = applyColumnRenamed(next, p));
-        break;
-      case T_COLUMN_MOVED:
-        ({ ok, columnID } = applyColumnMoved(next, p));
-        break;
-      case T_COLUMN_UPDATED:
-        ({ ok, columnID } = applyColumnUpdated(next, p));
-        break;
-      case T_COLUMN_DELETED:
-        ({ ok, columnID } = applyColumnDeleted(next, env, p));
-        break;
-      case T_CARD_CREATED:
-        ({ ok, cardID, columnID } = applyCardCreated(next, env, p));
-        break;
-      case T_CARD_MOVED:
-        ({ ok, cardID, columnID } = applyCardMoved(next, env, p));
-        break;
-      case T_CARD_UPDATED:
-        ({ ok, cardID } = applyCardUpdated(next, env, p));
-        break;
-      case T_CARD_ARCHIVED:
-        ({ ok, cardID } = applyCardArchived(next, env, p));
-        break;
-      case T_CARD_RESTORED:
-        ({ ok, cardID } = applyCardRestored(next, env, p));
-        break;
-      case T_CARD_DELETED:
-        ({ ok, cardID } = applyCardDeleted(next, p));
-        break;
-      case T_CARD_ASSIGNED:
-        ({ ok, cardID } = applyCardAssigned(next, env, p));
-        break;
-      case T_CARD_UNASSIGNED:
-        ({ ok, cardID } = applyCardUnassigned(next, env, p));
-        break;
-      case T_LABEL_CREATED:
-        ok = applyLabelCreated(next, p);
-        break;
-      case T_LABEL_UPDATED:
-        ok = applyLabelUpdated(next, p);
-        break;
-      case T_LABEL_DELETED:
-        ok = applyLabelDeleted(next, p);
-        break;
-      case T_CARD_LABELED:
-        ({ ok, cardID } = applyCardLabeled(next, env, p));
-        break;
-      case T_CARD_UNLABELED:
-        ({ ok, cardID } = applyCardUnlabeled(next, env, p));
-        break;
-      case T_LINK_ADDED:
-        ({ ok, cardID } = applyLinkAdded(next, env, p));
-        break;
-      case T_LINK_DELETED:
-        ({ ok, cardID } = applyLinkDeleted(next, env, p));
-        break;
-      case T_DEPENDENCY_ADDED:
-        ({ ok, cardID } = applyDependencyAdded(next, env, p));
-        break;
-      case T_DEPENDENCY_REMOVED:
-        ({ ok, cardID } = applyDependencyRemoved(next, env, p));
-        break;
-      case T_CHECKLIST_ADDED:
-        ({ ok, cardID } = applyChecklistAdded(next, env, p));
-        break;
-      case T_CHECKLIST_UPDATED:
-        ({ ok, cardID } = applyChecklistUpdated(next, env, p));
-        break;
-      case T_CHECKLIST_MOVED:
-        ({ ok, cardID } = applyChecklistMoved(next, env, p));
-        break;
-      case T_CHECKLIST_DELETED:
-        ({ ok, cardID } = applyChecklistDeleted(next, env, p));
-        break;
-      case T_COMMENT_ADDED:
-        ({ ok, cardID } = applyCommentAdded(next, env, p));
-        break;
-      case T_COMMENT_EDITED:
-        ({ ok, cardID } = applyCommentEdited(next, env, p));
-        break;
-      case T_COMMENT_DELETED:
-        ({ ok, cardID } = applyCommentDeleted(next, env, p));
-        break;
-    }
+    result = applyType(next, env, p);
   } catch {
-    ok = false;
+    result = { ok: false };
   }
-  if (!ok) {
+  if (!result.ok) {
     next.ignored += 1;
     return false;
   }
-  next.audit.push(auditEntry(env, p, cardID, columnID));
+  next.audit.push(auditEntry(env, p, result.cardID, result.columnID));
   if (next.audit.length > MAX_AUDIT) next.audit.splice(0, next.audit.length - MAX_AUDIT);
   return true;
+}
+
+// applyType applies the event by its type. A type this page does not know does not apply.
+function applyType(next: BoardState, env: Envelope, p: Payload): Applied {
+  switch (p.type) {
+    case T_ROOM_CREATED:
+      return { ok: applyRoomCreated(next, env, p) };
+    case T_ROOM_RENAMED:
+      return { ok: applyRoomRenamed(next, env, p) };
+    case T_MEMBER_JOINED:
+      return { ok: applyMemberJoined(next, p) };
+    case T_MEMBER_RENAMED:
+      return { ok: applyMemberRenamed(next, p) };
+    case T_COLUMN_CREATED:
+      return applyColumnCreated(next, p);
+    case T_COLUMN_RENAMED:
+      return applyColumnRenamed(next, p);
+    case T_COLUMN_MOVED:
+      return applyColumnMoved(next, p);
+    case T_COLUMN_UPDATED:
+      return applyColumnUpdated(next, p);
+    case T_COLUMN_DELETED:
+      return applyColumnDeleted(next, env, p);
+    case T_CARD_CREATED:
+      return applyCardCreated(next, env, p);
+    case T_CARD_MOVED:
+      return applyCardMoved(next, env, p);
+    case T_CARD_UPDATED:
+      return applyCardUpdated(next, env, p);
+    case T_CARD_ARCHIVED:
+      return applyCardArchived(next, env, p);
+    case T_CARD_RESTORED:
+      return applyCardRestored(next, env, p);
+    case T_CARD_DELETED:
+      return applyCardDeleted(next, p);
+    case T_CARD_ASSIGNED:
+      return applyCardAssigned(next, env, p);
+    case T_CARD_UNASSIGNED:
+      return applyCardUnassigned(next, env, p);
+    case T_LABEL_CREATED:
+      return { ok: applyLabelCreated(next, p) };
+    case T_LABEL_UPDATED:
+      return { ok: applyLabelUpdated(next, p) };
+    case T_LABEL_DELETED:
+      return { ok: applyLabelDeleted(next, p) };
+    case T_CARD_LABELED:
+      return applyCardLabeled(next, env, p);
+    case T_CARD_UNLABELED:
+      return applyCardUnlabeled(next, env, p);
+    case T_LINK_ADDED:
+      return applyLinkAdded(next, env, p);
+    case T_LINK_DELETED:
+      return applyLinkDeleted(next, env, p);
+    case T_DEPENDENCY_ADDED:
+      return applyDependencyAdded(next, env, p);
+    case T_DEPENDENCY_REMOVED:
+      return applyDependencyRemoved(next, env, p);
+    case T_CHECKLIST_ADDED:
+      return applyChecklistAdded(next, env, p);
+    case T_CHECKLIST_UPDATED:
+      return applyChecklistUpdated(next, env, p);
+    case T_CHECKLIST_MOVED:
+      return applyChecklistMoved(next, env, p);
+    case T_CHECKLIST_DELETED:
+      return applyChecklistDeleted(next, env, p);
+    case T_COMMENT_ADDED:
+      return applyCommentAdded(next, env, p);
+    case T_COMMENT_EDITED:
+      return applyCommentEdited(next, env, p);
+    case T_COMMENT_DELETED:
+      return applyCommentDeleted(next, env, p);
+    default:
+      return { ok: false };
+  }
 }
 
 function applyRoomCreated(s: BoardState, env: Envelope, p: Payload): boolean {
@@ -420,10 +412,9 @@ function applyMemberRenamed(s: BoardState, p: Payload): boolean {
   return true;
 }
 
-function applyColumnCreated(s: BoardState, p: Payload): { ok: boolean; columnID?: string } {
+function applyColumnCreated(s: BoardState, p: Payload): Applied {
   const id = p.data.columnId as string;
   if (columnIndex(s, id) >= 0) return { ok: false };
-  const after = p.data.after as string | null;
   const col: Column = {
     columnId: id,
     title: trimAscii(p.data.title as string),
@@ -431,17 +422,11 @@ function applyColumnCreated(s: BoardState, p: Payload): { ok: boolean; columnID?
     limit: null,
     cards: [],
   };
-  let idx = 0;
-  if (after !== null) {
-    idx = s.columns.length;
-    const i = s.columns.findIndex((c) => c.columnId === after);
-    if (i >= 0) idx = i + 1;
-  }
-  s.columns = [...s.columns.slice(0, idx), col, ...s.columns.slice(idx)];
+  s.columns = insertItemAfter(s.columns, col, p.data.after as string | null, columnIdOf);
   return { ok: true, columnID: id };
 }
 
-function applyColumnRenamed(s: BoardState, p: Payload): { ok: boolean; columnID?: string } {
+function applyColumnRenamed(s: BoardState, p: Payload): Applied {
   const id = p.data.columnId as string;
   if (!setColumn(s, id, (c) => {
     c.title = trimAscii(p.data.title as string);
@@ -449,52 +434,42 @@ function applyColumnRenamed(s: BoardState, p: Payload): { ok: boolean; columnID?
   return { ok: true, columnID: id };
 }
 
-function applyColumnMoved(s: BoardState, p: Payload): { ok: boolean; columnID?: string } {
+function applyColumnMoved(s: BoardState, p: Payload): Applied {
   const id = p.data.columnId as string;
   const after = p.data.after as string | null;
   if (after === id) return { ok: false };
   const i = columnIndex(s, id);
   if (i < 0) return { ok: false };
   const col = at(s.columns, i);
-  const rest = [...s.columns.slice(0, i), ...s.columns.slice(i + 1)];
-  let idx = 0;
-  if (after !== null) {
-    idx = rest.length;
-    const j = rest.findIndex((c) => c.columnId === after);
-    if (j >= 0) idx = j + 1;
-  }
-  s.columns = [...rest.slice(0, idx), col, ...rest.slice(idx)];
+  s.columns = insertItemAfter(s.columns.filter((c) => c !== col), col, after, columnIdOf);
   return { ok: true, columnID: id };
 }
 
-function applyColumnUpdated(s: BoardState, p: Payload): { ok: boolean; columnID?: string } {
+function applyColumnUpdated(s: BoardState, p: Payload): Applied {
   const id = p.data.columnId as string;
   const data = p.data;
   if (!setColumn(s, id, (c) => {
-    if (Object.prototype.hasOwnProperty.call(data, "done")) c.done = data.done as boolean;
-    if (Object.prototype.hasOwnProperty.call(data, "limit")) c.limit = data.limit as number | null;
+    if (Object.hasOwn(data, "done")) c.done = data.done as boolean;
+    if (Object.hasOwn(data, "limit")) c.limit = data.limit as number | null;
   })) return { ok: false };
   return { ok: true, columnID: id };
 }
 
-function applyColumnDeleted(s: BoardState, env: Envelope, p: Payload): { ok: boolean; columnID?: string } {
+function applyColumnDeleted(s: BoardState, env: Envelope, p: Payload): Applied {
   const id = p.data.columnId as string;
   const i = columnIndex(s, id);
   if (i < 0 || s.columns.length === 1) return { ok: false };
   const col = at(s.columns, i);
   for (const cardID of col.cards) {
-    if (setCard(s, cardID, (c) => {
-      c.archived = true;
-      c.history = pushCapped(c.history, historyEntry(env, p, cardID, id), MAX_HISTORY_PER_CARD);
-    })) {
-      // archived
-    }
+    const card = getOwn(s.cards, cardID);
+    if (!card) continue;
+    s.cards[cardID] = { ...card, archived: true, history: pushCapped(card.history, historyEntry(env, p, cardID, id), MAX_HISTORY_PER_CARD) };
   }
   s.columns = [...s.columns.slice(0, i), ...s.columns.slice(i + 1)];
   return { ok: true, columnID: id };
 }
 
-function applyCardCreated(s: BoardState, env: Envelope, p: Payload): { ok: boolean; cardID?: string; columnID?: string } {
+function applyCardCreated(s: BoardState, env: Envelope, p: Payload): Applied {
   const cardID = p.data.cardId as string;
   const columnID = p.data.columnId as string;
   const colI = columnIndex(s, columnID);
@@ -525,7 +500,7 @@ function applyCardCreated(s: BoardState, env: Envelope, p: Payload): { ok: boole
   return { ok: true, cardID, columnID };
 }
 
-function applyCardMoved(s: BoardState, env: Envelope, p: Payload): { ok: boolean; cardID?: string; columnID?: string } {
+function applyCardMoved(s: BoardState, env: Envelope, p: Payload): Applied {
   const cardID = p.data.cardId as string;
   const columnID = p.data.columnId as string;
   const after = p.data.after as string | null;
@@ -534,91 +509,52 @@ function applyCardMoved(s: BoardState, env: Envelope, p: Payload): { ok: boolean
   const newI = columnIndex(s, columnID);
   if (newI < 0) return { ok: false };
   if (after === cardID) return { ok: false };
-  const oldI = columnIndex(s, card.columnId);
-  if (oldI >= 0) {
-    const old = at(s.columns, oldI);
-    s.columns[oldI] = { ...old, cards: removeID(old.cards, cardID) };
-  }
+  removeFromColumn(s, card.columnId, cardID);
   const newCol = at(s.columns, newI);
   s.columns[newI] = { ...newCol, cards: insertAfter(newCol.cards, cardID, after) };
   s.cards[cardID] = { ...card, columnId: columnID, history: pushCapped(card.history, historyEntry(env, p, cardID, columnID), MAX_HISTORY_PER_CARD) };
   return { ok: true, cardID, columnID };
 }
 
-function applyCardUpdated(s: BoardState, env: Envelope, p: Payload): { ok: boolean; cardID?: string } {
-  const cardID = p.data.cardId as string;
+function applyCardUpdated(s: BoardState, env: Envelope, p: Payload): Applied {
   const data = p.data;
-  const card = getOwn(s.cards, cardID);
-  if (!card) return { ok: false };
-  let title = card.title;
-  let description = card.description;
-  let priority = card.priority;
-  let startDate = card.startDate;
-  let dueDate = card.dueDate;
-  if (Object.prototype.hasOwnProperty.call(data, "title")) title = trimAscii(data.title as string);
-  if (Object.prototype.hasOwnProperty.call(data, "description")) description = data.description as string;
-  if (Object.prototype.hasOwnProperty.call(data, "priority")) priority = data.priority as Card["priority"];
-  if (Object.prototype.hasOwnProperty.call(data, "startDate")) startDate = data.startDate as string | null;
-  if (Object.prototype.hasOwnProperty.call(data, "dueDate")) dueDate = data.dueDate as string | null;
-  if (startDate !== null && dueDate !== null && startDate > dueDate) return { ok: false };
-  s.cards[cardID] = {
-    ...card,
-    title,
-    description,
-    priority,
-    startDate,
-    dueDate,
-    history: pushCapped(card.history, historyEntry(env, p, cardID), MAX_HISTORY_PER_CARD),
-  };
-  return { ok: true, cardID };
+  return editCard(s, env, p, (c) => {
+    if (Object.hasOwn(data, "title")) c.title = trimAscii(data.title as string);
+    if (Object.hasOwn(data, "description")) c.description = data.description as string;
+    if (Object.hasOwn(data, "priority")) c.priority = data.priority as Card["priority"];
+    if (Object.hasOwn(data, "startDate")) c.startDate = data.startDate as string | null;
+    if (Object.hasOwn(data, "dueDate")) c.dueDate = data.dueDate as string | null;
+    return !(c.startDate !== null && c.dueDate !== null && c.startDate > c.dueDate);
+  });
 }
 
-function applyCardArchived(s: BoardState, env: Envelope, p: Payload): { ok: boolean; cardID?: string } {
-  const cardID = p.data.cardId as string;
-  const card = getOwn(s.cards, cardID);
-  if (!card || card.archived) return { ok: false };
-  const oldI = columnIndex(s, card.columnId);
-  if (oldI >= 0) {
-    const old = at(s.columns, oldI);
-    s.columns[oldI] = { ...old, cards: removeID(old.cards, cardID) };
-  }
-  s.cards[cardID] = {
-    ...card,
-    archived: true,
-    history: pushCapped(card.history, historyEntry(env, p, cardID), MAX_HISTORY_PER_CARD),
-  };
-  return { ok: true, cardID };
+function applyCardArchived(s: BoardState, env: Envelope, p: Payload): Applied {
+  return editCard(s, env, p, (c) => {
+    if (c.archived) return false;
+    removeFromColumn(s, c.columnId, p.data.cardId as string);
+    c.archived = true;
+    return true;
+  });
 }
 
-function applyCardRestored(s: BoardState, env: Envelope, p: Payload): { ok: boolean; cardID?: string } {
-  const cardID = p.data.cardId as string;
-  const card = getOwn(s.cards, cardID);
-  if (!card || !card.archived) return { ok: false };
-  let colI = columnIndex(s, card.columnId);
-  if (colI < 0) {
-    if (s.columns.length === 0) return { ok: false };
-    colI = 0;
-  }
-  const col = at(s.columns, colI);
-  s.columns[colI] = { ...col, cards: [...col.cards, cardID] };
-  s.cards[cardID] = {
-    ...card,
-    columnId: col.columnId,
-    archived: false,
-    history: pushCapped(card.history, historyEntry(env, p, cardID), MAX_HISTORY_PER_CARD),
-  };
-  return { ok: true, cardID };
+function applyCardRestored(s: BoardState, env: Envelope, p: Payload): Applied {
+  return editCard(s, env, p, (c) => {
+    const column = s.columns[columnIndex(s, c.columnId)] ?? s.columns[0];
+    if (!c.archived || column === undefined) return false;
+    setColumn(s, column.columnId, (col) => {
+      col.cards.push(p.data.cardId as string);
+    });
+    c.columnId = column.columnId;
+    c.archived = false;
+    return true;
+  });
 }
 
-function applyCardDeleted(s: BoardState, p: Payload): { ok: boolean; cardID?: string } {
+function applyCardDeleted(s: BoardState, p: Payload): Applied {
   const cardID = p.data.cardId as string;
   const card = getOwn(s.cards, cardID);
   if (!card) return { ok: false };
-  const oldI = columnIndex(s, card.columnId);
-  if (oldI >= 0) {
-    const old = at(s.columns, oldI);
-    s.columns[oldI] = { ...old, cards: removeID(old.cards, cardID) };
-  }
+  removeFromColumn(s, card.columnId, cardID);
   delete s.cards[cardID];
   for (const id of Object.keys(s.cards)) {
     const c = s.cards[id];
@@ -627,19 +563,6 @@ function applyCardDeleted(s: BoardState, p: Payload): { ok: boolean; cardID?: st
     }
   }
   return { ok: true, cardID };
-}
-
-// insertItemAfter inserts a checklist item into a new array per PROTOCOL.md §4.5 rule 5 (the item
-// version of insertAfter): after null at index 0, directly after the reference when found, at the
-// end when the reference is missing.
-function insertItemAfter(list: ChecklistItem[], item: ChecklistItem, after: string | null): ChecklistItem[] {
-  let idx = 0;
-  if (after !== null) {
-    idx = list.length;
-    const i = list.findIndex((it) => it.itemId === after);
-    if (i >= 0) idx = i + 1;
-  }
-  return [...list.slice(0, idx), item, ...list.slice(idx)];
 }
 
 // applyLabelCreated applies label.created (PROTOCOL.md §4.3 "Label names", §4.5 rule 13): the
@@ -690,212 +613,179 @@ function applyLabelDeleted(s: BoardState, p: Payload): boolean {
 
 // applyCardLabeled applies card.labeled: the card and label must exist and the label must not be
 // on the card already.
-function applyCardLabeled(s: BoardState, env: Envelope, p: Payload): { ok: boolean; cardID?: string } {
-  const cardID = p.data.cardId as string;
+function applyCardLabeled(s: BoardState, env: Envelope, p: Payload): Applied {
   const labelID = p.data.labelId as string;
-  const ok = setCard(s, cardID, (c) => {
-    if (getOwn(s.labels, labelID) === undefined) throw new Error("unknown labelId");
-    if (c.labels.includes(labelID)) throw new Error("already labeled");
+  return editCard(s, env, p, (c) => {
+    if (getOwn(s.labels, labelID) === undefined || c.labels.includes(labelID)) return false;
     c.labels = [...c.labels, labelID];
-    c.history = pushCapped(c.history, historyEntry(env, p, cardID), MAX_HISTORY_PER_CARD);
+    return true;
   });
-  return ok ? { ok: true, cardID } : { ok: false };
 }
 
 // applyCardUnlabeled applies card.unlabeled: the label must be on the card.
-function applyCardUnlabeled(s: BoardState, env: Envelope, p: Payload): { ok: boolean; cardID?: string } {
-  const cardID = p.data.cardId as string;
+function applyCardUnlabeled(s: BoardState, env: Envelope, p: Payload): Applied {
   const labelID = p.data.labelId as string;
-  const ok = setCard(s, cardID, (c) => {
-    if (!c.labels.includes(labelID)) throw new Error("not labeled");
+  return editCard(s, env, p, (c) => {
+    if (!c.labels.includes(labelID)) return false;
     c.labels = c.labels.filter((l) => l !== labelID);
-    c.history = pushCapped(c.history, historyEntry(env, p, cardID), MAX_HISTORY_PER_CARD);
+    return true;
   });
-  return ok ? { ok: true, cardID } : { ok: false };
 }
 
 // applyCardAssigned applies card.assigned (PROTOCOL.md §4.5 rule 7): the memberId must be "ai" or
 // a known member and not already an assignee; assignment order is kept. Archived cards allowed.
-function applyCardAssigned(s: BoardState, env: Envelope, p: Payload): { ok: boolean; cardID?: string } {
-  const cardID = p.data.cardId as string;
+function applyCardAssigned(s: BoardState, env: Envelope, p: Payload): Applied {
   const memberId = p.data.memberId as string;
-  const ok = setCard(s, cardID, (c) => {
-    if (memberId !== "ai" && getOwn(s.members, memberId) === undefined) throw new Error("unknown memberId");
-    if (c.assignees.includes(memberId)) throw new Error("already assigned");
+  return editCard(s, env, p, (c) => {
+    if (memberId !== "ai" && getOwn(s.members, memberId) === undefined) return false;
+    if (c.assignees.includes(memberId)) return false;
     c.assignees = [...c.assignees, memberId];
-    c.history = pushCapped(c.history, historyEntry(env, p, cardID), MAX_HISTORY_PER_CARD);
+    return true;
   });
-  return ok ? { ok: true, cardID } : { ok: false };
 }
 
 // applyCardUnassigned applies card.unassigned: the memberId must be an assignee of the card.
-function applyCardUnassigned(s: BoardState, env: Envelope, p: Payload): { ok: boolean; cardID?: string } {
-  const cardID = p.data.cardId as string;
+function applyCardUnassigned(s: BoardState, env: Envelope, p: Payload): Applied {
   const memberId = p.data.memberId as string;
-  const ok = setCard(s, cardID, (c) => {
-    if (!c.assignees.includes(memberId)) throw new Error("not assigned");
+  return editCard(s, env, p, (c) => {
+    if (!c.assignees.includes(memberId)) return false;
     c.assignees = c.assignees.filter((m) => m !== memberId);
-    c.history = pushCapped(c.history, historyEntry(env, p, cardID), MAX_HISTORY_PER_CARD);
+    return true;
   });
-  return ok ? { ok: true, cardID } : { ok: false };
 }
 
 // applyLinkAdded applies link.added (P2-11, PROTOCOL.md §4.3): the card must exist and the linkId
 // must be new on it. URL and title are stored trimmed; the same URL twice on one card is allowed
 // (different link ids). Archived cards allowed.
-function applyLinkAdded(s: BoardState, env: Envelope, p: Payload): { ok: boolean; cardID?: string } {
-  const cardID = p.data.cardId as string;
+function applyLinkAdded(s: BoardState, env: Envelope, p: Payload): Applied {
   const linkID = p.data.linkId as string;
-  const ok = setCard(s, cardID, (c) => {
-    if (c.links.some((l) => l.linkId === linkID)) throw new Error("duplicate linkId");
+  return editCard(s, env, p, (c) => {
+    if (c.links.some((l) => l.linkId === linkID)) return false;
     c.links = [
       ...c.links,
       { linkId: linkID, url: trimAscii(p.data.url as string), title: trimAscii(p.data.title as string) },
     ];
-    c.history = pushCapped(c.history, historyEntry(env, p, cardID), MAX_HISTORY_PER_CARD);
+    return true;
   });
-  return ok ? { ok: true, cardID } : { ok: false };
 }
 
 // applyLinkDeleted applies link.deleted: the linkId must be on the card. Archived cards allowed.
-function applyLinkDeleted(s: BoardState, env: Envelope, p: Payload): { ok: boolean; cardID?: string } {
-  const cardID = p.data.cardId as string;
+function applyLinkDeleted(s: BoardState, env: Envelope, p: Payload): Applied {
   const linkID = p.data.linkId as string;
-  const ok = setCard(s, cardID, (c) => {
-    if (!c.links.some((l) => l.linkId === linkID)) throw new Error("unknown linkId");
+  return editCard(s, env, p, (c) => {
+    if (!c.links.some((l) => l.linkId === linkID)) return false;
     c.links = c.links.filter((l) => l.linkId !== linkID);
-    c.history = pushCapped(c.history, historyEntry(env, p, cardID), MAX_HISTORY_PER_CARD);
+    return true;
   });
-  return ok ? { ok: true, cardID } : { ok: false };
 }
 
 // applyDependencyAdded applies dependency.added (P2-12, PROTOCOL.md §4.5 rule 14): both cards
 // must exist, the pair must be new and must not create a cycle.
-function applyDependencyAdded(s: BoardState, env: Envelope, p: Payload): { ok: boolean; cardID?: string } {
+function applyDependencyAdded(s: BoardState, env: Envelope, p: Payload): Applied {
   const cardID = p.data.cardId as string;
   const blockedBy = p.data.blockedBy as string;
   if (getOwn(s.cards, blockedBy) === undefined) return { ok: false };
-  const ok = setCard(s, cardID, (c) => {
-    if (c.blockedBy.includes(blockedBy)) throw new Error("already blocked by");
-    if (wouldCreateCycle(s, cardID, blockedBy)) throw new Error("would create a cycle");
+  return editCard(s, env, p, (c) => {
+    if (c.blockedBy.includes(blockedBy) || wouldCreateCycle(s, cardID, blockedBy)) return false;
     c.blockedBy = [...c.blockedBy, blockedBy];
-    c.history = pushCapped(c.history, historyEntry(env, p, cardID), MAX_HISTORY_PER_CARD);
+    return true;
   });
-  return ok ? { ok: true, cardID } : { ok: false };
 }
 
 // applyDependencyRemoved applies dependency.removed: the pair must exist on the card.
-function applyDependencyRemoved(s: BoardState, env: Envelope, p: Payload): { ok: boolean; cardID?: string } {
-  const cardID = p.data.cardId as string;
+function applyDependencyRemoved(s: BoardState, env: Envelope, p: Payload): Applied {
   const blockedBy = p.data.blockedBy as string;
-  const ok = setCard(s, cardID, (c) => {
-    if (!c.blockedBy.includes(blockedBy)) throw new Error("not blocked by");
+  return editCard(s, env, p, (c) => {
+    if (!c.blockedBy.includes(blockedBy)) return false;
     c.blockedBy = c.blockedBy.filter((id) => id !== blockedBy);
-    c.history = pushCapped(c.history, historyEntry(env, p, cardID), MAX_HISTORY_PER_CARD);
+    return true;
   });
-  return ok ? { ok: true, cardID } : { ok: false };
 }
 
 // applyChecklistAdded applies checklist.added (PROTOCOL.md §4.5 rules 5, 6, 11). Archived cards are
 // allowed; a duplicate itemId in the card is ignored. The text is stored trimmed.
-function applyChecklistAdded(s: BoardState, env: Envelope, p: Payload): { ok: boolean; cardID?: string } {
-  const cardID = p.data.cardId as string;
+function applyChecklistAdded(s: BoardState, env: Envelope, p: Payload): Applied {
   const itemId = p.data.itemId as string;
   const after = p.data.after as string | null;
-  const ok = setCard(s, cardID, (c) => {
-    if (c.checklist.some((it) => it.itemId === itemId)) throw new Error("duplicate itemId");
-    c.checklist = insertItemAfter(c.checklist, { itemId, text: trimAscii(p.data.text as string), done: false }, after);
-    c.history = pushCapped(c.history, historyEntry(env, p, cardID), MAX_HISTORY_PER_CARD);
+  return editCard(s, env, p, (c) => {
+    if (c.checklist.some((it) => it.itemId === itemId)) return false;
+    c.checklist = insertItemAfter(c.checklist, { itemId, text: trimAscii(p.data.text as string), done: false }, after, itemIdOf);
+    return true;
   });
-  return ok ? { ok: true, cardID } : { ok: false };
 }
 
 // applyChecklistUpdated applies checklist.updated: the item must exist; only the present fields
 // change (text stored trimmed).
-function applyChecklistUpdated(s: BoardState, env: Envelope, p: Payload): { ok: boolean; cardID?: string } {
-  const cardID = p.data.cardId as string;
+function applyChecklistUpdated(s: BoardState, env: Envelope, p: Payload): Applied {
   const itemId = p.data.itemId as string;
-  const ok = setCard(s, cardID, (c) => {
+  return editCard(s, env, p, (c) => {
     const it = c.checklist.find((i) => i.itemId === itemId);
-    if (it === undefined) throw new Error("unknown itemId");
+    if (it === undefined) return false;
     const next = { ...it };
     if (p.data.text !== undefined) next.text = trimAscii(p.data.text as string);
     if (p.data.done !== undefined) next.done = p.data.done as boolean;
     c.checklist = c.checklist.map((i) => (i.itemId === itemId ? next : i));
-    c.history = pushCapped(c.history, historyEntry(env, p, cardID), MAX_HISTORY_PER_CARD);
+    return true;
   });
-  return ok ? { ok: true, cardID } : { ok: false };
 }
 
 // applyChecklistMoved applies checklist.moved: remove from the old position first, then insert by
 // the after rule (§4.5 rule 5); after equal to the item itself is ignored.
-function applyChecklistMoved(s: BoardState, env: Envelope, p: Payload): { ok: boolean; cardID?: string } {
-  const cardID = p.data.cardId as string;
+function applyChecklistMoved(s: BoardState, env: Envelope, p: Payload): Applied {
   const itemId = p.data.itemId as string;
   const after = p.data.after as string | null;
   if (after === itemId) return { ok: false };
-  const ok = setCard(s, cardID, (c) => {
+  return editCard(s, env, p, (c) => {
     const it = c.checklist.find((i) => i.itemId === itemId);
-    if (it === undefined) throw new Error("unknown itemId");
-    c.checklist = insertItemAfter(c.checklist.filter((i) => i.itemId !== itemId), it, after);
-    c.history = pushCapped(c.history, historyEntry(env, p, cardID), MAX_HISTORY_PER_CARD);
+    if (it === undefined) return false;
+    c.checklist = insertItemAfter(c.checklist.filter((i) => i.itemId !== itemId), it, after, itemIdOf);
+    return true;
   });
-  return ok ? { ok: true, cardID } : { ok: false };
 }
 
 // applyChecklistDeleted applies checklist.deleted: the item must exist in the card.
-function applyChecklistDeleted(s: BoardState, env: Envelope, p: Payload): { ok: boolean; cardID?: string } {
-  const cardID = p.data.cardId as string;
+function applyChecklistDeleted(s: BoardState, env: Envelope, p: Payload): Applied {
   const itemId = p.data.itemId as string;
-  const ok = setCard(s, cardID, (c) => {
+  return editCard(s, env, p, (c) => {
     const before = c.checklist.length;
     c.checklist = c.checklist.filter((i) => i.itemId !== itemId);
-    if (c.checklist.length === before) throw new Error("unknown itemId");
-    c.history = pushCapped(c.history, historyEntry(env, p, cardID), MAX_HISTORY_PER_CARD);
+    if (c.checklist.length === before) return false;
+    return true;
   });
-  return ok ? { ok: true, cardID } : { ok: false };
 }
 
 // applyCommentAdded applies comment.added (PROTOCOL.md §4.5 rule 12): the card must exist and the
 // commentId must be unused in it; the comment is appended at the end with at = envelope ts. The
 // text is stored unchanged; comments on archived cards are allowed.
-function applyCommentAdded(s: BoardState, env: Envelope, p: Payload): { ok: boolean; cardID?: string } {
-  const cardID = p.data.cardId as string;
+function applyCommentAdded(s: BoardState, env: Envelope, p: Payload): Applied {
   const commentID = p.data.commentId as string;
-  const ok = setCard(s, cardID, (c) => {
-    if (c.comments.some((it) => it.commentId === commentID)) throw new Error("duplicate commentId");
+  return editCard(s, env, p, (c) => {
+    if (c.comments.some((it) => it.commentId === commentID)) return false;
     c.comments = [...c.comments, { commentId: commentID, by: p.by, at: env.ts, text: p.data.text as string, edited: false }];
-    c.history = pushCapped(c.history, historyEntry(env, p, cardID), MAX_HISTORY_PER_CARD);
+    return true;
   });
-  return ok ? { ok: true, cardID } : { ok: false };
 }
 
 // applyCommentEdited applies comment.edited: the comment must exist and the payload by must equal
 // the comment's by; the text is replaced (stored unchanged) and edited set, at stays.
-function applyCommentEdited(s: BoardState, env: Envelope, p: Payload): { ok: boolean; cardID?: string } {
-  const cardID = p.data.cardId as string;
+function applyCommentEdited(s: BoardState, env: Envelope, p: Payload): Applied {
   const commentID = p.data.commentId as string;
-  const ok = setCard(s, cardID, (c) => {
+  return editCard(s, env, p, (c) => {
     const it = c.comments.find((i) => i.commentId === commentID);
-    if (it === undefined) throw new Error("unknown commentId");
-    if (p.by !== it.by) throw new Error("not the author");
+    if (it?.by !== p.by) return false;
     c.comments = c.comments.map((i) => (i.commentId === commentID ? { ...i, text: p.data.text as string, edited: true } : i));
-    c.history = pushCapped(c.history, historyEntry(env, p, cardID), MAX_HISTORY_PER_CARD);
+    return true;
   });
-  return ok ? { ok: true, cardID } : { ok: false };
 }
 
 // applyCommentDeleted applies comment.deleted: the comment must exist; the payload by equals the
 // comment's by, or the envelope actor is the owner link.
-function applyCommentDeleted(s: BoardState, env: Envelope, p: Payload): { ok: boolean; cardID?: string } {
-  const cardID = p.data.cardId as string;
+function applyCommentDeleted(s: BoardState, env: Envelope, p: Payload): Applied {
   const commentID = p.data.commentId as string;
-  const ok = setCard(s, cardID, (c) => {
+  return editCard(s, env, p, (c) => {
     const it = c.comments.find((i) => i.commentId === commentID);
-    if (it === undefined) throw new Error("unknown commentId");
-    if (p.by !== it.by && env.actor !== "link:owner") throw new Error("not allowed");
+    if (it === undefined || (p.by !== it.by && env.actor !== "link:owner")) return false;
     c.comments = c.comments.filter((i) => i.commentId !== commentID);
-    c.history = pushCapped(c.history, historyEntry(env, p, cardID), MAX_HISTORY_PER_CARD);
+    return true;
   });
-  return ok ? { ok: true, cardID } : { ok: false };
 }

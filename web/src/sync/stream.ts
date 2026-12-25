@@ -145,126 +145,126 @@ function isEnvelopeShape(r: unknown): r is Envelope {
 
 // EventStream keeps one room's SSE stream open, reconnecting until stop() or a fatal error.
 export class EventStream {
-  private readonly api: ApiClient;
-  private readonly roomId: string;
-  private readonly after: () => number;
-  private readonly onEvent: (env: Envelope) => void;
-  private readonly onPresence: (msg: { actor: string; blob: string }) => void;
-  private readonly onRoom: ((msg: RoomMessage) => void) | null;
-  private readonly onReset: ((lastSeq: number) => void) | null;
-  private readonly onStatus: (s: StreamStatus) => void;
-  private readonly onOpen: (() => void) | null;
-  private readonly onFatal: (code: string) => void;
-  private readonly watchdogMs: number;
-  private readonly offlineAfterMs: number;
+  readonly #api: ApiClient;
+  readonly #roomId: string;
+  readonly #after: () => number;
+  readonly #onEvent: (env: Envelope) => void;
+  readonly #onPresence: (msg: { actor: string; blob: string }) => void;
+  readonly #onRoom: ((msg: RoomMessage) => void) | null;
+  readonly #onReset: ((lastSeq: number) => void) | null;
+  readonly #onStatus: (s: StreamStatus) => void;
+  readonly #onOpen: (() => void) | null;
+  readonly #onFatal: (code: string) => void;
+  readonly #watchdogMs: number;
+  readonly #offlineAfterMs: number;
 
-  private running = false;
-  private browserOffline = false;
-  private attempt = 0;
-  private rateLimitUntil = 0;
-  private status: StreamStatus = "connecting";
-  private statusInit = false;
-  private ctrl: AbortController | null = null;
-  private backoffTimer: ReturnType<typeof setTimeout> | null = null;
-  private offlineTimer: ReturnType<typeof setTimeout> | null = null;
-  private watchdog: ReturnType<typeof setTimeout> | null = null;
-  private _dropped = 0;
+  #running = false;
+  #browserOffline = false;
+  #attempt = 0;
+  #rateLimitUntil = 0;
+  #status: StreamStatus = "connecting";
+  #statusInit = false;
+  #ctrl: AbortController | null = null;
+  #backoffTimer: ReturnType<typeof setTimeout> | null = null;
+  #offlineTimer: ReturnType<typeof setTimeout> | null = null;
+  #watchdog: ReturnType<typeof setTimeout> | null = null;
+  #dropped = 0;
 
-  private readonly onWindowOffline = (): void => {
-    if (!this.running) return;
-    this.browserOffline = true;
-    this.clearBackoff();
-    this.ctrl?.abort();
-    this.setStatus("offline");
+  readonly #onWindowOffline = (): void => {
+    if (!this.#running) return;
+    this.#browserOffline = true;
+    this.#clearBackoff();
+    this.#ctrl?.abort();
+    this.#setStatus("offline");
   };
-  private readonly onWindowOnline = (): void => {
-    if (!this.running) return;
-    this.browserOffline = false;
-    this.clearBackoff();
-    this.clearOfflineTimer();
-    if (Date.now() >= this.rateLimitUntil) this.attempt = 0;
+  readonly #onWindowOnline = (): void => {
+    if (!this.#running) return;
+    this.#browserOffline = false;
+    this.#clearBackoff();
+    this.#clearOfflineTimer();
+    if (Date.now() >= this.#rateLimitUntil) this.#attempt = 0;
     // A fresh connection also covers the wake from sleep, when the old socket looks live but is
     // dead; the superseded-controller guard in connect() is what stops a reconnect loop
     // (P2-REVIEW).
-    this.connect();
+    this.#connect();
   };
 
   constructor(o: EventStreamOptions) {
-    this.api = o.api;
-    this.roomId = o.roomId;
-    this.after = o.after;
-    this.onEvent = o.onEvent;
-    this.onPresence = o.onPresence;
-    this.onRoom = o.onRoom ?? null;
-    this.onReset = o.onReset ?? null;
-    this.onStatus = o.onStatus;
-    this.onOpen = o.onOpen ?? null;
-    this.onFatal = o.onFatal;
-    this.watchdogMs = o.watchdogMs ?? 60_000;
-    this.offlineAfterMs = o.offlineAfterMs ?? 2_000;
+    this.#api = o.api;
+    this.#roomId = o.roomId;
+    this.#after = o.after;
+    this.#onEvent = o.onEvent;
+    this.#onPresence = o.onPresence;
+    this.#onRoom = o.onRoom ?? null;
+    this.#onReset = o.onReset ?? null;
+    this.#onStatus = o.onStatus;
+    this.#onOpen = o.onOpen ?? null;
+    this.#onFatal = o.onFatal;
+    this.#watchdogMs = o.watchdogMs ?? 60_000;
+    this.#offlineAfterMs = o.offlineAfterMs ?? 2_000;
   }
 
   // droppedMessages counts stream messages that were malformed and dropped.
   get droppedMessages(): number {
-    return this._dropped;
+    return this.#dropped;
   }
 
   // start begins connecting; it is idempotent.
   start(): void {
-    if (this.running) return;
-    this.running = true;
-    window.addEventListener("offline", this.onWindowOffline);
-    window.addEventListener("online", this.onWindowOnline);
-    this.setStatus("connecting");
-    this.connect();
+    if (this.#running) return;
+    this.#running = true;
+    window.addEventListener("offline", this.#onWindowOffline);
+    window.addEventListener("online", this.#onWindowOnline);
+    this.#setStatus("connecting");
+    this.#connect();
   }
 
   // stop aborts everything and removes the window listeners; nothing fires afterwards.
   stop(): void {
-    this.running = false;
-    this.clearBackoff();
-    this.clearOfflineTimer();
-    this.clearWatchdog();
-    this.ctrl?.abort();
-    this.ctrl = null;
-    window.removeEventListener("offline", this.onWindowOffline);
-    window.removeEventListener("online", this.onWindowOnline);
+    this.#running = false;
+    this.#clearBackoff();
+    this.#clearOfflineTimer();
+    this.#clearWatchdog();
+    this.#ctrl?.abort();
+    this.#ctrl = null;
+    window.removeEventListener("offline", this.#onWindowOffline);
+    window.removeEventListener("online", this.#onWindowOnline);
   }
 
-  private setStatus(s: StreamStatus): void {
-    if (this.status === s && this.statusInit) return;
-    this.status = s;
-    this.statusInit = true;
-    this.onStatus(s);
+  #setStatus(s: StreamStatus): void {
+    if (this.#status === s && this.#statusInit) return;
+    this.#status = s;
+    this.#statusInit = true;
+    this.#onStatus(s);
   }
 
-  private clearBackoff(): void {
-    if (this.backoffTimer !== null) {
-      clearTimeout(this.backoffTimer);
-      this.backoffTimer = null;
+  #clearBackoff(): void {
+    if (this.#backoffTimer !== null) {
+      clearTimeout(this.#backoffTimer);
+      this.#backoffTimer = null;
     }
   }
 
-  private clearOfflineTimer(): void {
-    if (this.offlineTimer !== null) {
-      clearTimeout(this.offlineTimer);
-      this.offlineTimer = null;
+  #clearOfflineTimer(): void {
+    if (this.#offlineTimer !== null) {
+      clearTimeout(this.#offlineTimer);
+      this.#offlineTimer = null;
     }
   }
 
-  private clearWatchdog(): void {
-    if (this.watchdog !== null) {
-      clearTimeout(this.watchdog);
-      this.watchdog = null;
+  #clearWatchdog(): void {
+    if (this.#watchdog !== null) {
+      clearTimeout(this.#watchdog);
+      this.#watchdog = null;
     }
   }
 
-  private resetWatchdog(): void {
-    this.clearWatchdog();
-    this.watchdog = setTimeout(() => {
-      this.watchdog = null;
-      this.ctrl?.abort(); // silence → reconnect
-    }, this.watchdogMs);
+  #resetWatchdog(): void {
+    this.#clearWatchdog();
+    this.#watchdog = setTimeout(() => {
+      this.#watchdog = null;
+      this.#ctrl?.abort(); // silence → reconnect
+    }, this.#watchdogMs);
   }
 
   // markConnecting enters the connecting state and arms the offline timer. Once the status is
@@ -272,77 +272,77 @@ export class EventStream {
   // server is back. Before P3-FIX-01 every failed attempt went back to "connecting", which hid the
   // offline banner for offlineAfterMs and showed it again, so the page looked online between
   // attempts while nothing was connected.
-  private markConnecting(): void {
-    if (this.status === "offline") return;
-    this.setStatus("connecting");
-    if (this.offlineTimer === null) {
-      this.offlineTimer = setTimeout(() => {
-        this.offlineTimer = null;
-        if (this.running && this.status === "connecting") this.setStatus("offline");
-      }, this.offlineAfterMs);
+  #markConnecting(): void {
+    if (this.#status === "offline") return;
+    this.#setStatus("connecting");
+    if (this.#offlineTimer === null) {
+      this.#offlineTimer = setTimeout(() => {
+        this.#offlineTimer = null;
+        if (this.#running && this.#status === "connecting") this.#setStatus("offline");
+      }, this.#offlineAfterMs);
     }
   }
 
-  private scheduleReconnect(retryAfter?: number): void {
-    if (!this.running || this.browserOffline) return;
-    this.clearWatchdog();
-    const wait = Math.max(backoffDelay(this.attempt++), (retryAfter ?? 0) * 1000);
-    if (retryAfter !== undefined) this.rateLimitUntil = Date.now() + wait;
-    this.reconnectIn(wait);
+  #scheduleReconnect(retryAfter?: number): void {
+    if (!this.#running || this.#browserOffline) return;
+    this.#clearWatchdog();
+    const wait = Math.max(backoffDelay(this.#attempt++), (retryAfter ?? 0) * 1000);
+    if (retryAfter !== undefined) this.#rateLimitUntil = Date.now() + wait;
+    this.#reconnectIn(wait);
   }
 
-  private reconnectIn(ms: number): void {
-    this.clearBackoff();
-    this.markConnecting();
+  #reconnectIn(ms: number): void {
+    this.#clearBackoff();
+    this.#markConnecting();
     // The browser's timer uses a signed 32-bit delay. Recheck a longer wait on wake.
-    this.backoffTimer = setTimeout(() => {
-      this.backoffTimer = null;
-      this.connect();
+    this.#backoffTimer = setTimeout(() => {
+      this.#backoffTimer = null;
+      this.#connect();
     }, Math.min(ms, 2_147_483_647));
   }
 
-  private fatal(code: string): void {
-    if (!this.running) return;
+  #fatal(code: string): void {
+    if (!this.#running) return;
     this.stop();
-    this.onFatal(code);
+    this.#onFatal(code);
   }
 
-  private connect(): void {
-    if (!this.running) return;
+  #connect(): void {
+    if (!this.#running) return;
     // Waking from sleep or coming online must not skip the server's wait.
-    const remaining = this.rateLimitUntil - Date.now();
+    const remaining = this.#rateLimitUntil - Date.now();
     if (remaining > 0) {
-      this.reconnectIn(remaining);
+      this.#reconnectIn(remaining);
       return;
     }
-    this.rateLimitUntil = 0;
-    this.ctrl?.abort();
+    this.#rateLimitUntil = 0;
+    this.#ctrl?.abort();
     const ctrl = new AbortController();
-    this.ctrl = ctrl;
+    this.#ctrl = ctrl;
     const signal = ctrl.signal;
     // A superseded loop (a newer connect took over, or stop()) must not schedule another one: only
     // the controller that currently owns the stream may reconnect (P2-REVIEW).
-    const superseded = (): boolean => this.ctrl !== ctrl;
-    this.resetWatchdog();
+    const superseded = (): boolean => this.#ctrl !== ctrl;
+    this.#resetWatchdog();
     void (async () => {
       try {
-        const res = await this.api.openStream(this.roomId, this.after(), signal);
-        if (!this.running) return;
+        const res = await this.#api.openStream(this.#roomId, this.#after(), signal);
+        if (!this.#running) return;
         if (signal.aborted) {
           // Aborted while connecting (watchdog): reconnect as if the request had failed — unless a
           // newer connect already owns the stream.
-          if (!superseded()) this.scheduleReconnect();
+          if (!superseded()) this.#scheduleReconnect();
           return;
         }
-        this.attempt = 0;
-        this.clearOfflineTimer();
-        this.setStatus("online");
-        this.onOpen?.();
-        this.resetWatchdog();
-        const parser = createSseParser((m) => this.onSse(m));
+        this.#attempt = 0;
+        this.#clearOfflineTimer();
+        this.#setStatus("online");
+        this.#onOpen?.();
+        this.#resetWatchdog();
+        const parser = createSseParser((m) => this.#onSse(m));
         const reader = res.body?.getReader();
         if (reader === undefined) {
-          this.scheduleReconnect();
+          this.#scheduleReconnect();
           return;
         }
         const dec = new TextDecoder();
@@ -354,50 +354,50 @@ export class EventStream {
         for (;;) {
           const { done, value } = await Promise.race([reader.read(), aborted]);
           if (done) break;
-          if (!this.running) return;
+          if (!this.#running) return;
           if (signal.aborted) {
-            if (!superseded()) this.scheduleReconnect();
+            if (!superseded()) this.#scheduleReconnect();
             return;
           }
-          this.resetWatchdog();
+          this.#resetWatchdog();
           parser.push(dec.decode(value, { stream: true }));
         }
         // The server ended the stream: reconnect with catch-up.
-        this.scheduleReconnect();
+        this.#scheduleReconnect();
       } catch (err) {
-        if (!this.running || this.browserOffline || superseded()) return;
+        if (!this.#running || this.#browserOffline || superseded()) return;
         if (err instanceof ApiError) {
           if (err.status === 429) {
-            this.scheduleReconnect(err.retryAfter ?? 0);
+            this.#scheduleReconnect(err.retryAfter ?? 0);
             return;
           }
           const permanent = permanentCode(err);
           if (permanent !== null) {
-            this.fatal(permanent);
+            this.#fatal(permanent);
             return;
           }
         }
         // Abort (watchdog), network failure, 5xx, a proxy's own error page: retry with backoff.
-        this.scheduleReconnect();
+        this.#scheduleReconnect();
       }
     })();
   }
 
-  private onSse(m: SseMessage): void {
-    if (!this.running) return;
+  #onSse(m: SseMessage): void {
+    if (!this.#running) return;
     if (m.event === "event") {
       let raw: unknown;
       try {
         raw = JSON.parse(m.data);
       } catch {
-        this._dropped += 1;
+        this.#dropped += 1;
         return;
       }
       if (!isEnvelopeShape(raw)) {
-        this._dropped += 1;
+        this.#dropped += 1;
         return;
       }
-      this.onEvent(raw);
+      this.#onEvent(raw);
       return;
     }
     if (m.event === "presence") {
@@ -405,14 +405,14 @@ export class EventStream {
       try {
         raw = JSON.parse(m.data);
       } catch {
-        this._dropped += 1;
+        this.#dropped += 1;
         return;
       }
       if (isObject(raw) && typeof raw.actor === "string" && typeof raw.blob === "string") {
-        this.onPresence({ actor: raw.actor, blob: raw.blob });
+        this.#onPresence({ actor: raw.actor, blob: raw.blob });
         return;
       }
-      this._dropped += 1;
+      this.#dropped += 1;
       return;
     }
     if (m.event === "room") {
@@ -420,24 +420,24 @@ export class EventStream {
       try {
         raw = JSON.parse(m.data);
       } catch {
-        this._dropped += 1;
+        this.#dropped += 1;
         return;
       }
       const msg = parseRoomMessage(raw);
       if (msg === null) {
-        this._dropped += 1;
+        this.#dropped += 1;
         return;
       }
-      this.onRoom?.(msg);
+      this.#onRoom?.(msg);
       return;
     }
     if (m.event === "reset") {
       const lastSeq = parseReset(m.data);
       if (lastSeq === null) {
-        this._dropped += 1;
+        this.#dropped += 1;
         return;
       }
-      this.onReset?.(lastSeq);
+      this.#onReset?.(lastSeq);
       return;
     }
     // Other event names (Phase 4 adds burned) are ignored.

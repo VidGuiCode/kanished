@@ -384,3 +384,52 @@ func TestShownTextCanBeSentBack(t *testing.T) {
 		})
 	}
 }
+
+// TestLinkAddresses: a link address cannot end its Markdown link or its line. What the address rule
+// (PROTOCOL.md §4.3) allows and the output cannot hold is percent-encoded.
+func TestLinkAddresses(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://example.com/a?b=c&d=%20#e_f~g":  "https://example.com/a?b=c&d=%20#e_f~g",
+		"https://gr\u00f6\u00dfe.example/\u65e5": "https://gr\u00f6\u00dfe.example/\u65e5",
+		"https://example.com/Kanban_(board)":     "https://example.com/Kanban_%28board%29",
+		"https://a.b/x**y`z":                     "https://a.b/x%2A%2Ay%60z",
+		"https://a.b/1\u00852\u009b3":            "https://a.b/1%C2%852%C2%9B3",
+		"https://a.b/1\u20282\u20293":            "https://a.b/1%E2%80%A82%E2%80%A93",
+		"https://a.b/1\u00a02\u30003":            "https://a.b/1%C2%A02%E3%80%803",
+	} {
+		if !events.IsLinkURL(in) {
+			t.Fatalf("%q is not an address of a link", in)
+		}
+		f := mcptest.BoardFixture(t)
+		for i, title := range []string{"", "Doc"} {
+			ana(t, f, events.TypeLinkAdded, data(t, map[string]any{"cardId": "c4rd0000003", "linkId": fmt.Sprintf("l1nk000001%d", i), "url": in, "title": title}))
+		}
+		card := mcp.CardMarkdown(f.State(), "c4rd0000003", today)
+		if lines := "\n## Links\n\n- " + want + "\n- [Doc](" + want + ")\n\n## "; !strings.Contains(card, lines) {
+			t.Errorf("missing %q in:\n%s", lines, card)
+		}
+	}
+}
+
+// TestLineBreaksInTitles: no text that belongs on one line of the output can start a new one.
+func TestLineBreaksInTitles(t *testing.T) {
+	for _, br := range breaks {
+		text := "Tone" + br + "## Doing"
+		f := mcptest.BoardFixture(t)
+		ana(t, f, events.TypeRoomRenamed, data(t, map[string]any{"name": text}))
+		ana(t, f, events.TypeColumnRenamed, data(t, map[string]any{"columnId": "c0lDoing001", "title": text}))
+		ana(t, f, events.TypeMemberRenamed, data(t, map[string]any{"memberId": mcptest.FixtureAna, "name": text}))
+		ana(t, f, events.TypeLabelUpdated, data(t, map[string]any{"labelId": "l4b3l000001", "name": text}))
+		ana(t, f, events.TypeCardUpdated, data(t, map[string]any{"cardId": "c4rd0000001", "title": text}))
+		ana(t, f, events.TypeChecklistAdded, data(t, map[string]any{"cardId": "c4rd0000001", "itemId": "it3m0000009", "text": text, "after": nil}))
+		ana(t, f, events.TypeLinkAdded, data(t, map[string]any{"cardId": "c4rd0000001", "linkId": "l1nk0000009", "url": "https://example.com", "title": text}))
+		for _, out := range []string{
+			mcp.ListBoardsText(f.State(), roomA), mcp.BoardMarkdown(f.State(), agentID, today, true),
+			mcp.CardMarkdown(f.State(), "c4rd0000001", today), mcp.CardMarkdown(f.State(), "c4rd0000003", today),
+		} {
+			if strings.Contains(out, "Tone"+br) || !strings.Contains(out, "Tone ## Doing") {
+				t.Errorf("%q:\n%s", br, out)
+			}
+		}
+	}
+}

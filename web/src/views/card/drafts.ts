@@ -122,5 +122,5 @@ export function renderDraftNote(field: string, onDiscard: () => void): HTMLEleme
   // The press must not take the focus out of the field: a title saves when its field loses the
   // focus, and that would save the very text the person drops (P2-FIX-31).
   discard.addEventListener("mousedown", (ev) => ev.preventDefault());
-  return h("p", { class: "draft-note" }, h("span", {}, "Your unsaved text is back."), discard);
+  return h("p", "draft-note", h("span", {}, "Your unsaved text is back."), discard);
 }

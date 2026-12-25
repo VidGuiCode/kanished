@@ -52,14 +52,14 @@ describe("device/rooms", () => {
     expect(storageAvailable()).toBe(true);
   });
 
-  it("save → get → list in lastOpenedAt descending order; save replaces by roomId", () => {
+  it("save → get → list in lastOpenedAt descending order; save replaces by roomId", async () => {
     expect(listRooms()).toEqual([]);
-    expect(saveRoom(room({ roomId: ROOM_A, lastOpenedAt: 2000 }))).toBe(true);
-    expect(saveRoom(room({ roomId: ROOM_B, host: "http://localhost:8080", link: linkOf(ROOM_B), name: "Beta", lastOpenedAt: 3000 }))).toBe(true);
+    expect(await saveRoom(room({ roomId: ROOM_A, lastOpenedAt: 2000 }))).toBe(true);
+    expect(await saveRoom(room({ roomId: ROOM_B, host: "http://localhost:8080", link: linkOf(ROOM_B), name: "Beta", lastOpenedAt: 3000 }))).toBe(true);
     expect(listRooms().map((r) => r.roomId)).toEqual([ROOM_B, ROOM_A]);
     expect(getRoom(ROOM_A)?.name).toBe("Alpha");
     // Replace: same roomId, new name, no duplicate.
-    expect(saveRoom(room({ roomId: ROOM_A, name: "Alpha 2", lastOpenedAt: 4000 }))).toBe(true);
+    expect(await saveRoom(room({ roomId: ROOM_A, name: "Alpha 2", lastOpenedAt: 4000 }))).toBe(true);
     expect(listRooms().map((r) => r.roomId)).toEqual([ROOM_A, ROOM_B]);
     expect(getRoom(ROOM_A)?.name).toBe("Alpha 2");
     expect(JSON.parse(localStorage.getItem("kanished.rooms.v1") ?? "[]")).toHaveLength(2);
@@ -71,37 +71,37 @@ describe("device/rooms", () => {
     expect(listRooms().map((r) => r.name)).toEqual(["Prüfung 2", "Prüfung 10", "Übung"]);
   });
 
-  it("a room that was not opened here yet counts from the time it was added", () => {
+  it("a room that was not opened here yet counts from the time it was added", async () => {
     const ids = [ROOM_A, ROOM_B, "CQIDBAUGBwgJCgsMDQ4PEA"];
-    const add = (i: number, name: string, addedAt: number, lastOpenedAt: number): unknown => saveRoom(room({ roomId: ids[i], link: linkOf(ids[i] ?? ""), name, addedAt, lastOpenedAt }));
-    add(0, "Opened", 1, 2000);
-    add(1, "Old", 1000, 0);
-    add(2, "New", 3000, 0);
+    const add = (i: number, name: string, addedAt: number, lastOpenedAt: number): Promise<unknown> => saveRoom(room({ roomId: ids[i], link: linkOf(ids[i] ?? ""), name, addedAt, lastOpenedAt }));
+    await add(0, "Opened", 1, 2000);
+    await add(1, "Old", 1000, 0);
+    await add(2, "New", 3000, 0);
     expect(listRooms().map((r) => r.name)).toEqual(["New", "Opened", "Old"]);
   });
 
-  it("cleans a broken character in a stored name, which is sent with the presence (P2-FIX-58)", () => {
-    saveRoom(room({ name: "Board \ud83d", memberName: "Ana \ud83d" }));
+  it("cleans a broken character in a stored name, which is sent with the presence (P2-FIX-58)", async () => {
+    await saveRoom(room({ name: "Board \ud83d", memberName: "Ana \ud83d" }));
     expect(getRoom(ROOM_A)).toMatchObject({ name: "Board \ufffd", memberName: "Ana \ufffd" });
-    updateRoom(ROOM_A, { memberName: "Bo \ud83d" });
+    await updateRoom(ROOM_A, { memberName: "Bo \ud83d" });
     expect(getRoom(ROOM_A)?.memberName).toBe("Bo \ufffd");
   });
 
-  it("updateRoom patches fields and keeps roomId; unknown room → false", () => {
-    saveRoom(room());
-    expect(updateRoom(ROOM_A, { name: "Renamed", lastOpenedAt: 5000, ownerKeySaved: true })).toBe(true);
+  it("updateRoom patches fields and keeps roomId; unknown room → false", async () => {
+    await saveRoom(room());
+    expect(await updateRoom(ROOM_A, { name: "Renamed", lastOpenedAt: 5000, ownerKeySaved: true })).toBe(true);
     const r = getRoom(ROOM_A);
     expect(r?.name).toBe("Renamed");
     expect(r?.lastOpenedAt).toBe(5000);
     expect(r?.ownerKeySaved).toBe(true);
     expect(r?.roomId).toBe(ROOM_A);
-    expect(updateRoom("CCCCCCCCCCCCCCCCCCCCCC", { name: "x" })).toBe(false);
+    expect(await updateRoom("CCCCCCCCCCCCCCCCCCCCCC", { name: "x" })).toBe(false);
   });
 
-  it("removeRoom deletes only that record", () => {
-    saveRoom(room({ roomId: ROOM_A }));
-    saveRoom(room({ roomId: ROOM_B, link: linkOf(ROOM_B) }));
-    expect(removeRoom(ROOM_A)).toBe(true);
+  it("removeRoom deletes only that record", async () => {
+    await saveRoom(room({ roomId: ROOM_A }));
+    await saveRoom(room({ roomId: ROOM_B, link: linkOf(ROOM_B) }));
+    expect(await removeRoom(ROOM_A)).toBe(true);
     expect(getRoom(ROOM_A)).toBeNull();
     expect(getRoom(ROOM_B)).not.toBeNull();
   });
@@ -142,12 +142,12 @@ describe("device/rooms", () => {
     expect(got?.ownerKeyReminderOff).toBe(false);
   });
 
-  it("saveRoom refuses an invalid entry", () => {
-    expect(saveRoom({ ...room(), role: "admin" as never })).toBe(false);
+  it("saveRoom refuses an invalid entry", async () => {
+    expect(await saveRoom({ ...room(), role: "admin" as never })).toBe(false);
     expect(listRooms()).toEqual([]);
   });
 
-  it("setItem throwing → save/update/remove return false, list reads []", () => {
+  it("setItem throwing → save/update/remove return false, list reads []", async () => {
     vi.stubGlobal("localStorage", {
       getItem: () => {
         throw new Error("denied");
@@ -161,15 +161,15 @@ describe("device/rooms", () => {
       clear: () => {},
     });
     expect(storageAvailable()).toBe(false);
-    expect(saveRoom(room())).toBe(false);
-    expect(updateRoom(ROOM_A, { name: "x" })).toBe(false);
-    expect(removeRoom(ROOM_A)).toBe(false);
+    expect(await saveRoom(room())).toBe(false);
+    expect(await updateRoom(ROOM_A, { name: "x" })).toBe(false);
+    expect(await removeRoom(ROOM_A)).toBe(false);
     expect(listRooms()).toEqual([]);
     expect(getRoom(ROOM_A)).toBeNull();
     expect(adoptLegacyMemberId(ROOM_A)).toBeNull();
   });
 
-  it("the localStorage getter throwing → storageAvailable() === false", () => {
+  it("the localStorage getter throwing → storageAvailable() === false", async () => {
     vi.stubGlobal("localStorage", undefined);
     Object.defineProperty(globalThis, "localStorage", {
       configurable: true,
@@ -179,11 +179,11 @@ describe("device/rooms", () => {
     });
     expect(storageAvailable()).toBe(false);
     expect(listRooms()).toEqual([]);
-    expect(saveRoom(room())).toBe(false);
+    expect(await saveRoom(room())).toBe(false);
   });
 
-  it("changeRooms writes once, only when something changed, and only valid entries", () => {
-    saveRoom(room());
+  it("changeRooms writes once, only when something changed, and only valid entries", async () => {
+    await saveRoom(room());
     const set = vi.spyOn(Storage.prototype, "setItem");
     try {
       expect(changeRooms((rooms) => rooms.map((r) => ({ ...r })))).toBe(true);
@@ -236,9 +236,9 @@ describe("device/rooms", () => {
     expect(localStorage.getItem(`kanished.member.${ROOM_B}`)).toBeNull();
   });
 
-  it("round-trips a record with a derived link (host normalised)", () => {
+  it("round-trips a record with a derived link (host normalised)", async () => {
     const link = linkOf(ROOM_A, "https://Board.Example.COM:8443");
-    expect(saveRoom(room({ link, host: "https://board.example.com:8443" }))).toBe(true);
+    expect(await saveRoom(room({ link, host: "https://board.example.com:8443" }))).toBe(true);
     expect(getRoom(ROOM_A)?.link).toBe(link);
     expect(b64u(KEY32)).toHaveLength(43);
   });

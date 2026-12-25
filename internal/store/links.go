@@ -16,10 +16,11 @@ import (
 // version, so a reset from a page that still has the version before it looks like a repeat, and a
 // success would hide that nothing was reset. A hash that
 // another credential of the room already uses is refused too (ErrConflict). The owner link cannot
-// be reset (ErrBadInput); an unknown room is ErrRoomNotFound. Only the link credential is read and
-// written: the API tokens of P3-01 carry the same role as the link they belong to, and their rows
-// keep their hash and version.
-func (st *Store) ReplaceLink(ctx context.Context, roomID string, by Credential, role Role, secretHash string, version int) error {
+// be reset (ErrBadInput); an unknown room is ErrRoomNotFound; a full disk is ErrStorageFull, and the
+// old link stays valid. Only the link credential is read and written: the API tokens of P3-01 carry
+// the same role as the link they belong to, and their rows keep their hash and version.
+func (st *Store) ReplaceLink(ctx context.Context, roomID string, by Credential, role Role, secretHash string, version int) (err error) {
+	defer func() { err = mapDiskFull(err) }()
 	if (role != RoleView && role != RoleEdit) || !validHash(secretHash) || version < 1 {
 		return ErrBadInput
 	}

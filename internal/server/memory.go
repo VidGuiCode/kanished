@@ -22,6 +22,10 @@ const (
 	apiBodyMemory          = 8 << 20
 	apiBodyMemoryPerClient = 2 << 20
 	snapshotBodyMemory     = bodyCost * snapshotBodyLimit
+	// mcpBodyMemory bounds the bodies of /mcp. They are apart from both: a call holds its body while it
+	// waits for a board, and people's changes must not wait for that (P3-REVIEW).
+	mcpBodyMemory          = 4 << 20
+	mcpBodyMemoryPerClient = 2 << 20
 	// smallBody is the part of every body that needs no share.
 	smallBody = 8 << 10
 	// bodyCost is the memory one body byte needs: the decoder's buffer, the decoded string and
@@ -340,8 +344,10 @@ func limitBody(w http.ResponseWriter, r *http.Request, limit int64) *upload {
 		return u
 	}
 	u.from, u.key, u.wait = m.s.apiBodies, m.key, m.s.memoryWait
-	// A person's list is a change like any other: it does not wait behind a snapshot.
-	if limit > myBoardsBodyLimit {
+	switch {
+	case r.URL.Path == mcpPath:
+		u.from = m.s.mcpBodies
+	case limit > myBoardsBodyLimit: // a person's list is a change like any other: it does not wait behind a snapshot
 		u.from = m.s.snapshotBodies
 	}
 	m.upload = u

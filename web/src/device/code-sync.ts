@@ -5,6 +5,8 @@
 // other change: the next sync finds in the store what is not finished.
 //
 // A sync that fails takes nothing away: the rooms stay, and the changes wait for the next one.
+//
+// The functions here that change what is stored and return no promise are called only inside inStorage.
 import { ApiClient, ApiError, permanentCode } from "../api/client";
 import type { Role } from "../api/client";
 import { importKey } from "../crypto/aead";
@@ -21,14 +23,15 @@ import { changeAiStore, dropNewSecrets, keepNewSecrets, planNewSecrets, readAiSt
 import { changeCode, forgetCode, noteChange, readCode, staysHere, useOf } from "./code";
 import type { CodeStore } from "./code";
 import {
-  afterLost, applyTodo, compareForCode, doubts, EMPTY, joinAi, joinCopy, linkInUse, missing, noteInto, ownDoubts, ROLES, sendingOf, settleRooms,
+  afterLost, applyTodo, compareForCode, doubts, EMPTY, joinAi, joinCopy, linkInUse, missing, noteInto, otherLink, ownDoubts, ROLES, sendingOf,
+  settleRooms, takeLink,
 } from "./code-rules";
-import type { Works } from "./code-rules";
+import type { LinkInUse, Works } from "./code-rules";
 import { DeviceError } from "./errors";
 import { mergeMyBoards } from "./merge";
-import { changeRooms, getRoom, listRooms, removeRoom, roleRank, updateRoom } from "./rooms";
+import { changeRooms, getRoom, listRooms, removeRoomNow, roleRank, updateRoomNow } from "./rooms";
 import type { DeviceRoom } from "./rooms";
-import { Again, codeOf, isOffline, oneAtATime, quietly, refused, retry } from "./run";
+import { Again, codeOf, inStorage, isOffline, oneAtATime, quietly, refused, retry } from "./run";
 
 // MAX_PROOFS is how many boards are shown to the server, one after the other, to make the first list.
 const MAX_PROOFS = 5;
@@ -68,7 +71,7 @@ async function syncOnce(api: ApiClient): Promise<Synced> {
   const before = readCode();
   if (before === null) return { aiFull: false };
   const found = await findList(api, before);
-  if (found !== null && found.code !== before.code) adoptNext(found.code);
+  if (found !== null && found.code !== before.code) await inStorage(() => adoptNext(found.code));
   const server = found?.list ?? EMPTY;
   const merged = mergeMyBoards(before.list, server);
   const own = ownDoubts(before, listRooms(), merged).filter((d) => !goodLinks.has(`${d.secret} ${d.inList}`));
@@ -77,61 +80,71 @@ async function syncOnce(api: ApiClient): Promise<Synced> {
   const inCopy = new Set(before.list.ai.map((a) => a.c));
   const alive = await aliveApps(api, server, activeHere().filter((a) => inCopy.has(a.c) && !before.only.includes(a.c)));
 
-  // The store can have changed meanwhile: it is read again, and nothing waits from here to the request.
-  const s = readCode();
-  if (s === null || s.code !== found?.code || useOf(s) !== (found === null ? "pending" : "on")) return { aiFull: false }; // stopped, or another code
-  const { next } = s;
-  if (s.sending !== undefined) {
-    const known = afterLost(s, s.sending, server);
-    Object.assign(s, known);
-    changeCode((x) => {
-      Object.assign(x, known);
-      delete x.sending;
-    });
-  }
-  const added = addedApps(s, server);
-  if (added.length > 0) {
-    s.only = s.only.filter((c) => !added.includes(c));
-    changeCode((x) => void (x.only = s.only));
-  }
-  const { list: base, ended } = joinCopy(s.list, server, alive);
-  // An app that was disconnected ends here now: when its end has no place in the list, nothing else would
-  // say it, and this browser would add the app again as a new one.
-  const off = [...ended, ...base.ai.filter((a) => a.off === true)].filter((a) => !s.only.includes(a.c)).map((a) => a.c);
-  if (activeHere().some((a) => off.includes(a.c))) {
-    quietly(() => changeAiStore((x) => void (x.ai = x.ai.map((a) => (off.includes(a.c) ? { ...a, off: true } : a)))));
-  }
-  // A link that was asked for (ownDoubts) and gave no answer waits.
-  const unsure = own.filter((d) => works(d.roomId, d.secret) !== true).map((d) => d.roomId);
-  const sent = { ...s.todo, boards: [...s.todo.boards, ...missing(base, listRooms(), s).filter((b) => !unsure.includes(b.r))] };
-  const made = applyTodo(base, sent, works, Date.now());
-  const apps = withApps(s, made.list, ended);
-  let list: MyBoards;
+  // The store can have changed meanwhile: it is read again, and what is sent is made in one step.
+  const ready = await inStorage(() => {
+    const s = readCode();
+    if (s === null || s.code !== found?.code || useOf(s) !== (found === null ? "pending" : "on")) return null; // stopped, or another code
+    if (s.sending !== undefined) {
+      const known = afterLost(s, s.sending, server);
+      Object.assign(s, known);
+      changeCode((x) => {
+        Object.assign(x, known);
+        delete x.sending;
+      });
+    }
+    const added = addedApps(s, server);
+    if (added.length > 0) {
+      s.only = s.only.filter((c) => !added.includes(c));
+      changeCode((x) => void (x.only = s.only));
+    }
+    const { list: base, ended } = joinCopy(s.list, server, alive);
+    // An app that was disconnected ends here now: when its end has no place in the list, nothing else would
+    // say it, and this browser would add the app again as a new one.
+    const off = [...ended, ...base.ai.filter((a) => a.off === true)].filter((a) => !s.only.includes(a.c)).map((a) => a.c);
+    if (activeHere().some((a) => off.includes(a.c))) {
+      void quietly(() => changeAiStore((x) => void (x.ai = x.ai.map((a) => (off.includes(a.c) ? { ...a, off: true } : a)))));
+    }
+    // A link that was asked for (ownDoubts) and gave no answer waits.
+    const unsure = own.filter((d) => works(d.roomId, d.secret) !== true).map((d) => d.roomId);
+    const sent = { ...s.todo, boards: [...s.todo.boards, ...missing(base, listRooms(), s).filter((b) => !unsure.includes(b.r))] };
+    const { list: made, left } = applyTodo(base, sent, works, Date.now());
+    const apps = withApps(s, made, ended);
+    const all = { code: s.code, next: s.next, base, sent, left, apps, list: base, isNew: false };
+    try {
+      const text = formatMyBoards({ ...made, ai: apps.ai });
+      all.list = parseMyBoards(new TextEncoder().encode(text)); // as every browser reads it, and kept as our copy
+      all.isNew = text !== found?.text;
+    } catch (failed) {
+      return { ...all, failed }; // the list is full
+    }
+    if (all.isNew || s.next !== undefined) void quietly(() => changeCode((x) => void (x.sending = sendingOf(sent, left, all.list))));
+    return all;
+  });
+  if (ready === null) return { aiFull: false };
+  const { next, base, sent, left, apps, list } = ready;
   let waits: ApiError | undefined;
   try {
-    const text = formatMyBoards({ ...made.list, ai: apps.ai });
-    list = parseMyBoards(new TextEncoder().encode(text)); // as every browser reads it, and kept as our copy
-    if (found === null || next !== undefined || text !== found.text) {
-      quietly(() => changeCode((x) => void (x.sending = sendingOf(sent, made.left, list))));
-    }
+    if ("failed" in ready) throw ready.failed;
     if (found === null) await sendFirst(api, next ?? "", list);
     else {
       if (next !== undefined) waits = await sendUnderNew(api, found, next, list);
-      if ((next === undefined || waits !== undefined) && text !== found.text) {
+      if ((next === undefined || waits !== undefined) && ready.isNew) {
         const { client, key, id } = await keysOf(api, found.code);
         await client.replaceMyBoards({ ifVersion: found.version, list: await sealMyBoards(key, id, list) });
       }
     }
   } catch (err) {
     // What other devices changed arrives here all the same.
-    if (found !== null) quietly(() => void settle(found.code, base, EMPTY, [], apps.stay, works));
+    if (found !== null) await quietly(() => inStorage(() => settle(found.code, base, EMPTY, [], apps.stay, works)));
     if (!refused(err) || isGone(err)) throw new Again(err); // reading again shows whether it was done
-    if (next !== undefined && waits === undefined) refuseNext(next, codeOf(err));
+    if (next !== undefined && waits === undefined) await inStorage(() => refuseNext(next, codeOf(err)));
     throw err;
   }
-  const taken = waits === undefined ? next : undefined;
-  if (taken !== undefined) adoptNext(taken);
-  const full = settle(taken ?? s.code, list, sent, made.left, apps.stay, works);
+  const full = await inStorage(() => {
+    const taken = waits === undefined ? next : undefined;
+    if (taken !== undefined) adoptNext(taken);
+    return settle(taken ?? ready.code, list, sent, left, apps.stay, works);
+  });
   return { aiFull: full || apps.full, waits };
 }
 
@@ -183,7 +196,7 @@ export function isGone(err: unknown): boolean {
 
 // findList reads the list of the code in use, or of the new one when that took its place already and only
 // the answer got lost. null: the first list is not made yet. When the server has neither, this browser
-// stops using them, keeps its rooms, and code_ended is thrown.
+// stops using them, keeps its rooms and a code that the person has not saved, and code_ended is thrown.
 async function findList(api: ApiClient, s: CodeStore): Promise<FoundOnServer | null> {
   const { code, next } = s;
   if (code === undefined && s.nextAt === undefined) return null;
@@ -196,38 +209,45 @@ async function findList(api: ApiClient, s: CodeStore): Promise<FoundOnServer | n
       if (code === undefined && (err as ApiError).status === 404) return null;
     }
   }
-  quietly(dropNewSecrets);
-  changeCode((x) => {
-    if (x.code !== code || x.next !== next) return;
-    remindOfOwnerKeys(x);
-    x.ended = true;
-    dropNext(x);
-    delete x.code;
-    delete x.refused;
-    delete x.sending;
+  await inStorage(() => {
+    void quietly(dropNewSecrets);
+    changeCode((x) => {
+      if (x.code !== code || x.next !== next) return;
+      remindOfOwnerKeys(x);
+      x.ended = true;
+      dropNext(x);
+      if (x.code !== undefined && !x.saved) x.unsaved = x.code;
+      delete x.code;
+      delete x.refused;
+      delete x.sending;
+    });
   });
   throw new DeviceError("code_ended");
 }
 
 // sendFirst makes the list of the first code. The server wants to see a link of a board it has: the first
-// of the boards in the list that works, the person's own boards before the others.
+// of the boards in the list that works, the person's own boards before the others. The server counts the new lists
+// of each board, so one that had too many of them, perhaps by others, says nothing about the next (P3-REVIEW).
 async function sendFirst(api: ApiClient, next: string, list: MyBoards): Promise<void> {
   const { client, key, id } = await keysOf(api, next);
   const blob = await sealMyBoards(key, id, list);
   const listed = new Set(list.boards.filter((b) => linkInUse(b) !== null).map((b) => b.r));
   const rooms = listRooms().filter((r) => r.host === location.origin && listed.has(r.roomId));
   rooms.sort((a, b) => roleRank(b.role) - roleRank(a.role)); // of the same role the last opened first
+  let limited: unknown;
   for (const room of rooms.slice(0, MAX_PROOFS)) {
-    changeCode((x) => {
+    await inStorage(() => changeCode((x) => {
       if (x.next === next) x.nextAt = Date.now(); // from now on the server may have it
-    });
+    }));
     try {
       await client.createMyBoards({ room: room.roomId, roomSecret: parseLink(room.link).secret, list: blob });
       return;
     } catch (err) {
-      if (permanentCode(err) !== "forbidden") throw err; // else this link does not work any more
+      if (codeOf(err) === "rate_limited") limited ??= err;
+      else if (permanentCode(err) !== "forbidden") throw err; // else this link does not work any more
     }
   }
+  if (limited !== undefined) throw limited;
   const only = readCode()?.only ?? [];
   const stays = listRooms().some((r) => r.host === location.origin && only.includes(r.roomId));
   throw new DeviceError(stays ? "code_only_here" : "code_no_board");
@@ -239,7 +259,7 @@ async function sendFirst(api: ApiClient, next: string, list: MyBoards): Promise<
 async function sendUnderNew(api: ApiClient, found: FoundOnServer, next: string, list: MyBoards): Promise<ApiError | undefined> {
   const apps = list.ai.filter((a) => a.off !== true);
   if (apps.length > 0) readAiStore(); // when it cannot be read, nobody knows whether one that stays here is meant
-  planNewSecrets(apps.filter((a) => !staysHere(a.c)));
+  await inStorage(() => planNewSecrets(apps.filter((a) => !staysHere(a.c))));
   const { client } = await keysOf(api, found.code);
   const { key, id, hash } = await keysOf(api, next);
   try {
@@ -261,14 +281,13 @@ function dropNext(s: CodeStore): void {
 // adoptNext makes the new code the one in use: the server has its list. A code that took the place of
 // another one was saved by the person before it was sent; the first one was not shown yet.
 function adoptNext(next: string): void {
-  if (readCode()?.code !== undefined) quietly(keepNewSecrets);
+  if (readCode()?.code !== undefined) void quietly(keepNewSecrets);
   changeCode((s) => {
     if (s.next !== next) return;
     s.saved = s.code !== undefined;
     s.code = next;
     dropNext(s);
-    delete s.ended;
-    delete s.refused;
+    for (const key of ["ended", "refused", "unsaved"] as const) delete s[key];
   });
 }
 
@@ -281,7 +300,7 @@ function refuseNext(next: string, why: string): void {
     forgetCode();
     return;
   }
-  quietly(dropNewSecrets);
+  void quietly(dropNewSecrets);
   changeCode((x) => {
     dropNext(x);
     if (x.code !== undefined) x.refused = why;
@@ -309,7 +328,7 @@ export function settle(
   const s = readCode();
   if (s === null || s.code !== code) return false;
   let apps: string[] | null = null; // cannot be read
-  quietly(() => (apps = activeApps().map((a) => a.c)));
+  void quietly(() => (apps = activeApps().map((a) => a.c)));
   let after = s;
   const written = changeRooms((rooms) => {
     const settled = settleRooms({ ...s, only: [...new Set([...s.only, ...stay])] }, rooms, list, sent, left, apps, works);
@@ -323,7 +342,7 @@ export function settle(
   });
 
   let full = false;
-  quietly(() => {
+  void quietly(() => {
     const { ai } = readAiStore();
     const joined = joinAi(ai, list.ai.filter((a) => !after.only.includes(a.c)));
     full = joined.full;
@@ -339,7 +358,7 @@ export function activeApps(): MyAi[] {
 // activeHere is activeApps, and none when they cannot be read.
 function activeHere(): MyAi[] {
   let apps: MyAi[] = [];
-  quietly(() => (apps = activeApps()));
+  void quietly(() => (apps = activeApps()));
   return apps;
 }
 
@@ -347,7 +366,7 @@ function activeHere(): MyAi[] {
 // now on they belong to it like any other. One that the person removed here is not in the store, and stays away.
 function addedApps(s: CodeStore, server: MyBoards): string[] {
   let added: string[] = [];
-  quietly(() => {
+  void quietly(() => {
     const listed = new Set(server.ai.map((a) => a.c));
     added = readAiStore().ai.map((a) => a.c).filter((c) => listed.has(c) && s.only.includes(c));
   });
@@ -400,7 +419,7 @@ export function countUnsent(s: CodeStore): number {
   const { ai, stay } = withApps(s, s.list);
   const noPlace = activeHere().filter((a) => ![...s.only, ...stay].includes(a.c) && !listed.has(a.c));
   const apps = new Set([...ai.filter((a) => !listed.has(JSON.stringify(a))), ...noPlace].map((a) => a.c));
-  quietly(() => {
+  void quietly(() => {
     for (const { c } of stepsForList(s.only)) apps.add(c);
   });
   const codes = s.code !== undefined && s.next !== undefined ? 1 : 0;
@@ -466,36 +485,43 @@ async function takeBetterLinks(api: ApiClient): Promise<boolean> {
   const waits = new Set([...s.only, ...[...s.todo.boards, ...s.todo.gone].map((x) => x.r)]);
   try {
     for (const room of listRooms()) {
-      const board = s.list.boards.find((b) => b.r === room.roomId);
-      const link = linkInUse(board);
-      if (link === null || board === undefined || room.host !== location.origin || waits.has(room.roomId)) continue;
-      if (room.role === "owner") continue;
-      const own = parseLink(room.link);
-      if (board.k !== b64u(own.key) || link.secret === b64u(own.secret)) continue;
+      const other = otherLink(s.list, room);
+      if (other === null || waits.has(room.roomId)) continue;
+      const { board, link } = other;
       if (roleRank(link.role) < roleRank(room.role) || refusedLinks.has(link.secret)) continue;
       const role = await askLink(api, room.roomId, link.secret);
       if (role === undefined) continue;
-      const better = formatLink({ ...own, secret: fromB64u(link.secret) });
       if (role === null && link.role !== "owner" && roleRank(link.role) > roleRank(room.role)) {
-        const works = await askLink(api, room.roomId, b64u(own.secret));
+        const works = await askLink(api, room.roomId, secretOf(room));
         if (works === undefined) continue; // the next sync asks for both again
-        if (works === room.role && getRoom(room.roomId)?.link === room.link) {
+        await inStorage(() => {
+          if (works !== room.role || getRoom(room.roomId)?.link !== room.link) return;
           // The same change as when this device had the link of the list and fell back to its own.
-          changeCode((x) => void Object.assign(x, noteInto(x, { ...room, link: better, role: link.role }, room, false)));
+          const { link: better, role: lost } = takeLink(room, board, link);
+          changeCode((x) => void Object.assign(x, noteInto(x, { ...room, link: better, role: lost }, room, false)));
           noted = true;
-        }
+        });
       }
       if (role !== link.role) {
         refusedLinks.add(link.secret);
         continue;
       }
-      const take = (r: DeviceRoom): DeviceRoom => (r.roomId === room.roomId && r.link === room.link ? { ...r, link: better, role } : r);
-      changeRooms((rooms) => rooms.map(take));
+      const take = (r: DeviceRoom): DeviceRoom => (r.roomId === room.roomId && r.link === room.link ? takeLink(r, board, link) : r);
+      await inStorage(() => changeRooms((rooms) => rooms.map(take)));
     }
   } catch {
     // no connection, or the change cannot be saved: the next sync asks
   }
   return noted;
+}
+
+const secretOf = (room: DeviceRoom): string => b64u(parseLink(room.link).secret);
+
+// isBetter asks whether a link that a list has is better than the one of a room: it works for just what the list
+// says, and it may do at least as much, or the link of the room is refused. It throws like askLink.
+export async function isBetter(api: ApiClient, room: DeviceRoom, { role, secret }: LinkInUse): Promise<boolean> {
+  if ((await askLink(api, room.roomId, secret)) !== role) return false;
+  return roleRank(role) >= roleRank(room.role) || (await askLink(api, room.roomId, secretOf(room))) === null;
 }
 
 // hasApp reports whether the list on the server has an AI app that stays on this device, because another
@@ -541,15 +567,17 @@ export async function linkFromList(failed: Link, api = new ApiClient()): Promise
       const secret = board.l[role]?.[1] ?? "";
       if (secret === "" || dead.has(secret)) continue;
       if ((await askLink(api, roomId, secret)) !== role) continue;
-      // The person can have opened the board by a better link meanwhile.
-      const latest = getRoom(roomId);
-      if (latest === null) return null;
-      if (!isFailed(latest.link)) return parseLink(latest.link);
-      if (inUse() === null) return null;
-      const link = { ...failed, secret: fromB64u(secret) };
-      // The change is noted, and with it that the link of the higher role was refused.
-      updateRoom(roomId, { link: formatLink(link), role });
-      return link;
+      return await inStorage(() => {
+        // The person can have opened the board by a better link meanwhile.
+        const latest = getRoom(roomId);
+        if (latest === null) return null;
+        if (!isFailed(latest.link)) return parseLink(latest.link);
+        if (inUse() === null) return null;
+        const link = { ...failed, secret: fromB64u(secret) };
+        // The change is noted, and with it that the link of the higher role was refused.
+        updateRoomNow(roomId, { link: formatLink(link), role });
+        return link;
+      });
     }
   } catch {
     // the page says what it says without a list
@@ -563,21 +591,23 @@ export async function linkFromList(failed: Link, api = new ApiClient()): Promise
 // the other one, also a board that was only here, and no other device loses it. One that this page knows as
 // refused too does not count. An owner link in the list is never emptied, so nothing would come after a
 // refused one.
-export function removeFailed(failed: Link): boolean {
-  const { roomId } = failed;
-  const room = getRoom(roomId);
-  if (room === null) return true;
-  if (b64u(parseLink(room.link).secret) !== b64u(failed.secret)) return false;
-  if (!hasOtherLink(failed)) removeRoom(roomId);
-  else if (changeRooms((rooms) => rooms.filter((r) => r.roomId !== roomId))) {
-    quietly(() => changeCode((s) => {
-      s.only = s.only.filter((id) => id !== roomId);
-      // Only the end of the refused link: nobody knows whether the other one works.
-      Object.assign(s, noteInto(s, room, { ...room, role: "view" }, false));
-    }));
-    noteChange();
-  }
-  return true;
+export function removeFailed(failed: Link): Promise<boolean> {
+  return inStorage(() => {
+    const { roomId } = failed;
+    const room = getRoom(roomId);
+    if (room === null) return true;
+    if (secretOf(room) !== b64u(failed.secret)) return false;
+    if (!hasOtherLink(failed)) removeRoomNow(roomId);
+    else if (changeRooms((rooms) => rooms.filter((r) => r.roomId !== roomId))) {
+      void quietly(() => changeCode((s) => {
+        s.only = s.only.filter((id) => id !== roomId);
+        // Only the end of the refused link: nobody knows whether the other one works.
+        Object.assign(s, noteInto(s, room, { ...room, role: "view" }, false));
+      }));
+      noteChange();
+    }
+    return true;
+  });
 }
 
 // hasOtherLink reports whether the list has another link of a board than the refused one, which no page knows as
@@ -585,7 +615,7 @@ export function removeFailed(failed: Link): boolean {
 export function hasOtherLink(failed: Link): boolean {
   const secret = b64u(failed.secret);
   let links: string[] = [];
-  quietly(() => {
+  void quietly(() => {
     const l = readCode()?.list.boards.find((b) => b.r === failed.roomId)?.l ?? {};
     if (l.owner?.[1] !== secret) links = ROLES.map((role) => l[role]?.[1] ?? "");
   });

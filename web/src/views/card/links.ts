@@ -47,9 +47,9 @@ export function renderLinksSection(ctx: CardSectionContext): HTMLElement {
   const body: Node[] = [];
 
   if (ctx.card.links.length === 0) {
-    if (!ctx.editable) body.push(h("p", { class: "hint" }, "No links."));
+    if (!ctx.editable) body.push(h("p", "hint", "No links."));
   } else {
-    const list = h("ul", { class: "link-list" });
+    const list = h("ul", "link-list");
     for (const l of ctx.card.links) list.append(renderLink(ctx, l));
     body.push(list);
   }
@@ -80,14 +80,14 @@ function renderOpenButton(ctx: CardSectionContext): HTMLElement {
 // createElement whose href is set only after the URL rule passed; an invalid stored URL (which
 // validation keeps out of state) renders as plain text, never as a link.
 function renderLink(ctx: CardSectionContext, l: CardLink): HTMLElement {
-  const li = h("li", { class: "link-item" });
+  const li = h("li", "link-item");
   const label = l.title !== "" ? l.title : l.url;
   if (!isLinkUrl(l.url)) {
-    li.append(h("span", { class: "link-text" }, label));
+    li.append(h("span", "link-text", label));
     return li;
   }
   li.append(h("a", { href: l.url, target: "_blank", rel: "noopener noreferrer nofollow", class: "link-anchor" }, label));
-  if (l.title !== "") li.append(h("span", { class: "link-host" }, linkHost(l.url)));
+  if (l.title !== "") li.append(h("span", "link-host", linkHost(l.url)));
   if (ctx.editable) {
     const del = textButton("Delete", "link-delete remove-button", () => {
       void changes.send(ctx, T_LINK_DELETED, { cardId: ctx.cardId, linkId: l.linkId });
@@ -100,7 +100,7 @@ function renderLink(ctx: CardSectionContext, l: CardLink): HTMLElement {
 // renderAddForm renders the URL and Title inputs with the Add link button. Local refusals show a
 // message and send nothing; on success both fields clear and the URL field keeps the focus.
 function renderAddForm(ctx: CardSectionContext): HTMLElement {
-  const form = h("div", { class: "link-form panel-form" });
+  const form = h("div", "link-form panel-form");
   const url = h("input", {
     type: "url",
     inputmode: "url",

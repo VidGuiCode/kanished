@@ -280,7 +280,7 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
   });
 
   // Header: title (or rename input), card count, menu.
-  const header = h("header", { class: "column-header" });
+  const header = h("header", "column-header");
   const renameKey = `rename:${col.columnId}`;
   if (ctx.formOpen(renameKey)) {
     const input = h("input", {
@@ -385,11 +385,11 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
   section.append(header);
 
   // Cards: the visible order when the filter bar gave one, else the column's own.
-  const list = h("ol", { class: "cards" });
+  const list = h("ol", "cards");
   for (const cardId of visible ?? col.cards) {
     const card = ctx.state.cards[cardId];
     if (card === undefined || card.archived) continue;
-    const li = h("li", { class: "card-item" });
+    const li = h("li", "card-item");
     const btn = h(
       "button",
       {
@@ -398,9 +398,9 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
         "data-focus-key": `card:${cardId}`,
       },
       col.done ? h("span", { class: "finish-star", "aria-hidden": "true" }) : null,
-      h("span", { class: "card-title" }, card.title),
+      h("span", "card-title", card.title),
     );
-    const meta = h("span", { class: "card-meta" });
+    const meta = h("span", "card-meta");
     // The count badges start with a small icon (P2-FIX-34): a bare "1" or "2" says nothing about
     // what it counts. The icon is decoration; the badge's accessible name has the words.
     // Checklist badge on the tile (P2-06): "2/5", aria-labelled; complete when all are done.
@@ -434,7 +434,7 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
       );
     }
     // Label chips on the tile (P2-09): the name is truncated with CSS; title keeps the full one.
-    const chips = h("span", { class: "card-labels" });
+    const chips = h("span", "card-labels");
     for (const id of card.labels) {
       const l = ctx.state.labels[id];
       if (l !== undefined) chips.append(renderLabelChip(l));
@@ -446,7 +446,7 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
     if (card.priority !== "none") {
       const p = card.priority;
       const label = (p[0] ?? p).toUpperCase() + p.slice(1);
-      meta.append(h("span", { class: `card-priority priority-${card.priority}` }, label));
+      meta.append(h("span", `card-priority priority-${card.priority}`, label));
     }
     if (card.dueDate !== null) {
       const overdue = isOverdue(ctx.state, cardId, ctx.today);
@@ -454,7 +454,7 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
       meta.append(
         overdue
           ? h("span", { class: "card-due is-overdue", "aria-label": `Overdue, due ${due}` }, `Overdue · ${due}`)
-          : h("span", { class: "card-due" }, `Due ${due}`),
+          : h("span", "card-due", `Due ${due}`),
       );
     }
     // Assignee avatars on the tile (P2-08): up to 3, then "+N"; the group names everyone.
@@ -465,7 +465,7 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
         group.append(renderAvatar(memberLabel(ctx.state, id), id));
       }
       if (card.assignees.length > 3) {
-        group.append(h("span", { class: "avatar-more" }, `+${card.assignees.length - 3}`));
+        group.append(h("span", "avatar-more", `+${card.assignees.length - 3}`));
       }
       meta.append(group);
     }
@@ -546,10 +546,10 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
   const realCount = col.cards.filter((id) => ctx.state.cards[id] !== undefined && !ctx.state.cards[id]?.archived).length;
   // "No cards yet" goes while the new-card box is open: the box is the answer to it (P2-FIX-34).
   if (realCount === 0) {
-    if (!ctx.formOpen(`addcard:${col.columnId}`)) section.append(h("p", { class: "empty-note" }, "No cards yet"));
+    if (!ctx.formOpen(`addcard:${col.columnId}`)) section.append(h("p", "empty-note", "No cards yet"));
   } else if (visible !== null && visible !== undefined && visible.length === 0) {
     // The column has cards but the filter hides them all (P2-14).
-    section.append(h("p", { class: "empty-note" }, "No matching cards"));
+    section.append(h("p", "empty-note", "No matching cards"));
   }
 
   // Add card.
@@ -620,7 +620,7 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
       onEnter(ta, submit, withoutShift);
       onEscape(ta, () => closeForm(ctx, addKey));
       section.append(
-        h("div", { class: "add-card-form" }, ta, err.el, h("div", { class: "add-card-actions" }, add, cancel)),
+        h("div", "add-card-form", ta, err.el, h("div", "add-card-actions", add, cancel)),
       );
       // Focus the field only when nothing else is focused: a re-render while the user works
       // elsewhere (the card panel, another column) must not steal the focus.

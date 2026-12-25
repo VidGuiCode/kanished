@@ -2,7 +2,6 @@ package events
 
 import (
 	"encoding/json"
-	"maps"
 	"os"
 	"slices"
 	"testing"
@@ -80,27 +79,5 @@ func TestFormatVector(t *testing.T) {
 	}
 	if !slices.Equal(FormatTypes(), got) {
 		t.Error("FormatTypes is not stable across calls")
-	}
-}
-
-// TestEventTypeListsMatch checks that phase1Types (the types Validate accepts) and allTypes (the
-// types of PROTOCOL.md §4.3, which the vector runner and FormatTypes use) hold the same event
-// types. Both lists are written by hand, so a new type must not land in one of them only: Validate
-// would refuse a type the vectors use, or accept a type no vector file may name.
-func TestEventTypeListsMatch(t *testing.T) {
-	all := slices.Sorted(maps.Keys(allTypes))
-	phase1 := slices.Sorted(maps.Keys(phase1Types))
-	for _, typ := range all {
-		if !phase1Types[typ] {
-			t.Errorf("%q is in allTypes only: Validate would refuse it", typ)
-		}
-	}
-	for _, typ := range phase1 {
-		if !allTypes[typ] {
-			t.Errorf("%q is in phase1Types only: the vector runner and FormatTypes would not know it", typ)
-		}
-	}
-	if !slices.Equal(all, phase1) {
-		t.Errorf("the two event type lists differ:\n allTypes:    %v\n phase1Types: %v", all, phase1)
 	}
 }

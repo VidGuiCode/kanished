@@ -33,7 +33,7 @@ func errCardNotFound(id string) error {
 // errColumnNotFound lists every column with its id, so the agent can retry with a right one.
 func errColumnNotFound(ref string, st *events.State) error {
 	return toolErrorf("Column %q not found. Columns: %s.", ref, joinItems(errorItems, ", ", len(st.Columns), func(i int) string {
-		return fmt.Sprintf("%s (%s)", oneLine(st.Columns[i].Title), st.Columns[i].ColumnID)
+		return fmt.Sprintf("%s (`%s`)", listed(st.Columns[i].Title), st.Columns[i].ColumnID)
 	}))
 }
 

@@ -62,8 +62,8 @@ test.describe("header, share and owner key (P2-04)", () => {
     expect(parsed.owner).toBe(owner);
     await page.locator(".dialog .dialog-cancel").click();
     await expect(page.locator(".key-chip")).toBeHidden();
-    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("kanished.rooms.v1") ?? "[]")[0]?.ownerKeySaved);
-    expect(saved).toBe(true);
+    // The page shows it first and stores it a moment later.
+    await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("kanished.rooms.v1") ?? "[]")[0]?.ownerKeySaved)).toBe(true);
     await waitForStoredChanges(page);
     await page.reload();
     await page.waitForSelector("main.board");
@@ -84,8 +84,8 @@ test.describe("header, share and owner key (P2-04)", () => {
     await expect(chip).toBeHidden();
     // The focus does not stay on the hidden button.
     await expect(page.locator(".room-menu-button")).toBeFocused();
-    const off = await page.evaluate(() => JSON.parse(localStorage.getItem("kanished.rooms.v1") ?? "[]")[0]?.ownerKeyReminderOff);
-    expect(off).toBe(true);
+    // The page shows it first and stores it a moment later.
+    await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("kanished.rooms.v1") ?? "[]")[0]?.ownerKeyReminderOff)).toBe(true);
     await waitForStoredChanges(page);
     await page.reload();
     await page.waitForSelector("main.board");
@@ -236,6 +236,7 @@ test.describe("header, share and owner key (P2-04)", () => {
       await rows.nth(i).locator(".share-qr-toggle").click();
       await expect(rows.nth(i).locator(".share-qr svg")).toBeVisible();
     }
+    for (const name of ["QR code of the join link", "QR code of the view link"]) await expect(page.getByRole("img", { name })).toBeVisible();
 
     // The dialog box lies inside the viewport, and its content is taller than the box, so the
     // dialog scrolls inside (without the cap it ran from y=-170 to 970).

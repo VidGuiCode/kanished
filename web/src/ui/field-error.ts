@@ -27,7 +27,7 @@ export interface FieldError {
 // fieldError builds the error line of slot. Typing in any of `fields` clears it. Building the
 // line never speaks; show() speaks its message once.
 export function fieldError(slot: FieldErrorSlot, ...fields: HTMLElement[]): FieldError {
-  const el = h("p", { class: "field-error" });
+  const el = h("p", "field-error");
   const paint = (): void => {
     el.textContent = slot.message;
     el.style.display = slot.message === "" ? "none" : "";

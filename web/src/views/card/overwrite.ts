@@ -57,9 +57,9 @@ export function renderChangedNote(field: string, what: string, stored: string, o
   take.addEventListener("mousedown", (ev) => ev.preventDefault());
   return h(
     "div",
-    { class: "changed-note" },
+    "changed-note",
     h("span", {}, `${changedText(what)} ${stored.trim() === "" ? "It is empty now." : "It is now:"}`),
-    stored.trim() === "" ? null : h("div", { class: "changed-note-text" }, stored),
+    stored.trim() === "" ? null : h("div", "changed-note-text", stored),
     take,
   );
 }

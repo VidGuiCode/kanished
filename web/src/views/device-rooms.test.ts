@@ -9,12 +9,13 @@ import { closeToast } from "../ui/toast";
 import { renderDeviceRooms } from "./device-rooms";
 
 // Without a state of its own the section asks the real functions: no code is in use.
-const m = vi.hoisted(() => ({ state: null as unknown, watchers: new Set<() => void>(), sync: vi.fn(), stopCode: vi.fn(), openSaveCode: vi.fn() }));
+const m = vi.hoisted(() => ({ state: null as unknown, code: null as string | null, watchers: new Set<() => void>(), sync: vi.fn(), stopCode: vi.fn(), openSaveCode: vi.fn() }));
 vi.mock("../device/my-boards", async (original) => {
   const real = await original<typeof import("../device/my-boards")>();
   return {
     ...real,
     codeState: () => m.state ?? real.codeState(),
+    shownCode: () => m.code,
     syncMyBoards: m.sync,
     stopCode: m.stopCode,
     watchMyBoards: (f: () => void) => {
@@ -219,7 +220,7 @@ describe("the personal code under the list (P3-21)", () => {
   afterEach(() => {
     closeAllDialogs();
     closeToast();
-    m.state = null;
+    m.state = m.code = null;
     localStorage.clear();
     document.body.replaceChildren();
   });
@@ -412,6 +413,22 @@ describe("the personal code under the list (P3-21)", () => {
     expect(navigate).toHaveBeenCalledWith("/my-boards");
     press("Save my boards with a new code");
     expect(m.openSaveCode).toHaveBeenCalledTimes(1);
+  });
+
+  it("a list that has ended before its code was saved: the code stands above the button that forgets it (P3-REVIEW)", () => {
+    saveRoom(rec(ROOM_A, SEC_A));
+    const code = "7K3M-9QTX-4R2W-8HVN-5PJC-6DYA-3FEB";
+    m.state = { ...OFF, id: "list1", state: "ended" };
+    m.code = code;
+    mount();
+    const box = q(".code-notice .code-box");
+    expect(box?.textContent).toBe(code);
+    expect(section().textContent).toContain("You had not saved this code.");
+    const forget = buttons().find((b) => b.textContent === "Go on without a code") as HTMLElement;
+    expect((box?.compareDocumentPosition(forget) ?? 0) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    m.code = null;
+    set({ ...ON });
+    expect(q(".code-box")).toBeNull();
   });
 
   it("the news of a list that has ended can be put away, and a refusal says why", async () => {

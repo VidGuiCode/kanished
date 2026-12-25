@@ -81,7 +81,7 @@ export function renderPriorityDatesSection(ctx: CardSectionContext, today: strin
 
   unsaved.clear(); // the fields below register again
   if (ctx.editable) {
-    const priorityRow = h("div", { class: "date-row" }, h("label", { class: "date-label", for: FIELD_ID.priority }, "Priority"));
+    const priorityRow = h("div", "date-row", h("label", { class: "date-label", for: FIELD_ID.priority }, "Priority"));
     const select = h("select", {
       id: FIELD_ID.priority,
       class: "priority-select",
@@ -102,26 +102,26 @@ export function renderPriorityDatesSection(ctx: CardSectionContext, today: strin
     body.push(
       h(
         "div",
-        { class: "date-fields" },
-        h("div", { class: "date-field" }, priorityRow),
-        h("div", { class: "date-field" }, ...dateInput(ctx, "Start date", "startDate", today)),
-        h("div", { class: "date-field" }, ...dateInput(ctx, "Due date", "dueDate", today)),
+        "date-fields",
+        h("div", "date-field", priorityRow),
+        h("div", "date-field", ...dateInput(ctx, "Start date", "startDate", today)),
+        h("div", "date-field", ...dateInput(ctx, "Due date", "dueDate", today)),
       ),
     );
     if (isOverdue(ctx.state, ctx.cardId, today)) {
-      body.push(h("p", { class: "overdue-note" }, `Overdue (due ${formatDueDate(ctx.card.dueDate ?? today, today)})`));
+      body.push(h("p", "overdue-note", `Overdue (due ${formatDueDate(ctx.card.dueDate ?? today, today)})`));
     }
   } else {
     const priority = PRIORITY_OPTIONS.find((o) => o.value === ctx.card.priority)?.label ?? ctx.card.priority;
-    body.push(h("p", { class: "date-text" }, `Priority: ${priority}`));
+    body.push(h("p", "date-text", `Priority: ${priority}`));
     if (ctx.card.startDate !== null || ctx.card.dueDate !== null) {
       const start = ctx.card.startDate !== null ? `Start: ${formatDueDate(ctx.card.startDate, today)}` : null;
       const due = ctx.card.dueDate !== null ? `Due: ${formatDueDate(ctx.card.dueDate, today)}` : null;
       const parts = [start, due].filter((p) => p !== null) as string[];
-      body.push(h("p", { class: "date-text" }, parts.join(" · ")));
-      if (isOverdue(ctx.state, ctx.cardId, today)) body.push(h("p", { class: "overdue-note" }, "Overdue"));
+      body.push(h("p", "date-text", parts.join(" · ")));
+      if (isOverdue(ctx.state, ctx.cardId, today)) body.push(h("p", "overdue-note", "Overdue"));
     } else {
-      body.push(h("p", { class: "date-text" }, "No dates"));
+      body.push(h("p", "date-text", "No dates"));
     }
   }
 
@@ -149,7 +149,7 @@ function isTypingKey(ev: KeyboardEvent): boolean {
 // field shows: a field the person did not change never replaces it, and a changed one asks first.
 function dateInput(ctx: CardSectionContext, label: string, field: DateField, today: string): HTMLElement[] {
   const other: DateField = field === "startDate" ? "dueDate" : "startDate";
-  const row = h("div", { class: "date-row" }, h("label", { class: "date-label", for: FIELD_ID[field] }, label));
+  const row = h("div", "date-row", h("label", { class: "date-label", for: FIELD_ID[field] }, label));
   const input = h("input", {
     id: FIELD_ID[field],
     type: "date",

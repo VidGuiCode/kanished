@@ -12,7 +12,7 @@ Code style and working conventions for Kanished. Architecture lives in
 |---|---|---|
 | All checks | `bash scripts/verify.sh` (runs `scripts/check.sh`, then records the tested tree for `pre-merge`) | every task |
 | Release build | `docker build -t kanished:dev .` | last task of a phase; any build/Docker change |
-| Run locally (Go) | `KANISHED_DATA_DIR=./data go run ./cmd/kanished serve` | development |
+| Run locally (Go) | `(cd web && npm ci && npm run build)` once and after every change in `web/`, then `KANISHED_DATA_DIR=./data go run ./cmd/kanished serve` | development |
 | Run locally (Docker) | `docker compose up -d --build` | owner, manual tests |
 
 `scripts/check.sh` is created in P0-01 and extended in P0-02 and P0-04. Final order: web checks
@@ -286,8 +286,11 @@ adds one line here with the task ID, in the right group. Delete lines that are n
 - A router test starts a router of its own, and its `popstate` and `hashchange` listeners stay on `window` for the next test: `router.test.ts` takes them away after each test. Before that, the router of an earlier test could take the code out of the address first (P3-21).
 - `watchMyBoards` calls back after every sync and every change of the stored rooms, also when nothing on the screen is different. A view that follows it compares what it shows with what it would show, and only then draws again or asks the server (`device-rooms.ts`, `ai-access.ts`); it draws through `renderHold`, or a sync takes the button away under a press (P3-21).
 - Removing a board can now ask one of two questions: with a personal code in use it leaves the list on every device. A view that removes a board uses `askRemoveRoom` (`views/remove-room.ts`), never a question of its own (P3-21).
-- The web app may weigh 150 KB gzipped, `app.js` and `app.css` together, and `node build.mjs` fails above that. Look for a helper before you write one: a form, a question, a picker, a QR code and a Copy button have theirs in `ui/` and `views/card/`. Merging two copies saves little, because gzip has merged them already; code and texts that nobody needs save most (P3-21).
-- The server also takes 10 new personal lists a day from one address, and 5 with the same board, and the whole browser suite is one address. `e2e/my-boards.spec.ts` makes 4; a test that needs a code joins one of them (P3-21).
+- The web app may weigh 150 KB gzipped, `app.js` and `app.css` together, and `node build.mjs` fails above that. Look for a helper before you write one: a form, a question, a picker, a QR code and a Copy button have theirs in `ui/` and `views/card/`. Merging two copies saves little, because gzip has merged them already; code and texts that nobody needs save most (P3-21). Names of class members and texts that nobody can see are the exception (P3-REVIEW).
+- The server also takes 10 new personal lists a day from one address, and 5 with the same board (5 more with its view link), and the whole browser suite is one address. `e2e/my-boards.spec.ts` makes 4; a test that needs a code joins one of them (P3-21).
+- `h(tag, "name")` sets the class; text is always the third argument, so `h("p", "Text")` shows nothing. Private class members are written `#name`, because esbuild shortens those and not `private` ones; only members that a unit test reads or sets stay `private`, because a cast to a `#name` gives `undefined` (P3-REVIEW).
+- A tab reads localStorage from a copy that can be some milliseconds old, so a read, change and write in two tabs loses one change. A function that changes the rooms, the code or the AI apps and returns no promise is called only inside `inStorage`. The tests of `device/` check it with `watchWrites` (P3-REVIEW).
+- The app stores a room a moment after the page shows the change, so an e2e test reads localStorage with `expect.poll`, or after something that only the next page has. The heading “Kanished” is on the error pages too (P3-REVIEW).
 
 **Docker**
 - Check the finished image with `docker image inspect kanished:dev --format '{{.Size}}'`.

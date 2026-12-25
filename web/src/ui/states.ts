@@ -24,12 +24,12 @@ export function renderError(err: unknown, onRetry?: () => void, takeFocus = true
 
 // inlineError is a short error text inside a line, for example beside a "Try again".
 export function inlineError(text: string): HTMLElement {
-  return h("span", { class: "state-error-inline" }, text);
+  return h("span", "state-error-inline", text);
 }
 
 // renderEmpty renders an empty state.
 export function renderEmpty(text: string): HTMLElement {
-  return h("div", { class: "state-empty" }, text);
+  return h("div", "state-empty", text);
 }
 
 // SYNC_BANNER_TEXT is the one line of the sync banner; the board speaks the same words.
@@ -50,9 +50,9 @@ export function offlineBannerLines(pendingCount = 0): string[] {
 // connection goes (views/board.ts).
 export function renderOfflineBanner(pendingCount = 0): HTMLElement {
   const [title, pending] = offlineBannerLines(pendingCount);
-  const box = h("div", { class: "banner-offline" });
-  box.append(h("div", { class: "banner-offline-title" }, title ?? ""));
-  if (pending !== undefined) box.append(h("div", { class: "banner-offline-pending" }, pending));
+  const box = h("div", "banner-offline");
+  box.append(h("div", "banner-offline-title", title ?? ""));
+  if (pending !== undefined) box.append(h("div", "banner-offline-pending", pending));
   return box;
 }
 
@@ -61,7 +61,7 @@ export function renderOfflineBanner(pendingCount = 0): HTMLElement {
 // the offline banner: every failed retry builds it again, and the board speaks it once. "Retry
 // now" is a secondary button, like every retry (P2-FIX-28).
 export function renderSyncBanner(onRetry: () => void): HTMLElement {
-  const box = h("div", { class: "banner-sync" });
+  const box = h("div", "banner-sync");
   box.append(h("div", {}, SYNC_BANNER_TEXT));
   box.append(textButton("Retry now", "banner-sync-retry secondary-button", () => onRetry()));
   return box;

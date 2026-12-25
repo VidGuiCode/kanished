@@ -236,8 +236,9 @@ compaction to delete old events and reclaim space. New events must fit the room 
     64 KiB when 3 MiB of large pieces are being sent (1 MiB per client address), a person's list of
     boards in pieces of 64 KiB (P3-17);
   - request bodies take memory as their bytes arrive, three times their size: 24 MiB for snapshots
-    (one of full size) and 8 MiB for all other requests, 2 MiB of it per client address. The first
-    8 KiB of a body are free. When the memory is used up, an upload that needs more waits for it
+    (one of full size), 4 MiB for calls of `/mcp` and 8 MiB for all other requests, of the last two 2 MiB
+    per client address. `/mcp` has a share of its own because a call holds its body while it waits for a
+    board (P3-REVIEW). The first 8 KiB of a body are free. When the memory is used up, an upload that needs more waits for it
     up to 5 s, then it gets `429`. Meanwhile uploads end with `429`, only as many as the missing
     bytes ask for: first those that are behind 256 KiB/s after their first second, which can be
     the one that asks. Of these the one goes that would still need the longest: as long as the last
@@ -260,12 +261,17 @@ compaction to delete old events and reclaim space. New events must fit the room 
   - at most 50 room files open at once, each with a page cache of 128 KiB; the least recently used
     idle one is closed. Opening a room again takes about half a millisecond, and waits until the
     old connection is closed;
-  - at most 2 boards decrypted at once for web AI apps, 1 per AI connection (P3-07). A tool call holds
-    its place until the board is dropped and its answer has memory, at most about 20 s; one that finds
-    none waits up to 5 s. Stored events are read in pages of 1 MiB, and a snapshot is read within the
-    8 MiB that all readers of snapshots share. Of one connection only one call at a time asks for a
-    place. Two AI connections with a call after another can still occupy `/mcp` for the others; there is
-    no order among connections, and the rest of the server is not touched by it;
+  - at most 2 boards decrypted at once for web AI apps, 1 per AI connection (P3-07). A tool call holds its
+    place until the board is dropped and its answer has memory, at most about 20 s; one that finds none waits
+    up to 5 s. At most 32 calls wait, 16 per AI connection; one more is told at once that the server is busy.
+    Of the 32 places 11 are only for the first waiting call of a connection, so a few busy connections do not
+    keep the single call of another one from waiting. A waiting call keeps its network connection, so their
+    number stays well below the 100 connections that are left beside 350 streams (P3-REVIEW). Stored events
+    are read in pages of 1 MiB, and a snapshot is read within the 8 MiB that all readers of snapshots share.
+    Of one connection only one call at a time asks for a place. Two AI connections with a call after another
+    can still occupy `/mcp` for the others, 11 that have a waiting call each can take all first places (one
+    address makes at most 10 in a day), and there is no order among connections. The rest of the server keeps
+    its connections and its memory for uploads;
   - the text of a tool on `/mcp` has at most 256 KiB. The answer is complete before its first byte is
     sent, and it holds nothing but its text while the client reads. Answers over 64 KiB share 4 MiB, 2 MiB
     of it per AI connection. When that is used up, the answer that has been sent for longest, and for over a
@@ -320,7 +326,7 @@ compaction to delete old events and reclaim space. New events must fit the room 
   **and** an old copy of the database); turns between waiting connections (one place per connection is
   enough); deleting unused connections after 7 days (surprises people who connect later).
 - **Consequences:** the format is fixed by `testdata/vectors/ai.json`. The routes came
-  with P3-17 and `/mcp` with P3-07; the pages follow in P3-19 to P3-21 and P3-08. A new secret type implements `LogValue`.
+  with P3-17 and `/mcp` with P3-07, the pages with P3-19 to P3-21 and P3-08c. A new secret type implements `LogValue`.
 
 ### D-033 `instance.db`: one file beside the rooms, and boards do not depend on it
 - **Date:** 2026-12-23 · **Task:** P3-17 · **Status:** accepted
@@ -328,12 +334,15 @@ compaction to delete old events and reclaim space. New events must fit the room 
   cannot open it (damaged, written by a newer version, or no space to make it), it leaves the file as it
   is, logs an error and starts all the same: only the routes of the sealed records answer `503`. Every
   sealed column stands after a column `pad` of 1 002 zero bytes, which costs about 1 KB per record.
-  Expired records are refused at once, but deleted only from one hour after the start on.
+  Expired records are refused at once, but deleted only from one hour after the start on. In that first hour
+  the answer for one is `503`, not `404`, a new token of a room ends no web token for its age, and no new
+  record takes the place of an expired one (P3-REVIEW).
 - **Reason:** one broken file must not take every board offline, and a new empty file in its place would
   tell people that their lists were deleted. `secure_delete` alone does not overwrite every copy that
   SQLite leaves when it moves rows between pages; with `pad` sealed content lies only in pages that are
   zeroed when they are free (CONVENTIONS.md §Gotchas). A machine can start with a wrong clock; a clock
-  that is ahead would delete every record for good before the time is set.
+  that is ahead would delete every record for good before the time is set. A browser takes `404` as final: it
+  stops using a personal code and takes away the access of an AI app that the server does not find.
 - **Consequences:** the operator learns of a broken file from the log and from the `503`; `/healthz` stays
   `200`. A new column with sealed content goes after `pad`. A server that never runs for an hour keeps
   expired records in the file, but opens none of them.
@@ -400,6 +409,20 @@ compaction to delete old events and reclaim space. New events must fit the room 
   nor one that the app spent in a quick row of refreshes, until the next step is used. An app whose parts do not
   share the newest pair can lose its sign-in, although nobody copied anything. Tokens are 132 and 164 characters
   long. A version of Kanished before this one refuses the upgraded `instance.db` and leaves it as it is.
+
+### D-037 One short lock for everything a browser keeps
+- **Date:** 2026-12-25 · **Task:** P3-REVIEW · **Status:** accepted
+- **Decision:** a browser changes the rooms, the personal code and the AI apps in localStorage only under one short
+  Web Lock, `kanished.storage` (`inStorage` in `web/src/device/run.ts`). It is always the innermost lock, and nothing
+  waits inside it. When a browser does not give it within 5 seconds, the change is written without it.
+- **Reason:** a tab reads localStorage from a copy that can be some milliseconds old. Several links that were opened
+  at the same moment lost a board, and its key had left the address already. The two longer locks do not help: they are
+  held during requests, and a sync and an operation on an AI app hold different ones.
+- **Rejected:** one lock for each of the three (a change of a room writes its note for the list too, so the order of
+  the locks would matter); IndexedDB (every read of a room would have to wait); writing without the lock and checking
+  under it later (two tabs still lost a board).
+- **Consequences:** saving a room answers with a promise. A function that changes one of the three and returns no
+  promise is called only inside `inStorage`; the tests of `web/src/device/` fail when one is not.
 
 ## Workflow
 

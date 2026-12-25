@@ -15,6 +15,11 @@ export function isObject(x: unknown): x is JsonObject {
   return typeof x === "object" && x !== null && !Array.isArray(x);
 }
 
+// isStr reports whether x is a text.
+export function isStr(x: unknown): x is string {
+  return typeof x === "string";
+}
+
 // decodeUtf8 decodes UTF-8 with one U+FFFD for every byte that is not part of a valid sequence, as
 // Go does (TextDecoder makes one for a whole cut sequence). A byte order mark stays in the text,
 // where JSON then refuses it.

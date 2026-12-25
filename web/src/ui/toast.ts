@@ -37,7 +37,7 @@ export function closeNote(): void {
 // showToast shows a toast and returns the function that closes it.
 export function showToast(opts: ToastOpts): () => void {
   closeToast();
-  const el = h("div", { class: opts.alert === true ? "toast toast-alert" : "toast" }, h("span", { class: "toast-text" }, opts.text));
+  const el = h("div", opts.alert === true ? "toast toast-alert" : "toast", h("span", "toast-text", opts.text));
   let timer: ReturnType<typeof setTimeout> | null = null;
   let closed = false;
   const entry = {

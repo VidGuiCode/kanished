@@ -24,7 +24,7 @@ export const ROLES: readonly DeviceRole[] = ["owner", "edit", "view"]; // the hi
 // Works says whether a link opened its board when the server was asked; undefined: nobody knows.
 export type Works = (roomId: string, secret: string) => boolean | undefined;
 
-type LinkInUse = { role: DeviceRole; at: number; secret: string };
+export type LinkInUse = { role: DeviceRole; at: number; secret: string };
 
 // linkInUse returns the link that a browser opens a board of the list with: the one of the highest role
 // that is not empty. null: the board counts as removed.
@@ -375,6 +375,22 @@ function follow(room: DeviceRoom, { m, n }: MyBoard): DeviceRoom {
   return room.role === "view"
     ? { ...room, name, memberId: m[1] }
     : { ...room, name, memberId: m[1], memberName: m[2], joined: true };
+}
+
+// otherLink returns the board and its link in use that a list has for a room of this device, when that is another
+// link than the room has. An owner link cannot be reset, so no other one is better.
+export function otherLink(list: MyBoards, room: DeviceRoom): { board: MyBoard; link: LinkInUse } | null {
+  const board = boardOf(list, room.roomId);
+  const link = linkInUse(board);
+  const { k, secret } = linkValues(room);
+  if (board?.k !== k || link === null || link.secret === secret || room.role === "owner" || room.host !== location.origin) return null;
+  return { board, link };
+}
+
+// takeLink gives a room a link of the list. The person can have joined on another device by just that link, so the
+// name and the member come with it: nobody is asked for a name twice (P3-REVIEW).
+export function takeLink(room: DeviceRoom, board: MyBoard, { role, secret }: LinkInUse): DeviceRoom {
+  return follow({ ...room, role, link: formatLink({ ...parseLink(room.link), secret: fromB64u(secret) }) }, board);
 }
 
 // roomOf makes a board of the list a room of this device. One without a link opens nothing.

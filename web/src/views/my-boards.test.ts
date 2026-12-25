@@ -110,7 +110,7 @@ beforeEach(() => {
   m.code = m.sent = null;
   m.watchers.clear();
   vi.resetAllMocks();
-  device.markCodeSaved.mockImplementation(() => {
+  device.markCodeSaved.mockImplementation(async () => {
     set({ saved: true }, m.code);
     return ok;
   });
@@ -241,6 +241,13 @@ describe("entering a code (P3-21)", () => {
 });
 
 describe("a list that has ended (P3-21)", () => {
+  it.each([["not saved", CODE], ["saved", null]])("a code that was %s", (_, code) => {
+    set(ENDED, code);
+    show();
+    expect(q(".code-box")?.textContent ?? null).toBe(code);
+    expect(text().includes("You had not saved this code.")).toBe(code !== null);
+  });
+
   it("says so and offers the new code first, then a new list", async () => {
     addRoom(ROOM, "Küche");
     m.state = ENDED;
@@ -301,6 +308,7 @@ describe("a list that has ended (P3-21)", () => {
     press("Save my boards with a new code");
     await waitUntil(() => q(".code-box") !== null, "the new code");
     press("I wrote it down", ".dialog");
+    await settled();
     press("Done", ".dialog");
     expect([h2(), text().includes(messageFor("code_ended"))]).toEqual(["Your personal code", false]);
   });
@@ -440,14 +448,21 @@ describe("the first question (P3-21)", () => {
   });
 
   it("“Only copy the boards” takes no code", async () => {
-    device.copyBoards.mockResolvedValueOnce(no("code_storage")).mockResolvedValue(ok);
-    await ask();
+    device.copyBoards.mockResolvedValueOnce(no("code_storage")).mockResolvedValue({ ok: true, count: 1 });
+    await ask(["A", "B"]);
     press("Only copy the boards");
     await shows("about code_storage");
     expect(buttons().some(locked)).toBe(false);
     press("Only copy the boards");
     await shows("1 board from the code is in this browser now.");
     expect(writes()).toEqual([0, 2, 0, 0, 0, 0]);
+  });
+
+  it("“Only copy the boards” says so when all of them were here already", async () => {
+    device.copyBoards.mockResolvedValue({ ok: true, count: 0 });
+    await ask(["A"]);
+    press("Only copy the boards");
+    await shows("The boards from the code were in this browser already.");
   });
 
   it("with another code in use it says what happens to that one", async () => {
@@ -499,15 +514,15 @@ describe("the first question (P3-21)", () => {
   });
 
   it.each([
-    ["This is my code", device.useCode],
-    ["Only copy the boards", device.copyBoards],
-  ])("“%s”: an answer after the person left moves nobody", async (choice, call) => {
-    const answer = held(call);
+    ["This is my code", device.useCode, () => held(device.useCode)],
+    ["Only copy the boards", device.copyBoards, () => held(device.copyBoards)],
+  ])("“%s”: an answer after the person left moves nobody", async (choice, call, hold) => {
+    const answer = hold();
     await ask();
     press(choice);
     await waitUntil(() => call.mock.calls.length === 1, "the call");
     navigate("/r/x");
-    answer(ok);
+    answer({ ...ok, count: 1 });
     await settled();
     expect([navigate.mock.calls, q(".toast"), root.childElementCount]).toEqual([[["/r/x"]], null, 0]);
   });
@@ -525,6 +540,7 @@ describe("the first question (P3-21)", () => {
     expect([h2(), writes()]).toEqual(["This code opens 1 board.", NOTHING]);
     press("This is my code");
     press("I wrote it down", ".dialog");
+    await settled();
     press("Done", ".dialog");
     await shows("2 boards from the code are in this browser now.");
   });

@@ -128,8 +128,8 @@ test.describe("phone layout", () => {
     await expect(sheet).toHaveCount(0);
     await expect(menuButton.locator(".header-menu-dot")).toBeHidden();
     await expect(menuButton).toHaveAttribute("aria-label", "Menu");
-    const off = await page.evaluate(() => JSON.parse(localStorage.getItem("kanished.rooms.v1") ?? "[]")[0]?.ownerKeyReminderOff);
-    expect(off).toBe(true);
+    // The page shows it first and stores it a moment later.
+    await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("kanished.rooms.v1") ?? "[]")[0]?.ownerKeyReminderOff)).toBe(true);
     await waitForStoredChanges(page);
     await page.reload();
     await page.waitForSelector("main.board");

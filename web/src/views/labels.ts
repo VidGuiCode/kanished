@@ -47,12 +47,12 @@ export function renderLabelManager(session: RoomSession, o: { onClose: () => voi
     title: "Labels",
     session,
     body: ({ refresh, error }) => {
-      const list = h("ul", { class: "labels-list" });
+      const list = h("ul", "labels-list");
       const labels = sortedLabels(session.state);
       for (const l of labels) {
         const using = cardsUsing(session, l.labelId);
-        const row = h("li", { class: "label-row" });
-        row.append(renderLabelChip(l), h("span", { class: "label-count" }, `${using} card${using === 1 ? "" : "s"}`));
+        const row = h("li", "label-row");
+        row.append(renderLabelChip(l), h("span", "label-count", `${using} card${using === 1 ? "" : "s"}`));
         if (editable) {
           // One button opens the row's menu (P2-FIX-54), so a label is one line on every screen.
           // The panel can be built again while the menu is open (another person's change), so an
@@ -126,7 +126,7 @@ export function renderLabelManager(session: RoomSession, o: { onClose: () => voi
         }
         list.append(row);
       }
-      if (labels.length === 0) list.append(h("li", { class: "hint" }, "No labels yet."));
+      if (labels.length === 0) list.append(h("li", "hint", "No labels yet."));
       const nodes: Node[] = [list];
       if (editable) nodes.push(newLabelForm(session, refresh, draft, error));
       return nodes;
@@ -156,7 +156,7 @@ function colourDots(o: {
   focusKey: string;
   onPick: (color: LabelColor) => void;
 }): HTMLElement {
-  const chosen = h("span", { class: "label-colour-name" }, colourName(o.current));
+  const chosen = h("span", "label-colour-name", colourName(o.current));
   const radios = h("div", { class: "label-colour-group", role: "radiogroup", "aria-label": o.label });
   for (const c of LABEL_COLORS) {
     const radio = h("input", {
@@ -173,7 +173,7 @@ function colourDots(o: {
     radio.setAttribute("aria-label", colourName(c));
     radio.setAttribute("title", colourName(c));
     // The label is the target (44 px on a touch screen), the dot in it is what one sees.
-    radios.append(h("label", { class: "label-swatch" }, radio, h("span", { class: `label-dot swatch-${c}` })));
+    radios.append(h("label", "label-swatch", radio, h("span", `label-dot swatch-${c}`)));
   }
   radios.append(chosen);
   return radios;
@@ -247,7 +247,7 @@ function newLabelForm(
     });
   };
   onEnter(input, submit);
-  return h("div", { class: "label-new panel-form" }, h("label", { class: "field-label", for: input.id }, "Label name"), input, err.el, radios, create);
+  return h("div", "label-new panel-form", h("label", { class: "field-label", for: input.id }, "Label name"), input, err.el, radios, create);
 }
 
 // renameLabel asks for the new name and sends label.updated; the client checks the uniqueness the

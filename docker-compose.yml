@@ -40,6 +40,7 @@ services:
       # KANISHED_MAX_RECORDS: "1000"
       # most AI connections, and most personal lists of boards, on this server
       # KANISHED_UNUSED_ROOM_TTL: 24h
+      # deletes rooms that were created and never used. Not there yet: comes with P4-01
       # KANISHED_RATE_LIMIT: 60/min
       # strict per-address budget: room creation, failed logins, the sign-in page for AI apps
       # KANISHED_RATE_LIMIT_TOKEN: 300/min

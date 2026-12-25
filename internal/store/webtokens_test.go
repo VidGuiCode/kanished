@@ -437,3 +437,48 @@ func TestRoomOfEarlierVersion(t *testing.T) {
 		t.Errorf("user_version %d, want 4: the file still opens in the version before", v)
 	}
 }
+
+// TestClockInDoubt: while the clock may be wrong, a new token ends no other one for its age. A web token
+// that is too old by that clock does not work and does not count, and it is as before when the clock is
+// right. Without a doubt the next new token ends it for good.
+func TestClockInDoubt(t *testing.T) {
+	ctx := t.Context()
+	st := newTestStore(t)
+	createTestRoom(t, st, testRoomID)
+	web, webHash := tokenFor(t, "web", "edit", "owner", 0)
+	setTime(st, 1000)
+	webID := mustCreateToken(t, st, web, 1000)
+	ahead := 1000 + 4*lifeMillis
+	create := func(max int) string {
+		t.Helper()
+		tok, _ := tokenFor(t, "local", "read", "owner", 0)
+		id, err := st.CreateToken(ctx, testRoomID, linkCred(st, testRoomID, RoleOwner), tok, max, ahead)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+
+	st.DoubtClock(true)
+	setTime(st, ahead)
+	localID := create(1) // the only place: the old token does not count
+	if _, err := st.Authenticate(ctx, testRoomID, webHash); !errors.Is(err, ErrUnauthorized) {
+		t.Errorf("the old token while the clock is ahead: %v, want ErrUnauthorized", err)
+	}
+	setTime(st, 2000)
+	if _, err := st.Authenticate(ctx, testRoomID, webHash); err != nil {
+		t.Errorf("the token when the clock is right again: %v", err)
+	}
+	list, err := st.Tokens(ctx, testRoomID)
+	if err != nil || len(list) != 2 || list[0].ID != webID || list[0].NameBlob != web.NameBlob || list[1].ID != localID {
+		t.Errorf("tokens = %+v, %v", list, err)
+	}
+
+	st.DoubtClock(false)
+	setTime(st, ahead)
+	create(2)
+	setTime(st, 2000)
+	if _, err := st.Authenticate(ctx, testRoomID, webHash); !errors.Is(err, ErrUnauthorized) {
+		t.Errorf("without a doubt: %v, want ErrUnauthorized", err)
+	}
+}

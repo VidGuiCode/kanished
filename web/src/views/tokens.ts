@@ -151,27 +151,27 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
 
   const title = h("h2", { id: `${id}-title`, class: "tokens-title", tabindex: "-1" }, "API tokens");
   const back = textButton("Back to board", "tokens-back secondary-button", () => leave());
-  const memberSlot = h("div", { class: "tokens-member-slot" });
+  const memberSlot = h("div", "tokens-member-slot");
   const createSlot = h("div");
-  const listSlot = h("div", { class: "tokens-list-slot" });
+  const listSlot = h("div", "tokens-list-slot");
   const lead = h(
     "p",
-    { class: "tokens-lead" },
+    "tokens-lead",
     "Let AI apps read and change this board. Each one appears as a member of the room.",
   );
   // While an AI app is being connected, its steps are alone on the page.
   const local = h(
     "div",
-    { class: "tokens-local" },
+    "tokens-local",
     // One way first, so nobody has to choose before they know the choices (P3-FIX-03).
     h(
       "div",
-      { class: "tokens-recommended" },
-      h("h3", { class: "tokens-recommended-title" }, "Recommended: Claude Code with the local bridge"),
+      "tokens-recommended",
+      h("h3", "tokens-recommended-title", "Recommended: Claude Code with the local bridge"),
       h("p", {}, "Create a local token below, then run the line it shows in a terminal. The room key stays on your computer."),
       h(
         "p",
-        { class: "hint tokens-program" },
+        "hint tokens-program",
         "The line needs the ",
         h("code", {}, "kanished"),
         " program, which is built from Kanished's source code: see “The kanished program” in the README.",
@@ -179,7 +179,7 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
     ),
     memberSlot,
     createSlot,
-    h("h3", { class: "tokens-list-title" }, "Active tokens"),
+    h("h3", "tokens-list-title", "Active tokens"),
     listSlot,
   );
   const ai = renderAiAccess(session, {
@@ -196,7 +196,7 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
   const page = h(
     "section",
     { class: "tokens-page", "aria-labelledby": title.id },
-    h("div", { class: "tokens-head" }, title, back),
+    h("div", "tokens-head", title, back),
     lead,
     ai.el,
     local,
@@ -216,22 +216,22 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
   const radio = (group: string, value: string, label: string, checked: boolean): { input: HTMLInputElement; label: HTMLElement } => {
     const input = h("input", { type: "radio", name: `${id}-${group}`, value });
     input.checked = checked;
-    return { input, label: h("label", { class: "token-option" }, input, h("span", { class: "token-option-name" }, label)) };
+    return { input, label: h("label", "token-option", input, h("span", "token-option-name", label)) };
   };
   const rightsRead = radio("rights", "read", "Read only", false);
   const rightsEdit = radio("rights", "edit", "Read and edit", true);
   const create = textButton("Create token", "token-create", () => void submit());
   const form = h(
     "div",
-    { class: "token-form panel-form" },
-    h("h3", { class: "token-form-title" }, "New local token"),
+    "token-form panel-form",
+    h("h3", "token-form-title", "New local token"),
     h("label", { class: "field-label", for: nameInput.id }, "Name"),
     nameInput,
     nameErr.el,
     h(
       "fieldset",
-      { class: "token-choice token-choice-rights" },
-      h("legend", { class: "field-label" }, "Rights"),
+      "token-choice token-choice-rights",
+      h("legend", "field-label", "Rights"),
       rightsRead.label,
       rightsEdit.label,
     ),
@@ -295,9 +295,10 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
         } else {
           announceAlert(MEMBER_NOT_ADDED);
         }
+        if (nothingFocused()) (ok ? title : retry).focus(); // it lost the focus while it was disabled
       });
     });
-    memberSlot.append(h("p", { class: "token-member-note" }, `${MEMBER_NOT_ADDED} `, retry));
+    memberSlot.append(h("p", "token-member-note", `${MEMBER_NOT_ADDED} `, retry));
     announceAlert(MEMBER_NOT_ADDED);
   }
 
@@ -368,13 +369,16 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
   // ---- The list --------------------------------------------------------------------------------
   let listRun = 0;
   let listShown = false; // rows or the empty line are on the page (a refresh keeps them meanwhile)
+  // Revoke and its error line, by token id. A refresh makes the rows new but keeps these two: the question may be
+  // open or the request on its way, and its failure has to show in the row that is on the page (P3-REVIEW).
+  const actions = new Map<string, HTMLElement[]>();
 
   // loadList reads the tokens and builds the rows. The first load shows the loading state; a
   // refresh after a create or a revoke keeps the rows until the new ones are there. asked: the person
   // waits for the list, so a failure gives the focus to its Try again. A refresh leaves it alone.
   async function loadList(asked: boolean): Promise<void> {
     const run = ++listRun;
-    if (!listShown && listSlot.contains(document.activeElement)) asked = true; // Try again goes now
+    const pressed = !listShown && listSlot.contains(document.activeElement); // Try again, which goes now
     if (!listShown) {
       clear(listSlot);
       listSlot.append(renderLoading("Loading the tokens…"));
@@ -389,24 +393,23 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
       listShown = false;
       const inside = listSlot.contains(document.activeElement);
       clear(listSlot);
-      listSlot.append(renderError(err, () => void loadList(true), asked || inside));
+      listSlot.append(renderError(err, () => void loadList(true), asked || pressed || inside));
       return;
     }
     if (closed || run !== listRun) return;
     listShown = true;
     ai.setListed(rows.some(({ info }) => info.kind === "web"));
-    clear(listSlot);
-    if (rows.length === 0) {
-      listSlot.append(renderEmpty("No API tokens yet."));
-      return;
-    }
-    const list = h("ul", { class: "token-list" });
-    for (const row of rows) list.append(tokenRow(row.info, row.name));
-    listSlot.append(list);
+    const focused = listSlot.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null;
+    listSlot.replaceChildren(
+      rows.length === 0 ? renderEmpty("No API tokens yet.") : h("ul", "token-list", ...rows.map((row) => tokenRow(row.info, row.name))),
+    );
+    // A button that moved to its new row lost the focus. When it is gone, like Try again of the list, the heading has it.
+    focused?.focus({ preventScroll: true });
+    if ((pressed || focused !== null) && nothingFocused()) title.focus();
   }
 
-  // tokenRow builds one row: name, kind, rights, created, last used and Revoke.
-  function tokenRow(info: TokenInfo, name: string): HTMLElement {
+  // revokeActions builds the Revoke button of a token and the line for its error.
+  function revokeActions(info: TokenInfo, name: string): HTMLElement[] {
     const revoke = textButton("Revoke", "token-revoke danger-button compact-button", () => {
       void (async () => {
         let yes: boolean;
@@ -424,7 +427,7 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
         if (yes && !closed) await doRevoke();
       })();
     }, undefined, `Revoke the token “${name}”`);
-    const problem = h("span", { class: "token-row-error" });
+    const problem = h("span", "token-row-error");
     const doRevoke = async (): Promise<void> => {
       clear(problem);
       revoke.disabled = true;
@@ -441,40 +444,49 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
           const retry = textButton("Try again", "retry-button", () => void doRevoke());
           problem.append(inlineError(message), retry);
           announceAlert(message);
+          // The button that was pressed was disabled or is gone. Without the focus on the page Escape does not leave it.
+          if (nothingFocused() || document.activeElement === revoke) focusOr(retry, () => title);
           return;
         }
       }
       void session.checkTokens(); // the agent of this token is "(revoked)" from now on (P2-FIX-36)
       if (closed) return;
+      actions.delete(info.tokenId);
       // The row goes with the refresh; the heading takes the focus its button had.
       title.focus();
       announce(`The token “${name}” was revoked.`);
       void loadList(false);
       if (info.kind === "web") ai.refresh();
     };
+    return [revoke, problem];
+  }
+
+  // tokenRow builds one row: name, kind, rights, created, last used and Revoke.
+  function tokenRow(info: TokenInfo, name: string): HTMLElement {
+    const own = actions.get(info.tokenId) ?? revokeActions(info, name);
+    actions.set(info.tokenId, own);
     return h(
       "li",
       { class: "token-row", "data-token-id": info.tokenId },
       h(
         "div",
-        { class: "token-row-main" },
-        h("span", { class: "token-row-name" }, name),
+        "token-row-main",
+        h("span", "token-row-name", name),
         h(
           "span",
           {},
-          h("span", { class: "token-row-kind" }, KIND_TEXT[info.kind]),
+          h("span", "token-row-kind", KIND_TEXT[info.kind]),
           " · ",
-          h("span", { class: "token-row-rights" }, RIGHTS_TEXT[info.rights]),
+          h("span", "token-row-rights", RIGHTS_TEXT[info.rights]),
         ),
         h(
           "span",
-          { class: "token-row-dates" },
-          h("span", { class: "token-row-created" }, `Created: ${formatDateTime(info.createdAt)}`),
-          h("span", { class: "token-row-used" }, `Last used: ${info.lastUsedAt === null ? "Never" : formatDateTime(info.lastUsedAt)}`),
+          "token-row-dates",
+          h("span", "token-row-created", `Created: ${formatDateTime(info.createdAt)}`),
+          h("span", "token-row-used", `Last used: ${info.lastUsedAt === null ? "Never" : formatDateTime(info.lastUsedAt)}`),
         ),
       ),
-      revoke,
-      problem,
+      ...own,
     );
   }
 

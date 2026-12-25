@@ -118,7 +118,7 @@ export function renderBoard(
     "Picked up. Use the arrow keys to move it, Space to drop, Escape to cancel.",
   );
   // The filter bar and the notes above the columns (P2-14).
-  const filterSlot = h("div", { class: "filter-slot" });
+  const filterSlot = h("div", "filter-slot");
   const noteSlot = h("div");
   // The device record of this room (P2-03), if this browser remembers it; it feeds the name in
   // the Room menu, the Share role and the owner-key reminder.
@@ -133,7 +133,7 @@ export function renderBoard(
   const markOwnerKeySaved = (): void => {
     if (device !== null) {
       device.ownerKeySaved = true;
-      updateRoom(session.roomId, { ownerKeySaved: true });
+      void updateRoom(session.roomId, { ownerKeySaved: true });
     }
     boardHeader.refresh();
   };
@@ -179,10 +179,11 @@ export function renderBoard(
                 });
               },
               dismiss: () => {
-                // Storage is optional: without it the reminder is off for this page view.
-                reminderDismissed = !updateRoom(session.roomId, { ownerKeyReminderOff: true });
                 if (device !== null) device.ownerKeyReminderOff = true;
+                reminderDismissed = true;
                 boardHeader.refresh();
+                // Storage is optional: without it the reminder is off for this page view.
+                void updateRoom(session.roomId, { ownerKeyReminderOff: true }).then((saved) => (reminderDismissed = !saved));
               },
             }
           : undefined,
@@ -215,13 +216,13 @@ export function renderBoard(
   // the header, and the banners above stay, so the offline banner shows there too. It has its own
   // address inside the room (views/page-address.ts, P3-FIX-03), so the browser's Back button
   // returns to the board; the room key stays in the fragment and the session.
-  const tokensSlot = h("div", { class: "tokens-slot" });
+  const tokensSlot = h("div", "tokens-slot");
   tokensSlot.hidden = true;
   root.append(skipLink, bannerSlot, msgSlot, boardHeader.el, filterSlot, noteSlot, pickupHint, main, tokensSlot);
 
   // While the tokens page is open the board's own parts are hidden, not removed: the board keeps
   // following the room, so "Back to board" shows the current state at once.
-  const boardParts = [filterSlot, noteSlot, tabsSlot, main];
+  const boardParts = [skipLink, filterSlot, noteSlot, tabsSlot, main];
   let tokensView: TokensView | null = null;
   // The control that opened the page; it gets the focus back.
   let tokensOpener: HTMLElement | null = null;
@@ -286,7 +287,7 @@ export function renderBoard(
   // (an error with its retry, the notes) is plain text that renderStatus builds again on every
   // board change: a live region that a redraw fills again is read again, so nothing rebuilt here
   // carries role="status" or role="alert".
-  const saveStatusEl = h("span", { class: "save-status" });
+  const saveStatusEl = h("span", "save-status");
   const saveLine = h("span", { class: "save-line", role: "status" });
   saveStatusEl.append(saveLine);
   boardHeader.saveSlot.append(saveStatusEl);
@@ -775,7 +776,7 @@ export function renderBoard(
     } else if (session.rateLimitMessage) {
       // The queue retries automatically. Announce once, not every second.
       kind = "limited";
-      bannerSlot.append(h("div", { class: "banner-sync" }, h("div", {}, session.rateLimitMessage)));
+      bannerSlot.append(h("div", "banner-sync", h("div", {}, session.rateLimitMessage)));
       if (bannerSpoken !== kind) announce(session.rateLimitMessage);
     } else if (session.syncError !== null) {
       kind = "sync";
@@ -971,7 +972,7 @@ export function renderBoard(
     const snap = captureFocus(msgSlot);
     clear(msgSlot);
     if (refusal === null) return;
-    const bar = h("div", { class: "msg-bar" }, h("span", { class: "msg-bar-text" }, refusalText()));
+    const bar = h("div", "msg-bar", h("span", "msg-bar-text", refusalText()));
     for (const id of kept) {
       bar.append(textButton(`Open “${session.state.cards[id]?.title ?? ""}”`, "msg-open-card secondary-button compact-button", () => openCard(id), `refused:${id}`));
     }
@@ -1002,7 +1003,7 @@ export function renderBoard(
     // note adds one note with the control that belongs to it, if any.
     const note = (className: string, text: string, control?: HTMLButtonElement): void => {
       notes.push(text);
-      st.append(h("span", { class: className }, text));
+      st.append(h("span", className, text));
       if (control !== undefined) st.append(control);
     };
 
@@ -1105,12 +1106,12 @@ export function renderBoard(
 
   // The line that says the cards are sorted, with the way back to manual order (P2-FIX-53). It is
   // built once: a redraw of the board must not take a pressed or focused button away.
-  const sortText = h("p", { class: "filter-note" });
+  const sortText = h("p", "filter-note");
   const sortReset = textButton("Reset", "sort-reset secondary-button compact-button", () => {
     filterBar.setSort("manual");
     focusOr(filterSlot.querySelector<HTMLElement>(".filter-sort-select"), boardHeader.menuButton);
   }, undefined, "Reset to manual order");
-  const sortBar = h("div", { class: "sort-bar" }, sortText, sortReset);
+  const sortBar = h("div", "sort-bar", sortText, sortReset);
 
   // renderFilterNotes shows the muted lines above the columns (P2-14): the sorted hint when
   // dragging is off, and the board-wide empty message when a filter hides every card.
@@ -1129,7 +1130,7 @@ export function renderBoard(
     const empty = isFilterActive(filterState.filter) && countVisible().shown === 0;
     if (empty) {
       // One "Clear filters" on the screen (P2-FIX-34): the filter bar has it in both layouts.
-      noteSlot.append(h("p", { class: "filter-empty" }, "No cards match these filters."));
+      noteSlot.append(h("p", "filter-empty", "No cards match these filters."));
       if (!filterEmptySpoken) announce("No cards match these filters.");
     }
     filterEmptySpoken = empty;
@@ -1137,7 +1138,7 @@ export function renderBoard(
 
   function renderAddColumn(): HTMLElement {
     const key = "add-column";
-    const box = h("div", { class: "add-column" });
+    const box = h("div", "add-column");
     if (forms.has(key)) {
       const input = h("input", {
         type: "text",
@@ -1183,7 +1184,7 @@ export function renderBoard(
       input.addEventListener("input", () => drafts.set(key, input.value));
       onEnter(input, submit);
       onEscape(input, () => closeForm(ctx, key));
-      box.append(h("div", { class: "add-column-form" }, input, err.el, h("div", { class: "add-card-actions" }, add, cancel)));
+      box.append(h("div", "add-column-form", input, err.el, h("div", "add-card-actions", add, cancel)));
       // Focus the field only when nothing else is focused (see the add-card form in column.ts).
       queueMicrotask(() => {
         if (nothingFocused()) input.focus();
@@ -1306,7 +1307,7 @@ export function renderBoard(
       // The stored room name follows the board's name (the start-page list shows it).
       if (device !== null && session.state.name !== device.name) {
         device.name = session.state.name;
-        updateRoom(session.roomId, { name: session.state.name }); // storage optional: failure ignored
+        void updateRoom(session.roomId, { name: session.state.name }); // storage optional: failure ignored
       }
       renderStatus();
       filterBar.update(session.state);

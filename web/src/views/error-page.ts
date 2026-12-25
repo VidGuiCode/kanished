@@ -27,7 +27,7 @@ export type ErrorPageOpts = {
 
 // renderBrandLine is the first line of a page outside a board.
 export function renderBrandLine(): HTMLElement {
-  return h("div", { class: "problem-brand" }, renderBrandMark(20), h("h1", {}, "Kanished"));
+  return h("div", "problem-brand", renderBrandMark(20), h("h1", {}, "Kanished"));
 }
 
 // renderErrorPage builds the page and returns its box; the caller puts it into the page. The
@@ -39,7 +39,7 @@ export function renderErrorPage(o: ErrorPageOpts): HTMLElement {
     h("h2", {}, o.title),
     h("p", {}, o.text),
   );
-  const actions = h("div", { class: "problem-actions" });
+  const actions = h("div", "problem-actions");
   if (o.onRetry !== undefined) {
     const { onRetry } = o;
     actions.append(textButton("Try again", "problem-retry secondary-button", () => onRetry()));

@@ -5,8 +5,8 @@
 // token of the connection in one variable (made) until the app has its code: when the last step fails, only that step
 // is tried again. The token and the code never get into the address of this page, the storage, the DOM or an error.
 //
-// Anybody can register an app, so the page leaves by itself only to an address that Kanished knows, or after a Connect
-// that the person confirmed.
+// Anybody can register an app, so before the person pressed anything the page leaves only to a website that Kanished
+// knows, and after that only to an address that it knows, or after a Connect that the person confirmed.
 import { ApiClient, ApiError } from "../api/client";
 import type { SignInRequest } from "../api/client";
 import { errorCode, messageFor } from "../api/messages";
@@ -20,7 +20,7 @@ import { h, textButton } from "../ui/dom";
 import { fieldError } from "../ui/field-error";
 import { nothingFocused } from "../ui/focus-keep";
 import { renderLoading } from "../ui/states";
-import { askerOf, plainName } from "./ai-asker";
+import { addressName, askerOf, plainName } from "./ai-asker";
 import type { Asker } from "./ai-asker";
 import { AI_TRADE_OFF, aiRooms, boardNames, CONNECTING, connectForm, lastUsedText, RIGHTS } from "./ai-boards";
 import { renderBrandLine, renderErrorPage } from "./error-page";
@@ -76,7 +76,7 @@ export function renderConsent(root: HTMLElement, o: ConsentOpts): void {
   // ---- Faces -------------------------------------------------------------------------------------
 
   function show(...parts: (HTMLElement | null)[]): void {
-    page.replaceChildren(renderBrandLine(), h("section", { class: "my-boards" }, ...parts));
+    page.replaceChildren(renderBrandLine(), h("section", "my-boards", ...parts));
     if (nothingFocused()) page.querySelector("h2")?.focus();
   }
   const back = (to: string | undefined): HTMLElement[] => (to === undefined ? [] : [textButton(`Back to ${asker.short}`, "secondary-button consent-back", () => o.leave(to))]);
@@ -96,13 +96,13 @@ export function renderConsent(root: HTMLElement, o: ConsentOpts): void {
     title("Connect this AI app?"),
     h(
       "div",
-      { class: "consent-who" },
-      h("p", { class: "consent-at" }, asker.at),
-      name === "" ? null : h("p", { class: "consent-name" }, "calls itself “", h("bdi", {}, name), "”"),
-      asker.isLocal ? h("p", {}, "It is a program on this device.") : null,
+      "consent-who",
+      h("p", "consent-at", asker.at),
+      name === "" ? null : h("p", "consent-name", "calls itself “", h("bdi", {}, name), "”"),
+      asker.isLocal && asker.isKnown ? h("p", {}, "It is a program on this device.") : null,
     ),
-    asker.isKnown ? null : h("p", { class: "ai-warning" }, CONSENT_UNKNOWN),
-    h("p", { class: "ai-trade-off" }, AI_TRADE_OFF),
+    asker.isKnown ? null : h("p", "ai-warning", CONSENT_UNKNOWN),
+    h("p", "ai-trade-off", AI_TRADE_OFF),
   ];
 
   async function load(): Promise<void> {
@@ -122,7 +122,8 @@ export function renderConsent(root: HTMLElement, o: ConsentOpts): void {
     if (found === null) return problem("This browser cannot open the address of the AI app.");
     asker = found;
     name = plainName(request.clientName, MAX_MEMBER_NAME);
-    if (to !== undefined) return asker.isKnown ? o.leave(to) : problem("The AI app sent something wrong. Start again in the AI app.", to);
+    // A link alone must not make this browser send a request to a program on the device.
+    if (to !== undefined) return asker.isKnown && !asker.isLocal ? o.leave(to) : problem("The AI app sent something wrong. Start again in the AI app.", to);
     await synced;
     const rooms = aiRooms();
     const apps = rooms.some(mayAllow) ? await earlier() : null;
@@ -133,7 +134,7 @@ export function renderConsent(root: HTMLElement, o: ConsentOpts): void {
         title(none ? "This browser does not know your boards" : "You own no board here"),
         h("p", {}, none ? CONSENT_NO_BOARDS : CONSENT_NOT_OWNER),
         h("p", {}, CONSENT_OPEN),
-        h("div", { class: "ai-actions" }, textButton("Open my boards here", "", () => o.navigate("/my-boards")), cancelButton()),
+        h("div", "ai-actions", textButton("Open my boards here", "", () => o.navigate("/my-boards")), cancelButton()),
       );
     } else if (apps.length > 0) again(apps);
     else choose();
@@ -153,11 +154,11 @@ export function renderConsent(root: HTMLElement, o: ConsentOpts): void {
     const form = connectForm({
       id: "consent",
       title: h("h3", { id: "consent-form", class: "token-form-title" }, "Choose boards"),
-      head: [why === "" ? null : h("p", { class: "field-error" }, why)],
-      foot: [h("p", { class: "ai-trade-off" }, CONSENT_OWN)],
+      head: [why === "" ? null : h("p", "field-error", why)],
+      foot: [h("p", "ai-trade-off", CONSENT_OWN)],
       ask,
       // The name goes to all members of the boards: an app that Kanished does not know cannot choose it.
-      send: (boards) => signIn(true, () => connectAiApp({ name: (asker.isKnown && name) || plainName(asker.short, MAX_MEMBER_NAME), address, boards }, api)),
+      send: (boards) => signIn(true, () => connectAiApp({ name: (asker.isKnown && name) || addressName(asker), address, boards }, api)),
       cancel: () => void cancel(),
     });
     show(...who(), form.el);
@@ -187,14 +188,14 @@ export function renderConsent(root: HTMLElement, o: ConsentOpts): void {
     const rows = apps.map(({ id, boards, lastUsedDay }) => {
       const list = h("ul", { id: `consent-${id}`, class: "consent-boards" });
       for (const b of boards) {
-        if (b.status === "open" || b.status === "unknown") list.append(h("li", {}, h("strong", { class: "token-row-name" }, b.name || "Unnamed board"), ` ${b.access === null ? "Not known" : RIGHTS[b.access]}`));
+        if (b.status === "open" || b.status === "unknown") list.append(h("li", {}, h("strong", "token-row-name", b.name || "Unnamed board"), ` ${b.access === null ? "Not known" : RIGHTS[b.access]}`));
       }
       const button = textButton("Use these boards", "", () => void use(id, button));
       button.setAttribute("aria-describedby", list.id);
       buttons.push(button);
-      return h("div", { class: "code-row token-row" }, h("div", { class: "token-row-main" }, list, h("p", { class: "hint" }, lastUsedText(lastUsedDay))), button);
+      return h("div", "code-row token-row", h("div", "token-row-main", list, h("p", "hint", lastUsedText(lastUsedDay))), button);
     });
-    show(...who(), h("p", {}, CONSENT_AGAIN), h("p", { class: "ai-trade-off" }, CONSENT_OWN), h("div", { class: "code-rows" }, ...rows), h("div", { class: "ai-actions" }, buttons[1], stop));
+    show(...who(), h("p", {}, CONSENT_AGAIN), h("p", "ai-trade-off", CONSENT_OWN), h("div", "code-rows", ...rows), h("div", "ai-actions", buttons[1], stop));
   }
 
   // ---- Connect and Cancel ------------------------------------------------------------------------
@@ -235,8 +236,10 @@ export function renderConsent(root: HTMLElement, o: ConsentOpts): void {
       return { ok: false, code: errorCode(err), message: textOf(err) + (ended === "" ? "" : ` ${ended} Finish this one.`), keep: true };
     }
     if (!page.isConnected) return null;
-    aiTokenShown(made.id);
+    const { id } = made;
     made = null;
+    await aiTokenShown(id);
+    if (!page.isConnected) return null;
     // A page of a website replaces this one: closed before that, the app would never get its code.
     end("Connected", asker.at === asker.short ? `Going back to ${asker.short}…` : "Go back to the AI app. You can close this page.", to);
     o.leave(to);
@@ -270,7 +273,7 @@ export function renderConsent(root: HTMLElement, o: ConsentOpts): void {
       if (!isRefused(err)) why = `The AI app does not know it yet. ${textOf(err)}`;
     }
     if (!page.isConnected) return;
-    const more = why === "" ? [] : [h("p", { class: "field-error" }, why), textButton("Try again", "secondary-button", () => void cancel(said))];
+    const more = why === "" ? [] : [h("p", "field-error", why), textButton("Try again", "secondary-button", () => void cancel(said))];
     end(said === "" ? "Nothing was connected" : "The sign-in was cancelled", said || "You can close this page.", to, ...more);
     if (why !== "") announceAlert(why);
     if (to !== undefined && said === "" && asker.isKnown) o.leave(to);

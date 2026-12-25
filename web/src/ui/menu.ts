@@ -49,7 +49,7 @@ export function moreButton(look: string, label: string | undefined, key: string)
 
 // menuHead is the head line of a menu that is only a name.
 export function menuHead(name: string): HTMLElement {
-  return h("div", { class: "menu-head" }, h("strong", { class: "menu-head-name" }, name));
+  return h("div", "menu-head", h("strong", "menu-head-name", name));
 }
 
 let current: {
@@ -171,9 +171,9 @@ export function openMenu(anchor: HTMLElement, items: MenuItem[], o: MenuOptions 
     // label and its hint together between them.
     const words = h(
       "span",
-      { class: "menu-words" },
-      h("span", { class: "menu-label" }, item.label),
-      item.hint !== undefined ? h("span", { class: "menu-hint" }, item.hint) : null,
+      "menu-words",
+      h("span", "menu-label", item.label),
+      item.hint !== undefined ? h("span", "menu-hint", item.hint) : null,
     );
     const b = h("button", { role, class: cls.join(" "), disabled: item.disabled === true });
     if (item.icon !== undefined) {
@@ -186,7 +186,7 @@ export function openMenu(anchor: HTMLElement, items: MenuItem[], o: MenuOptions 
       b.append(
         h(
           "span",
-          { class: "menu-meta" },
+          "menu-meta",
           item.dot !== undefined ? renderDot(item.dot) : null,
           item.meta,
         ),
@@ -212,7 +212,7 @@ export function openMenu(anchor: HTMLElement, items: MenuItem[], o: MenuOptions 
   // dim already gone it would land on the card or the button under it.
   let scrim: HTMLElement | null = null;
   if (o.sheet === true) {
-    scrim = h("div", { class: "menu-scrim" });
+    scrim = h("div", "menu-scrim");
     scrim.addEventListener("click", () => closeCurrent());
     // The strip with the grip and the head line pull the sheet down; a row is a button.
     enableSheetDrag(menu, { isHandle: (el) => el.closest(".menu-grip, .menu-head") !== null, close: () => closeCurrent() });

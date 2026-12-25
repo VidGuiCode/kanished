@@ -50,15 +50,15 @@ export function renderArchivedPanel(session: RoomSession, o: ArchivedPanelOpts):
         return session.state.cards[id]?.title.toLowerCase().includes(needle) === true;
       });
 
-      const list = h("ul", { class: "archived-list" });
+      const list = h("ul", "archived-list");
       const editable = canEdit(session);
       for (const id of ids) {
         list.append(renderRow(session, id, editable, o, error));
       }
       if (archivedCards(session.state).length === 0) {
-        list.append(h("li", { class: "hint" }, "No archived cards."));
+        list.append(h("li", "hint", "No archived cards."));
       } else if (ids.length === 0) {
-        list.append(h("li", { class: "hint" }, "No archived cards match."));
+        list.append(h("li", "hint", "No archived cards match."));
       }
       return [search, list];
     },
@@ -81,13 +81,13 @@ function renderRow(
   report: (message: string) => void,
 ): HTMLElement {
   const card = session.state.cards[cardId];
-  const li = h("li", { class: "archived-row" });
+  const li = h("li", "archived-row");
   if (card === undefined) return li;
   const title = textButton(card.title, "archived-card", () => o.openCard(cardId), `archived:card:${cardId}`);
   const col = session.state.columns.find((c) => c.columnId === card.columnId);
   li.append(title);
   li.append(
-    h("span", { class: "archived-column" }, col !== undefined ? `was in “${col.title}”` : "was in a deleted column"),
+    h("span", "archived-column", col !== undefined ? `was in “${col.title}”` : "was in a deleted column"),
   );
 
   if (editable) {
@@ -112,7 +112,7 @@ function renderRow(
       });
     }, `archived:delete:${cardId}`, `Delete ${card.title} for good`);
     // One group, so a narrow row wraps the two together and never leaves Delete alone.
-    li.append(h("span", { class: "archived-actions" }, restore, del));
+    li.append(h("span", "archived-actions", restore, del));
   }
   return li;
 }

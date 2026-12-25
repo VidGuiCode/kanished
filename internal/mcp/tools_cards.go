@@ -122,7 +122,7 @@ func (t *Tools) planCreate(st *events.State, in CreateCardInput) (*createPlan, e
 	if in.Title == "" {
 		return nil, errMissing("title")
 	}
-	title, err := checkText("title", fromInline(in.Title), events.MaxCardTitle, true)
+	title, err := checkText("title", oneLine(fromInline(in.Title)), events.MaxCardTitle, true)
 	if err != nil {
 		return nil, err
 	}
@@ -335,7 +335,7 @@ func (t *Tools) UpdateCard(ctx context.Context, in UpdateCardInput) (string, err
 	}
 	u := events.CardUpdated{CardID: cid}
 	if in.Title != nil {
-		title, err := checkText("title", fromInline(*in.Title), events.MaxCardTitle, true)
+		title, err := checkText("title", oneLine(fromInline(*in.Title)), events.MaxCardTitle, true)
 		if err != nil {
 			return "", err
 		}
@@ -465,6 +465,10 @@ func (t *Tools) ArchiveCard(ctx context.Context, in ArchiveCardInput) (string, e
 			return "", toolErrorf("Card %s cannot be restored: the board has no column.", cid)
 		}
 		target = st.Columns[0].ColumnID
+	}
+	// An agent cannot be asked whether the card may go over the limit, so it is refused as in move_card.
+	if err := columnFull(st, columnOf(st, target)); err != nil {
+		return "", err
 	}
 	title := columnTitle(st, target)
 	if _, err := t.post(ctx, events.TypeCardRestored, events.CardRestored{CardID: cid}); err != nil {

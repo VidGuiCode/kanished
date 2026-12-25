@@ -33,7 +33,8 @@ func (id Identity) CanEdit() bool { return id.Rights == "edit" }
 // ErrTokenInvalid, ErrRoomNotFound, ErrWrongKey, *APIError, or a wrapped transport error; Append
 // returns ErrUnconfirmed when it is not known whether the event was stored. After an Append,
 // Applied reports without a request whether the reducer applied the event with that seq (it ignores
-// one that a concurrent change made impossible); known is false when the state does not reach it.
+// one that a concurrent change made impossible); known is false when the state does not reach it,
+// because the read after the write failed. A later Load can change that.
 type RoomClient interface {
 	Load(ctx context.Context) (*events.State, error)
 	Append(ctx context.Context, p events.Payload) (int64, error)

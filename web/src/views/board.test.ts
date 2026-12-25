@@ -2653,6 +2653,15 @@ describe("renderBoard: the API tokens page (P3-02)", () => {
     expect(slot.querySelector(".tokens-page")).not.toBeNull();
   });
 
+  it("“Skip to board” goes with the board, which it leads to, and comes back with it (P3-REVIEW)", () => {
+    const { root, openTokens } = mountBoard("edit");
+    const skip = root.querySelector(".skip-link") as HTMLElement;
+    openTokens();
+    expect(skip.hidden).toBe(true);
+    (root.querySelector(".tokens-back") as HTMLElement).click();
+    expect(skip.hidden).toBe(false);
+  });
+
   it("the board keeps following the room while the page is open, and the page is not rebuilt", () => {
     const { root, openTokens, session } = mountBoard("edit");
     openTokens();

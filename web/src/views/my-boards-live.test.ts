@@ -89,11 +89,11 @@ beforeEach(async () => {
   document.body.append(root);
   const secret = new Uint8Array(32).fill(2);
   await server.addRoom(ROOM, { owner: secret });
-  saveRoom({
+  await saveRoom({
     roomId: ROOM, host: location.origin, link: formatLink({ host: location.origin, roomId: ROOM, key: new Uint8Array(32).fill(1), secret }), role: "owner", name: "Alpha",
     memberId: "BBBBBBBBBBB", memberName: "Ana", joined: true, ownerKeySaved: true, ownerKeyReminderOff: true, addedAt: 1, lastOpenedAt: 2,
   });
-  expect([await createCode(), markCodeSaved(codeState().id)]).toEqual([{ ok: true }, { ok: true }]);
+  expect([await createCode(), await markCodeSaved(codeState().id)]).toEqual([{ ok: true }, { ok: true }]);
   old = shownCode() ?? "";
 });
 afterEach(async () => {
@@ -485,7 +485,7 @@ describe("leaving a list whose new code waits (P3-21)", () => {
   const wait = async (): Promise<string> => {
     theirs = shownCode() ?? "";
     forgetCode();
-    expect([await createCode(), markCodeSaved(codeState().id)]).toEqual([{ ok: true }, { ok: true }]);
+    expect([await createCode(), await markCodeSaved(codeState().id)]).toEqual([{ ok: true }, { ok: true }]);
     breakOn("POST /my-boards/code", "down");
     const { code } = await prepare().then(async (made) => {
       await useNewCode(made);
@@ -546,8 +546,8 @@ describe("leaving a list whose new code waits (P3-21)", () => {
     await go(way);
     heal();
     // Another tab renames the board while the list is on its way under the new code.
-    server.before = (r) => {
-      if (r === "POST /my-boards/code") updateRoom(ROOM, { name: "Beta" });
+    server.before = async (r) => {
+      if (r === "POST /my-boards/code") await updateRoom(ROOM, { name: "Beta" });
     };
     yes(way);
     await shows("Some changes are not saved in your list");

@@ -21,7 +21,7 @@ import { renderHold } from "../ui/render-hold";
 import { renderEmpty } from "../ui/states";
 import { formatDateTime, formatRelative } from "../ui/time";
 import { showToast } from "../ui/toast";
-import { codeNotice, listGone, renderCodeProblem, renderCodeSaving } from "./code-notice";
+import { codeNotice, listGone, renderCodeProblem, renderCodeSaving, unsavedCode } from "./code-notice";
 import { countWords } from "./online";
 import { askRemoveRoom, onlyHere } from "./remove-room";
 import { openSaveCode } from "./save-code";
@@ -40,7 +40,7 @@ export function renderDeviceRooms(
   container: HTMLElement,
   o: { now: () => number; navigate: (path: string) => void; onChanged?: () => void },
 ): void {
-  const section = h("section", { class: "device-rooms" });
+  const section = h("section", "device-rooms");
   container.append(section);
   let seen = ""; // what the section shows
   let showsAll = false;
@@ -89,7 +89,7 @@ export function renderDeviceRooms(
     };
     const open = textButton(text, "key-chip-open", saved ? openCode : () => openSaveCode({ onClosed }), "code:news");
     open.prepend(renderDot("ember"));
-    return h("span", { class: "key-chip" }, open);
+    return h("span", "key-chip", open);
   }
 
   // codeParts returns what stands above and what stands under the list.
@@ -97,12 +97,12 @@ export function renderDeviceRooms(
     if (state === "ended") {
       const ways = h(
         "div",
-        { class: "code-actions" },
+        "code-actions",
         toCode("Enter my new code", "code:enter"),
         hasBoards ? save("Save my boards with a new code") : null,
         button("Go on without a code", "code:forget", () => void forget(id)),
       );
-      return [[codeNotice(listGone(), ways)], []];
+      return [[codeNotice(listGone(), ...unsavedCode(), ways)], []];
     }
     if (state === "on") return [[problem === null ? null : renderCodeProblem(problem)], []];
     if (problem?.code === "list_newer") return [[renderCodeProblem(problem)], []];
@@ -110,10 +110,10 @@ export function renderDeviceRooms(
     return [
       [state === "pending" ? renderCodeSaving(problem) : problem === null ? null : codeNotice(problem.message)],
       [
-        h("div", { class: "code-actions" }, canSave ? save("Save one code for all your boards") : null, toCode("Enter my code", "code:enter")),
+        h("div", "code-actions", canSave ? save("Save one code for all your boards") : null, toCode("Enter my code", "code:enter")),
         canSave
-          ? h("p", { class: "hint" }, "One code opens your boards on your phone and in any other browser. No sign-up.")
-          : state === "off" ? h("p", { class: "hint" }, "Do you have a personal code from another device? Enter it to open your boards here.") : null,
+          ? h("p", "hint", "One code opens your boards on your phone and in any other browser. No sign-up.")
+          : state === "off" ? h("p", "hint", "Do you have a personal code from another device? Enter it to open your boards here.") : null,
       ],
     ];
   }
@@ -140,14 +140,14 @@ export function renderDeviceRooms(
     const [above = [], below = []] = codeParts(s, hasBoards);
     const shown = showsAll || rooms.length <= FEW ? rooms : rooms.slice(0, FEW);
     const parts = [
-      isMine ? h("div", { class: "device-rooms-head" }, heading, toCode("Your code", "code:save"), codeNews(s)) : heading,
-      h("div", { class: "code-above" }, ...above),
+      isMine ? h("div", "device-rooms-head", heading, toCode("Your code", "code:save"), codeNews(s)) : heading,
+      h("div", "code-above", ...above),
       ...(rooms.length === 0
         ? [renderEmpty(`${isMine ? "No boards here" : "No rooms on this device"} yet. Create one, or open a link someone shared with you.`)]
         : [
-            h("ul", { class: "device-rooms-list" }, ...shown.map((r) => row(r, isHere(r), isMine))),
+            h("ul", "device-rooms-list", ...shown.map((r) => row(r, isHere(r), isMine))),
             ...more(rooms.length, isMine ? rooms.slice(shown.length).filter(isHere).length : 0),
-            h("p", { class: "hint" }, isMine ? "Anyone who uses this browser can open these boards." : "Anyone who uses this browser profile can open these rooms."),
+            h("p", "hint", isMine ? "Anyone who uses this browser can open these boards." : "Anyone who uses this browser profile can open these rooms."),
           ]),
       ...below,
     ];
@@ -164,19 +164,19 @@ export function renderDeviceRooms(
       section.querySelectorAll<HTMLElement>(".device-rooms-open")[FEW]?.focus();
     };
     const open = textButton(`Show all ${all} boards`, "muted-button device-rooms-all", showAll, "rooms:all");
-    return alone === 0 ? [open] : [open, h("p", { class: "hint" }, `${countWords(alone, "more board")} here ${alone === 1 ? "is" : "are"} not in your list.`)];
+    return alone === 0 ? [open] : [open, h("p", "hint", `${countWords(alone, "more board")} here ${alone === 1 ? "is" : "are"} not in your list.`)];
   }
 
   function row(r: DeviceRoom, here: boolean, isMine: boolean): HTMLElement {
     const name = displayName(r);
     const open = textButton(name, "device-rooms-open", () => o.navigate(`/r/${r.roomId}`), `open:${r.roomId}`);
-    const badge = h("span", { class: `role-badge role-${r.role}` }, ROLE_BADGE[r.role]);
+    const badge = h("span", `role-badge role-${r.role}`, ROLE_BADGE[r.role]);
     const opened = h(
       "span",
       { class: "device-rooms-opened", title: r.lastOpenedAt > 0 && formatDateTime(r.lastOpenedAt) },
       r.lastOpenedAt > 0 ? `Opened ${formatRelative(r.lastOpenedAt, o.now())}` : "Not opened here yet",
     );
-    const alone = here && isMine ? h("span", { class: "role-badge device-rooms-alone" }, "Not in your list") : null;
+    const alone = here && isMine ? h("span", "role-badge device-rooms-alone", "Not in your list") : null;
     const label = `Remove ${name} from ${here ? "this device" : "my boards"}`;
     const remove = textButton("Remove", "device-rooms-remove", () => void onRemove(r), `remove:${r.roomId}`);
     remove.setAttribute("aria-label", label);
@@ -187,7 +187,7 @@ export function renderDeviceRooms(
   async function onRemove(r: DeviceRoom): Promise<void> {
     if (!(await askRemoveRoom(r, () => onlyHere()(r)))) return;
     const at = listRooms().findIndex((x) => x.roomId === r.roomId);
-    if (!removeRoom(r.roomId)) {
+    if (!(await removeRoom(r.roomId))) {
       section.append(h("p", { class: "field-error", role: "alert" }, "Could not update this browser's storage."));
       return;
     }

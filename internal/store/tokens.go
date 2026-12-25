@@ -17,7 +17,7 @@ import (
 // and the creating link's role and link version (OQ-19). revoked is 0 for an active token; for a
 // revoked one it is its place in the order of revocations (1, 2, 3 …). Rows that an older
 // version revoked all have 1, the oldest place. A web token whose 90 days are over keeps 0 until the
-// next token is created; activeCredential treats it as revoked before that.
+// next token is created while the clock is not in doubt; activeCredential treats it as revoked before that.
 
 // TokenMeta is one API token row as the API lists it. It never holds the secret hash.
 type TokenMeta struct {
@@ -138,12 +138,14 @@ func (st *Store) insertToken(ctx context.Context, r *roomDB, roomID string, by C
 	if err := st.checkCredential(ctx, tx, by, need); err != nil {
 		return "", err
 	}
-	if err := st.revokeEnded(ctx, tx); err != nil {
-		return "", err
+	if !st.doubt.Load() {
+		if err := st.revokeEnded(ctx, tx); err != nil {
+			return "", err
+		}
 	}
 	var active int
 	if err := tx.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM credentials WHERE token_id IS NOT NULL AND revoked = 0`).Scan(&active); err != nil {
+		`SELECT COUNT(*) FROM credentials WHERE token_id IS NOT NULL AND `+activeCredential, st.webTokensEndedAt()).Scan(&active); err != nil {
 		return "", fmt.Errorf("count tokens: %w", err)
 	}
 	if active >= maxTokens {

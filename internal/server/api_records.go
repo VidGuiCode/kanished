@@ -27,7 +27,7 @@ const (
 	// myBoardsBodyLimit is the body limit of /api/v1/my-boards.
 	myBoardsBodyLimit = 256 << 10
 	// recordsPerAddress and recordsPerRoom are how many new records of a kind one address, and one
-	// board as proof, may make within recordWindow.
+	// board as proof, may make within recordWindow. The view link of a board has a count of its own.
 	recordsPerAddress = 10
 	recordsPerRoom    = 5
 	recordWindow      = 24 * time.Hour
@@ -45,6 +45,7 @@ const (
 
 const (
 	recordsUnavailableMessage = "AI connections and saved lists of boards are not available on this server right now. Ask the server's operator."
+	recordsTooEarlyMessage    = "This server started a short time ago, and its clock may still be wrong. Nothing was deleted. Try again in an hour."
 	signInUnavailableMessage  = "This server cannot open the sign-ins of AI apps right now. Ask the server's operator."
 	proofFailedMessage        = "This needs a board that exists on this server."
 	codeRetiredMessage        = "This code was replaced or deleted."
@@ -150,14 +151,37 @@ func (s *Server) authenticateRecord(w http.ResponseWriter, r *http.Request, rt r
 		return "", false
 	}
 	id, err := s.instance.CheckRecord(r.Context(), rt.kind, authHash, s.nowMillis())
-	if err != nil {
-		if (errors.Is(err, store.ErrRecordNotFound) || errors.Is(err, store.ErrRecordRetired)) && !s.chargeFailedAuth(w, r) {
+	switch {
+	case err == nil:
+		return authHash, s.allowRecord(w, r, id)
+	case s.tooEarly(err):
+		// The secret is a real one, so its record pays and not the strict budget of the address.
+		if !s.allowRecord(w, r, authHash) {
 			return "", false
 		}
-		s.writeRecordError(w, rt, err)
-		return "", false
+	case errors.Is(err, store.ErrRecordNotFound), errors.Is(err, store.ErrRecordRetired):
+		if !s.chargeFailedAuth(w, r) {
+			return "", false
+		}
 	}
-	return authHash, s.allowRecord(w, r, id)
+	s.writeRecordError(w, rt, err)
+	return "", false
+}
+
+// tooEarly reports whether err is about a record that is only too old by a clock that may be wrong. A
+// browser that hears "not found" forgets its secret for good, so for that time the answer is 503.
+func (s *Server) tooEarly(err error) bool {
+	return errors.Is(err, store.ErrRecordExpired) && s.clockDoubt.Load()
+}
+
+// doubtClock says whether the clock may be wrong. While it is in doubt, nothing ends for its age that
+// could not come back (DECISIONS.md D-033).
+func (s *Server) doubtClock(on bool) {
+	s.clockDoubt.Store(on)
+	s.st.DoubtClock(on)
+	if s.instance != nil {
+		s.instance.DoubtClock(on)
+	}
 }
 
 // allowRecord charges a request to the budget of its record, which id names, and to that of its
@@ -169,6 +193,8 @@ func (s *Server) allowRecord(w http.ResponseWriter, r *http.Request, id string) 
 // writeRecordError answers an error of the store for a record that exists or should.
 func (s *Server) writeRecordError(w http.ResponseWriter, rt recordRoute, err error) {
 	switch {
+	case s.tooEarly(err):
+		httpx.WriteError(w, http.StatusServiceUnavailable, "storage_unavailable", recordsTooEarlyMessage)
 	case errors.Is(err, store.ErrRecordNotFound):
 		httpx.WriteError(w, http.StatusNotFound, "not_found", rt.notFound)
 	case errors.Is(err, store.ErrRecordRetired):
@@ -263,7 +289,7 @@ func (s *Server) startRecord(w http.ResponseWriter, r *http.Request, rt recordRo
 	if err == nil {
 		err = store.ErrRecordExists
 	}
-	if !errors.Is(err, store.ErrRecordNotFound) {
+	if !errors.Is(err, store.ErrRecordNotFound) || s.tooEarly(err) { // a new record would replace the old one
 		s.writeRecordError(w, rt, err)
 		return "", false
 	}
@@ -272,10 +298,12 @@ func (s *Server) startRecord(w http.ResponseWriter, r *http.Request, rt recordRo
 
 // proveBoard checks the proof of a new record. It is no room activity, and neither the room nor the
 // secret is logged. Every proof that fails gets the same answer. It writes the error response itself.
-func (s *Server) proveBoard(w http.ResponseWriter, r *http.Request, rt recordRoute, p boardProof) bool {
-	refuse := func() bool {
+// daily names the board in the count of new records per day. A view link is often public, so it has a
+// count of its own: who only has that one cannot use up what the members need (P3-REVIEW).
+func (s *Server) proveBoard(w http.ResponseWriter, r *http.Request, rt recordRoute, p boardProof) (daily string, ok bool) {
+	refuse := func() (string, bool) {
 		httpx.WriteError(w, http.StatusForbidden, "forbidden", proofFailedMessage)
-		return false
+		return "", false
 	}
 	secret, err := crypto.DecodeB64U(p.RoomSecret)
 	if err != nil || len(secret) != 32 {
@@ -287,17 +315,21 @@ func (s *Server) proveBoard(w http.ResponseWriter, r *http.Request, rt recordRou
 		return refuse()
 	case errors.Is(err, store.ErrStorageFull), errors.Is(err, store.ErrClosed):
 		s.writeStoreError(w, err)
-		return false
+		return "", false
 	case err != nil:
 		// The error can name the room's file, so it is not logged here.
 		s.log.Error("cannot open the board that a new record names")
 		httpx.WriteError(w, http.StatusInternalServerError, "internal", "internal server error")
-		return false
+		return "", false
 	}
 	if cred.TokenID != "" || !cred.Role.Allows(rt.proof) {
 		return refuse()
 	}
-	return true
+	daily = string(rt.kind) + ":" + p.Room
+	if cred.Role == store.RoleView {
+		daily += ":view"
+	}
+	return daily, true
 }
 
 // createRecord is the last part of a POST that makes a record: proof, limits and the write →
@@ -305,7 +337,8 @@ func (s *Server) proveBoard(w http.ResponseWriter, r *http.Request, rt recordRou
 // the places it took.
 func (s *Server) createRecord(w http.ResponseWriter, r *http.Request, rt recordRoute, authHash string, p boardProof, rec store.Record) {
 	// By the hash also for an AI connection: that its connection id is new is not known yet.
-	if !s.proveBoard(w, r, rt, p) || !s.allowRecord(w, r, authHash) {
+	daily, ok := s.proveBoard(w, r, rt, p)
+	if !ok || !s.allowRecord(w, r, authHash) {
 		return
 	}
 	s.createMu.Lock()
@@ -317,7 +350,7 @@ func (s *Server) createRecord(w http.ResponseWriter, r *http.Request, rt recordR
 		text    string
 	}{
 		{s.records.address, string(rt.kind) + ":" + s.clientKey(r), "Too many new " + rt.plural + " were saved from your network today."},
-		{s.records.room, string(rt.kind) + ":" + p.Room, "Too many new " + rt.plural + " were saved with this board today."},
+		{s.records.room, daily, "Too many new " + rt.plural + " were saved with this board today."},
 	} {
 		ok, retry := l.counter.Take(l.key)
 		if !ok {

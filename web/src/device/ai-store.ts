@@ -3,7 +3,8 @@
 // and the steps that are not finished. A step is written before its request is sent, so a tab that
 // closes in between leaves enough to finish the change or to take it back on the next visit
 // (device/ai.ts finishAiSteps). The secret of a connection is stored like the links of the rooms; the
-// token an AI app gets is never stored.
+// token an AI app gets is never stored. The functions here that change the store and return no promise are
+// called only inside inStorage (device/run.ts).
 import { b64u } from "../crypto/b64u";
 import type { MyAi } from "../crypto/my-boards";
 import { fitMyBoards, parseMyBoards } from "../crypto/my-boards";
@@ -14,7 +15,7 @@ import { isObject } from "../model/json";
 import { readCode } from "./code";
 import { joinAi } from "./code-rules";
 import { DeviceError } from "./errors";
-import { quietly } from "./run";
+import { inStorage, quietly } from "./run";
 
 const KEY = "kanished.ai.v1";
 
@@ -115,15 +116,16 @@ function isToken(x: unknown): x is string {
   return typeof x === "string" && validShortId(x);
 }
 
-// changeAiStore reads what is stored now, applies change and writes it back, all at once: another tab
-// cannot write in between. It throws browser_storage when nothing can be saved, and ai_full when there
-// would be more than 20 connections; the oldest disconnected ones make room first (§9.3), but not one that
-// the person's list still has as connected: without it the end would never get there.
+// changeAiStore reads what is stored now, applies change and writes it back. Only inside inStorage no other tab
+// writes in between: a sync and an operation with the apps hold two different locks (P3-REVIEW). It throws
+// browser_storage when nothing can be saved, and ai_full when there would be more than 20 connections; the
+// oldest disconnected ones make room first (§9.3), but not one that the person's list still has as connected:
+// without it the end would never get there.
 export function changeAiStore(change: (store: AiStore) => void): void {
   const store = readAiStore();
   change(store);
   const inList = new Set<string>();
-  quietly(() => {
+  void quietly(() => {
     const s = readCode();
     for (const a of s?.list.ai ?? []) if (a.off !== true && s?.only.includes(a.c) === false) inList.add(a.c);
   });
@@ -145,9 +147,12 @@ export function changeAiStore(change: (store: AiStore) => void): void {
   }
 }
 
+// changeApps is changeAiStore for a change that stands alone.
+export const changeApps = (change: (store: AiStore) => void): Promise<void> => inStorage(() => changeAiStore(change));
+
 // saveStep writes a step, or its newer form.
-export function saveStep(step: AiStep): void {
-  changeAiStore((store) => {
+export function saveStep(step: AiStep): Promise<void> {
+  return changeApps((store) => {
     const i = store.steps.findIndex((s) => s.id === step.id);
     if (i < 0) store.steps.push(step);
     else store.steps[i] = step;
@@ -155,8 +160,8 @@ export function saveStep(step: AiStep): void {
 }
 
 // dropStep takes a finished step away.
-export function dropStep(step: AiStep): void {
-  changeAiStore((store) => {
+export function dropStep(step: AiStep): Promise<void> {
+  return changeApps((store) => {
     store.steps = store.steps.filter((s) => s.id !== step.id);
   });
 }

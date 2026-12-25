@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { waitUntil } from "../testutil/wait";
 import { renderLinkReplaced } from "./link-replaced";
 
 describe("renderLinkReplaced", () => {
@@ -32,13 +33,18 @@ describe("renderLinkReplaced", () => {
     expect(root.querySelector(".link-replaced p")?.textContent).toContain("The owner of this room reset this link");
   });
 
-  it("Remove from this device removes the record and goes to the start page", () => {
+  it("Remove from this device removes the record and goes to the start page after that", async () => {
     const root = document.createElement("div");
     const navigate = vi.fn();
-    const remove = vi.fn();
+    let removed = (): void => {};
+    const remove = vi.fn(() => new Promise<void>((resolve) => (removed = resolve)));
     renderLinkReplaced(root, { roomName: "Uni project", navigate, remove });
     (root.querySelector(".link-replaced-remove") as HTMLElement).click();
     expect(remove).toHaveBeenCalledTimes(1);
+    await Promise.resolve();
+    expect(navigate).not.toHaveBeenCalled(); // the start page would still show the room
+    removed();
+    await waitUntil(() => navigate.mock.calls.length === 1, "the start page");
     expect(navigate).toHaveBeenCalledWith("/");
   });
 
@@ -65,7 +71,7 @@ describe("renderLinkReplaced", () => {
     expect([ask.mock.calls.length, remove.mock.calls.length, navigate.mock.calls.length]).toEqual([1, 0, 0]);
     ask.mockResolvedValue(true);
     button.click();
-    await Promise.resolve();
+    await waitUntil(() => navigate.mock.calls.length === 1, "the start page");
     expect(remove).toHaveBeenCalledTimes(1);
     expect(navigate).toHaveBeenCalledWith("/");
   });

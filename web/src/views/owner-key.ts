@@ -87,7 +87,7 @@ export function openOwnerKeyDialog(o: {
   });
 
   // The line belongs to the code: it shows only while the code shows (P2-FIX-37).
-  const qr = qrToggle("owner-key-qr-toggle", o.ownerLink, { note: "Scan to open this room as owner on your phone", shown: markSaved });
+  const qr = qrToggle("owner-key-qr-toggle", o.ownerLink, "QR code of the owner link", { note: "Scan to open this room as owner on your phone", shown: markSaved });
 
   const download = textButton("Download room-key.json", "owner-key-download", () => {
     downloadBlob("room-key.json", new Blob([roomKeyJson(o)], { type: "application/json" }));
@@ -106,18 +106,18 @@ export function openOwnerKeyDialog(o: {
     : "It is stored only in this browser. Save it to manage the room from another device or after clearing this browser.";
   const body = h(
     "div",
-    { class: "dialog-body owner-key-dialog" },
-    ...(offer === "" ? [] : [h("p", {}, "One personal code opens all your boards on any phone or computer."), codeBtn, h("h3", { class: "owner-key-or" }, "Or save only this board")]),
+    "dialog-body owner-key-dialog",
+    ...(offer === "" ? [] : [h("p", {}, "One personal code opens all your boards on any phone or computer."), codeBtn, h("h3", "owner-key-or", "Or save only this board")]),
     h("p", {}, `This key makes you the owner of “${o.roomName}”: you can share it and reset its links. ${where}`),
     h(
       "p",
       { class: "dialog-warning", role: "note" },
       isKept ? "If you lose both this key and your personal code, nobody can recover it." : "If you lose the owner key, nobody can recover it.",
     ),
-    h("div", { class: "share-actions" }, copy, qr.button, download, copyNote),
+    h("div", "share-actions", copy, qr.button, download, copyNote),
     linkField,
     qr.box,
-    h("div", { class: "dialog-actions" }, closeBtn),
+    h("div", "dialog-actions", closeBtn),
   );
   const dialog = openDialog("Owner key", body, first, () => dialog.close());
 }

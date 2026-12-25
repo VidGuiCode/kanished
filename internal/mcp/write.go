@@ -68,7 +68,8 @@ func (t *Tools) build(typ string, data any) (events.Payload, error) {
 }
 
 // post builds one payload and appends it. An event that the reducer ignored, because the board
-// changed at the same moment, is ErrNotApplied, except when the board already is as wanted.
+// changed at the same moment, is ErrNotApplied, except when the board already is as wanted. When the
+// board cannot be read after the write, nobody knows whether the event had an effect: ErrUnconfirmed.
 func (t *Tools) post(ctx context.Context, typ string, data any) (int64, error) {
 	p, err := t.build(typ, data)
 	if err != nil {
@@ -78,7 +79,16 @@ func (t *Tools) post(ctx context.Context, typ string, data any) (int64, error) {
 	if err != nil {
 		return 0, clientError(err, t.log)
 	}
-	if applied, known := t.rc.Applied(seq); known && !applied {
+	applied, known := t.rc.Applied(seq)
+	if !known {
+		if _, err := t.rc.Load(ctx); err == nil {
+			applied, known = t.rc.Applied(seq)
+		}
+		if !known {
+			return 0, ErrUnconfirmed
+		}
+	}
+	if !applied {
 		if st, err := t.rc.Load(ctx); err == nil && alreadySo(st, data) {
 			return seq, nil
 		}
@@ -230,22 +240,22 @@ func (t *Tools) resolveMember(st *events.State, ref string) (id string, self boo
 	case 0:
 		members := sortedMembers(st)
 		list := joinItems(errorItems, ", ", len(members), func(i int) string {
-			return fmt.Sprintf("%s (%s)", oneLine(st.Members[members[i]].Name), members[i])
+			return fmt.Sprintf("%s (`%s`)", listed(st.Members[members[i]].Name), members[i])
 		})
 		if list != "" {
 			list += ", "
 		}
-		return "", false, toolErrorf("Member %q not found. Members: %sany agent (ai).", name, list)
+		return "", false, toolErrorf("Member %q not found. Members: %sany agent (`ai`).", name, list)
 	default:
 		return "", false, toolErrorf("More than one member is named %q; use a member id: %s.", name, someIDs(ids))
 	}
 }
 
-// membersNamed returns the ids of the members with the name (case-insensitive).
+// membersNamed returns the ids of the members with the name, as columnsTitled does it.
 func membersNamed(st *events.State, name string) []string {
 	var ids []string
 	for _, mid := range sortedKeys(st.Members) {
-		if strings.EqualFold(st.Members[mid].Name, name) {
+		if sameName(st.Members[mid].Name, name) {
 			ids = append(ids, mid)
 		}
 	}

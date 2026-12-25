@@ -19,12 +19,12 @@ export function renderLabelsSection(ctx: CardSectionContext): HTMLElement {
   const body: Node[] = [];
   let action: HTMLElement | null = null;
 
-  const chips = h("div", { class: "label-chips" });
+  const chips = h("div", "label-chips");
   for (const id of ctx.card.labels) {
     const l = ctx.state.labels[id];
     if (l !== undefined) chips.append(renderLabelChip(l));
   }
-  if (ctx.card.labels.length === 0) body.push(h("p", { class: "hint" }, "No labels."));
+  if (ctx.card.labels.length === 0) body.push(h("p", "hint", "No labels."));
   body.push(chips);
 
   if (ctx.editable) {
@@ -37,11 +37,11 @@ export function renderLabelsSection(ctx: CardSectionContext): HTMLElement {
         const check = picker.check(l.labelId, "label-check", ctx.card.labels.includes(l.labelId), (on) => {
           void ctx.session.send(on ? T_CARD_LABELED : T_CARD_UNLABELED, { cardId: ctx.cardId, labelId: l.labelId });
         });
-        box.append(h("label", { class: "label-option" }, check, renderLabelChip(l)));
+        box.append(h("label", "label-option", check, renderLabelChip(l)));
       }
       // A room without labels has nothing to tick (P2-FIX-35): the picker says so and the button
       // names the next step. Both open the same label manager.
-      if (labels.length === 0) body.push(h("p", { class: "hint label-picker-empty" }, "No labels yet."));
+      if (labels.length === 0) body.push(h("p", "hint label-picker-empty", "No labels yet."));
       else body.push(box);
 
       const manage = textButton(labels.length === 0 ? "Create a label" : "Manage labels", "label-manage secondary-button compact-button", () => openLabelManager(), "labels:manage");

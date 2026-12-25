@@ -51,6 +51,9 @@ func (Record) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 var (
 	// ErrRecordNotFound is returned for an unknown or expired record.
 	ErrRecordNotFound = errors.New("record not found")
+	// ErrRecordExpired is returned for a record that is only too old by the clock and still in the file. It
+	// is an ErrRecordNotFound: who does not trust the clock yet asks for the difference (P3-REVIEW).
+	ErrRecordExpired = fmt.Errorf("%w: it is over its time", ErrRecordNotFound)
 	// ErrRecordRetired is returned for a code that was replaced or deleted (PROTOCOL.md §6.5).
 	ErrRecordRetired = errors.New("record retired")
 	// ErrRecordExists is returned by CreateRecord for a bearer secret that opens a record already. It
@@ -171,6 +174,7 @@ type Instance struct {
 	maxRecords int
 	shrinkTime time.Duration // tests set a shorter value
 	old        bool          // the file has version 1: there was no space to upgrade it
+	doubt      atomic.Bool   // the clock may be wrong (DoubtClock)
 	closed     atomic.Bool
 }
 
@@ -296,6 +300,10 @@ func writeSchema(ctx context.Context, db *sql.DB, statements string) error {
 	return nil
 }
 
+// DoubtClock is Store.DoubtClock for the records: while the clock is in doubt, a new record does not take
+// the place of one that is only too old by the clock.
+func (in *Instance) DoubtClock(on bool) { in.doubt.Store(on) }
+
 // Close closes the file. Later calls return ErrClosed.
 func (in *Instance) Close() error {
 	if in.closed.Swap(true) {
@@ -330,7 +338,8 @@ func (in *Instance) begin(ctx context.Context) (*sql.Tx, error) {
 
 // CreateRecord stores a new record as version 1. A retired code → ErrRecordRetired; an auth hash that
 // is in use → ErrRecordExists, a token hash or connection id → ErrRecordInUse; the most records of
-// the kind → ErrRecordLimit. Two records cannot get the same place: the checks and the write are one
+// the kind → ErrRecordLimit; an auth hash whose record is over its time while the clock is in doubt →
+// ErrRecordExpired. Two records cannot get the same place: the checks and the write are one
 // transaction.
 func (in *Instance) CreateRecord(ctx context.Context, kind RecordKind, authHash string, rec Record, now int64) (err error) {
 	defer func() { err = mapInstance(err) }()
@@ -345,14 +354,17 @@ func (in *Instance) CreateRecord(ctx context.Context, kind RecordKind, authHash 
 	defer func() { _ = tx.Rollback() }()
 	// An expired record that is not deleted yet makes way for a new one with a value of its own. The
 	// others only do not count: they wait for DeleteExpired, which does not trust a clock at once.
-	replaced, err := deleteExpiredTwin(ctx, tx, kind, authHash, rec, today)
-	if err != nil {
-		return err
+	// While the clock is in doubt it stays, and its values are in use.
+	replaced := false
+	if !in.doubt.Load() {
+		if replaced, err = deleteExpiredTwin(ctx, tx, kind, authHash, rec, today); err != nil {
+			return err
+		}
 	}
 	switch _, err := lookup(ctx, tx, kind, authHash, today); {
 	case err == nil:
 		return ErrRecordExists
-	case !errors.Is(err, ErrRecordNotFound):
+	case !errors.Is(err, ErrRecordNotFound), errors.Is(err, ErrRecordExpired):
 		return err
 	}
 	if kind == AIConnections {
@@ -425,8 +437,8 @@ func deleteExpiredTwin(ctx context.Context, tx *sql.Tx, kind RecordKind, authHas
 	return n > 0, nil
 }
 
-// CheckRecord reports whether authHash opens a record: nil, ErrRecordNotFound or, for a code that
-// was replaced or deleted, ErrRecordRetired. id names the record in memory, for its budget: the
+// CheckRecord reports whether authHash opens a record: nil, ErrRecordNotFound (ErrRecordExpired) or, for a
+// code that was replaced or deleted, ErrRecordRetired. id names the record in memory, for its budget: the
 // connection id, which stays when the bearer secret is replaced, or the hash of a person's list. It
 // is the authentication of a request before its body is read, so it counts as a request for the life
 // of a person's list.
@@ -745,17 +757,19 @@ type foundRecord struct {
 	id           string
 }
 
-// lookup finds a record. An unknown or expired one → ErrRecordNotFound, a retired code →
-// ErrRecordRetired.
+// lookup finds a record. An unknown one → ErrRecordNotFound, an expired one → ErrRecordExpired, a retired
+// code → ErrRecordRetired.
 func lookup(ctx context.Context, q instanceReader, kind RecordKind, authHash string, today int64) (foundRecord, error) {
 	life := recordLife[kind]
 	var found foundRecord
 	err := q.QueryRowContext(ctx, `SELECT version, `+life.day+`, `+life.id+` FROM `+string(kind)+` WHERE auth_hash = ?`, authHash).
 		Scan(&found.version, &found.day, &found.id)
-	if err == nil && found.day > today-life.keep {
+	switch {
+	case err == nil && found.day > today-life.keep:
 		return found, nil
-	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	case err == nil: // a code with a record is not retired
+		return foundRecord{}, ErrRecordExpired
+	case !errors.Is(err, sql.ErrNoRows):
 		return foundRecord{}, fmt.Errorf("read record: %w", err)
 	}
 	if kind == MyBoards {

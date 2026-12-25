@@ -168,7 +168,7 @@ export function openDrawer(panel: HTMLElement, close: () => void): () => void {
   const opener = active instanceof HTMLElement && active !== document.body ? active : null;
   const openerKey = opener?.getAttribute("data-focus-key") ?? null;
 
-  const backdrop = h("div", { class: "drawer-backdrop" });
+  const backdrop = h("div", "drawer-backdrop");
   const drawer: Drawer = { panel, backdrop };
   // Where the pointer went down on the backdrop, to tell a click from a drag.
   let pressedAt: { x: number; y: number } | null = null;

@@ -149,6 +149,54 @@ test.describe("API tokens page (P3-02)", () => {
     await memberCtx.close();
   });
 
+  test("a revoke that fails shows in its row and keeps the keyboard, also when the list was read again meanwhile (P3-REVIEW)", async ({ page }) => {
+    await createRoom(page);
+    await roomMenu(page, "tokens");
+    const names = [`One ${mark()}`, `Two ${mark()}`] as const;
+    await createToken(page, names[0]);
+    await page.click(".token-done");
+    const row = page.locator(".token-row", { hasText: names[0] });
+    await expect(row).toBeVisible();
+    // "Skip to board" leads nowhere here.
+    await expect(page.locator(".skip-link")).toBeHidden();
+
+    // The list is on its way while the person is asked.
+    let answer = (): void => undefined;
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    await page.route("**/api/v1/rooms/*/tokens", async (route) => {
+      if (route.request().method() === "GET") await held;
+      await route.continue();
+    });
+    await page.route("**/api/v1/rooms/*/tokens/*", (route) => route.abort());
+    await createToken(page, names[1]);
+    await page.click(".token-done");
+    await row.locator(".token-revoke").focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator(".dialog-cancel")).toBeFocused();
+    answer();
+    await expect(page.locator(".token-row")).toHaveCount(2);
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Enter");
+    const again = row.getByRole("button", { name: "Try again" });
+    await expect(row.locator(".token-row-error")).toContainText("Cannot reach the server.");
+    await expect(again).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(row.locator(".token-revoke")).toHaveText("Revoke");
+    await expect(again).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("main.board")).toBeVisible();
+
+    // With the server back it works, and the heading takes the focus of the row.
+    await page.unrouteAll();
+    await roomMenu(page, "tokens");
+    await row.locator(".token-revoke").focus();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Enter");
+    await expect(page.locator(".token-row")).toHaveCount(1);
+    await expect(page.locator(".tokens-title")).toBeFocused();
+  });
+
   test("a member creates a local token; the owner's reset dialog lists it and revokes it with the link", async ({ page, browser }) => {
     const { owner } = await createRoom(page, { roomName: `Tokens2 ${mark()}` });
     const { edit } = await linksOf(owner);

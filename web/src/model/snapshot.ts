@@ -4,7 +4,9 @@
 // loading from the events.
 import { MAX_AUDIT, MAX_HISTORY_PER_CARD, withLimits } from "./reducer";
 import { isCalendarDate } from "./dates";
-import { isObject, parseJson } from "./json";
+import { noneTwice } from "../crypto/record";
+import { isObject, isStr, parseJson } from "./json";
+import type { JsonObject } from "./json";
 import { isLinkUrl } from "./links";
 import { labelKey } from "./labels";
 import { emptyRecord, getOwn } from "./records";
@@ -47,10 +49,6 @@ export function serializeState(state: BoardState): string {
   return JSON.stringify(state);
 }
 
-function isStr(v: unknown): v is string {
-  return typeof v === "string";
-}
-
 function isBool(v: unknown): v is boolean {
   return typeof v === "boolean";
 }
@@ -78,15 +76,9 @@ function hasExactlyKeys(v: Record<string, unknown>, keys: readonly string[]): bo
   return ks.length === keys.length && keys.every((k) => k in v);
 }
 
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-
-// isDateOrNull checks a §5 date: null or YYYY-MM-DD with a plausible month and day.
+// isDateOrNull reports whether v is null or a calendar date (PROTOCOL.md §1 "Date").
 function isDateOrNull(v: unknown): v is string | null {
-  if (v === null) return true;
-  if (!isStr(v) || !DATE_RE.test(v)) return false;
-  const month = Number(v.slice(5, 7));
-  const day = Number(v.slice(8, 10));
-  return month >= 1 && month <= 12 && day >= 1 && day <= 31;
+  return v === null || isCalendarDate(v);
 }
 
 function parseMember(v: unknown): Member | null {
@@ -138,31 +130,22 @@ function recordId(v: unknown): boolean {
   return typeof v === "string" && validShortId(v);
 }
 
+const ENTRY_KEYS = ["seq", "type", "by", "at", "cardId", "columnId"];
+
 // parseHistoryEntry checks the fields of §5; cardId and columnId are optional context fields and
 // must be record ids when present, with no other keys.
 function parseHistoryEntry(v: unknown): v is HistoryEntry {
-  if (!isObject(v)) return false;
-  for (const k of Object.keys(v)) {
-    if (k !== "seq" && k !== "type" && k !== "by" && k !== "at" && k !== "cardId" && k !== "columnId") return false;
-  }
-  if (!isInt(v.seq) || v.seq < 1 || !isStr(v.type) || !actorId(v.by) || !isTime(v.at)) return false;
-  if (v.cardId !== undefined && !recordId(v.cardId)) return false;
-  if (v.columnId !== undefined && !recordId(v.columnId)) return false;
-  return true;
+  return isObject(v) && Object.keys(v).every((k) => ENTRY_KEYS.includes(k)) && entryOK(v);
 }
 
 function parseAuditEntry(v: unknown): v is AuditEntry {
-  if (!isObject(v)) return false;
-  for (const k of Object.keys(v)) {
-    if (k !== "seq" && k !== "type" && k !== "by" && k !== "at" && k !== "actor" && k !== "cardId" && k !== "columnId") {
-      return false;
-    }
-  }
+  return isObject(v) && Object.keys(v).every((k) => k === "actor" || ENTRY_KEYS.includes(k)) && entryOK(v) && isStr(v.actor);
+}
+
+// entryOK checks the fields a history entry and an audit entry share.
+function entryOK(v: JsonObject): boolean {
   if (!isInt(v.seq) || v.seq < 1 || !isStr(v.type) || !actorId(v.by) || !isTime(v.at)) return false;
-  if (!isStr(v.actor)) return false;
-  if (v.cardId !== undefined && !recordId(v.cardId)) return false;
-  if (v.columnId !== undefined && !recordId(v.columnId)) return false;
-  return true;
+  return (v.cardId === undefined || recordId(v.cardId)) && (v.columnId === undefined || recordId(v.columnId));
 }
 
 function parseCard(v: unknown): Card | null {
@@ -214,82 +197,46 @@ function trimmedWithin(s: string, max: number): boolean {
   return trimAscii(s) === s && codePoints(s) <= max;
 }
 
-// dateOrNull reports whether v is null or a calendar date (PROTOCOL.md §1 "Date").
-function dateOrNull(v: string | null): boolean {
-  return v === null || isCalendarDate(v);
-}
-
 // assigneeListOK reports whether every entry is "ai" or a member of this state, without duplicates.
 function assigneeListOK(state: BoardState, list: readonly string[]): boolean {
-  const seen = new Set<string>();
-  for (const a of list) {
-    if (a !== "ai" && getOwn(state.members, a) === undefined) return false;
-    if (seen.has(a)) return false;
-    seen.add(a);
-  }
-  return true;
+  return noneTwice(list) && list.every((a) => a === "ai" || getOwn(state.members, a) !== undefined);
 }
 
 // labelListOK reports whether every id is a label of this state, without duplicates.
 function labelListOK(state: BoardState, list: readonly string[]): boolean {
-  const seen = new Set<string>();
-  for (const id of list) {
-    if (getOwn(state.labels, id) === undefined) return false;
-    if (seen.has(id)) return false;
-    seen.add(id);
-  }
-  return true;
+  return noneTwice(list) && list.every((id) => getOwn(state.labels, id) !== undefined);
 }
 
 // blockerListOK reports whether every id is a card of this state other than cardId itself, without
 // duplicates.
 function blockerListOK(state: BoardState, cardId: string, list: readonly string[]): boolean {
-  const seen = new Set<string>();
-  for (const id of list) {
-    if (id === cardId || getOwn(state.cards, id) === undefined) return false;
-    if (seen.has(id)) return false;
-    seen.add(id);
-  }
-  return true;
+  return noneTwice(list) && list.every((id) => id !== cardId && getOwn(state.cards, id) !== undefined);
+}
+
+// idsOK reports whether the ids of a card's items, comments or links are valid and unique in it.
+function idsOK(ids: readonly string[]): boolean {
+  return noneTwice(ids) && ids.every(validShortId);
 }
 
 // checklistOK reports whether the items carry a valid id, are unique in the card and hold trimmed,
 // non-empty text within the limit.
 function checklistOK(items: readonly ChecklistItem[]): boolean {
-  const seen = new Set<string>();
-  for (const it of items) {
-    if (!validShortId(it.itemId) || seen.has(it.itemId)) return false;
-    seen.add(it.itemId);
-    if (!trimmedText(it.text, MAX_CHECKLIST_ITEM)) return false;
-  }
-  return true;
+  return idsOK(items.map((it) => it.itemId)) && items.every((it) => trimmedText(it.text, MAX_CHECKLIST_ITEM));
 }
 
 // commentsOK reports valid unique ids, a member id as author, and 1..MAX_COMMENT code points after
 // trimming (the stored text keeps its own whitespace).
 function commentsOK(items: readonly Comment[]): boolean {
-  const seen = new Set<string>();
-  for (const c of items) {
-    if (!validShortId(c.commentId) || seen.has(c.commentId)) return false;
-    seen.add(c.commentId);
-    if (!validMemberId(c.by)) return false;
-    const n = codePoints(trimAscii(c.text));
-    if (n < 1 || n > MAX_COMMENT) return false;
-  }
-  return true;
+  return idsOK(items.map((c) => c.commentId)) && items.every((c) => validMemberId(c.by) && trimmedText(trimAscii(c.text), MAX_COMMENT));
 }
 
 // linksOK reports valid unique ids, a trimmed link URL that passes the link rule, and a trimmed
 // title within the limit.
 function linksOK(items: readonly CardLink[]): boolean {
-  const seen = new Set<string>();
-  for (const l of items) {
-    if (!validShortId(l.linkId) || seen.has(l.linkId)) return false;
-    seen.add(l.linkId);
-    if (trimAscii(l.url) !== l.url || !isLinkUrl(l.url)) return false;
-    if (!trimmedWithin(l.title, MAX_LINK_TITLE)) return false;
-  }
-  return true;
+  return (
+    idsOK(items.map((l) => l.linkId)) &&
+    items.every((l) => trimAscii(l.url) === l.url && isLinkUrl(l.url) && trimmedWithin(l.title, MAX_LINK_TITLE))
+  );
 }
 
 // checkStateRules reports whether the content follows the rules the reducer guarantees
@@ -322,7 +269,6 @@ function checkStateRules(s: BoardState): boolean {
     if (!validShortId(id) || !trimmedText(c.title, MAX_CARD_TITLE)) return false;
     if (codePoints(trimAscii(c.description)) > MAX_DESCRIPTION) return false;
     if (!validShortId(c.columnId) || !validMemberId(c.createdBy)) return false;
-    if (!dateOrNull(c.startDate) || !dateOrNull(c.dueDate)) return false;
     if (c.startDate !== null && c.dueDate !== null && c.startDate > c.dueDate) return false;
     if (c.history.length > MAX_HISTORY_PER_CARD) return false;
     if (!assigneeListOK(s, c.assignees)) return false;

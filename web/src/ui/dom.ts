@@ -20,39 +20,34 @@ export type Attrs = {
 const bannedAttrs = new Set(["innerhtml", "outerhtml", "srcdoc"]);
 
 // h creates one element. Strings and numbers in children become text nodes, so
-// h("p", null, "<b>x</b>") renders the literal text "<b>x</b>". A button submits no form unless its type says so.
+// h("p", null, "<b>x</b>") renders the literal text "<b>x</b>". attrs as plain text is the class: h("p", "hint").
+// A button submits no form unless its type says so.
 export function h<K extends keyof HTMLElementTagNameMap>(
   tag: K,
-  attrs?: Attrs | null,
+  attrs?: Attrs | string | null,
   ...children: Child[]
 ): HTMLElementTagNameMap[K] {
   const el = document.createElement(tag);
   if (tag === "button") el.setAttribute("type", "button");
-  if (attrs !== null && attrs !== undefined) {
-    for (const [name, value] of Object.entries(attrs)) {
-      if (name === "on") {
-        if (value === null || value === undefined) continue;
-        if (typeof value !== "object") throw new TypeError("on must be an object of listeners");
-        for (const [event, listener] of Object.entries(value)) {
-          if (typeof listener !== "function") throw new TypeError(`listener for ${event} is not a function`);
-          el.addEventListener(event, listener);
-        }
-        continue;
+  for (const [name, value] of Object.entries(typeof attrs === "string" ? { class: attrs } : attrs ?? {})) {
+    if (name === "on") {
+      if (value === null || value === undefined) continue;
+      if (typeof value !== "object") throw new TypeError("on must be an object of listeners");
+      for (const [event, listener] of Object.entries(value)) {
+        if (typeof listener !== "function") throw new TypeError(`listener for ${event} is not a function`);
+        el.addEventListener(event, listener);
       }
-      if (bannedAttrs.has(name.toLowerCase()) || (name.startsWith("on") && name.length > 2)) {
-        throw new TypeError(`attribute ${name} is not allowed`);
-      }
-      if (name === "text") {
-        if (value !== null && value !== undefined && value !== false) el.textContent = String(value);
-        continue;
-      }
-      if (value === null || value === undefined || value === false) continue;
-      if (value === true) {
-        el.setAttribute(name, "");
-        continue;
-      }
-      el.setAttribute(name, String(value));
+      continue;
     }
+    if (bannedAttrs.has(name.toLowerCase()) || (name.startsWith("on") && name.length > 2)) {
+      throw new TypeError(`attribute ${name} is not allowed`);
+    }
+    if (value === null || value === undefined || value === false) continue;
+    if (name === "text") {
+      el.textContent = String(value);
+      continue;
+    }
+    el.setAttribute(name, value === true ? "" : String(value));
   }
   for (const child of children) {
     if (child === null || child === undefined || child === false) continue;

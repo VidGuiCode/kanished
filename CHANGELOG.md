@@ -18,9 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/mcp`: a web AI app (claude.ai, for example) can work on the boards of its AI connection over HTTP, with one address and one token. The server decrypts one board in memory for each call and keeps nothing. A board that is closed for the app stops at once, and rights changed on the board count in the next call. A very long answer is cut and says what is missing, and one call changes at most 50 things (P3-07).
 - `KANISHED_PUBLIC_URL`: the address people open, for a server behind a reverse proxy (P3-07).
 - The tools for AI agents can work on several boards: `list_boards` lists them, every other tool takes `board` (id or name), and every answer begins with the name and id of its board. When it is not clear which board is meant, the agent is told to ask you. The local bridge with its one board answers as before (P3-18).
-- The server keeps the encrypted lists of AI connections and personal codes in `instance.db` (`/api/v1/ai-connection`, `/api/v1/my-boards`), at most `KANISHED_MAX_RECORDS` (1000) of each kind. A new one needs a link of a board on the server, and what is replaced or deleted is overwritten in the file. No page uses them yet (P3-17).
+- The server keeps the encrypted lists of AI connections and personal codes in `instance.db` (`/api/v1/ai-connection`, `/api/v1/my-boards`), at most `KANISHED_MAX_RECORDS` (1000) of each kind. A new one needs a link of a board on the server, and what is replaced or deleted is overwritten in the file (P3-17).
 - The owner link can change the rights of a token for a web AI app: `PATCH /api/v1/rooms/{id}/tokens/{tokenId}` (P3-17).
-- Formats for connecting a web AI app to several boards and for one personal code that opens all your boards: PROTOCOL.md §3.1, §6.4–6.6, §9 and §11, the Go and web code that reads and writes them, and shared test vectors in `testdata/vectors/ai.json`. No page or route uses them yet. The log hides the new tokens and codes (P3-16).
+- Formats for connecting a web AI app to several boards and for one personal code that opens all your boards: PROTOCOL.md §3.1, §6.4–6.6, §9 and §11, the Go and web code that reads and writes them, and shared test vectors in `testdata/vectors/ai.json`. The log hides the new tokens and codes (P3-16).
 - The app and AI agents refuse to create more cards or columns than the server allows, with a clear message (P4-07).
 - Rate limits per link and room, per address, for presence and per API token (P4-06).
 - Sliding 24-hour room creation quotas per network and per-room storage limits. Full rooms remain readable and accept snapshots (P4-05).
@@ -153,6 +153,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MCP bridge: kanished mcp --token runs the board tools locally over stdio; the server never sees the room key (P3-06)
 
 ### Changed
+- The README names the two settings a server behind a reverse proxy needs, an example for nginx, and how to back up, restore and update a server (P3-REVIEW)
+- `/healthz` writes its test file at most once a second, however often it is asked (P3-REVIEW)
+- Removing a board says when an AI app can still open it (P3-REVIEW)
+- `get_board` on `/mcp` says that its date is in UTC (P3-REVIEW)
 - A new token of a board shows its setup texts behind their titles, the first one open, as the token of an AI app already did (P3-08c).
 - A token for a web AI app no longer opens a room by itself: every room request with one is refused. It stops 90 days after its last use (P3-17).
 - The card: its column is a button at the top that moves the card, and that bar stays in view while the title
@@ -217,13 +221,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Accessibility fixes on the board, panels and dialogs (P2-16)
 - Creating a room opens the board at once; the room is remembered on this device; join and view links are derived from the owner key (P2-03)
 - Deleting a column archives its cards and says so in its dialog (P2-13)
-- KANISHED_RATE_LIMIT (default 60/min) is now a strict per-address budget for room creation, OAuth and failed authentication only; page files are not counted (P3-12)
+- KANISHED_RATE_LIMIT (default 60/min) is now a strict per-address budget for room creation, AI connections, personal lists, the page where AI apps sign in, and failed authentication only; page files are not counted (P3-12)
 - People, Labels, Archived, Activity and the card panel are modal drawers: while one is open, the rest of the app (the header too) is dimmed and blurred behind it and cannot be clicked, reached with Tab or read by a screen reader, and a click or tap outside the drawer closes it, like Escape and Close do (unsaved text is treated the same, and the focus returns to what opened the drawer). Tab stays inside the drawer. A card opened from Archived lies on Archived with a dim step of its own, and a click outside closes only the card. Dialogs still open on top of a drawer. A browser without backdrop blur gets a stronger dim, and "reduce motion" turns the fade off (P2-FIX-30)
 - A new look, "soft clay and glass", in light and dark: buttons, card tiles and list boxes are raised clay that lifts under the pointer and sinks when pressed; columns, fields and tick boxes are recessed wells; the board header, menus, dialogs, the card and side panels and toasts are frosted glass that floats over the board, on a canvas with a soft teal and ember glow. Status badges, label chips, counts and avatars have one shape each (an agent's avatar is a rounded square), a priority shows three bars next to its name, and the checklist bar is a thin teal line. The page behind an open panel is dimmed but no longer blurred. With "reduce motion" nothing moves, and a browser without background blur shows every glass layer solid. No layout or wording changes (P2-FIX-38)
 - A new top bar on the board, in one bar of glass that stays at the top of the window: Rooms, the room name, your role, a "Key not saved" chip, the save status, the AI connector state, the people of the room as stacked avatars, Share and a "Room" menu. The chip replaces the full-width owner-key reminder: a click opens the owner key, its × hides it on this device, and "Save owner key" in the menu says "Not saved" until the key is saved. The avatars carry a dot for who is online and name everyone who is online under the pointer, under the keyboard focus and to a screen reader; a click opens People, which now marks who is online and lists a visitor with a view-only link. The Room menu says who you are and holds People, Labels, Archived, Activity, AI agents (the API tokens page; the board's "Connect an AI agent" button moved here), Rename room and Save owner key; the arrow keys, Home, End and Escape work it. On a phone the bar is one row (back, the room name with the save status under it, Share and the menu) with the column tabs as its second row and the menu of the column in view at their end; the menu also holds Filters and Sort, and the first card starts near the top of the screen. The faint mark at the top left above the bar (the shadow of the hidden skip link) is gone (P2-FIX-39)
 - The card drawer: a checklist item is its tick box, its text and one `⋯` button; Edit, Move up, Move down and Delete are in that button's menu (Move up is off on the first item, Move down on the last), by mouse, touch and keyboard, and the focus is back on the button when the menu closes. A done item is struck through, and "Checklist" has its count and its bar on its own line. Priority, Start date and Due date share one row with the label above each field (two fields a row on a phone). Move to…, Archive and Delete card stay at the lower edge of the drawer while the card scrolls. A menu that has no room under its button opens above it (P2-FIX-40).
 
 ### Fixed
+- Resetting a link on a full disk says that the server's storage is full, instead of "internal server error". The old link stays valid (P3-REVIEW)
+- A server that is killed while it creates a room no longer leaves a file that counts against `KANISHED_MAX_ROOMS` (P3-REVIEW)
+- Many AI calls that wait for a board no longer keep other people out: at most 32 may wait, 16 per AI connection. An AI app that sends more at once is told to try again (P3-REVIEW)
+- AI calls with large texts no longer delay or block people's changes (P3-REVIEW)
+- A server that starts with a wrong clock no longer makes browsers forget personal codes and AI connections (P3-REVIEW)
+- Somebody with only the view link of a board can no longer stop its members from saving a personal code (P3-REVIEW)
+- An AI tool no longer reports success when the board could not be read after its change; it says that the change is not confirmed (P3-REVIEW)
+- `archive_card` with `restore` respects the column limit (P3-REVIEW)
+- Titles, names and link addresses can no longer start a new line in the output of the AI tools (P3-REVIEW)
+- In errors and answers of the AI tools a name can no longer look like two names or carry a false id (P3-REVIEW)
+- A label name with a line break from an AI agent no longer creates a second label that looks the same, and the AI tools find a column or a member whose name holds a line break by the name they show (P3-REVIEW)
+- When an AI app does not find a board, the answer says that a renamed board can be listed under its older name (P3-REVIEW)
+- Opening several links at the same moment in different tabs could lose a board, and its key with it (P3-REVIEW)
+- A sync and a change to an AI app in two tabs at the same moment could undo one of the two (P3-REVIEW)
+- Coming back to a tab shortly after a sync did not sync until up to 5 minutes later (P3-REVIEW)
+- A personal code that was not saved yet was deleted when the server did not have its list any more. It stays now, and the start page shows it (P3-REVIEW)
+- One board with too many new lists stopped a first personal code, although other boards could have made it (P3-REVIEW)
+- Copying the boards from a code takes better links, counts what really changed and reminds you to save owner keys (P3-REVIEW)
+- After a sync brought a join link, the board asked for your name again although you had joined on another device (P3-REVIEW)
+- When revoking a token failed while the list was being read again, the API tokens page did not show it (P3-REVIEW)
+- An unknown AI app with a long address could hide its real domain from the members of a board (P3-REVIEW)
+- The long address of an AI app made the API tokens page wider than a phone (P3-REVIEW)
+- The API tokens page lost the keyboard focus after a failed Revoke and when its list was read again (P3-REVIEW)
+- "Skip to board" was offered on the API tokens page, where it did nothing (P3-REVIEW)
+- A screen reader says what the QR codes of the links are (P3-REVIEW)
+- People who own no board no longer read how to add Kanished in claude.ai (P3-REVIEW)
+- "End access" was offered where this browser could not end it (P3-REVIEW)
 - An AI app that works on several boards asks for the id when the name of a board was changed to something that looks alike, or when a board is called "(no name)". An AI connection used around midnight could end one day early (P3-FIX-05)
 - A long card title covered half of the screen on a phone while the card scrolled (P2-FIX-50)
 - A phone that was turned with a card open kept the wrong layout and could leave the page without scrolling
@@ -506,6 +537,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Share, owner key, start and error pages: every page that cannot open what was asked for (a link without its key, an incomplete link, a key that does not fit, a room that does not exist, a link that is not valid, an address that is no page) has the layout of "This link was replaced" — the Kanished name, a heading, one plain sentence and "Back to start", with "Try again" only where a retry can help; the start page puts the cursor in "Room name"; "Scan to open this room…" shows only while the owner key's QR code shows; "Reset link" has the danger style and a gap from Copy; the Share link fields are named "Join link" and "View link" for screen readers; what acts on the whole room says "room" ("Rename room", "Unnamed room", "created the room") (P2-FIX-37)
 - Connecting an AI agent: the board has a "Connect an AI agent" button for the owner and join links (also on an empty board) that opens the API tokens page; the page names one recommended way first (Claude Code with the local bridge) and says where the `kanished` program comes from; it has its own address in the room (`/r/<roomId>/tokens`; the key stays after `#`), so the browser's Back button returns to the board and a reload stays on the page; leaving while a new token is on screen ("Back to board", Esc, the browser's Back button, "All rooms") asks "Did you copy the token? It is not shown again."; the Docker setup block is hidden until the image exists; a wrapped line of the JSON config keeps its indent; "Create token" says "Creating…" while it works; the revoke question names the token once; the claude.ai block lists its steps and its Copy button takes only the connector address (P3-FIX-03)
 ### Security
+- A link to the sign-in page can no longer send the browser to a program on your device without a press (P3-REVIEW)
+- An app on your device can no longer look like claude.ai, or take over the boards of another app with the same address (P3-REVIEW)
 - The request log no longer contains the secrets of a room link whose # arrived escaped. Logged paths are cut
   to 200 characters and unknown request methods are logged as "other" (pre-v1 audit)
 - A change whose request was still on its way when its link was reset or its API token was revoked is now

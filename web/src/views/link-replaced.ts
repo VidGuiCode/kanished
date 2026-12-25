@@ -8,7 +8,7 @@ import { renderErrorPage } from "./error-page";
 export type LinkReplacedOpts = {
   roomName: string; // "" → "this room"
   navigate(path: string): void;
-  remove(): void; // drops the device record of this room
+  remove(): void | Promise<void>; // drops the device record of this room
   removeLabel?: string; // when removing does more than that
   ask?(): Promise<boolean> | null; // asks before that; null: nothing to ask
 };
@@ -16,13 +16,13 @@ export type LinkReplacedOpts = {
 // renderLinkReplaced renders the replaced-link state into root and returns its box.
 export function renderLinkReplaced(root: HTMLElement, o: LinkReplacedOpts): HTMLElement {
   const name = o.roomName === "" ? "this room" : `“${o.roomName}”`;
-  const go = (): void => {
-    o.remove();
+  const go = async (): Promise<void> => {
+    await o.remove();
     o.navigate("/");
   };
   const remove = textButton(o.removeLabel ?? "Remove from this device", "link-replaced-remove secondary-button", () => {
     const asked = o.ask?.() ?? null;
-    if (asked === null) go();
+    if (asked === null) void go();
     else void asked.then((yes) => (yes ? go() : undefined));
   });
   const box = renderErrorPage({

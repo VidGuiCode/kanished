@@ -8,7 +8,7 @@ import { aiTokenShown, connectAiApp, disconnectAiApp, listAiApps, removeAiBoard 
 import { readAiStore } from "../device/ai-store";
 import { createCode, syncMyBoards } from "../device/my-boards";
 import { removeRoom, listRooms, saveRoom } from "../device/rooms";
-import { FakeServer } from "../testutil/ai-server";
+import { FakeLocks, FakeServer } from "../testutil/ai-server";
 import { waitUntil } from "../testutil/wait";
 import { closeAllDialogs } from "../ui/dialog";
 import { AI_MIX_WARNING, AI_TRADE_OFF } from "./ai-boards";
@@ -111,6 +111,7 @@ afterEach(() => {
   closeAllDialogs();
   document.body.replaceChildren();
   localStorage.clear();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -199,6 +200,15 @@ describe("a request that leads nowhere", () => {
     expect(left).toEqual([`${CLAUDE}?error=invalid_request`]);
   });
 
+  it("an error for a program on this device goes there only when the person presses the button (P3-REVIEW)", async () => {
+    const local = "http://127.0.0.1:33418/cb";
+    mount(local, { redirectTo: `${local}?error=invalid_request` });
+    await shows("The AI app sent something wrong.");
+    expect(left).toEqual([]);
+    button("Back to 127.0.0.1:33418").click();
+    expect(left).toEqual([`${local}?error=invalid_request`]);
+  });
+
   it("an error for an unknown app goes there only when the person presses the button", async () => {
     mount(STRANGER, { redirectTo: `${STRANGER}?error=invalid_request` });
     await shows("The AI app sent something wrong.");
@@ -281,15 +291,52 @@ describe("Connect", () => {
     expect(server.sent.filter((s) => s.includes(token))).toHaveLength(1);
   });
 
+  it("leaves only when it is stored that the app got its token, also when another tab writes (P3-REVIEW)", async () => {
+    const isNoted = (): boolean => readAiStore().steps.length === 0;
+    mount();
+    await shows("Choose boards");
+    pick(A, "read");
+    const consent = holdConsent();
+    button("Connect").click();
+    await waitUntil(consent.waits, "the consent");
+    const locks = new FakeLocks();
+    void locks.request("kanished.storage", { signal: new AbortController().signal }, () => new Promise(() => {}));
+    const request = vi.spyOn(locks, "request");
+    vi.stubGlobal("navigator", { locks });
+    consent.go();
+    await waitUntil(() => request.mock.calls.length > 0, "the write");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect([left, isNoted()]).toEqual([[], false]);
+    locks.closeTab();
+    await waitUntil(() => left.length > 0, "the way back");
+    expect(isNoted()).toBe(true);
+  });
+
   it("an app with an address of its own opens beside the page, which can then be closed", async () => {
     mount("com.example.app:/cb");
     await shows("Choose boards");
+    expect(need(".consent-at").textContent).toBe("an app on this device (com.example.app:)");
+    expect(text()).toContain(CONSENT_UNKNOWN);
+    expect(text()).not.toContain("It is a program on this device."); // the line above says it
     pick(A, "read");
     button("Connect").click();
     await waitUntil(() => q(".dialog") !== null, "the question");
     need(".dialog .dialog-confirm").click();
     await waitUntil(() => left.length > 0, "the way back");
     expect(text()).toContain("Go back to the AI app. You can close this page.");
+    expect(buttons()).toContain("Back to com.example.app:");
+    expect(readAiStore().ai[0]?.n).toBe("com.example.app:");
+  });
+
+  it("the name of an unknown app shows its domain, also when its host is long (P3-REVIEW)", async () => {
+    mount("https://chatgpt-connector-by-openai-official-app.evil.example/cb", { clientName: "ChatGPT" });
+    await shows("Choose boards");
+    pick(A, "read");
+    button("Connect").click();
+    await waitUntil(() => q(".dialog") !== null, "the question");
+    need(".dialog .dialog-confirm").click();
+    await waitUntil(() => left.length > 0, "the way back");
+    expect(readAiStore().ai[0]?.n).toBe("…tor-by-openai-official-app.evil.example");
   });
 
   it("an unknown app gets nothing before a second question, and is saved under its address", async () => {
@@ -745,6 +792,9 @@ describe("the same boards again", () => {
     const local = "http://localhost:33418/cb";
     await connected({ [A]: "read" }, local);
     await choice(local);
+    // Any program can take the scheme of another one too.
+    await connected({ [A]: "read" }, "com.example.app:/cb");
+    await choice("com.example.app:/cb");
     await connected({ [A]: "read" }, "");
     await choice(CLAUDE);
     const { id } = await connected({ [A]: "read" });

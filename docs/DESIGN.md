@@ -125,7 +125,7 @@ someone else may have, and it ends the sign-in too. This is not noticed when it 
 the newer one was first used: parts of an app refresh at the same time, and that must not disconnect it. For the
 same reason refreshes in the 10 minutes after a renewal give tokens that are worth the same. An app whose parts do not share
 the newest tokens can still lose its sign-in, and the person signs in again.
-Restoring a backup of the server can bring an ended sign-in back.
+Restoring a backup of the server can bring an ended sign-in back (see [Timer & persistence](#timer--persistence)).
 
 To connect claude.ai: open Settings, Connectors, Add custom connector there, and enter
 `https://board.example.com/mcp`. The server must be reachable from the internet over https. claude.ai then opens a
@@ -142,13 +142,15 @@ and no board is chosen in advance. The page warns when an app may edit one board
 because text on one board can lead it to copy from another. The web connector
 token of one room (`kan_web_...`) is gone: no server accepts it.
 
-**Tools (both ways):** PROTOCOL.md §11 is the list. P3-05 narrows it to OQ-10: an agent's
-  `delete_card` archives the card, and agents get no burn tool in v1.
+**Tools (both ways):** PROTOCOL.md §11 is the list. An agent's `delete_card` archives the card, and
+  agents get no burn tool in v1.
 - Agents appear as board members with their own token id, name and `@ai` assignee.
 - **Audit log:** every event records the actor (token id + encrypted display name). When an AI
   moves a card at 2am, you can see it.
 
 ## Timer & persistence
+
+The timer, extending it and the warning come with Phase 4 (v0.4). Until then no room is deleted by itself.
 
 - **Sliding inactivity timer.** Default: a room is deleted after **30 days without activity**.
   Activity = opening the board, a change, a token change, or an agent's tool call (exact list:
@@ -160,8 +162,16 @@ token of one room (`kan_web_...`) is gone: no server accepts it.
 - **Storage:** one SQLite file per room (WAL mode) on a mounted volume. Survives restarts and
   container rebuilds. Not replicated / not HA — it's a self-host. A backup of the volume contains
   only ciphertext.
+- **Restoring a backup** also brings back everything that people replaced or ended since: links, API tokens,
+  AI connections, their sign-ins and personal codes work again. So people must end them once more: reset the
+  link in **Share**, revoke the token under **API tokens** on each board (also the token of an AI app that was
+  disconnected, because the app is not in the list of the page any more), give an AI app whose token was
+  replaced a new one or sign it in again, and enter an old personal code once more to replace it or to delete
+  its list.
 
 ## Burn & export
+
+All of this comes with Phase 4 (v0.4).
 
 - **Export runs in the browser** (or the bridge), because only clients can decrypt: Markdown + JSON
   archive, saved on the user's device.
@@ -186,8 +196,8 @@ server. All are environment variables in `docker-compose.yml`.
 | `KANISHED_MAX_CARDS_PER_ROOM` | 1000 | Very large boards (enforced by the app) |
 | `KANISHED_MAX_COLUMNS_PER_BOARD` | 20 | Same (enforced by the app) |
 | `KANISHED_MAX_TOKENS_PER_ROOM` | 20 | API token spam |
-| `KANISHED_MAX_RECORDS` | 1000 of each kind | AI connections and personal lists filling the server. New ones are also limited to 10 a day per address and 5 a day per board, and new codes for a list to 20 a day per address |
-| `KANISHED_UNUSED_ROOM_TTL` | 24h | Rooms created and never opened again |
+| `KANISHED_MAX_RECORDS` | 1000 of each kind | AI connections and personal lists filling the server. New ones are also limited to 10 a day per address and 5 a day per board (lists made with a view link are counted on their own, also 5 a day), and new codes for a list to 20 a day per address |
+| `KANISHED_UNUSED_ROOM_TTL` | 24h | Rooms created and never opened again. Not there yet: comes with P4-01 |
 | `KANISHED_RATE_LIMIT` | 60/min per address | Strict budget for creating rooms, AI connections and personal lists, the page where AI apps sign in, and failed authentication (wrong links, wrong tokens) |
 | `KANISHED_RATE_LIMIT_LINK` | 600/min per link and room | Edits from people sharing a link |
 | `KANISHED_RATE_LIMIT_ADDRESS` | 600/min per address | Floods from one network. AI apps that register or ask where to sign in have a second budget of this size |
@@ -218,7 +228,8 @@ person's 10 new rooms or failed logins lock out everybody.
 **Fixed limits** (not settings) keep the server inside its 128 MB: the size of a page of events,
 the memory uploads hold together, the number of open streams (150 per address, 350 in all)
 and connections, the number of room files open at once, and the boards that are decrypted for web AI
-apps at the same time (2 on a server, 1 per AI connection) and the size of their answers (DECISIONS.md D-030).
+apps at the same time (2 on a server, 1 per AI connection), the calls that wait for one (32 and 16) and the
+size of their answers (DECISIONS.md D-030).
 
 **Other settings**
 
@@ -246,7 +257,8 @@ apps at the same time (2 on a server, 1 per AI connection) and the size of their
   `X-Forwarded-For` only when the request comes from the proxy.
 - Realtime via Server-Sent Events (plain HTTP, works behind any proxy; turn off proxy buffering
   for `/api/v1/rooms/*/stream`).
-- P3-12 adds per-IP request limits. P4-06 adds limits per link, token, and address.
+- Requests are limited per address, per link, per API token and per AI connection (see
+  [Limits & anti-spam](#limits--anti-spam)).
 - The server sends strict security headers. The content security policy blocks third-party scripts.
 
 ## Stack

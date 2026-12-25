@@ -29,7 +29,7 @@
 > tools/call {"name":"create_card","arguments":{"title":"Ship <it> & rest","column":"Doing","description":"Text","priority":"low","assignees":["me","ai"],"labels":["copy","new one"],"startDate":"2026-12-01","dueDate":"2026-12-24"}}
 {"jsonrpc":"2.0","id":15,"result":{"content":[{"type":"text","text":"Created card <new id> \"Ship \u003cit\u003e \u0026 rest\" in Doing."}]}}
 > tools/call {"name":"create_card","arguments":{"title":"x","column":"Nowhere"}}
-{"jsonrpc":"2.0","id":16,"result":{"content":[{"type":"text","text":"Column \"Nowhere\" not found. Columns: To do (c0lTodo0001), Doing (c0lDoing001), Done (c0lDone0001)."}],"isError":true}}
+{"jsonrpc":"2.0","id":16,"result":{"content":[{"type":"text","text":"Column \"Nowhere\" not found. Columns: To do (`c0lTodo0001`), Doing (`c0lDoing001`), Done (`c0lDone0001`)."}],"isError":true}}
 > tools/call {"name":"create_card","arguments":{"title":"x","column":"Doing","priority":"huge"}}
 {"jsonrpc":"2.0","id":17,"result":{"content":[{"type":"text","text":"validating \"arguments\": validating root: validating /properties/priority: enum: huge does not equal any of: [none low medium high urgent]"}],"isError":true}}
 > tools/call {"name":"move_card","arguments":{"cardId":"c4rd0000002","column":"Doing","position":"top"}}

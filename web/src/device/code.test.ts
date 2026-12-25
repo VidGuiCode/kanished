@@ -88,7 +88,7 @@ describe("the store of the code", () => {
     }
   });
 
-  it("never writes over what a newer version stored, and the boards go on", () => {
+  it("never writes over what a newer version stored, and the boards go on", async () => {
     use();
     const good = readCode() as CodeStore;
     const bad: object[] = [
@@ -101,7 +101,7 @@ describe("the store of the code", () => {
       expect(readCode, text).toThrow("list_newer");
       expect(() => changeCode(() => {})).toThrow("list_newer");
       expect(() => staysHere(A)).toThrow("list_newer");
-      expect([saveRoom(room()), updateRoom(A, { name: "Beta" }), getRoom(A)?.name, removeRoom(A), listRooms()]).toEqual([true, true, "Beta", true, []]);
+      expect([await saveRoom(room()), await updateRoom(A, { name: "Beta" }), getRoom(A)?.name, await removeRoom(A), listRooms()]).toEqual([true, true, "Beta", true, []]);
       expect(localStorage.getItem(KEY)).toBe(text);
     }
   });
@@ -120,78 +120,78 @@ describe("the store of the code", () => {
 describe("a change of a room", () => {
   const listed = boards(board({ edit: [50, secret(1)] }, { m: [51, ME, "Ana"], n: [52, "Alpha"] }));
 
-  it("a new board is noted with its link, member and name", () => {
+  it("a new board is noted with its link, member and name", async () => {
     use();
-    saveRoom(room({ role: "owner", joined: false, memberName: "", name: "" }));
+    await saveRoom(room({ role: "owner", joined: false, memberName: "", name: "" }));
     expect(todo()).toEqual(boards(board({ owner: [0, secret(1)] })));
-    updateRoom(A, { joined: true, memberName: "Ana" });
-    updateRoom(A, { name: " Alpha " });
+    await updateRoom(A, { joined: true, memberName: "Ana" });
+    await updateRoom(A, { name: " Alpha " });
     expect(todo()).toEqual(boards(board({ owner: [0, secret(1)] }, { m: [0, ME, "Ana"], n: [0, "Alpha"] })));
   });
 
-  it("only what the person changed is noted", () => {
+  it("only what the person changed is noted", async () => {
     use(listed);
-    saveRoom(room({ name: "Beta" }));
+    await saveRoom(room({ name: "Beta" }));
     localStorage.setItem(KEY, JSON.stringify({ ...readCode(), todo: EMPTY }));
     const before = localStorage.getItem(KEY);
-    expect(updateRoom(A, { lastOpenedAt: 9, ownerKeySaved: true, name: "Beta", joined: true })).toBe(true);
-    expect(saveRoom(room({ name: "Beta" }))).toBe(true);
+    expect(await updateRoom(A, { lastOpenedAt: 9, ownerKeySaved: true, name: "Beta", joined: true })).toBe(true);
+    expect(await saveRoom(room({ name: "Beta" }))).toBe(true);
     expect(localStorage.getItem(KEY)).toBe(before);
-    updateRoom(A, { lastOpenedAt: 10 }, true); // opened by a link; the rest is for a list that has none
+    await updateRoom(A, { lastOpenedAt: 10 }, true); // opened by a link; the rest is for a list that has none
     expect(todo()).toEqual(boards(board({ edit: [50, secret(1)] }, { m: [0, ME, "Ana"], n: [0, "Beta"] })));
-    updateRoom(A, { name: "Gamma" });
+    await updateRoom(A, { name: "Gamma" });
     expect(todo()).toEqual(boards(board({ edit: [50, secret(1)] }, { m: [0, ME, "Ana"], n: [52, "Gamma"] })));
   });
 
-  it("a better link is noted, a lower one empties the refused one, an owner link never", () => {
+  it("a better link is noted, a lower one empties the refused one, an owner link never", async () => {
     use(listed);
-    saveRoom(room());
-    updateRoom(A, { link: link(A, 2), role: "owner" });
+    await saveRoom(room());
+    await updateRoom(A, { link: link(A, 2), role: "owner" });
     expect(todo().boards[0]?.l).toEqual({ edit: [50, secret(1)], owner: [0, secret(2)] });
     use(listed);
-    updateRoom(A, { link: link(A, 1), role: "edit" }); // from the owner link: nothing says it was refused
+    await updateRoom(A, { link: link(A, 1), role: "edit" }); // from the owner link: nothing says it was refused
     expect(todo().boards[0]?.l).toEqual({ edit: [50, secret(1)] });
     use(listed);
-    updateRoom(A, { link: link(A, 3), role: "view" });
+    await updateRoom(A, { link: link(A, 3), role: "view" });
     expect(todo().boards[0]?.l).toEqual({ edit: [50, ""], view: [0, secret(3)] });
   });
 
-  it("removing a board notes the time that was known, and opening it again takes that back", () => {
+  it("removing a board notes the time that was known, and opening it again takes that back", async () => {
     use(listed);
-    saveRoom(room());
-    removeRoom(A);
+    await saveRoom(room());
+    await removeRoom(A);
     expect(todo()).toEqual({ ...EMPTY, gone: [{ r: A, at: 52 }] });
-    expect(removeRoom(A)).toBe(true);
+    expect(await removeRoom(A)).toBe(true);
     expect(todo().gone).toHaveLength(1);
-    saveRoom(room());
+    await saveRoom(room());
     expect(todo()).toEqual(boards(board({ edit: [50, secret(1)] }, { m: [51, ME, "Ana"], n: [52, "Alpha"] })));
   });
 
-  it("is noted with every kind of code, but not without one or for another server", () => {
-    saveRoom(room());
+  it("is noted with every kind of code, but not without one or for another server", async () => {
+    await saveRoom(room());
     expect(localStorage.getItem(KEY)).toBeNull();
     for (const s of [{ code: undefined }, { code: undefined, refused: "forbidden" }]) {
       use(listed, s);
-      updateRoom(A, { name: "Beta" });
-      updateRoom(A, { name: "Alpha" });
+      await updateRoom(A, { name: "Beta" });
+      await updateRoom(A, { name: "Alpha" });
       expect(todo()).toEqual(EMPTY);
     }
     for (const s of [{ code: undefined, next: "y" }, { code: undefined, ended: true as const }]) {
       use(listed, s);
-      updateRoom(A, { name: "Beta" });
+      await updateRoom(A, { name: "Beta" });
       expect(todo().boards).toHaveLength(1);
-      updateRoom(A, { name: "Alpha" });
+      await updateRoom(A, { name: "Alpha" });
     }
     use();
     const host = "https://other.example";
-    saveRoom(room({ roomId: B, host, link: link(B, 1, host) }));
-    removeRoom(B);
+    await saveRoom(room({ roomId: B, host, link: link(B, 1, host) }));
+    await removeRoom(B);
     expect(todo()).toEqual(EMPTY);
   });
 
-  it("long, untrimmed and broken names are noted in a form the list may hold", () => {
+  it("long, untrimmed and broken names are noted in a form the list may hold", async () => {
     use();
-    saveRoom(room({ name: ` ${"Ü".repeat(130)} `, memberName: `Zoë ${"\u{1f600}".repeat(60)}\ud83d` }));
+    await saveRoom(room({ name: ` ${"Ü".repeat(130)} `, memberName: `Zoë ${"\u{1f600}".repeat(60)}\ud83d` }));
     const [noted] = todo().boards;
     expect(noted?.n).toEqual([0, "Ü".repeat(100)]);
     expect(noted?.m).toEqual([0, ME, `Zoë ${"\u{1f600}".repeat(36)}`]);
@@ -203,30 +203,30 @@ describe("a change of a room", () => {
     const seen: number[] = [];
     const listen = (): void => void seen.push(listRooms().length);
     window.addEventListener(CHANGED, listen);
-    saveRoom(room());
-    updateRoom(A, { lastOpenedAt: 5 });
+    await saveRoom(room());
+    await updateRoom(A, { lastOpenedAt: 5 });
     await Promise.resolve();
     expect(seen).toEqual([1]);
     window.removeEventListener(CHANGED, listen);
   });
 
-  it("does not happen when it cannot be noted and the list would never get it", () => {
+  it("does not happen when it cannot be noted and the list would never get it", async () => {
     use(listed);
-    saveRoom(room());
+    await saveRoom(room());
     const before = localStorage.getItem(ROOMS);
     failWrites(KEY);
-    const lower = updateRoom(A, { link: link(A, 3), role: "view" });
-    expect([updateRoom(A, { name: "Beta" }), updateRoom(A, { link: link(A, 2) }), lower, removeRoom(A)]).toEqual([false, false, false, false]);
+    const lower = await updateRoom(A, { link: link(A, 3), role: "view" });
+    expect([await updateRoom(A, { name: "Beta" }), await updateRoom(A, { link: link(A, 2) }), lower, await removeRoom(A)]).toEqual([false, false, false, false]);
     expect(localStorage.getItem(ROOMS)).toBe(before);
-    expect(updateRoom(A, { lastOpenedAt: 7 })).toBe(true); // nothing to note
+    expect(await updateRoom(A, { lastOpenedAt: 7 })).toBe(true); // nothing to note
   });
 
-  it("a new board and a better link are saved also when they cannot be noted: the next sync finds them", () => {
+  it("a new board and a better link are saved also when they cannot be noted: the next sync finds them", async () => {
     use(listed);
-    saveRoom(room());
+    await saveRoom(room());
     changeCode((s) => (s.todo = EMPTY));
     failWrites(KEY);
-    expect([saveRoom(room({ roomId: B, link: link(B, 1) })), updateRoom(A, { link: link(A, 2), role: "owner" }, true)]).toEqual([true, true]);
+    expect([await saveRoom(room({ roomId: B, link: link(B, 1) })), await updateRoom(A, { link: link(A, 2), role: "owner" }, true)]).toEqual([true, true]);
     expect([getRoom(B)?.link, getRoom(A)?.role]).toEqual([link(B, 1), "owner"]);
     expect(missing(listed, listRooms(), readCode() as CodeStore).map((b) => [b.r, b.l]).sort()).toEqual([
       [A, { owner: [0, secret(2)] }],
@@ -234,55 +234,55 @@ describe("a change of a room", () => {
     ]);
   });
 
-  it("a board whose removal still waits is not saved without its note, or the removal would take it away", () => {
+  it("a board whose removal still waits is not saved without its note, or the removal would take it away", async () => {
     use(listed);
-    saveRoom(room());
-    removeRoom(A);
+    await saveRoom(room());
+    await removeRoom(A);
     failWrites(KEY);
-    expect([saveRoom(room()), getRoom(A)]).toEqual([false, null]);
+    expect([await saveRoom(room()), getRoom(A)]).toEqual([false, null]);
   });
 
-  it("a board or a better link that the next sync would not send is not saved without its note", () => {
+  it("a board or a better link that the next sync would not send is not saved without its note", async () => {
     const view = { link: link(A, 3), role: "view" as const };
-    const change = (s: Partial<CodeStore>, before: DeviceRoom[]): boolean => {
+    const change = async (s: Partial<CodeStore>, before: DeviceRoom[]): Promise<boolean> => {
       vi.restoreAllMocks();
       use(listed, s);
       changeRooms(() => before);
       failWrites(KEY);
-      return before.length === 0 ? saveRoom(room()) : updateRoom(A, { link: link(A, 1), role: "edit" }, true);
+      return before.length === 0 ? await saveRoom(room()) : await updateRoom(A, { link: link(A, 1), role: "edit" }, true);
     };
     const lower = board({ view: [5, secret(3)] });
-    expect(change({ list: boards(lower) }, [room(view)])).toBe(true);
+    expect(await change({ list: boards(lower) }, [room(view)])).toBe(true);
     // The join link of the list was emptied, a new name waits, or the board was removed or stays here.
-    expect(change({ list: boards({ ...lower, l: { ...lower.l, edit: [6, ""] } }) }, [room(view)])).toBe(false);
-    expect(change({ list: boards(lower), todo: boards(board({}, { n: [0, "Beta"] })) }, [room(view)])).toBe(false);
-    expect(change({ list: { ...EMPTY, gone: [{ r: A, at: 9 }] } }, [])).toBe(false);
-    expect(change({ list: EMPTY, only: [A] }, [])).toBe(false);
+    expect(await change({ list: boards({ ...lower, l: { ...lower.l, edit: [6, ""] } }) }, [room(view)])).toBe(false);
+    expect(await change({ list: boards(lower), todo: boards(board({}, { n: [0, "Beta"] })) }, [room(view)])).toBe(false);
+    expect(await change({ list: { ...EMPTY, gone: [{ r: A, at: 9 }] } }, [])).toBe(false);
+    expect(await change({ list: EMPTY, only: [A] }, [])).toBe(false);
   });
 
-  it("is not noted when the room cannot be written", () => {
+  it("is not noted when the room cannot be written", async () => {
     use(listed);
-    saveRoom(room());
+    await saveRoom(room());
     const before = localStorage.getItem(KEY);
     failWrites(ROOMS);
-    expect([saveRoom(room({ roomId: B, link: link(B, 1) })), updateRoom(A, { name: "Beta" }), removeRoom(A)]).toEqual([false, false, false]);
+    expect([await saveRoom(room({ roomId: B, link: link(B, 1) })), await updateRoom(A, { name: "Beta" }), await removeRoom(A)]).toEqual([false, false, false]);
     expect(localStorage.getItem(KEY)).toBe(before);
   });
 });
 
 describe("a board that stays on this device", () => {
-  it("is never noted, and does not come back from the list when it is removed", () => {
+  it("is never noted, and does not come back from the list when it is removed", async () => {
     const listed = boards(board({ edit: [50, secret(1)] }));
     use(listed, { only: [A] });
     changeRooms(() => [room()]);
-    for (const patch of [{ name: "Beta" }, { link: link(A, 2), role: "owner" as DeviceRole }]) updateRoom(A, patch, true);
-    removeRoom(A);
+    for (const patch of [{ name: "Beta" }, { link: link(A, 2), role: "owner" as DeviceRole }]) await updateRoom(A, patch, true);
+    await removeRoom(A);
     expect(readCode()).toMatchObject({ todo: EMPTY, only: [A] });
     const s = readCode() as CodeStore;
     expect(applyTodo(listed, s.todo, () => undefined, 99).list).toEqual(listed);
     expect(settleRooms(s, listRooms(), listed, s.todo, [], [])).toMatchObject({ rooms: [], store: { only: [A] } });
     // Opened by a link again, it is a board of the list like any other.
-    saveRoom(room());
+    await saveRoom(room());
     expect(readCode()).toMatchObject({ only: [], todo: { boards: [{ r: A, l: { edit: [50, secret(1)] } }] } });
   });
 });

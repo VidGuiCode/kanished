@@ -209,5 +209,5 @@ function renderText(item: UnsavedText): HTMLElement {
     field.select();
     note.textContent = "Press Ctrl+C to copy.";
   };
-  return h("div", { class: "unsaved-text" }, h("span", { class: "field-label" }, item.label), field, h("div", { class: "unsaved-text-actions" }, copy, note));
+  return h("div", "unsaved-text", h("span", "field-label", item.label), field, h("div", "unsaved-text-actions", copy, note));
 }

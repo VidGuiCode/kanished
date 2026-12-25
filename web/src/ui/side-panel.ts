@@ -90,7 +90,7 @@ export function renderSidePanel(o: SidePanelOpts): SidePanel {
 
   // The head is built once and re-appended: its close button keeps one listener and stays the same
   // node across a re-render.
-  const head = h("div", { class: `${o.name}-head` }, h("h2", {}, o.title));
+  const head = h("div", `${o.name}-head`, h("h2", {}, o.title));
   const closeBtn = textButton("×", `${o.name}-close icon-button`, close, `${o.name}:close`, "Close");
   head.append(closeBtn);
 
@@ -99,7 +99,7 @@ export function renderSidePanel(o: SidePanelOpts): SidePanel {
   // plain text (P2-FIX-27): every re-render puts the line back into the panel, and a line with
   // role="alert" that comes back is read again. error() speaks a message once through the page's
   // alert region instead, like a field error (ui/field-error.ts).
-  const errorLine = h("p", { class: "panel-error" });
+  const errorLine = h("p", "panel-error");
   errorLine.hidden = true;
   const error = (message: string): void => {
     errorLine.textContent = message;

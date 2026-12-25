@@ -111,7 +111,7 @@ func (t *Tools) AssignCard(ctx context.Context, in AssignCardInput) (string, err
 		if joined && final[i] == t.id.MemberID() {
 			return "Agent"
 		}
-		return memberName(st, final[i])
+		return listed(memberName(st, final[i]))
 	})
 	text := fmt.Sprintf("Card %s is now assigned to: %s.", cid, orNone(names, "nobody"))
 	if joined {
@@ -156,17 +156,24 @@ func matchLabel(st *events.State, name string) (string, bool) {
 	return "", false
 }
 
-// matchLabelName is matchLabel for the name as it is.
+// matchLabelName is matchLabel for the name, which is on one line, as it is. A stored name can hold a
+// line break: the agent only sees the space in its place, so the label that is shown so is meant.
 func matchLabelName(st *events.State, name string) (string, bool) {
 	key := events.LabelKey(name)
-	var folded []string
+	var shown, folded []string
 	for _, lid := range sortedKeys(st.Labels) {
-		switch have := st.Labels[lid].Name; {
+		have := st.Labels[lid].Name
+		switch line := oneLine(have); {
 		case events.LabelKey(have) == key:
 			return lid, true
-		case strings.EqualFold(have, name):
+		case events.LabelKey(line) == key:
+			shown = append(shown, lid)
+		case strings.EqualFold(line, name):
 			folded = append(folded, lid)
 		}
+	}
+	if len(shown) > 0 { // several of them look the same: any of them is right
+		return shown[0], true
 	}
 	if len(folded) == 1 {
 		return folded[0], true
@@ -181,7 +188,7 @@ func pickLabels(st *events.State, names []string) ([]labelPick, error) {
 	var out []labelPick
 	newKeys := map[string]bool{}
 	for _, raw := range names {
-		sent := events.TrimASCII(raw)
+		sent := events.TrimASCII(oneLine(raw))
 		if lid, ok := matchLabel(st, sent); ok {
 			if !pickHas(out, lid) {
 				out = append(out, labelPick{id: lid, name: st.Labels[lid].Name})
@@ -295,7 +302,7 @@ func (t *Tools) SetLabels(ctx context.Context, in SetLabelsInput) (string, error
 	for _, lid := range current {
 		for _, p := range picks {
 			if p.id == lid {
-				names = append(names, oneLine(p.name))
+				names = append(names, listed(p.name))
 			}
 		}
 	}
@@ -304,7 +311,7 @@ func (t *Tools) SetLabels(ctx context.Context, in SetLabelsInput) (string, error
 	}
 	for _, p := range picks {
 		if !containsID(current, p.id) {
-			names = append(names, oneLine(p.name))
+			names = append(names, listed(p.name))
 		}
 	}
 	s := &steps{}
@@ -362,7 +369,7 @@ type checklistPlan struct {
 func planChecklist(card *events.Card, cid string, in UpdateChecklistInput) (*checklistPlan, error) {
 	p := &checklistPlan{}
 	for _, raw := range in.Add {
-		text, err := checkText("checklist item", fromInline(raw), events.MaxChecklist, true)
+		text, err := checkText("checklist item", oneLine(fromInline(raw)), events.MaxChecklist, true)
 		if err != nil {
 			return nil, err
 		}

@@ -5,7 +5,8 @@ encodings, secrets, encryption, events, board state, snapshots, HTTP API, Server
 tokens, AI connections, personal codes, MCP and OAuth. **Browser and Go implement exactly this
 document.** Shared test vectors in `testdata/vectors/` prove both sides match (AGENTS.md rule 11). A
 change here changes the vectors, the Go code and the TypeScript code in the same commit. "Added by
-P3-xx" marks a part that is fixed here before that task builds it.
+P3-xx" or "added by P4-xx" marks a part that is fixed here before that task builds it. Everything of
+Phase 3 is in the code.
 
 Protocol version: **1**. Format version: **1** (§4.6). All JSON is UTF-8. Field names are
 camelCase.
@@ -400,8 +401,8 @@ looked up in the current state; a column that is gone is shown as "a deleted col
 
 Derived (computed, not stored): a card is **blocked** if any `blockedBy` card exists, is not
 archived and is not in a `done` column. A card is **overdue** if `dueDate` < today (client local
-date), it is not archived and it is not in a `done` column. A card whose column no longer exists is
-not in a `done` column; an unknown card is neither blocked nor overdue.
+date; on `/mcp` the date in UTC, §11), it is not archived and it is not in a `done` column. A card
+whose column no longer exists is not in a `done` column; an unknown card is neither blocked nor overdue.
 
 ## 6. HTTP API
 
@@ -426,10 +427,10 @@ kept in memory in between).
 |---|---|---|
 | `POST /rooms` | none (open) | `{secretHashes:{view,edit,owner}, linkVersion?, createPassword?}` → `201 {roomId}`; `linkVersion` omitted → 0, `1` → 1, anything else → `400 bad_request` "linkVersion must be 0 or 1". `linkVersion` is stored on the `view` and `edit` credentials (the owner row keeps 0). `createPassword`: any string, compared byte for byte (no normalization), at most 256 bytes; required when the server has a create password, else ignored. Missing or wrong → `403 create_password_required` ("This server needs a password to create rooms. Ask the server's operator for it." / "The room creation password is not correct."), checked before every other field |
 | `GET /rooms/{id}` | view | → `{roomId, role, createdAt, lastActivityAt, expiresAt, inactivityDays, webConnectorActive, webConnectorSince, limits:{maxCardsPerRoom,maxColumnsPerBoard,maxRoomSize}, sizeBytes, formatVersion}` (`formatVersion` is the server's format version, §4.6, for every role; `webConnectorSince` is ms or `null`: the time of the room's first `web` token, never cleared; the request itself is room activity, so `lastActivityAt` and `expiresAt` already count it); **only when the caller's role is owner** the response additionally has `linkVersions:{view, edit}` (the stored link versions; other roles never see the field); `rights` (`read` or `edit`) is present only when the caller is an API token |
-| `PATCH /rooms/{id}` | owner | `{inactivityDays}` (7, 30, 90, 180) → `200` room info |
-| `DELETE /rooms/{id}` | owner | → `204` (burn, §8) |
+| `PATCH /rooms/{id}` (added by P4-01) | owner | `{inactivityDays}` (7, 30, 90, 180) → `200` room info |
+| `DELETE /rooms/{id}` (added by P4-04) | owner | → `204` (burn, §8) |
 | `POST /rooms/{id}/events` | edit | `{id, blob}` → `201 {seq, ts}` (or `200` same if `id` exists) |
-| `POST /rooms/{id}/events/batch` | edit | `{events:[{id, blob}]}` (1–500 events, body limit 4 MiB) → `201 {results:[{seq, ts}]}` (one result per event, in order) |
+| `POST /rooms/{id}/events/batch` (added by P4-09) | edit | `{events:[{id, blob}]}` (1–500 events, body limit 4 MiB) → `201 {results:[{seq, ts}]}` (one result per event, in order) |
 | `GET /rooms/{id}/events?after=<seq>&limit=<n>` | view | → `{events:[envelope…], lastSeq}` (`limit` 1–1000, default 500). A page ends at `limit` events or at 1 MiB of blobs, whichever comes first, but holds at least one event when there is one: a short page is **not** the end of the log. The client reads on with `after` = the last `seq` it got until that reaches `lastSeq` |
 | `GET /rooms/{id}/snapshot?before=<seq>` | view | optional `before` (integer ≥ 1, else `400 bad_request` "before must be a positive integer") → `200 {upToSeq, blob, formatVersion}`: without `before` the newest snapshot, with `before` the newest one whose `upToSeq` is below it; when none exists `200 {"upToSeq":0,"blob":null,"formatVersion":0}` |
 | `PUT /rooms/{id}/snapshot` | edit | `{upToSeq, blob, formatVersion?}` (body limit 8 MiB; `formatVersion` missing = 1, below 1 → `400`, newer than the server → `400`, older than the server → `409 outdated_client`) → `204`; an `upToSeq` that is stored already keeps the stored snapshot and answers `204`; below the newest stored one or above `lastSeq` → `409 conflict` |
@@ -440,7 +441,7 @@ kept in memory in between).
 | `POST /rooms/{id}/tokens` | edit link or owner link (never a token) | `{secretHash, kind, rights, nameBlob}` (body ≤ 8 KiB; `nameBlob` 1–1 024 base64url characters; any other field, `burn` included, → `400`) → `201 {tokenId}` (11 base64url characters). `kind: web` needs the owner link → else `403 forbidden` "Only the owner can create a web connector token."; `403 token_limit_reached` at `KANISHED_MAX_TOKENS_PER_ROOM` active tokens; a `secretHash` any credential already uses (also one of the 200 tokens revoked last, which the server keeps for this) → `409 conflict`; `507 room_full` or `storage_full` at the room size or total storage limit |
 | `DELETE /rooms/{id}/tokens/{tokenId}` | edit link or owner link (never a token) | → `204`; any kind. The token stops working at once (`401`), its open streams end and the server deletes its `nameBlob`; unknown → `404 not_found` |
 | `PATCH /rooms/{id}/tokens/{tokenId}` | owner link only | `{rights}` (`read` or `edit`) → `204`. `web` tokens only, else `400 bad_request`. Rights and role of the token change in one transaction and count from its next call; unknown or revoked → `404 not_found`. No `room` message is sent (§7): it says nothing about rights |
-| `GET /healthz` | none | → `{status:"ok"}` |
+| `GET /healthz` | none | → `{status:"ok"}`, or `503 storage_unavailable` when the data folder is not writable; the folder is tested at most once a second |
 
 `kind`: `local` or `web`. `rights`: `read` or `edit`. `nameBlob` is encrypted (purpose
 `token-name`); its plaintext is the UTF-8 JSON `{"name":"<1–40 code points, trimmed>"}` (§9.1).
@@ -450,7 +451,7 @@ kept in memory in between).
 request is charged to the token's budget and does not count as a use of the token. The secret of the
 token is stored only in the sealed list of an AI connection and used only behind `/mcp` (§11.2).
 
-**Batch events** (`POST /rooms/{id}/events/batch`, used by the import): the events are applied
+**Batch events** (`POST /rooms/{id}/events/batch`, used by the import, added by P4-09): the events are applied
 **atomically in order** (all stored or none), each one idempotent by its `id` exactly like the
 single endpoint (an `id` that exists already returns its existing `seq` and `ts` in `results`;
 the response is still `201`). Each blob follows the single-event rules (max 64 KiB). The whole
@@ -589,7 +590,8 @@ meantime, the answer ends before that length; the client then reads it again.
   `403 forbidden` "This needs a board that exists on this server.", the same for an unknown room and a
   wrong secret. The proof is no room activity and is never stored or logged.
 - **Limits:** new records of a kind within 24 hours: 10 per address and 5 per proof room, counted in
-  memory → `429 rate_limited` with `Retry-After`. New codes (`POST /my-boards/code`): 20 per address
+  memory → `429 rate_limited` with `Retry-After`. Proofs with a view link have a count of their own, also 5 per
+  room: who has only that link cannot use up the one for the edit and owner links. New codes (`POST /my-boards/code`): 20 per address
   within 24 hours, because the server remembers a limited number of old ones for everybody → the same
   `429`. Records of a kind: `KANISHED_MAX_RECORDS`, default 1 000, expired ones not counted →
   `403 record_limit_reached`; the log warns at 80 %. A new record at the total storage limit →
@@ -611,15 +613,19 @@ meantime, the answer ends before that length; the client then reads it again.
   has the day of its last authenticated request and is deleted after 365 days without one. A day is
   written at most once a day; a write that fails is logged and does not fail the request. Expiry runs one
   hour after the start, so that a clock that is wrong at the start can be set right first, and then once
-  a day. An expired record is refused before that too.
+  a day. An expired record is refused before that too: `404 not_found`, but in that first hour
+  `503 storage_unavailable` on every route of §6.4 and §6.5, because a browser takes `404` as final. Such a `503`
+  also answers the `POST` that would replace the record, and it is charged like a request that succeeds. A new AI
+  connection with the connection id or the token hash of an expired one is `409 conflict` in that hour.
+  `/mcp` answers `401` for such a connection as always.
 - When the server cannot use `instance.db` (damaged, or written by a newer version), it leaves the file as
   it is and logs why. Every request of §6.4 and §6.5 with a well-formed
   bearer is then `503 storage_unavailable`; rooms work as usual.
 - A file from before sign-ins (version 1) is upgraded at the start. When the disk has no space for that, the
   server uses it as it is until the next start: everything works but the sign-in of §12, which gets `503`: a consent
   with `allow` and every token.
-- Restoring a backup of the server brings back tokens, codes and sign-ins that were replaced or ended since;
-  the guide for operators says so.
+- Restoring a backup of the server brings back links, tokens, codes and sign-ins that were replaced or ended
+  since. What to do then is in [DESIGN.md](DESIGN.md#timer--persistence).
 
 ## 7. Server-Sent Events
 
@@ -705,8 +711,8 @@ data: {}
   `HEAD` is `405 method_not_allowed`.
 - Keep-alive comment every 25 s. Headers: `Content-Type: text/event-stream`, `Cache-Control:
   no-cache`, `X-Accel-Buffering: no`; flush after each message.
-- On `burned` or `404 room_not_found`, the client stops reconnecting and shows the burned/expired
-  page. `401`, `403` and `404` are final only with the server's own error code (`unauthorized`,
+- On `burned` (added by P4-04; until then no server sends it and clients ignore it) or
+  `404 room_not_found`, the client stops reconnecting and shows the burned/expired page. `401`, `403` and `404` are final only with the server's own error code (`unauthorized`,
   `forbidden`, `room_not_found`, §10). Any other body with that status comes from a proxy in front
   of the server, and the client reconnects with backoff.
 - A link reset or a token revoke ends the credential's streams at once, also one that is just being
@@ -716,6 +722,9 @@ data: {}
 - Reconnect: exponential backoff 1 s → 30 s with jitter, resume with `after=lastSeq`.
 
 ## 8. Timer and burn
+
+The server deletes no room yet: the expiry, the change of `inactivityDays` and the unused room are added by
+P4-01, the burn by P4-04. `GET /rooms/{id}` already gives `expiresAt`, counted with 30 days.
 
 - `expiresAt = lastActivityAt + inactivityDays` (default 30; allowed 7, 30, 90, 180).
   `lastActivityAt` changes only on the activities listed in §6 ("Room activity"), written at most
@@ -758,7 +767,9 @@ still know it, only to say what to do instead. Nothing makes one any more.
   revoke them. Tokens have no burn right (OQ-10).
 - **A `web` token ends 90 days after its last use**, or after its creation when it was never used.
   From then on it counts as revoked everywhere: authentication, token list, token limit and
-  `webConnectorActive`. Nothing brings it back; its name is deleted when the next token is created.
+  `webConnectorActive`. Nothing brings it back; its name is deleted when the next token is created. In the
+  first hour after the server started a new token ends no other one for its age: the clock can be wrong then
+  (§6.6), and the old token works again when it is right.
 - `webConnectorActive` is `true` while the room has at least one active `web` token.
 - `webConnectorSince` stays set after the last `web` token ended (OQ-09). Creating or revoking a
   `web` token sends a `room` message (§7) to the room's open streams.
@@ -770,8 +781,7 @@ still know it, only to say what to do instead. Nothing makes one any more.
 
 One AI connection lets one web AI app (claude.ai, for example) work on the boards a person chose. The
 person gives the app one token, or the app signs in (§12); boards are added and removed later without touching
-the app. The formats, the routes (§6.4), `/mcp` (§11.2) and the page (§9.6) are in the code; of OAuth (§12)
-everything but the page to sign in on.
+the app. The formats, the routes (§6.4), `/mcp` (§11.2), the page (§9.6) and OAuth (§12) are in the code.
 
 | Value | Made from | Held by |
 |---|---|---|
@@ -893,10 +903,18 @@ idempotent: browsers that merge the same lists in any order end with the same on
   not in the list yet; `sending`, what of `todo` went out with the last write, with the times it got, until the
   answer is here; `only`, the ids of the rooms and AI connections that stay on this device; and `id`, a
   random name for the list, which never leaves the browser: it stays when the same list gets a new code, and
-  another list gets another one. Only `list` is merged with the server's list, never `kanished.rooms.v1`. What a
+  another list gets another one; and `unsaved`, the code of a list that has ended, when the person had not saved
+  it. It is shown until another code is in use or the person goes on without one, and it is never sent by
+  itself. Only `list` is merged with the server's list, never `kanished.rooms.v1`. What a
   newer version stored is never written over.
+- **One write at a time:** a browser changes `kanished.rooms.v1`, `kanished.code.v1` and `kanished.ai.v1` (§9.6)
+  only under the short Web Lock `kanished.storage`: read, change and write are one step for all its tabs. It is the
+  innermost lock (the order is `kanished.ai`, `kanished.code`, `kanished.storage`) and is never held during a
+  request. When the browser gives no such lock, or not within 5 seconds, it writes without it: a board has to open
+  then too. A key leaves the address of the page only after its board is stored.
 - **When it syncs:** when the page opens, when it comes back into view or the connection comes back, a
-  second after a change on this device, and every 5 minutes while the page is in view. It never waits for
+  second after a change on this device, and every 5 minutes while the page is in view. A page that comes back
+  into view less than 10 seconds after the last sync waits until these 10 seconds are over. It never waits for
   a sync before it opens a board, and a sync that fails takes nothing away. One sync runs at a time in a
   browser, across its tabs (Web Locks, `kanished.code`).
 - **Every write is `GET`, merge, `PUT` with the version of that `GET`.** On `409`, or when the answer got
@@ -937,7 +955,8 @@ idempotent: browsers that merge the same lists in any order end with the same on
 - A room the device already has: the room key never changes, so an entry with another `k` is ignored on this
   device. Link and role are replaced only by a link of the list with a role that is not lower, after
   `GET /rooms/{id}` with its secret worked and named just that role, unless the present link was refused. An owner
-  link is never replaced. That request counts as a use of the board, so it is sent only for a link that differs,
+  link is never replaced. With such a link the room also takes the member and name of the list when nobody joined on
+  this device yet, so nobody is asked for a name twice. That request counts as a use of the board, so it is sent only for a link that differs,
   and once per page for one that was refused. A device that knows from the same sync that its present link is
   refused, and the list has another one with a role that is not higher, takes the link in use of the list at once,
   also a view link: its own one must not get into the list as the link of a higher role. When the join link of
@@ -1041,6 +1060,11 @@ idempotent: browsers that merge the same lists in any order end with the same on
   page has shown it, so the next visit can say that nobody saw it.
 - **Ending access never waits for a note:** when the browser cannot store a step, a removal and a disconnect
   go on without it. Everything that opens a board needs its step first.
+- **A board that this browser cannot close:** "End access" is offered only when this browser has a join or owner
+  link of one of the boards that are named. For the others the page says that it needs one of these links.
+- **Removing a board from the browser** ends no access. So the question before it names the connected AI apps that
+  have the board in `known`, and says to end that first. Reading an app takes the boards whose token has ended out
+  of `known`.
 - **What the page says:** a board counts as closed only when its token is not in the room's token list. When
   the answer to a change got lost, the page says that it does not know what the app may do, and it reads the
   rights again after 2 minutes, because the lost request can arrive after a newer one. After a failure the
@@ -1056,13 +1080,19 @@ idempotent: browsers that merge the same lists in any order end with the same on
   as such. **Known** are exactly `https://claude.ai/api/mcp/auth_callback`,
   `https://chatgpt.com/connector_platform_oauth_redirect`, `https://chatgpt.com/connector/oauth/<id>` (one part of
   `[A-Za-z0-9_-]`), and `localhost`, `127.0.0.1` and `[::1]`. Every other address gets a warning and a second
-  question before anything is made. An address that this browser cannot open is a link that does not work.
-- **Leaving:** the page goes to the return address by itself only when it is known, or after a **Connect** that the
-  person confirmed. In every other case (Cancel, an error for the app) there is a button "Back to `<host>`": anybody
-  can register an app, and a link to Kanished must not become a way to any website. It leaves with
-  `location.replace`, so that Back does not show the page again.
+  question before anything is made. An address with a scheme of its own is shown as "an app on this device
+  (`com.example.app:`)" and named by the scheme with its colon, so that `claude.ai:` does not look like the
+  website. An address that this browser cannot open is a link that does not work.
+- **Leaving:** the page goes to the return address by itself in three cases: after a **Connect**, which the person
+  confirmed when the address is not known; after **Cancel**, when the address is known and there is nothing left to
+  say; and with an error for the app before the person pressed anything, only when it is a known website. A program
+  on this device gets a button then too: a link alone must not make the browser send a request to it. In every other
+  case there is a button "Back to `<host>`": anybody can register an app, and a link to Kanished must not become a way
+  to any website. It leaves with `location.replace`, so that Back does not show the page again.
 - **Connect:** make the AI connection (above) with the return address as `u`. A known app is saved under the name it
-  gives itself, every other one under its host, because all members of the boards see that name. Then sync once
+  gives itself, every other one under its host, because all members of the boards see that name. A host of more than
+  40 characters is saved as `…` and its last 39 characters, because its domain stands at the end. The scheme of an app
+  with an address scheme of its own keeps its beginning: over 40 characters it is its first 38 and `…:`. Then sync once
   more, at most 3 s, so that the person's other browsers can manage the app, and then send the consent. `T` stays in
   a variable of the page until the answer is there. The step for `T` (above) ends only then: when the tab closes
   before, the API tokens page says that the sign-in was not finished.
@@ -1073,8 +1103,8 @@ idempotent: browsers that merge the same lists in any order end with the same on
   here. A `deny` without an answer, or with `429` or `5xx`, is offered again alone.
 - **The same boards again:** when connections with this return address have open boards, the page offers each of
   them with its boards, the newest first, and one press gives that connection a new token (above) and sends the
-  consent. "Choose boards" is always there too. It is never offered for a program on this device, whose address does
-  not say which program it is. When the new token is made and the consent is given up, the earlier sign-in has
+  consent. "Choose boards" is always there too. It is never offered for a program on this device or an address with a
+  scheme of its own, because such an address does not say which program it is. When the new token is made and the consent is given up, the earlier sign-in has
   ended, and the page says so. When the answer about the new token got lost, the page says that it may have ended.
 
 **Personal code (P3-20, P3-21)**
@@ -1085,7 +1115,8 @@ idempotent: browsers that merge the same lists in any order end with the same on
   replace. When it is another one by now, nothing changes: "This browser uses another code now. Look at this page again."
 - **First code:** the browser stores the code as `next`, makes the list with `POST /my-boards`, and only then
   shows the code, so that a second device finds the boards at once. The proof is a link of one of its boards in
-  the list, the person's own boards first, at most 5. After a lost answer, a `409` or a closed tab a `GET` with
+  the list, the person's own boards first, at most 5. When the server refuses one with `403` or `429`, the next one
+  is tried; a `429` is reported only when none works. After a lost answer, a `409` or a closed tab a `GET` with
   the same code shows whether the list is there. A clear refusal drops the code: nobody has seen it. When that
   happens in a later sync, the page says why; when it was the sync of another tab, it says only that the code was
   not saved. Until the person copied, downloaded or confirmed the code, the app
@@ -1116,11 +1147,16 @@ idempotent: browsers that merge the same lists in any order end with the same on
   those of an earlier new code that is in use (`due`): whoever has the replaced one can know the `X` before.
 - **Enter a code:** at most one code per browser. "This code opens N boards." with three choices, none
   chosen in advance: **This is my code** (kept; boards added later join the list), **Only copy the boards**
-  (nothing is kept or uploaded), **Cancel**. When the code came by a link the page also says "Did
+  (the code is not kept), **Cancel**. When the code came by a link the page also says "Did
   someone else send you this link? Then do not choose “This is my code”: they could open every board you add to
   it." When another code is there already: it is no longer used here; two lists are never merged. The page says so,
   and when another tab took a code into use since, it asks again before anything changes. When the code that it
   named is not in use any more, there is nothing to ask again.
+- **Only copying** adds the boards that are missing here. For a board that is here with another link it asks
+  `GET /rooms/{id}` and takes the link of the list when that one is better, as a sync does. The page says how many
+  boards were added or got a better link. Without a code in use the reminder to save the owner key is on for these
+  boards when they have an owner link: nothing but this browser keeps it. With a code in use the added boards go into
+  `only`, and a better link is a change for the list of that code.
 - The choice goes by the list as it is at that moment, not as the page showed it: the browser reads it again while
   it holds both locks (below). When it cannot, nothing changes. The same when another tab took a third code into
   use after the changes of the old list were sent, or when the first code of this browser came into use meanwhile: the
@@ -1168,9 +1204,12 @@ idempotent: browsers that merge the same lists in any order end with the same on
   ended: `ownerKeyReminderOff` becomes `false` once for each room of this device whose owner link the list had, with
   `ownerKeySaved: false`. Until then the code opened that room as well; now the browser relies on its own copy. A
   room in `only` keeps its setting.
-- **`404` or `410` for the code in use:** stop syncing, keep all boards, never `POST` by itself. "Your list is
+- **`404` or `410` for the code in use:** stop syncing, keep all boards, never `POST` by itself. A code that the
+  person has not saved is not deleted because of such an answer: it goes into `unsaved`, and the start page
+  and `/my-boards` show it, in case the server has the list again later. "Your list is
   not on this server any more. It was deleted, replaced by a new code, or not used for a year." with "Enter my
-  new code", "Save my boards with a new code" and "Go on without a code", which only forgets the old list. An old code is never used again. What is in `only` does not go
+  new code", "Save my boards with a new code" and "Go on without a code", which forgets the old
+  list and the code that was not saved. An old code is never used again. What is in `only` does not go
   into that new list. When nothing else is left, the browser says so ("Add them to your list first."); adding
   them sends nothing then, and the next new code takes them along. The new list starts from what is on this
   device: nothing that only the old list had goes into it. A removal or a new name that was not sent before the
@@ -1199,7 +1238,7 @@ idempotent: browsers that merge the same lists in any order end with the same on
 | 429 | `rate_limited` | any rate or daily creation limit in DESIGN.md §Limits, new sealed records and new codes (§6.6), too many open streams (§7), or an upload over 8 KiB that finds no free memory, arrives too slowly while others need it, or gives way to an older one. `Retry-After` gives the seconds to wait. `POST /oauth/register` and `POST /oauth/token` have a form of their own (§12) |
 | 507 | `room_full` / `storage_full` | room size or total storage limit |
 | 500 | `internal` | anything else (message never contains details) |
-| 503 | `storage_unavailable` / `web_not_built` | the data folder, or `instance.db` (§6.6), cannot be used (`POST /oauth/token` has a form of its own, §12) / the web app is missing in this build |
+| 503 | `storage_unavailable` / `web_not_built` | the data folder, or `instance.db` (§6.6), cannot be used, or a sealed record is over its time in the first hour after the start (§6.6) (`POST /oauth/token` has a form of its own, §12) / the web app is missing in this build |
 
 ## 11. MCP tools
 
@@ -1230,16 +1269,32 @@ events with `by = tok_<tokenId>`. Other `by` values from a token are ignored (§
 On `/mcp` every tool but `list_boards` also takes `board?` (§11.1). `me` = the calling token's member
 on the board of the call. Tool errors are plain sentences: "Card abc not found.",
 "Column limit reached (5/5) in Doing.", "This token is read-only." A tool reports success only when
-the reducer applied its events, or the board already is as wanted. When it stays open whether the
-server stored a change, the tool says so. Archived cards count towards the card limit, so
-`delete_card` makes no room.
+the reducer applied its events, or the board already is as wanted. When the board cannot be read after
+a change, the tool tries once more. When it then still is open whether the server stored the change or
+whether it had an effect, the tool says that the change is not confirmed and that the agent should check
+first. Archived cards count towards the card limit, so `delete_card` makes no room.
 
-Titles, names and checklist items stand on one line in the output. A text that holds a mark of these
+`create_card`, `move_card` to another column and `archive_card` with `restore` refuse a card that would
+exceed the column limit, because an agent cannot be asked. For a restored card whose column is gone, the
+limit of the first column counts.
+
+**Today:** the bridge uses the local date of its computer; in a container that is usually the one in UTC. On
+`/mcp` today is the date in UTC, because the server does not know the time zone of the person, and
+`get_board` shows it as `Today: 2026-12-26 (UTC)`. So a card can be marked overdue there some hours
+earlier or later than in the browser.
+
+Titles, names and checklist items stand on one line in the output. Every character that some program shows
+as the end of a line (LF, VT, FF, CR, U+001C to U+001E, U+0085, U+2028, U+2029) and every other control
+character becomes a space. In the address of a link these characters, Unicode spaces, `(`, `)`, `*` and
+`` ` `` are percent-encoded (UTF-8). A text that holds a mark of these
 lines (`**`, a separate `·`, an id in backticks, a backslash at the end), or that would itself read as
 an escaped one, is shown with a backslash before every `\`, `*`, `` ` `` and `·`; every other text is
-shown as it is. In a list of names a comma is escaped as well. The inputs take both forms: a title,
-a label name or a checklist item sent back as shown means the text without the escapes, and the
-length limits count that text.
+shown as it is. In a list of names a comma is escaped as well, also in an error that lists columns or members
+and in the answers of `assign_card` and `set_labels`; the ids in such an error stand in backticks. The inputs
+take both forms: a title, a label name or a checklist item sent back as shown means the text without the
+escapes, and the length limits count that text. The tools save a title, a label name and a checklist item on
+one line, as the output shows it. A label, a column or a member whose stored name holds a line break is found
+by the name that is shown. Columns or members that look the same need an id.
 
 ### 11.1 Which board
 
@@ -1260,7 +1315,9 @@ length limits count that text.
 
 - Every text that leaves the choice open tells the agent to ask the person instead of guessing. So do the
   instructions of the server and the description of the input.
-- The list holds the name a board had when its entry was written. When a board that was found by its
+- The list holds the name a board had when its entry was written. So the new name of a renamed board can be
+  unknown here: the errors that list all boards, and `list_boards`, say that a board can stand there under its
+  older name. When a board that was found by its
   name has another name now, nothing is changed and the tool says "The board X is now called Y. Use its
   id: …". A name that differs only in case or in spaces at the ends is the same name.
 - Every result and every error of an opened board starts with a line that gives its present name and its
@@ -1306,11 +1363,14 @@ length limits count that text.
    call changes at most 50 things: "Send at most 50 labels at once.", the same for the members of
    `assign_card`, the `assignees` of `create_card` and all inputs of `update_checklist` together.
    `set_labels` takes at most 200 labels off a card. A call with more saves nothing.
-5. **Bodies:** at most 256 KiB. A JSON array (a batch) is refused with `400 bad_request` before a tool
+5. **Bodies:** at most 256 KiB. They take their memory from a share of their own, apart from the changes of
+   people. A JSON array (a batch) is refused with `400 bad_request` before a tool
    sees it.
 6. **Memory:** at most 2 boards are decrypted at once on a server, 1 per connection. Events are read in
    pages of at most 1 MiB, a snapshot within the server's memory share for snapshots. After 5 s of
-   waiting: tool error "The server is busy. Try again in a moment." Only one call of a connection at a time
+   waiting: tool error "The server is busy. Try again in a moment." At most 32 calls wait on a server, 16 per
+   connection; one more gets the same tool error at once. 11 of the 32 places are only for the first waiting
+   call of a connection. Only one call of a connection at a time
    waits for a place of the server; its other calls wait behind it. A call that has its board may work for
    20 s; then it ends with "The call took too long and was stopped." and says what it saved.
    **Answers:** the text of a tool has at most 256 KiB, cut at the end of a line where that is possible, with

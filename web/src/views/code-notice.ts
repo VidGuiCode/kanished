@@ -1,8 +1,9 @@
 // What the start page and the page of the personal code both say when the list of the boards is not up to date.
 import { messageFor } from "../api/messages";
-import { syncMyBoards } from "../device/my-boards";
+import { shownCode, syncMyBoards } from "../device/my-boards";
 import { announce, announceAlert } from "../ui/announce";
 import { h, textButton } from "../ui/dom";
+import { codeGroups } from "./code-field";
 
 export const CODE_SAVING = "Your code is being saved…";
 // In its place when the last try failed: then nothing is on its way, and the answer can have got lost.
@@ -16,9 +17,21 @@ const NAMED = [...RELOAD, "list_full", "ai_full", "rate_limited", "code_busy", "
 // listGone says that the list has ended.
 export const listGone = (): string => `${messageFor("code_ended")} Your boards are still in this browser.`;
 
-// codeNotice is a box that says what is wrong, with the way on.
-export function codeNotice(text: string, ...buttons: HTMLElement[]): HTMLElement {
-  return h("div", { class: "code-notice" }, h("p", {}, text), ...buttons);
+// unsavedCode shows, when a list has ended, the code that the person had not saved: what forgets it is beside it,
+// and this browser has the only copy. Nothing without one.
+export function unsavedCode(): HTMLElement[] {
+  const code = shownCode();
+  return code === null
+    ? []
+    : [
+        h("p", {}, "You had not saved this code. Keep it, in case the server has your list again later:"),
+        h("p", { class: "code-box", translate: "no" }, ...codeGroups(code)),
+      ];
+}
+
+// codeNotice is a box that says what is wrong, with what belongs to it and the way on.
+export function codeNotice(text: string, ...more: HTMLElement[]): HTMLElement {
+  return h("div", "code-notice", h("p", {}, text), ...more);
 }
 
 export function reloadButton(): HTMLButtonElement {

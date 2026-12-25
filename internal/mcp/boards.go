@@ -145,29 +145,15 @@ func (l *BoardList) named(ref string) []BoardEntry {
 	return found
 }
 
-// sameBoardName compares two names, ignoring case and spaces at the ends.
-func sameBoardName(a, b string) bool { return strings.EqualFold(plainBoardName(a), plainBoardName(b)) }
-
 // fitsBoardName reports whether a text an agent sent means the name, also as the tools show it: with
 // escapes, or as "(no name)" when it is empty.
 func fitsBoardName(ref, name string) bool {
-	return sameBoardName(ref, name) || sameBoardName(unescapeInline(ref), name) || sameBoardName(ref, boardName(name))
-}
-
-// plainBoardName is a board name on one line. Every character that some program shows as the end of a
-// line becomes a space, not only CR and LF.
-func plainBoardName(name string) string {
-	return strings.TrimSpace(strings.Map(func(r rune) rune {
-		if isLineBreak(r) || unicode.IsControl(r) {
-			return ' '
-		}
-		return r
-	}, name))
+	return sameName(ref, name) || sameName(unescapeInline(ref), name) || sameName(ref, boardName(name))
 }
 
 // boardName is a board name as the tools show it: escaped when it holds a mark of the board line.
 func boardName(name string) string {
-	s := plainBoardName(name)
+	s := plainName(name)
 	if s == "" {
 		return "(no name)"
 	}
@@ -210,15 +196,6 @@ func isInvisible(r rune) bool {
 		unicode.IsControl(r) && !unicode.IsSpace(r)
 }
 
-// isLineBreak reports whether some program ends a line at the character.
-func isLineBreak(r rune) bool {
-	switch r {
-	case '\n', '\v', '\f', '\r', '\x1c', '\x1d', '\x1e', '\u0085', '\u2028', '\u2029':
-		return true
-	}
-	return false
-}
-
 // withoutBoardLines escapes every line of a text that could pass for a board line. Descriptions and
 // comments are shown as they were written, so a person on one board could write the line of another.
 func withoutBoardLines(text string) string {
@@ -246,6 +223,10 @@ func withoutBoardLines(text string) string {
 // askPerson ends every text that leaves the choice of a board open.
 const askPerson = "If it is not clear which board is meant, ask the person instead of guessing."
 
+// olderNames stands with every list of all boards: it holds the names of the time when each entry was
+// written, so a board does not have to be there under the name that a person uses now.
+const olderNames = "A board that was renamed can stand here under its older name."
+
 // boardItems is a list of boards with their ids, one per line.
 func boardItems(entries []BoardEntry, fact func(BoardEntry) string) string {
 	var b strings.Builder
@@ -263,7 +244,7 @@ const noBoards = "No board is open to this AI app. A person adds boards to it in
 func errNoBoard() error { return &ToolError{Msg: noBoards} }
 
 func errWhichBoard(entries []BoardEntry) error {
-	return &ToolError{Msg: "Which board? Set board to the id or the name of one of these. " + askPerson + "\n" + boardItems(entries, noFact)}
+	return &ToolError{Msg: "Which board? Set board to the id or the name of one of these. " + olderNames + " " + askPerson + "\n" + boardItems(entries, noFact)}
 }
 
 func errBoardUnknown(ref string, entries []BoardEntry) error {
@@ -310,7 +291,7 @@ func boardListText(entries []BoardEntry) string {
 		default:
 			return ": read only"
 		}
-	}) + "\n\nSet board to one of these ids in the other tools. " + askPerson
+	}) + "\n\nSet board to one of these ids in the other tools. " + olderNames + " " + askPerson
 }
 
 // boardCalls runs the tools of a server for several boards. The calls of one server run one after
@@ -370,7 +351,7 @@ func (c *boardCalls) run(ctx context.Context, tool, board string, call toolCall)
 		}
 		room.first, room.name = st, st.Name
 		// The name of the list counts, not the text that found it: that text can fit two different names.
-		if b.Asked != "" && !sameBoardName(b.Listed, st.Name) {
+		if b.Asked != "" && !sameName(b.Listed, st.Name) {
 			return "", errBoardRenamed(b.Listed, st.Name, b.Identity.RoomID)
 		}
 		tools := NewTools(room, b.Identity, c.now, c.log)

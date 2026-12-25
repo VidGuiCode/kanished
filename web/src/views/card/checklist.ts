@@ -89,19 +89,19 @@ export function renderChecklistSection(ctx: CardSectionContext): HTMLElement {
     body.push(
       h(
         "p",
-        { class: "checklist-progress" },
+        "checklist-progress",
         `${p.done} of ${p.total} done`,
         h("progress", { class: "checklist-bar", max: String(p.total), value: String(p.done), "aria-label": "Checklist progress" }),
       ),
     );
   }
 
-  const list = h("ul", { class: "checklist-items" });
+  const list = h("ul", "checklist-items");
   items.forEach((item, i) => list.append(renderItem(ctx, item, i, items)));
   body.push(list);
 
   if (items.length === 0 && edit === null) {
-    body.push(h("p", { class: "hint" }, "No items yet."));
+    body.push(h("p", "hint", "No items yet."));
   }
 
   // Add field (editable sessions only).
@@ -117,7 +117,7 @@ export function renderChecklistSection(ctx: CardSectionContext): HTMLElement {
     input.addEventListener("input", () => {
       setDraft(ctx.session, ctx.cardId, ADD_FIELD, input.value);
     });
-    const row = h("div", { class: "checklist-add-row" });
+    const row = h("div", "checklist-add-row");
     const err = fieldError(addError, input);
     const add = textButton("Add", "checklist-add-button", () => submitAdd());
     const submitAdd = () => {
@@ -246,7 +246,7 @@ function renderItem(ctx: CardSectionContext, item: ChecklistItem, index: number,
     };
     if (changed) li.append(renderChangedNote(field, "item", item.text, takeStored));
     else if (mine.restored) li.append(renderDraftNote(field, takeStored));
-    li.append(h("div", { class: "checklist-item-actions" }, save, cancel));
+    li.append(h("div", "checklist-item-actions", save, cancel));
     if (focusEdit) {
       focusEdit = false;
       queueMicrotask(() => ta.focus());
@@ -275,7 +275,7 @@ function renderItem(ctx: CardSectionContext, item: ChecklistItem, index: number,
   li.append(checkbox);
 
   // The Markdown text sits OUTSIDE any label, so clicking a link does not toggle the checkbox.
-  const text = h("span", { class: "checklist-text" });
+  const text = h("span", "checklist-text");
   text.append(renderInline(item.text));
   li.append(text);
 

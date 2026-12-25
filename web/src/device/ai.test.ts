@@ -9,10 +9,11 @@ import { hashSecret, newId, newSecret } from "../crypto/secrets";
 import { decryptEnvelope } from "../model/codec";
 import { apply, initialState } from "../model/reducer";
 import type { Envelope } from "../model/types";
-import { FakeLocks, FakeServer } from "../testutil/ai-server";
+import { FakeLocks, FakeServer, watchWrites } from "../testutil/ai-server";
 import type { Fault, FakeRoom } from "../testutil/ai-server";
 import {
   aiTokenShown,
+  appsOn,
   connectAiApp,
   disconnectAiApp,
   finishAiSteps,
@@ -39,13 +40,14 @@ const MEMBER = "BBBBBBBBBBB";
 
 let server: FakeServer;
 let locks: FakeLocks;
+let writes: ReturnType<typeof watchWrites>;
 
 // addBoard makes a board that this device owns, or has another link of.
 async function addBoard(roomId: string, role: "view" | "edit" | "owner" = "owner"): Promise<FakeRoom> {
   const secrets = { owner: newSecret(), edit: newSecret(), view: newSecret() };
   const room = await server.addRoom(roomId, secrets);
   const link = formatLink({ host: location.origin, roomId, key: KEY, secret: secrets[role] });
-  saveRoom({
+  await saveRoom({
     roomId, host: location.origin, link, role, name: NAMES[roomId] ?? "Board", memberId: MEMBER, memberName: "Ana",
     joined: role !== "view", ownerKeySaved: true, ownerKeyReminderOff: true, addedAt: 1, lastOpenedAt: 1,
   });
@@ -57,15 +59,19 @@ beforeEach(async () => {
   server = new FakeServer();
   locks = new FakeLocks();
   vi.stubGlobal("navigator", { locks });
+  writes = watchWrites(() => (navigator.locks === undefined ? undefined : locks));
   await addBoard(A);
   await addBoard(B);
   await addBoard(C);
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
+  writes.stop();
   vi.unstubAllGlobals();
   vi.useRealTimers();
   localStorage.clear();
+  expect(writes.unlocked).toEqual([]); // no write that another tab can undo
 });
 
 const later = (ms: number): void => void vi.setSystemTime(Date.now() + ms);
@@ -90,7 +96,7 @@ async function connect(boards: Record<string, "read" | "edit"> = { [A]: "edit", 
   const result = await connectAiApp(input, server.client());
   if (!result.ok) throw new Error(result.code);
   expect(result.left).toEqual([]);
-  aiTokenShown(result.id);
+  await aiTokenShown(result.id);
   return { id: result.id, token: result.token };
 }
 
@@ -194,7 +200,7 @@ describe("connectAiApp", () => {
 
   it.each([["the person", true, MEMBER], ["the token itself when the person never joined", false, "tok_"]])(
     "is announced on the board by %s, in a form every reader accepts", async (_, joined, by) => {
-      updateRoom(A, { joined });
+      await updateRoom(A, { joined });
       await connect({ [A]: "edit" });
       const event = server.rooms.get(A)?.events[0];
       const env: Envelope = { seq: 1, id: event?.id ?? "", actor: "link:owner", ts: 1, blob: event?.blob ?? "" };
@@ -272,7 +278,7 @@ describe("connectAiApp", () => {
     expect(await connectAiApp(input, server.client())).toMatchObject({ ok: false, code: "ai_full" });
     expect((await disconnectAiApp(ids[3] ?? "", server.client())).ok).toBe(true);
     const last = await connectAiApp(input, server.client());
-    if (last.ok) aiTokenShown(last.id);
+    if (last.ok) await aiTokenShown(last.id);
     expect(last.ok).toBe(true);
     expect(readAiStore().ai).toHaveLength(20);
     await expectClean();
@@ -313,7 +319,7 @@ describe("connectAiApp", () => {
     if (!result.ok) throw new Error(result.code);
     expect(await readAiApp(result.id, server.client())).toMatchObject({ app: { tokenUnseen: true } });
     expect(hasAiSteps()).toBe(true);
-    aiTokenShown(result.id);
+    await aiTokenShown(result.id);
     expect(await readAiApp(result.id, server.client())).toMatchObject({ app: { tokenUnseen: false } });
     expect(hasAiSteps()).toBe(false);
   });
@@ -322,7 +328,7 @@ describe("connectAiApp", () => {
     const other = newId(16);
     await addBoard(other);
     const host = "https://other.example";
-    saveRoom({ ...(getRoom(other) as DeviceRoom), host, link: formatLink({ host, roomId: other, key: KEY, secret: newSecret() }) });
+    await saveRoom({ ...(getRoom(other) as DeviceRoom), host, link: formatLink({ host, roomId: other, key: KEY, secret: newSecret() }) });
     const board = { roomId: other, access: "read" as const };
     expect(await connectAiApp({ name: "Claude", boards: [board] }, server.client())).toMatchObject({ ok: false, code: "ai_not_owner" });
     expect(server.requests).toEqual([]);
@@ -378,7 +384,7 @@ describe("a request that arrives late", () => {
     server.rooms.get(A)!.links.clear();
     later(3 * 60_000);
     expect((await finishAiSteps(server.client())).left).toMatchObject([{ roomId: A }]);
-    removeRoom(A);
+    await removeRoom(A);
     expect((await finishAiSteps(server.client())).left).toMatchObject([{ roomId: A }]);
   });
 
@@ -386,7 +392,7 @@ describe("a request that arrives late", () => {
     breakOnce(/POST .rooms.*tokens/, "late");
     expect((await connectAiApp(input, server.client())).left).toEqual([]); // it was not there yet
     await server.arrive();
-    removeRoom(A);
+    await removeRoom(A);
     later(3 * 60_000);
     expect((await finishAiSteps(server.client())).left).toMatchObject([{ roomId: A }]);
     expect(tokens(A)).toHaveLength(1);
@@ -631,18 +637,18 @@ describe("changing the boards", () => {
 
   it("removes a board this browser has no link of any more, and names its open token until told not to", async () => {
     const { id, token } = await connect();
-    removeRoom(B);
+    await removeRoom(B);
     const result = await removeAiBoard(id, B, server.client());
     expect(result).toMatchObject({ ok: true, left: [{ connectionId: id, roomId: B, name: "Beta" }] });
     expect((await openAsApp(token))?.boards.map((b) => b.r)).toEqual([A]);
     expect((await finishAiSteps(server.client())).left).toEqual(result.left);
-    forgetAiLeft(result.left[0]!);
+    await forgetAiLeft(result.left[0]!);
     expect((await finishAiSteps(server.client())).left).toEqual([]);
   });
 
   it("names such a token also when nobody knows whether the board left the list", async () => {
     const { id } = await connect();
-    removeRoom(B);
+    await removeRoom(B);
     let lost = false;
     server.fault = (r) => (lost ? "down" : ((lost = r.startsWith("PUT")), lost ? "lost" : undefined));
     expect(await removeAiBoard(id, B, server.client())).toMatchObject({ ok: false, code: "network", roomId: B, unsure: true, left: [{ roomId: B, name: "Beta" }] });
@@ -654,12 +660,12 @@ describe("changing the boards", () => {
 
   it("goes on naming a token that it cannot close: the clock alone proves nothing", async () => {
     const { id } = await connect();
-    removeRoom(B);
+    await removeRoom(B);
     await removeAiBoard(id, B, server.client());
     later(91 * 24 * 3_600_000);
     const { left } = await finishAiSteps(server.client());
     expect(left).toHaveLength(1);
-    forgetAiLeft(left[0]!); // the person can say so
+    await forgetAiLeft(left[0]!); // the person can say so
     expect((await finishAiSteps(server.client())).left).toEqual([]);
   });
 
@@ -702,7 +708,7 @@ describe("changing the boards", () => {
     }
     const { id } = await connect(boards);
     const [closed = "", burned = "", unlinked = "", broken = "", ...others] = Object.keys(boards);
-    removeRoom(unlinked);
+    await removeRoom(unlinked);
     server.rooms.get(broken)!.tokens = [];
     breakOn(new RegExp(`^GET /rooms/${broken}`), { status: 500, code: "internal" });
     expect(await setAiBoard(id, A, "read", server.client())).toMatchObject({ ok: false, code: "ai_boards_full" });
@@ -868,7 +874,7 @@ describe("newAiAppToken", () => {
     expect(await openAsApp(token)).toBeNull();
     expect(await openAsApp(result.token)).toEqual(before);
     expect(JSON.stringify(localStorage)).not.toContain(result.token.slice(7));
-    aiTokenShown(id);
+    await aiTokenShown(id);
     await expectClean();
   });
 
@@ -887,7 +893,7 @@ describe("newAiAppToken", () => {
     const second = await newAiAppToken(id, server.client());
     expect(second.ok && (await openAsApp(second.token))?.boards.map((b) => b.r)).toEqual([B, A]);
     expect(readAiStore().steps).toHaveLength(1); // only the newest token waits to be seen
-    aiTokenShown(id);
+    await aiTokenShown(id);
     await expectClean();
   });
 
@@ -905,7 +911,7 @@ describe("newAiAppToken", () => {
     expect(await unseen()).toBe(true);
     expect((await newAiAppToken(id, server.client())).ok).toBe(true);
     expect(await unseen()).toBe(true); // the person left while it was made
-    aiTokenShown(id);
+    await aiTokenShown(id);
     expect(await unseen()).toBe(false);
     await expectClean();
   });
@@ -1088,7 +1094,7 @@ describe("disconnectAiApp", () => {
 describe("readAiApp", () => {
   it("asks each board what the app may do there, and no board counts it as a use", async () => {
     const { id } = await connect({ [A]: "edit", [B]: "read", [C]: "read" });
-    updateRoom(A, { name: "Alpha 2" });
+    await updateRoom(A, { name: "Alpha 2" });
     server.rooms.get(B)!.tokens = []; // revoked elsewhere
     server.rooms.delete(C); // burned or expired
     server.requests.length = 0;
@@ -1108,9 +1114,27 @@ describe("readAiApp", () => {
     expect(server.requests.filter((r) => !r.endsWith("/tokens") && r !== "GET /ai-connection")).toEqual([]);
   });
 
+  it("knows which connected apps have a board, until that ends here or was seen to have ended elsewhere (P3-REVIEW)", async () => {
+    const { id } = await connect();
+    expect([appsOn(A), appsOn(B), appsOn(C)]).toEqual([["Claude"], ["Claude"], []]);
+    server.rooms.get(A)!.tokens = []; // revoked on its board
+    breakOn(new RegExp(`GET /rooms/${B}`), "down"); // says nothing about B
+    await readAiApp(id, server.client());
+    expect([appsOn(A), appsOn(B)]).toEqual([[], ["Claude"]]);
+    heal();
+    const nameless = await connectAiApp({ name: "", boards: [{ roomId: B, access: "read" }] }, server.client());
+    expect(nameless.ok).toBe(true);
+    await removeAiBoard(id, B, server.client());
+    expect(appsOn(B)).toEqual(["AI app"]);
+    await disconnectAiApp(nameless.ok ? nameless.id : "", server.client());
+    expect(appsOn(B)).toEqual([]);
+    localStorage.setItem("kanished.ai.v1", JSON.stringify({ v: 2 }));
+    expect(appsOn(B)).toEqual([]); // nothing to say, and nothing breaks
+  });
+
   it("a board that cannot be checked does not hide the others", async () => {
     const { id } = await connect({ [A]: "edit", [B]: "read", [C]: "read" });
-    removeRoom(A);
+    await removeRoom(A);
     breakOn(new RegExp(`GET /rooms/${B}`), "down");
     const state = await readAiApp(id, server.client());
     expect(state.ok && state.app.boards).toMatchObject([

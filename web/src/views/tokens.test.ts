@@ -667,6 +667,135 @@ describe("renderTokensView: the list", () => {
     await waitUntil(() => revokeToken.mock.calls.length === 2, "the second revoke");
   });
 
+  // askRevoke presses Revoke of a token and waits for the question.
+  async function askRevoke(tokenId = TOKEN_ID): Promise<void> {
+    const revoke = need(`[data-token-id="${tokenId}"] .token-revoke`);
+    revoke.focus();
+    revoke.click();
+    await waitUntil(() => q(".dialog") !== null, "the confirm dialog");
+  }
+  // refresh makes a token, after which the page reads its list again.
+  async function refresh(listTokens: ReturnType<typeof vi.fn>): Promise<void> {
+    const reads = listTokens.mock.calls.length;
+    const old = need(".token-list");
+    await createInUi();
+    await waitUntil(() => listTokens.mock.calls.length > reads && !old.isConnected, "the new rows");
+  }
+  // blur is what a browser does with a button that is disabled while it has the focus. jsdom leaves it there.
+  const blur = (): void => (document.activeElement as HTMLElement).blur();
+
+  it("a failed revoke shows in the row that is on the page, also when the list was read again meanwhile (P3-REVIEW)", async () => {
+    const { api, listTokens, revokeToken } = fakeApi([await row("Agent A"), await row("Agent B", { tokenId: "tokenid0002" })]);
+    let fail: (err: Error) => void = () => {};
+    revokeToken.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)));
+    mount(session(), api);
+    await waitUntil(() => q(".token-row") !== null, "the rows");
+    // Once while the question is open, and once while the request is on its way.
+    await askRevoke("tokenid0002");
+    await refresh(listTokens);
+    need(".dialog-confirm").click();
+    await waitUntil(() => revokeToken.mock.calls.length === 1, "the request");
+    need(".token-done").click();
+    await refresh(listTokens);
+    expect(need<HTMLButtonElement>('[data-token-id="tokenid0002"] .token-revoke').disabled).toBe(true);
+    fail(new ApiError(0, "network", "fetch failed"));
+    await waitUntil(() => q('[data-token-id="tokenid0002"] .token-row-error .retry-button') !== null, "the row error");
+    expect(texts(".token-row-error")).toEqual(["", "Cannot reach the server. Check your connection.Try again"]);
+    // The message stays with its token until it is tried again.
+    need(".token-done").click();
+    await refresh(listTokens);
+    need('[data-token-id="tokenid0002"] .retry-button').click();
+    await waitUntil(() => revokeToken.mock.calls.length === 2, "the second revoke");
+    expect(revokeToken).toHaveBeenLastCalledWith(TEST_ROOM, "tokenid0002");
+  });
+
+  it("a failed revoke gives the focus to Try again, each time, so Escape still leaves the page (P3-REVIEW)", async () => {
+    const { api, revokeToken } = fakeApi([await row("Agent A")]);
+    revokeToken.mockRejectedValue(new ApiError(0, "network", "fetch failed"));
+    const onBack = vi.fn();
+    mount(session(), api, onBack);
+    await waitUntil(() => q(".token-row") !== null, "the row");
+    await askRevoke();
+    need(".dialog-confirm").click();
+    await waitUntil(() => q(".token-row-error .retry-button") !== null, "the row error");
+    const first = need(".token-row-error .retry-button");
+    expect(document.activeElement).toBe(first);
+    first.click();
+    await waitUntil(() => ![null, first].includes(q(".token-row-error .retry-button")), "the second error");
+    const second = need(".token-row-error .retry-button");
+    expect(document.activeElement).toBe(second);
+    second.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it("a failed revoke takes the focus from nobody who went on meanwhile (P3-REVIEW)", async () => {
+    const { api, revokeToken } = fakeApi([await row("Agent A")]);
+    let fail: (err: Error) => void = () => {};
+    revokeToken.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)));
+    mount(session(), api);
+    await waitUntil(() => q(".token-row") !== null, "the row");
+    await askRevoke();
+    need(".dialog-confirm").click();
+    await waitUntil(() => revokeToken.mock.calls.length === 1, "the request");
+    need(".token-name-input").focus();
+    fail(new ApiError(0, "network", "fetch failed"));
+    await waitUntil(() => q(".token-row-error .retry-button") !== null, "the row error");
+    expect(document.activeElement).toBe(need(".token-name-input"));
+  });
+
+  it("a refresh of the list leaves the focus on Revoke; when that token is gone, the heading has it (P3-REVIEW)", async () => {
+    const tokens = [await row("Agent A"), await row("Agent B", { tokenId: "tokenid0002" })];
+    const { api, listTokens } = fakeApi(tokens);
+    let answer: () => void = () => {};
+    mount(session(), api);
+    await waitUntil(() => q(".token-row") !== null, "the rows");
+    const revoke = (): HTMLElement => need('[data-token-id="tokenid0002"] .token-revoke');
+    // refreshed focuses Revoke of the second token while the list is on its way.
+    const refreshed = async (): Promise<void> => {
+      listTokens.mockImplementationOnce(() => new Promise((resolve) => (answer = () => resolve(tokens.slice()))));
+      const old = need(".token-list");
+      await createInUi();
+      revoke().focus();
+      answer();
+      await waitUntil(() => !old.isConnected, "the new rows");
+    };
+    await refreshed();
+    expect(document.activeElement).toBe(revoke());
+    tokens.pop(); // revoked in another browser
+    need(".token-done").click();
+    await refreshed();
+    expect(document.activeElement).toBe(need(".tokens-title"));
+  });
+
+  it("Try again of the list gives the focus to the heading when the list is there (P3-REVIEW)", async () => {
+    const { api, listTokens } = fakeApi([await row("Agent A")]);
+    listTokens.mockRejectedValueOnce(new ApiError(0, "network", "fetch failed"));
+    mount(session(), api);
+    await waitUntil(() => q(".tokens-list-slot .state-error button") !== null, "the error");
+    need(".tokens-list-slot .state-error button").focus();
+    need(".tokens-list-slot .state-error button").click();
+    await waitUntil(() => q(".token-row") !== null, "the row");
+    expect(document.activeElement).toBe(need(".tokens-title"));
+  });
+
+  it("Retry for the member keeps the focus, and gives it to the heading when it is done (P3-REVIEW)", async () => {
+    const s = session();
+    const { api } = fakeApi();
+    const refused = { ok: false, code: "network", message: "x" } as const;
+    s.send.mockResolvedValueOnce(refused).mockResolvedValueOnce(refused);
+    mount(s, api);
+    await createInUi();
+    const retry = need<HTMLButtonElement>(".token-member-retry");
+    for (const focused of [retry, need(".tokens-title")]) {
+      retry.focus();
+      retry.click();
+      blur();
+      await waitUntil(() => !retry.disabled, "the answer");
+      expect(document.activeElement).toBe(focused);
+    }
+    expect(q(".token-member-note")).toBeNull();
+  });
+
   it("a token that is already gone counts as revoked", async () => {
     const tokens = [await row("Agent A")];
     const { api, revokeToken } = fakeApi(tokens);

@@ -19,6 +19,7 @@ import {
   LANDED_MS,
   listAiApps,
   mayAllow,
+  mayEnd,
   newAiAppToken,
   readAiApp,
   removeAiBoard,
@@ -52,6 +53,9 @@ export const AI_NONE = "No AI app is connected in this browser.";
 export const AI_ELSEWHERE = "To end the access of an app from another device, revoke it under “Active tokens”.";
 export const AI_REMOVE =
   "This ends its access only to the boards that this browser knows of. It may go on working if another browser manages it now.";
+export const AI_END_HERE = "End it here, or open that board and revoke the token under “Active tokens”.";
+export const AI_END_THERE =
+  "This browser can't end it: open that board with its join link or owner link, then API tokens, and revoke the token under “Active tokens”.";
 export const AI_NOT_ENDED = "That did not work. Try again, or revoke the token on that board.";
 // The steps for claude.ai stand beside the button: whoever pressed it first would make a connection that nobody uses.
 export const AI_CLAUDE = ["claude.ai: do not use the button. In claude.ai open Settings, Connectors, Add custom connector, and enter ", ". Then choose the boards on the page that opens. Your server must be reachable from the internet over https."];
@@ -99,14 +103,16 @@ export function renderAiAccess(
   };
 
   const title = h("h3", { id: `${id}-title`, class: "ai-title", tabindex: "-1" }, "Claude and other web apps");
-  const leftSlot = h("div", { class: "ai-left-slot" });
-  const listSlot = h("div", { class: "ai-list-slot" });
+  const leftSlot = h("div", "ai-left-slot");
+  const listSlot = h("div", "ai-list-slot");
   const start = textButton("Connect with a token", "ai-connect", () => openForm());
   const mayConnect = aiRooms(session.roomId).some(mayAllow);
   const startNote = h("p", { id: `${id}-start`, class: "hint ai-start-note" });
-  const home = h("div", { class: "ai-home" }, listSlot, h("div", { class: "ai-start" }, start, startNote, h("p", { class: "hint ai-start-note" }, AI_CLAUDE[0], h("code", {}, aiAddress(location.origin)), AI_CLAUDE[1])));
-  const stepSlot = h("div", { class: "ai-step" });
-  const tradeOff = h("p", { class: "ai-trade-off" }, AI_TRADE_OFF);
+  const home = h("div", "ai-home", listSlot, h("div", "ai-start", start, startNote,
+    // The way through claude.ai needs a board of the person's own too.
+    mayConnect && h("p", "hint ai-start-note", AI_CLAUDE[0], h("code", {}, aiAddress(location.origin)), AI_CLAUDE[1])));
+  const stepSlot = h("div", "ai-step");
+  const tradeOff = h("p", "ai-trade-off", AI_TRADE_OFF);
   const el = h("section", { class: "ai-access", "aria-labelledby": title.id }, title, tradeOff, leftSlot, home, stepSlot);
 
   // ---- Steps: the form, and the token ------------------------------------------------------------
@@ -152,7 +158,7 @@ export function renderAiAccess(
     });
     showStep(once.el);
     once.focusTitle();
-    aiTokenShown(app.id);
+    void aiTokenShown(app.id);
   }
 
   // openForm shows the form that connects an AI app.
@@ -172,7 +178,7 @@ export function renderAiAccess(
       id,
       here: session.roomId,
       title: heading,
-      head: [h("div", { class: "ai-field" }, h("label", { class: "field-label", for: name.id }, "Name"), name, nameErr.el)],
+      head: [h("div", "ai-field", h("label", { class: "field-label", for: name.id }, "Name"), name, nameErr.el)],
       // The name stays as it was sent while the request is on its way.
       lock: (on) => {
         name.disabled = on;
@@ -236,12 +242,12 @@ export function renderAiAccess(
     const name = first.name === "" ? "AI app" : first.name;
     const { address } = first; // an app that signed in gets a new token only by signing in again
     const heading = h("h4", { id: `${id}-app-${appId}`, class: "ai-app-name" }, name);
-    const used = h("p", { class: "ai-app-used" });
-    const host = askerOf(address)?.short ?? "an app";
+    const used = h("p", "ai-app-used");
+    const host = askerOf(address)?.at ?? "an app";
     // Whether the sign-in was finished is known only after the app was read.
-    const from = address === "" ? null : h("p", { class: "ai-app-line" }, host);
-    const body = h("div", { class: "ai-app-body" }, renderLoading("Loading the boards…"));
-    const problem = h("p", { class: "ai-app-problem" });
+    const from = address === "" ? null : h("p", "ai-app-line", host);
+    const body = h("div", "ai-app-body", renderLoading("Loading the boards…"));
+    const problem = h("p", "ai-app-problem");
     const renew = textButton("New token", "ai-new-token secondary-button compact-button", () => {
       const question = { title: `Make a new token for “${name}”?`, message: "The old token stops working at once. You then give the new one to the AI app.", confirmLabel: "Make a new token", danger: true };
       void act(renew, "Making…", question, async () => {
@@ -271,7 +277,7 @@ export function renderAiAccess(
         else if (!result.later) announce(result.gone === true ? `${name} is removed from this browser.` : `${name} is disconnected.`);
       });
     }, undefined, `Disconnect ${name}`);
-    const card = h("li", { class: "ai-app", "aria-labelledby": heading.id }, h("div", { class: "ai-app-head" }, heading, used), from, body, problem, h("div", { class: "ai-actions" }, renew, end));
+    const card = h("li", { class: "ai-app", "aria-labelledby": heading.id }, h("div", "ai-app-head", heading, used), from, body, problem, h("div", "ai-actions", renew, end));
     let picker: ReturnType<typeof boardPicker> | null = null;
     let runs = 0;
     let reading = false;
@@ -294,7 +300,7 @@ export function renderAiAccess(
       if (result.message !== loadError) problem.append(inlineError(result.message));
       announceAlert(result.message);
     };
-    const line = (text: string): HTMLElement => h("p", { class: "ai-app-line" }, text);
+    const line = (text: string): HTMLElement => h("p", "ai-app-line", text);
     // fill replaces the body and gives the focus back to the same list box.
     const fill = (...parts: HTMLElement[]): void => {
       const focus = captureFocus(body);
@@ -346,7 +352,7 @@ export function renderAiAccess(
           fill(renderLoading("Loading the boards…"));
           void load();
         }, `${id}:retry`, `Try again: ${name}`);
-        fill(h("p", { class: "ai-app-line" }, inlineError(result.message), retry));
+        fill(h("p", "ai-app-line", inlineError(result.message), retry));
         return;
       }
       unsure = false;
@@ -483,7 +489,7 @@ export function renderAiAccess(
     if (!result.ok) {
       cards.clear();
       const retry = textButton("Try again", "retry-button", renderList);
-      listSlot.replaceChildren(h("p", { class: "ai-app-line" }, inlineError(result.message), retry));
+      listSlot.replaceChildren(h("p", "ai-app-line", inlineError(result.message), retry));
       return;
     }
     const { apps } = result;
@@ -497,12 +503,12 @@ export function renderAiAccess(
       return card.el;
     });
     if (items.length === 0) {
-      listSlot.replaceChildren(renderEmpty(AI_NONE), ...(listed ? [h("p", { class: "hint" }, AI_ELSEWHERE)] : []));
+      listSlot.replaceChildren(renderEmpty(AI_NONE), ...(listed ? [h("p", "hint", AI_ELSEWHERE)] : []));
       return;
     }
-    const list = listSlot.querySelector("ul") ?? h("ul", { class: "ai-apps" });
+    const list = listSlot.querySelector("ul") ?? h("ul", "ai-apps");
     if (items.length !== list.children.length || items.some((item, i) => list.children[i] !== item)) list.replaceChildren(...items);
-    if (!list.isConnected || list.parentNode !== listSlot) listSlot.replaceChildren(list, h("p", { class: "hint" }, AI_DISCONNECT_HINT));
+    if (!list.isConnected || list.parentNode !== listSlot) listSlot.replaceChildren(list, h("p", "hint", AI_DISCONNECT_HINT));
   }
 
   // take shows the boards that may still be open. After a success the server can be reached, so what an
@@ -545,7 +551,11 @@ export function renderAiAccess(
       if (lost) title.focus();
       return;
     }
-    const text = `${boardNames(left)} may still be open to an AI app that should not have access. End it here, or open that board and revoke the token under “Active tokens”.`;
+    // Without a join or owner link of a board this browser cannot end it, however often it tries.
+    const can = left.filter((l) => mayEnd(l.roomId));
+    const say = (boards: AiLeft[], how: string): string =>
+      boards.length === 0 ? "" : `${boardNames(boards)} may still be open to an AI app that should not have access. ${how}`;
+    const text = `${say(can, AI_END_HERE)} ${say(left.filter((l) => !can.includes(l)), AI_END_THERE)}`.trim();
     if (leftSlot.querySelector("p")?.textContent === text) return;
     const retry = textButton("End access", "ai-left-retry secondary-button compact-button", () => {
       retry.disabled = true;
@@ -568,12 +578,12 @@ export function renderAiAccess(
       });
     });
     const hide = textButton("I did that", "ai-left-hide secondary-button compact-button", () => {
-      for (const b of left) forgetAiLeft(b);
+      for (const b of left) void forgetAiLeft(b);
       renderLeft([]);
       title.focus();
     });
-    const problem = h("p", { class: "ai-left-problem" });
-    leftSlot.replaceChildren(h("div", { class: "ai-left" }, h("p", {}, text), problem, h("div", { class: "ai-actions" }, retry, hide)));
+    const problem = h("p", "ai-left-problem");
+    leftSlot.replaceChildren(h("div", "ai-left", h("p", {}, text), problem, h("div", "ai-actions", can.length > 0 && retry, hide)));
     announceAlert(text);
   }
 

@@ -3,6 +3,7 @@
 // sessionStorage per room — never in the URL (the fragment holds the room key, the query string
 // reaches the server's logs).
 import { addDays, localDate } from "./dates";
+import { isObject } from "./json";
 import { codePoints } from "./validate";
 import { PRIORITIES, type Priority } from "./types";
 
@@ -69,14 +70,13 @@ export function loadFilterState(roomId: string): FilterState {
     return fallback;
   }
   if (raw === null) return fallback;
-  let parsed: unknown;
+  let p: unknown;
   try {
-    parsed = JSON.parse(raw);
+    p = JSON.parse(raw);
   } catch {
     return fallback;
   }
-  if (typeof parsed !== "object" || parsed === null) return fallback;
-  const p = parsed as Record<string, unknown>;
+  if (!isObject(p)) return fallback;
   const f = emptyFilter();
   const pf = isObject(p.filter) ? p.filter : {};
   if (typeof pf.text === "string" && codePoints(pf.text) <= MAX_TEXT) f.text = pf.text;
@@ -99,14 +99,8 @@ export function saveFilterState(roomId: string, s: FilterState): void {
   }
 }
 
-function isObject(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null;
-}
-
 function stringArray(v: unknown, fallback: string[]): string[] {
   if (!Array.isArray(v)) return fallback;
   if (!v.every((x) => typeof x === "string")) return fallback;
   return [...(v as string[])];
 }
-
-

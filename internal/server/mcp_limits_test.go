@@ -56,7 +56,7 @@ func TestMCPSlowReader(t *testing.T) {
 	over := <-calls
 	waitFor(t, 5*time.Second, func() bool { runtime.GC(); return over.Value() == nil }, "the call is still in memory")
 	waitFor(t, 5*time.Second, func() bool { return s.boards.Used() == 0 && s.turns.Used() == 0 }, "the place is still taken")
-	waitFor(t, 5*time.Second, func() bool { return s.apiBodies.budget.Used() == 0 }, "the memory for the body is still taken")
+	waitFor(t, 5*time.Second, func() bool { return s.mcpBodies.budget.Used() == 0 }, "the memory for the body is still taken")
 	size := s.answers.budget.Used()
 	if size < 200<<10 || size > 300<<10 {
 		t.Fatalf("the answer holds %d bytes", size)
@@ -361,7 +361,7 @@ func TestMCPOneCallWaits(t *testing.T) {
 	b := newWebBoard(t, s, "read")
 	_, doneA := b.open(t, connection)
 	_, doneB := b.open(t, otherConn)
-	const many = 20
+	const many = maxWaitingCallsPerConnection
 	order := make(chan string, many+1)
 	open := func(id string) {
 		_, done, err := s.openBoard(t.Context(), id, &b.entry, b.check)
@@ -369,8 +369,8 @@ func TestMCPOneCallWaits(t *testing.T) {
 			t.Errorf("open: %v", err)
 			return
 		}
+		done() // first: the end of the test looks at the places
 		order <- id
-		done()
 	}
 	for range many {
 		go open(thirdConn)

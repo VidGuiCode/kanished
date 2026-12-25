@@ -57,6 +57,8 @@ const press = (text: string): void => {
   if (b === undefined) throw new Error(`no button ${text}: ${buttons().join(", ")}`);
   b.click();
 };
+// settled lets a press that saves something in this browser finish.
+const settled = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 const shows = (text: string): Promise<void> => waitUntil(() => document.body.textContent?.includes(text) === true, text);
 const clipboard = (writeText: (text: string) => Promise<void>): void => void vi.stubGlobal("navigator", Object.assign(Object.create(navigator) as Navigator, { clipboard: { writeText } }));
 const read = (blob: Blob): Promise<string> =>
@@ -72,7 +74,7 @@ beforeEach(() => {
   m.code = m.sent = null;
   m.watchers.clear();
   vi.resetAllMocks();
-  device.markCodeSaved.mockImplementation(() => {
+  device.markCodeSaved.mockImplementation(async () => {
     set({ saved: true }, m.code);
     return { ok: true };
   });
@@ -213,7 +215,7 @@ describe("the save dialog (P3-21)", () => {
     clipboard(async () => {});
     set(ON, CODE);
     openSaveCode();
-    device.markCodeSaved.mockReturnValue(no("code_storage", "Cannot save."));
+    device.markCodeSaved.mockResolvedValue(no("code_storage", "Cannot save."));
     press("Copy code");
     await shows("Cannot save.");
     expect([footer(), filled()]).toEqual([["Save later", "I wrote it down"], ["Copied"]]);
@@ -231,6 +233,7 @@ describe("the save dialog (P3-21)", () => {
     expect([device.markCodeSaved.mock.calls.length, footer()]).toEqual([0, ["Save later", "I wrote it down"]]);
     q(".code-box")?.dispatchEvent(new Event("copy", { bubbles: true })); // the person did it
     press("I saved it");
+    await settled();
     expect(device.markCodeSaved).toHaveBeenCalledTimes(1);
   });
 
@@ -248,7 +251,7 @@ describe("the save dialog (P3-21)", () => {
     expect(buttons()).toContain("Downloaded");
   });
 
-  it("the QR code has the link of the code; it is no proof, but the person can say so at once", () => {
+  it("the QR code has the link of the code; it is no proof, but the person can say so at once", async () => {
     set(ON, CODE);
     openSaveCode();
     press("Show QR code");
@@ -260,6 +263,7 @@ describe("the save dialog (P3-21)", () => {
     // Nobody knows whether the phone has it: the button is a statement of the person.
     expect([footer(), filled()]).toEqual([["Save later", "I saved it"], ["I saved it"]]);
     press("I saved it");
+    await settled();
     expect(device.markCodeSaved).toHaveBeenCalledTimes(1);
     expect(q(".save-code")).toBeNull();
   });
@@ -295,7 +299,7 @@ describe("the save dialog (P3-21)", () => {
     expect([q(".save-code"), device.markCodeSaved.mock.calls.length]).toEqual([null, 1]);
   });
 
-  it("an Enter key that stays down is one press", () => {
+  it("an Enter key that stays down is one press", async () => {
     set(ON, CODE);
     openSaveCode();
     const enter = (repeat: boolean): void => {
@@ -305,6 +309,7 @@ describe("the save dialog (P3-21)", () => {
     };
     enter(false);
     enter(true);
+    await settled();
     expect([device.markCodeSaved.mock.calls.length, footer()]).toEqual([1, ["Done"]]);
     enter(false);
     expect(q(".save-code")).toBeNull();
@@ -388,12 +393,13 @@ describe("the save dialog (P3-21)", () => {
     expect([footer(), filled(), device.markCodeSaved.mock.calls.length]).toEqual([["Close"], ["Copy code"], 0]);
   });
 
-  it("a browser that cannot note it says so and stays", () => {
+  it("a browser that cannot note it says so and stays", async () => {
     set(ON, CODE);
     openSaveCode();
-    device.markCodeSaved.mockReturnValue(no("code_storage", "Cannot save."));
+    device.markCodeSaved.mockResolvedValue(no("code_storage", "Cannot save."));
     press("Show QR code");
     press("I saved it");
+    await settled();
     expect(q(".save-code .field-error")?.textContent).toBe("Cannot save.");
   });
 

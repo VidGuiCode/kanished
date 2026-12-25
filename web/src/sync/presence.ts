@@ -58,11 +58,11 @@ export const MAX_PRESENCE_AGE_MS = 10 * 60_000;
 // OnlineList is who is on the board right now: one entry per member id, keyed by the receipt time
 // (not the sender's clock, so a wrong clock still expires correctly). Your own entry never expires.
 export class OnlineList {
-  private readonly ttlMs: number;
-  private readonly entries = new Map<string, OnlineEntry>();
+  readonly #ttlMs: number;
+  readonly #entries = new Map<string, OnlineEntry>();
 
   constructor(ttlMs: number = DEFAULT_TTL_MS) {
-    this.ttlMs = ttlMs;
+    this.#ttlMs = ttlMs;
   }
 
   // seen records one presence message at receipt time now. A message whose own time is more than
@@ -71,23 +71,23 @@ export class OnlineList {
   // which never expires and is shown as yours (the view takes your name from the state anyway).
   seen(p: PresencePayload, now: number): void {
     if (now - p.at > MAX_PRESENCE_AGE_MS) return;
-    const existing = this.entries.get(p.memberId);
+    const existing = this.#entries.get(p.memberId);
     if (existing !== undefined && existing.self) return;
-    this.entries.set(p.memberId, { memberId: p.memberId, name: p.name, lastSeen: now, self: false });
+    this.#entries.set(p.memberId, { memberId: p.memberId, name: p.name, lastSeen: now, self: false });
   }
 
   // setSelf always lists this device, whatever its last message was.
   setSelf(memberId: string, name: string): void {
-    this.entries.set(memberId, { memberId, name, lastSeen: Number.POSITIVE_INFINITY, self: true });
+    this.#entries.set(memberId, { memberId, name, lastSeen: Number.POSITIVE_INFINITY, self: true });
   }
 
   // online returns the live entries: yourself first, then people by name, then viewers ("" names).
   // Entries past the TTL are deleted, so the map never grows with members who left (P2-FIX-03b).
   online(now: number): OnlineEntry[] {
     const live: OnlineEntry[] = [];
-    for (const [id, e] of [...this.entries]) {
-      if (!e.self && now - e.lastSeen > this.ttlMs) {
-        this.entries.delete(id);
+    for (const [id, e] of [...this.#entries]) {
+      if (!e.self && now - e.lastSeen > this.#ttlMs) {
+        this.#entries.delete(id);
         continue;
       }
       live.push(e);
@@ -123,49 +123,49 @@ export interface PresenceSenderOpts {
 // PresenceSender posts one blob at start, then every intervalMs while the page is visible. A hidden
 // tab stops the timer; showing it again sends at once. Failed posts are ignored (best effort).
 export class PresenceSender {
-  private readonly post: (blob: string) => Promise<void>;
-  private readonly build: () => Promise<string>;
-  private readonly intervalMs: number;
-  private readonly doc: PresenceDoc;
-  private timer: ReturnType<typeof setInterval> | null = null;
-  private started = false;
+  readonly #post: (blob: string) => Promise<void>;
+  readonly #build: () => Promise<string>;
+  readonly #intervalMs: number;
+  readonly #doc: PresenceDoc;
+  #timer: ReturnType<typeof setInterval> | null = null;
+  #started = false;
 
   constructor(o: PresenceSenderOpts) {
-    this.post = o.post;
-    this.build = o.build;
-    this.intervalMs = o.intervalMs ?? DEFAULT_INTERVAL_MS;
-    this.doc = o.doc ?? document;
+    this.#post = o.post;
+    this.#build = o.build;
+    this.#intervalMs = o.intervalMs ?? DEFAULT_INTERVAL_MS;
+    this.#doc = o.doc ?? document;
   }
 
   start(): void {
-    if (this.started) return;
-    this.started = true;
-    this.doc.addEventListener("visibilitychange", this.onVisibility);
-    this.sendNow();
-    this.startTimer();
+    if (this.#started) return;
+    this.#started = true;
+    this.#doc.addEventListener("visibilitychange", this.#onVisibility);
+    this.#sendNow();
+    this.#startTimer();
   }
 
   stop(): void {
-    this.started = false;
-    this.doc.removeEventListener("visibilitychange", this.onVisibility);
-    this.clearTimer();
+    this.#started = false;
+    this.#doc.removeEventListener("visibilitychange", this.#onVisibility);
+    this.#clearTimer();
   }
 
-  private readonly onVisibility = (): void => {
-    if (!this.started) return;
-    if (this.doc.visibilityState === "visible") {
-      this.sendNow();
-      this.startTimer();
+  readonly #onVisibility = (): void => {
+    if (!this.#started) return;
+    if (this.#doc.visibilityState === "visible") {
+      this.#sendNow();
+      this.#startTimer();
     } else {
-      this.clearTimer();
+      this.#clearTimer();
     }
   };
 
-  private sendNow(): void {
+  #sendNow(): void {
     void (async () => {
       try {
-        const blob = await this.build();
-        await this.post(blob);
+        const blob = await this.#build();
+        await this.#post(blob);
       } catch {
         // best effort: the next tick tries again
       }
@@ -175,22 +175,22 @@ export class PresenceSender {
   // postNow sends one blob at once, outside the interval: the member id or name just became known,
   // so the others should see this tab without waiting for the next tick.
   postNow(): void {
-    if (!this.started) return;
-    this.sendNow();
+    if (!this.#started) return;
+    this.#sendNow();
   }
 
-  private startTimer(): void {
-    this.clearTimer();
-    this.timer = setInterval(() => {
-      if (this.doc.visibilityState !== "visible") return;
-      this.sendNow();
-    }, this.intervalMs);
+  #startTimer(): void {
+    this.#clearTimer();
+    this.#timer = setInterval(() => {
+      if (this.#doc.visibilityState !== "visible") return;
+      this.#sendNow();
+    }, this.#intervalMs);
   }
 
-  private clearTimer(): void {
-    if (this.timer !== null) {
-      clearInterval(this.timer);
-      this.timer = null;
+  #clearTimer(): void {
+    if (this.#timer !== null) {
+      clearInterval(this.#timer);
+      this.#timer = null;
     }
   }
 }

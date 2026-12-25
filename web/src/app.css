@@ -750,6 +750,11 @@ p {
   overflow-wrap: anywhere; /* a title without a space still wraps (P2-FIX-33) */
 }
 
+/* The text names boards and AI apps, whose names need no space either. */
+.dialog-body {
+  overflow-wrap: anywhere;
+}
+
 /* No field is wider than its dialog (P2-FIX-33). A select is as wide as its longest option unless
    it is held, so every field of every dialog is held here; the browser cuts the text that does
    not fit. */
@@ -3942,6 +3947,12 @@ p.token-snippet-steps {
   font-size: var(--text-sm);
 }
 
+/* The host of an app can be one long word. */
+.ai-app-line {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 /* A message and its button: side by side, or one below the other at the same edge. */
 .ai-app-line,
 .ai-row-note.is-error {
@@ -4046,6 +4057,7 @@ p.token-snippet-steps {
 .ai-left p {
   margin: 0;
   color: inherit;
+  overflow-wrap: anywhere;
 }
 
 /* The list: one row per token, the facts on the left, Revoke on the right. */
@@ -5645,6 +5657,10 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
 
 .code-notice > p {
   margin: 0;
+}
+
+.code-notice > .code-box {
+  color: var(--text); /* it has a field's ground of its own */
 }
 
 .code-actions {

@@ -3,8 +3,8 @@
 > The open-source, self-hosted kanban that **kanishes** when you're done.
 
 Kanished is an ephemeral, end-to-end encrypted, AI-native kanban. Create a room in one click,
-share a link, work together — with any AI agent able to drive the board over MCP — and when the
-project ends, the room burns itself. The server stores only encrypted data. Whoever runs it
+share a link, work together — with any AI agent able to drive the board over MCP — and from v0.4 on
+the room burns itself when the project ends. The server stores only encrypted data. Whoever runs it
 cannot read your boards — unless the owner opens a room to a web AI app, and then the room shows it.
 
 ## Why
@@ -30,9 +30,10 @@ cannot read your boards — unless the owner opens a room to a web AI app, and t
   claude.ai signs in on a page of Kanished, other apps get one address and one token. You choose the
   boards (the server decrypts in memory while it answers; the room shows "AI connector active"). Agents
   can list boards, create/move/update cards, comment, and read a full card as one Markdown document.
-- **Burns when done.** The owner exports (Markdown + JSON, decrypted in the browser) and burns the
-  room. Or it deletes itself after 30 days without activity — every visit or edit resets the
-  timer. The owner can extend the limit up to 6 months.
+- **Burns when done (comes with v0.4, not there yet).** The owner exports (Markdown + JSON, decrypted
+  in the browser) and burns the room. Or it deletes itself after 30 days without activity — every
+  visit or edit resets the timer. The owner can extend the limit up to 6 months. Until then a room
+  stays on the server until the operator deletes its file.
 - **Lightweight self-host.** One static Go binary in a tiny container, one port, one data volume,
   one SQLite file per room. Put it behind your reverse proxy and you are done.
 
@@ -50,30 +51,63 @@ the port to localhost only.
 HTTPS is required everywhere but on localhost: browsers offer the encryption Kanished uses only on
 a secure page, so `http://` with a LAN name or address does not work.
 
-**Behind the proxy, tell Kanished to trust it.** Until you do, the server sees every visitor at
-the proxy's address, and all of them share one set of limits: ten new rooms use up the day for
-everybody, and one busy person can lock out the rest. Set `KANISHED_TRUSTED_PROXIES` in
-`docker-compose.yml` to the address the proxy's requests come from, then run
-`docker compose up -d` again. For a proxy on the same host that is the gateway of the compose
-network:
+**Behind the proxy, set two values** in `docker-compose.yml`, then run `docker compose up -d` again:
+
+1. `KANISHED_PUBLIC_URL`: the address people open, for example `https://board.example.com`. Web AI apps
+   are told to sign in there.
+2. `KANISHED_TRUSTED_PROXIES`: the address the proxy's requests come from. Until you set it, the server
+   sees every visitor at the proxy's address, and all of them share one set of limits: ten new rooms use
+   up the day for everybody, and one busy person can lock out the rest.
+
+For a proxy on the same host the second one is the gateway of the compose network:
 
 ```bash
 docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' "$(docker compose ps -q kanished)"
 ```
 
 For a proxy in a container of its own, use the subnet of the network it shares with Kanished. The
-proxy must set `X-Forwarded-For` (Caddy and Traefik do; in nginx add
-`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`). To check, open the site through
-the proxy: `docker compose logs kanished | grep "X-Forwarded-For ignored"` prints nothing. When it
-prints a line, `peer` in it is the address to set. The gateway can change when the network is
-created again; the compose file shows how to fix it.
+gateway can change when the network is created again; the compose file shows how to fix it.
+
+The proxy forwards every path, also `/mcp`, `/oauth/` and `/.well-known/`. Caddy and Traefik send the
+headers that Kanished needs by themselves. nginx needs these lines in the `server` block of your domain:
+
+```nginx
+client_max_body_size 9m;   # the default of 1 MB refuses the snapshots of large boards
+location / {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+}
+```
+
+Live updates must not be buffered. Kanished tells nginx so itself; another proxy may need a setting for it.
+
+To check, open the site through the proxy: `docker compose logs kanished | grep "X-Forwarded-For ignored"`
+prints nothing. When it prints a line, `peer` in it is the address to set.
 
 Then open your domain, create a room, share the join link.
 
-To run without Docker: `KANISHED_DATA_DIR=./data go run ./cmd/kanished serve`.
+To run without Docker you need Node.js 22 and Go. Build the web app first, or the server has no pages:
 
-Behind a reverse proxy also set `KANISHED_PUBLIC_URL` to your address, for example
-`https://board.example.com`. Web AI apps are told to sign in there.
+```bash
+(cd web && npm ci && npm run build)
+KANISHED_DATA_DIR=./data go run ./cmd/kanished serve
+```
+
+### Backups and updates
+
+Everything is in the data folder: `/data` in the container, the volume `kanished-data` in the compose file.
+
+- **Stop the server before you copy the folder** (`docker compose stop`, later `docker compose start`). A
+  copy of a running server can be damaged.
+- **Copy the folder before every update.** A newer version can change the files, and an older one cannot
+  open them after that.
+- **A restored backup also brings back what people ended since:** links, API tokens, AI apps and personal
+  codes that were replaced or removed, perhaps because someone else had them, work again. Tell people to
+  end them once more ([how](docs/DESIGN.md#timer--persistence)). What was changed on the boards since the
+  backup is lost.
 
 ### Connect an AI agent
 

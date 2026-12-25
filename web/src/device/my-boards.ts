@@ -25,13 +25,13 @@ import { finishForList, openToApps } from "./ai";
 import { changeAiStore, dropNewSecrets } from "./ai-store";
 import { CHANGED, changeCode, CODE_KEY, forgetCode, readCode, staysHere, useOf } from "./code";
 import type { CodeStore, CodeUse } from "./code";
-import { applyTodo, compareForCode, EMPTY, isShared, joinAi, linkInUse, missing, pendingOf, settleRooms } from "./code-rules";
-import { activeApps, aliveApps, askLinks, countUnsent, isGone, keysOf, readList, remindOfOwnerKeys, settle, syncList, withCode } from "./code-sync";
+import { applyTodo, compareForCode, EMPTY, isShared, joinAi, linkInUse, missing, otherLink, pendingOf, settleRooms, takeLink } from "./code-rules";
+import { activeApps, aliveApps, askLinks, countUnsent, isBetter, isGone, keysOf, readList, remindOfOwnerKeys, settle, syncList, withCode } from "./code-sync";
 import type { FoundOnServer } from "./code-sync";
 import { DeviceError } from "./errors";
-import { changeRooms, getRoom, listRooms, roleRank, ROOMS_KEY } from "./rooms";
+import { changeRooms, getRoom, listRooms, roleRank, ROOMS_KEY, updateRoomNow } from "./rooms";
 import type { DeviceRoom } from "./rooms";
-import { codeOf, failure, oneAtATime, quietly, refused } from "./run";
+import { codeOf, failure, inStorage, oneAtATime, quietly, refused } from "./run";
 
 // CodeResult is the outcome of an operation. A failure has a text for the person. retryAfter: the server
 // wants that many seconds of quiet. waiting: how many changes are not in the list (code_unsent). roomId:
@@ -151,10 +151,12 @@ function problemOf(err: unknown): { code: string; message: string } {
   return { code, message };
 }
 
-// shownCode returns the code that opens the list now, as it is shown to the person, or null.
+// shownCode returns the code that opens the list now, as it is shown to the person, or null. After "ended" it is
+// the code that the person had not saved: nobody else has it, and the server can have the list again later.
 export function shownCode(): string | null {
   try {
-    return readCode()?.code ?? null;
+    const s = readCode();
+    return s?.code ?? s?.unsaved ?? null;
   } catch {
     return null;
   }
@@ -240,11 +242,11 @@ export function createCode(api = new ApiClient()): Promise<CodeResult> {
   return run(async () => {
     const fresh = await formatCode(newCode());
     givenUp = null;
-    await withCode(async () => {
+    await withCode(() => inStorage(() => {
       const use = useOf(readCode());
       if (use !== "off" && use !== "ended") return;
       changeCode((s) => void Object.assign(s, { id: newId(8), next: fresh, saved: false, list: EMPTY, todo: EMPTY }));
-    });
+    }));
     if (useOf(readCode()) !== "on") await syncFirst(api);
     return {};
   });
@@ -258,15 +260,11 @@ async function syncFirst(api: ApiClient): Promise<void> {
 }
 
 // markCodeSaved says that the person copied, downloaded or confirmed the code of the list with this id.
-export function markCodeSaved(id: string): CodeResult {
-  try {
+export function markCodeSaved(id: string): Promise<CodeResult> {
+  return run(() => inStorage(() => {
     if (mustUse(id).code !== undefined) changeCode((s) => (s.saved = true));
-    return { ok: true };
-  } catch (err) {
-    return result(err);
-  } finally {
-    tell();
-  }
+    return {};
+  }));
 }
 
 // prepareNewCode makes a code that can take the place of the one in use. Nothing is stored or sent.
@@ -287,7 +285,7 @@ export function prepareNewCode(): Promise<CodeResult<NewCode>> {
 export function useNewCode({ id, old, code }: NewCode, api = new ApiClient()): Promise<CodeResult> {
   return run(async () => {
     const works = (): boolean => mustUse(id).code === code;
-    await withCode(async () => {
+    await withCode(() => inStorage(() => {
       mustBeOn();
       if (works()) return;
       const { code: present, next } = mustUse(id);
@@ -297,7 +295,7 @@ export function useNewCode({ id, old, code }: NewCode, api = new ApiClient()): P
         s.next = code;
         delete s.refused;
       });
-    });
+    }));
     if (works()) return {};
     const why = await sync(api).catch((err: unknown) => err);
     // The list can be under the new code although something after it failed.
@@ -316,7 +314,8 @@ function mustBeOn(): CodeStore {
 }
 
 // mustUse returns the store when its list is still the one with this id, the one that the person saw. It
-// holds only as long as nothing waits after it, or inside withCode.
+// holds only as long as nothing waits after it, or inside withCode. A change after it belongs into one inStorage
+// with it.
 function mustUse(id: string): CodeStore {
   const s = readCode();
   if (s === null || useOf(s) === "off") throw new DeviceError("code_off");
@@ -376,34 +375,36 @@ export function useCode(found: FoundList, { evenUnsent }: { evenUnsent: boolean 
       const staying = (): string[] => ownRooms().filter((r) => !isShared(list, r, works)).map((r) => r.roomId);
       const unlisted = (): string[] => staying().filter((r) => linkInUse(inList(r)) === null);
       const open = await openToApps(api, list.ai, unlisted());
-      // From here on nothing waits: a board that was added meanwhile stays on this device too.
-      const notOnlyHere = unlisted().find((r) => open.rooms.has(r));
-      if (notOnlyHere !== undefined) {
-        // An app that this browser has too can have got a new secret since. Only with that one can the
-        // person close the board for it here.
-        quietly(() => {
-          const mine = new Set(activeApps().map((a) => a.c));
-          const newer = open.read.filter((a) => mine.has(a.c));
-          if (newer.length > 0) changeAiStore((s) => void (s.ai = joinAi(s.ai, newer).ai));
+      // One step: a board that was added meanwhile stays on this device too.
+      await inStorage(() => {
+        const notOnlyHere = unlisted().find((r) => open.rooms.has(r));
+        if (notOnlyHere !== undefined) {
+          // An app that this browser has too can have got a new secret since. Only with that one can the
+          // person close the board for it here.
+          void quietly(() => {
+            const mine = new Set(activeApps().map((a) => a.c));
+            const newer = open.read.filter((a) => mine.has(a.c));
+            if (newer.length > 0) changeAiStore((s) => void (s.ai = joinAi(s.ai, newer).ai));
+          });
+          throw new DeviceError("ai_board_here", { roomId: notOnlyHere });
+        }
+        const listed = new Set(list.ai.map((a) => a.c));
+        const only = [...staying(), ...activeApps().map((a) => a.c).filter((c) => !listed.has(c))];
+        // A board that is here now was not removed: its link in the list gets a new time, so that a removal
+        // which another device made before and has not sent yet gives way.
+        const kept = ownRooms().filter((r) => isShared(list, r, works)).flatMap((room): MyBoard[] => {
+          const link = linkInUse(inList(room.roomId));
+          return link === null ? [] : [{ ...pendingOf(room), l: { [link.role]: [link.at, link.secret] } }];
         });
-        throw new DeviceError("ai_board_here", { roomId: notOnlyHere });
-      }
-      const listed = new Set(list.ai.map((a) => a.c));
-      const only = [...staying(), ...activeApps().map((a) => a.c).filter((c) => !listed.has(c))];
-      // A board that is here now was not removed: its link in the list gets a new time, so that a removal
-      // which another device made before and has not sent yet gives way.
-      const kept = ownRooms().filter((r) => isShared(list, r, works)).flatMap((room): MyBoard[] => {
-        const link = linkInUse(inList(room.roomId));
-        return link === null ? [] : [{ ...pendingOf(room), l: { [link.role]: [link.at, link.secret] } }];
+        mustBeSent(evenUnsent); // another tab can have changed something meanwhile
+        left = leftOf(readCode());
+        beforeForgetting();
+        changeCode((x) => {
+          for (const key of ["next", "nextAt", "ended", "refused", "sending", "unsaved"] as const) delete x[key];
+          Object.assign(x, { id: newId(8), code, saved: true, list, todo: { ...EMPTY, boards: kept }, only });
+        });
+        void quietly(() => settle(code, list, EMPTY, [], [], works)); // else the sync does it, or says why it cannot
       });
-      mustBeSent(evenUnsent); // another tab can have changed something meanwhile
-      left = leftOf(readCode());
-      beforeForgetting();
-      changeCode((x) => {
-        for (const key of ["next", "nextAt", "ended", "refused", "sending"] as const) delete x[key];
-        Object.assign(x, { id: newId(8), code, saved: true, list, todo: { ...EMPTY, boards: kept }, only });
-      });
-      quietly(() => void settle(code, list, EMPTY, [], [], works)); // else the sync does it, or says why it cannot
     }));
     await sync(api).catch(() => undefined); // the code is in use; codeState().problem has the reason
     return left;
@@ -419,23 +420,38 @@ function ownLink(room: DeviceRoom): { roomId: string; secret: string } {
 }
 
 // copyBoards takes the boards of a found list that are not on this device, and nothing else: no code, no
-// AI apps. With a code in use they stay on this device.
-export function copyBoards(found: FoundList): Promise<CodeResult> {
+// AI apps. With a code in use they stay on this device. A board that is here with a link that may do less or was
+// replaced gets the link of the list, like by a sync. Without a code in use nothing but this browser keeps the
+// owner links, so the reminder to save them is on. count: how many boards were added or got a better link.
+export function copyBoards({ list }: FoundList, api = new ApiClient()): Promise<CodeResult<{ count: number }>> {
   return run(() =>
     withCode(async () => {
       const none: CodeStore = { v: 1, id: "", saved: false, list: EMPTY, todo: EMPTY, only: [] };
-      const theirs = settleRooms(none, [], found.list, EMPTY, [], []).rooms;
-      const isNew = (rooms: DeviceRoom[]) => (r: DeviceRoom): boolean => !rooms.some((x) => x.roomId === r.roomId);
-      const s = readCode();
-      if (s !== null) {
-        const ids = theirs.filter(isNew(listRooms())).map((r) => r.roomId);
-        changeCode((x) => (x.only = [...new Set([...x.only, ...ids])]));
+      const better: DeviceRoom[] = [];
+      for (const room of listRooms()) {
+        const other = otherLink(list, room);
+        if (other !== null && (await isBetter(api, room, other.link))) better.push(room);
       }
-      if (!changeRooms((rooms) => [...rooms, ...theirs.filter(isNew(rooms))])) {
-        if (s !== null) quietly(() => changeCode((x) => (x.only = s.only)));
-        throw new DeviceError("code_storage");
-      }
-      return {};
+      return inStorage(() => {
+        const s = readCode();
+        const remind = (r: DeviceRoom): DeviceRoom => (r.role === "owner" && useOf(s) !== "on" ? { ...r, ownerKeyReminderOff: false } : r);
+        let count = 0;
+        for (const { roomId, link } of better) {
+          const room = getRoom(roomId);
+          const other = room?.link === link && otherLink(list, room);
+          if (!other) continue; // another tab was faster
+          if (!updateRoomNow(roomId, remind(takeLink(room, other.board, other.link)))) throw new DeviceError("code_storage");
+          count++;
+        }
+        const here = new Set(listRooms().map((r) => r.roomId));
+        const added = settleRooms(none, [], list, EMPTY, [], []).rooms.filter((r) => !here.has(r.roomId)).map(remind);
+        if (s !== null) changeCode((x) => (x.only = [...new Set([...x.only, ...added.map((r) => r.roomId)])]));
+        if (!changeRooms((rooms) => [...rooms, ...added])) {
+          if (s !== null) void quietly(() => changeCode((x) => (x.only = s.only)));
+          throw new DeviceError("code_storage");
+        }
+        return { count: count + added.length };
+      });
     }),
   );
 }
@@ -455,19 +471,21 @@ export function joinDeviceBoards({ id, onlyHere }: Pick<CodeState, "id" | "onlyH
       const { list: copy } = mustUse(id);
       const staying = (): MyAi[] => activeApps().filter((a) => named.has(a.c) && staysHere(a.c));
       const alive = await aliveApps(api, isEnded() ? EMPTY : copy, staying());
-      const s = mustUse(id);
-      const apps = staying().filter((a) => alive.has(a.c));
-      const rooms = ownRooms().filter((r) => named.has(r.roomId) && s.only.includes(r.roomId));
-      const joining = new Set([...rooms.map((r) => r.roomId), ...apps.map((a) => a.c)]);
-      const others = <T extends { r: string }>(changes: T[]): T[] => changes.filter((x) => !joining.has(x.r));
-      const todo = { ...s.todo, boards: [...others(s.todo.boards), ...rooms.map(pendingOf)], gone: others(s.todo.gone) };
-      if (!isEnded()) {
-        const { list } = applyTodo(s.list, todo, () => true, Date.now());
-        const { ai, full } = joinAi(list.ai, apps);
-        if (full) throw new DeviceError("ai_full");
-        formatMyBoards({ ...list, ai }); // throws list_full
-      }
-      changeCode((x) => void Object.assign(x, { todo, only: s.only.filter((r) => !joining.has(r)) }));
+      await inStorage(() => {
+        const s = mustUse(id);
+        const apps = staying().filter((a) => alive.has(a.c));
+        const rooms = ownRooms().filter((r) => named.has(r.roomId) && s.only.includes(r.roomId));
+        const joining = new Set([...rooms.map((r) => r.roomId), ...apps.map((a) => a.c)]);
+        const others = <T extends { r: string }>(changes: T[]): T[] => changes.filter((x) => !joining.has(x.r));
+        const todo = { ...s.todo, boards: [...others(s.todo.boards), ...rooms.map(pendingOf)], gone: others(s.todo.gone) };
+        if (!isEnded()) {
+          const { list } = applyTodo(s.list, todo, () => true, Date.now());
+          const { ai, full } = joinAi(list.ai, apps);
+          if (full) throw new DeviceError("ai_full");
+          formatMyBoards({ ...list, ai }); // throws list_full
+        }
+        changeCode((x) => void Object.assign(x, { todo, only: s.only.filter((r) => !joining.has(r)) }));
+      });
     });
     if (useOf(readCode()) === "on") await sync(api).catch(() => undefined);
     return {};
@@ -491,12 +509,12 @@ export function stopCode(id: string, { evenUnsent }: { evenUnsent: boolean }, ap
     let left: Left = {};
     mustUse(id);
     await beforeLeaving(evenUnsent, api);
-    await withCode(async () => {
+    await withCode(() => inStorage(() => {
       left = leftOf(mustUse(id));
       mustBeSent(evenUnsent);
       beforeForgetting();
       forgetCode();
-    });
+    }));
     problem = givenUp = null;
     return left;
   });
@@ -517,11 +535,12 @@ function mustBeSent(evenUnsent: boolean): void {
 }
 
 // beforeForgetting ends what goes with the list of the code in use, before this browser forgets the code: what
-// a new code that still waits would do to the AI apps, and the quiet about owner keys that the list kept.
+// a new code that still waits would do to the AI apps, and the quiet about owner keys that the list kept. Only
+// inside inStorage.
 function beforeForgetting(): void {
   const s = readCode();
   if (s?.code === undefined) return;
-  if (s.next !== undefined) quietly(dropNewSecrets);
+  if (s.next !== undefined) void quietly(dropNewSecrets);
   remindOfOwnerKeys(s);
 }
 
@@ -542,8 +561,10 @@ export function deleteList(id: string, api = new ApiClient()): Promise<CodeResul
       const s = mustUse(id);
       if (useOf(s) === "pending") throw new DeviceError("code_pending"); // its request can still arrive
       for (const code of [s.code, s.next]) if (code !== undefined && !isDeleted) isDeleted = await deleteOnServer(api, code);
-      beforeForgetting();
-      forgetCode();
+      await inStorage(() => {
+        beforeForgetting();
+        forgetCode();
+      });
       problem = givenUp = null;
     });
     return isDeleted ? {} : { gone: true as const };
@@ -662,7 +683,8 @@ export function startMyBoards(api = new ApiClient()): () => void {
     if (!running) plan(0, true);
   };
   const onVisible = (): void => {
-    if (!document.hidden && Math.abs(Date.now() - last) >= MIN_PAUSE_MS) plan(0); // abs: the clock can be set back
+    // A change that waits for its sync comes sooner. abs: the clock can be set back.
+    if (!document.hidden && !changed) plan(Math.max(0, MIN_PAUSE_MS - Math.abs(Date.now() - last)));
   };
 
   window.addEventListener(CHANGED, onChange);

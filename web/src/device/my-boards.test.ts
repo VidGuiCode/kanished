@@ -9,7 +9,7 @@ import { openMyBoards, sealMyBoards } from "../crypto/my-boards";
 import type { MyAi, MyBoards } from "../crypto/my-boards";
 import { recordId, sealRecord } from "../crypto/record";
 import { hashSecret, newSecret } from "../crypto/secrets";
-import { FakeLocks, FakeServer } from "../testutil/ai-server";
+import { FakeLocks, FakeServer, watchWrites } from "../testutil/ai-server";
 import type { Fault } from "../testutil/ai-server";
 import { waitUntil } from "../testutil/wait";
 import { renderRoomClosed } from "../views/room-closed";
@@ -87,7 +87,10 @@ async function on<T>(device: Device, work: () => T | Promise<T>): Promise<T> {
   }
 }
 
+let writes: ReturnType<typeof watchWrites>;
+
 beforeEach(() => {
+  writes = watchWrites(() => (navigator.locks === undefined ? undefined : current?.locks));
   vi.useFakeTimers({ toFake: ["Date"], now: T0 });
   server = new FakeServer();
   secrets = new Map();
@@ -97,9 +100,11 @@ beforeEach(() => {
 afterEach(() => {
   current = null;
   vi.restoreAllMocks();
+  writes.stop();
   vi.unstubAllGlobals();
   vi.useRealTimers();
   localStorage.clear();
+  expect(writes.unlocked).toEqual([]); // whatever the test did: no write that another tab can undo
 });
 
 const later = (ms: number): void => void vi.setSystemTime(Date.now() + ms);
@@ -155,13 +160,13 @@ const linkOf = (roomId: string, role: DeviceRole): string =>
   formatLink({ host: location.origin, roomId, key: KEY, secret: secrets.get(roomId)?.[role] ?? newSecret() });
 
 // open opens a board by a link in this browser, as views/room.ts does.
-function open(roomId: string, role: DeviceRole = "owner", name = `Board ${roomId.slice(0, 2)}`): void {
+async function open(roomId: string, role: DeviceRole = "owner", name = `Board ${roomId.slice(0, 2)}`): Promise<void> {
   later(1000);
   const before = getRoom(roomId);
   const link = linkOf(roomId, role);
-  if (before !== null) expect(updateRoom(roomId, { link, role }, true)).toBe(true);
+  if (before !== null) expect(await updateRoom(roomId, { link, role }, true)).toBe(true);
   else {
-    expect(saveRoom({
+    expect(await saveRoom({
       roomId, host: location.origin, link, role, name, memberId: b64u(newSecret().subarray(0, 8)), memberName: role === "view" ? "" : "Ana Maria",
       joined: role !== "view", ownerKeySaved: false, ownerKeyReminderOff: false, addedAt: Date.now(), lastOpenedAt: Date.now(),
     })).toBe(true);
@@ -172,6 +177,7 @@ const secretHere = (roomId: string): string => b64u(parseLink(getRoom(roomId)?.l
 const works = (roomId: string, role: DeviceRole): string => b64u(secrets.get(roomId)?.[role] ?? newSecret());
 
 const sync = () => syncMyBoards(server.client());
+const copy = (found: FoundList) => copyBoards(found, server.client());
 async function must(answer: Promise<{ ok: boolean }>): Promise<void> {
   expect(await answer).toMatchObject({ ok: true });
 }
@@ -208,10 +214,10 @@ async function enter(code: string, evenUnsent = false): Promise<void> {
 async function pair(): Promise<string> {
   for (const r of [A, B, C, D]) await makeRoom(r);
   const code = await on(laptop, async () => {
-    open(A);
-    open(B, "edit");
+    await open(A);
+    await open(B, "edit");
     await must(createCode(server.client()));
-    markCodeSaved(codeState().id);
+    await markCodeSaved(codeState().id);
     return shownCode() ?? "";
   });
   await on(phone, () => enter(code));
@@ -274,15 +280,15 @@ describe("two browsers with one code", () => {
     const code = await pair();
     server.fault = () => "down";
     await on(laptop, async () => {
-      open(C);
-      removeRoom(A);
+      await open(C);
+      await removeRoom(A);
       expect(await sync()).toMatchObject({ ok: false, code: "network" });
       expect(codeState()).toMatchObject({ waiting: 2, problem: { code: "network" } });
       expect(here()).toEqual([B, C]);
     });
     await on(phone, async () => {
-      open(D, "view");
-      updateRoom(B, { name: "Garden" });
+      await open(D, "view");
+      await updateRoom(B, { name: "Garden" });
       await sync();
     });
     heal();
@@ -315,7 +321,7 @@ describe("two browsers with one code", () => {
     const code = await pair();
     await on(laptop, () => open(C));
     during(/PUT/, () => on(phone, async () => {
-      open(D);
+      await open(D);
       await must(sync());
     }));
     await on(laptop, () => must(sync()));
@@ -340,14 +346,14 @@ describe("two browsers with one code", () => {
   it("a change while the list is on its way is not lost", async () => {
     const code = await pair();
     await on(laptop, async () => {
-      open(C);
+      await open(C);
       during(/PUT/, async () => {
-        updateRoom(C, { name: "Later" });
-        open(D);
+        await updateRoom(C, { name: "Later" });
+        await open(D);
       });
       await must(sync());
       expect(codeState().waiting).toBe(2);
-      during(/PUT/, async () => void removeRoom(D)); // opened a moment ago, and that is in the list now
+      during(/PUT/, () => removeRoom(D)); // opened a moment ago, and that is in the list now
       await must(sync());
       expect([codeState().waiting, here()]).toEqual([1, [A, B, C]]);
       await must(sync());
@@ -361,11 +367,11 @@ describe("two browsers with one code", () => {
   it("a change while the first list is on its way is not lost, although nothing noted what is in that", async () => {
     for (const r of [A, B]) await makeRoom(r);
     await on(laptop, async () => {
-      open(A);
-      open(B);
+      await open(A);
+      await open(B);
       during(/POST/, async () => {
-        removeRoom(A);
-        updateRoom(B, { name: "Garden" });
+        await removeRoom(A);
+        await updateRoom(B, { name: "Garden" });
       });
       await must(createCode(server.client()));
       await must(sync());
@@ -378,15 +384,15 @@ describe("two browsers with one code", () => {
   it.each(["conflict", "in between"])("a new name keeps no board that another device removed (%s)", async (how) => {
     const code = await pair();
     await on(phone, async () => {
-      removeRoom(B);
+      await removeRoom(B);
       await must(sync());
     });
     await on(laptop, async () => {
-      const rename = (): boolean => updateRoom(B, { name: "Garden" });
-      open(C);
-      if (how === "in between") during(/PUT/, async () => void rename());
+      const rename = (): Promise<boolean> => updateRoom(B, { name: "Garden" });
+      await open(C);
+      if (how === "in between") during(/PUT/, rename);
       else {
-        rename();
+        await rename();
         breakOnce(/PUT/, { status: 409, code: "conflict" });
       }
       await must(sync());
@@ -400,7 +406,7 @@ describe("two browsers with one code", () => {
     await pair();
     await on(laptop, async () => {
       if (!locks) vi.stubGlobal("navigator", {});
-      open(C);
+      await open(C);
       expect(await asked(() => Promise.all([sync(), sync()]))).toEqual(["GET /my-boards", "PUT /my-boards", "GET /my-boards"]);
     });
   });
@@ -409,8 +415,8 @@ describe("two browsers with one code", () => {
     "an answer that does not arrive (%j) loses no change and ends calm", async (fault) => {
       const code = await pair();
       await on(laptop, async () => {
-        open(C);
-        removeRoom(A);
+        await open(C);
+        await removeRoom(A);
         breakOnce(/PUT/, fault);
         await must(sync());
         await server.arrive();
@@ -433,38 +439,38 @@ describe("two browsers with one code", () => {
   it("after an answer that got lost the newest thing that the person did on this device wins", async () => {
     const code = await pair();
     await on(laptop, async () => {
-      open(C);
+      await open(C);
       loseAnswer(/PUT/);
       expect(await sync()).toMatchObject({ ok: false, code: "network" });
-      removeRoom(C);
+      await removeRoom(C);
       heal();
       await must(sync());
       expect([here(), readCode()?.sending]).toEqual([[A, B], undefined]);
 
-      updateRoom(B, { name: "Gardn" });
+      await updateRoom(B, { name: "Gardn" });
       loseAnswer(/PUT/);
       await sync();
-      updateRoom(B, { name: "Garden" });
+      await updateRoom(B, { name: "Garden" });
       heal();
       await must(sync());
       expect(getRoom(B)?.name).toBe("Garden");
 
       // The removal comes while the list is read again.
-      open(D);
+      await open(D);
       breakOnce(/PUT/, "lost");
-      during(/PUT/, async () => during(/GET/, async () => void removeRoom(D)));
+      during(/PUT/, async () => during(/GET/, () => removeRoom(D)));
       await must(sync());
       await must(sync());
       expect(here()).toEqual([A, B]);
 
       // Two answers in a row.
-      open(C);
+      await open(C);
       loseAnswer(/PUT/);
       await sync();
-      updateRoom(C, { name: "One" });
+      await updateRoom(C, { name: "One" });
       loseAnswer(/PUT/);
       await sync();
-      removeRoom(C);
+      await removeRoom(C);
       heal();
       await must(sync());
       expect(here()).toEqual([A, B]);
@@ -477,12 +483,12 @@ describe("two browsers with one code", () => {
   it("the same for the answer to the first list", async () => {
     for (const r of [A, B]) await makeRoom(r);
     await on(laptop, async () => {
-      open(A);
-      open(B);
+      await open(A);
+      await open(B);
       loseAnswer(/POST/);
       expect(await createCode(server.client())).toMatchObject({ ok: false, code: "network" });
       expect(codeState().state).toBe("pending");
-      removeRoom(A);
+      await removeRoom(A);
       heal();
       await must(sync());
       expect([here(), await listed(shownCode())]).toEqual([[B], [B]]);
@@ -492,18 +498,18 @@ describe("two browsers with one code", () => {
   it("a removal after a lost answer still gives way to another device that opened the board since", async () => {
     const code = await pair();
     await on(laptop, async () => {
-      open(C);
+      await open(C);
       loseAnswer(/PUT/);
       await sync();
       heal();
     });
     await on(phone, async () => {
       await must(sync());
-      open(C);
+      await open(C);
       await must(sync());
     });
     await on(laptop, async () => {
-      removeRoom(C);
+      await removeRoom(C);
       await must(sync());
       expect(here()).toEqual([A, B, C]);
     });
@@ -515,7 +521,7 @@ describe("two browsers with one code", () => {
     for (const [i, fault] of (["closed", "closed-late"] as const).entries()) {
       const roomId = [C, D][i] ?? "";
       await on(laptop, async () => {
-        open(roomId);
+        await open(roomId);
         breakOnce(/PUT/, fault);
         const closed = new Promise<void>((done) => (server.onClosed = done));
         void sync();
@@ -553,7 +559,7 @@ describe("what the server has is not what it should be", () => {
     for (const list of blobs) {
       server.lists.set(hash, { version: 9, list });
       await on(laptop, async () => {
-        updateRoom(A, { name: `n${blobs.indexOf(list)}` });
+        await updateRoom(A, { name: `n${blobs.indexOf(list)}` });
         const before = read();
         expect(await asked(async () => expect(await sync()).toMatchObject({ ok: false, code: "list_newer" }))).toEqual(["GET /my-boards"]);
         expect(read()).toEqual(before);
@@ -567,8 +573,8 @@ describe("what the server has is not what it should be", () => {
     const code = await pair();
     const backup = server.backup();
     await on(laptop, async () => {
-      open(C);
-      removeRoom(B);
+      await open(C);
+      await removeRoom(B);
       await must(sync());
     });
     server.restore(backup);
@@ -594,11 +600,11 @@ describe("what the server has is not what it should be", () => {
     const more = Array.from({ length: 198 }, (_, i) => ({ r: b64u(new Uint8Array(16).fill(2).fill(i, 3, 4)), k: b64u(KEY), l: { edit: [T0, b64u(newSecret())] as [number, string] } }));
     await put(code, { ...list, boards: [...list.boards, ...more] });
     await on(laptop, async () => {
-      open(C);
+      await open(C);
       expect(await asked(async () => expect(await sync()).toMatchObject({ ok: false, code: "list_full" }))).toEqual(["GET /my-boards"]);
       expect(codeState()).toMatchObject({ boards: 200, waiting: 1, problem: { code: "list_full" } });
       expect(here()).toHaveLength(201);
-      removeRoom(B);
+      await removeRoom(B);
       await must(sync());
       expect(codeState()).toMatchObject({ boards: 200, waiting: 0, problem: null });
     });
@@ -611,7 +617,7 @@ describe("links", () => {
     const code = await pair();
     const member = await on(phone, () => getRoom(B)?.memberId);
     await on(laptop, async () => {
-      open(B); // the owner link
+      await open(B); // the owner link
       await must(sync());
     });
     const requests = await asked(() => on(phone, async () => {
@@ -621,7 +627,7 @@ describe("links", () => {
     expect(requests).toEqual(["GET /my-boards", `GET /rooms/${B}`]);
 
     await on(laptop, async () => {
-      open(C, "edit");
+      await open(C, "edit");
       await must(sync());
     });
     await on(phone, () => must(sync()));
@@ -632,6 +638,27 @@ describe("links", () => {
       // An owner link cannot be reset, so the server is not even asked for another one.
       expect(await asked(async () => (await sync(), await sync()))).toEqual(["GET /my-boards", `GET /rooms/${C}`, "GET /my-boards"]);
       expect([secretHere(B), secretHere(C)]).toEqual([works(B, "owner"), works(C, "edit")]);
+    });
+  });
+
+  it("a better link of a sync brings the name and the member of the browser that joined with it", async () => {
+    const code = await pair();
+    const tablet = new Device();
+    await on(tablet, async () => {
+      await open(C, "view");
+      await enter(code);
+      await must(joinDeviceBoards(codeState(), server.client()));
+      expect(getRoom(C)).toMatchObject({ role: "view", joined: false, memberName: "" });
+    });
+    const member = await on(laptop, async () => {
+      await open(C, "edit"); // and joins with a name
+      await must(sync());
+      return getRoom(C)?.memberId;
+    });
+    await on(tablet, async () => {
+      await must(sync());
+      expect(getRoom(C)).toMatchObject({ role: "edit", joined: true, memberName: "Ana Maria", memberId: member });
+      expect(secretHere(C)).toBe(works(C, "edit"));
     });
   });
 
@@ -676,7 +703,7 @@ describe("links", () => {
 
     breakOn(/rooms/, { status: 500, code: "internal" });
     await on(phone, async () => {
-      open(D);
+      await open(D);
       await must(sync());
       expect(codeState().waiting).toBe(1); // nobody knows: this board waits, the other one does not
     });
@@ -696,7 +723,7 @@ describe("links", () => {
     await reset(B, "edit");
     const tablet = new Device();
     const requests = await on(tablet, async () => {
-      open(B, "view");
+      await open(B, "view");
       return asked(async () => {
         await enter(code);
         expect([isOnlyHere(B), boardKept(B), codeState().waiting, getRoom(B)?.role, secretHere(B)]).toEqual([false, "yes", 0, "view", works(B, "view")]);
@@ -763,13 +790,13 @@ describe("links", () => {
     const code = await pair();
     const tablet = new Device();
     await on(tablet, async () => {
-      open(C, "edit");
+      await open(C, "edit");
       await enter(code);
       expect(isOnlyHere(C)).toBe(true);
     });
     await reset(C, "edit");
     await on(phone, async () => {
-      open(C, "edit");
+      await open(C, "edit");
       await must(sync());
     });
     await on(tablet, async () => {
@@ -787,11 +814,11 @@ describe("links", () => {
     const code = await pair();
     const tablet = new Device();
     await on(tablet, async () => {
-      open(C, "edit");
+      await open(C, "edit");
       if (when === "only here") await enter(code);
     });
     await on(phone, async () => {
-      open(C, "view");
+      await open(C, "view");
       await must(sync());
     });
     await reset(C, "edit");
@@ -814,7 +841,7 @@ describe("links", () => {
   it("the same when this browser could not save the rooms while the code was entered", async () => {
     const code = await pair();
     await on(phone, async () => {
-      open(C, "view");
+      await open(C, "view");
       await must(sync());
     });
     const tablet = new Device();
@@ -837,7 +864,7 @@ describe("links", () => {
   it.each([["works", true], ["is refused", false]])("a link of a higher role that nothing noted is asked for before it is sent, and it %s", async (_, good) => {
     const code = await pair();
     await on(laptop, async () => {
-      open(C, "view");
+      await open(C, "view");
       await must(sync());
       const link = linkOf(C, "edit");
       if (!good) await reset(C, "edit");
@@ -855,11 +882,11 @@ describe("links", () => {
   it.each(["edit", "owner"] as const)("a board that is only here stays so while its link may do more than the one of the list: %s", async (role) => {
     const code = await pair();
     await on(phone, async () => {
-      open(C, "view");
+      await open(C, "view");
       await must(sync());
     });
     await on(new Device(), async () => {
-      open(C, role);
+      await open(C, role);
       const requests = await asked(async () => {
         await enter(code);
         await must(sync());
@@ -875,12 +902,12 @@ describe("links", () => {
   it("a board that is only here stays so while its link works; that is asked once", async () => {
     const code = await pair();
     await on(phone, async () => {
-      open(C, "edit");
+      await open(C, "edit");
       await must(sync());
     });
     await reset(C, "edit");
     await on(new Device(), async () => {
-      open(C, "edit");
+      await open(C, "edit");
       await enter(code);
       await must(sync());
       expect(await asked(() => must(sync()))).toEqual(["GET /my-boards"]);
@@ -892,7 +919,7 @@ describe("links", () => {
     await pair();
     await reset(B, "edit");
     await on(phone, async () => {
-      open(B, "edit");
+      await open(B, "edit");
       await must(sync());
     });
     await on(laptop, async () => {
@@ -902,7 +929,7 @@ describe("links", () => {
       expect(secretHere(B)).not.toBe(works(B, "edit"));
     });
     await on(phone, async () => {
-      removeRoom(B);
+      await removeRoom(B);
       await must(sync());
     });
     await on(laptop, async () => {
@@ -921,11 +948,11 @@ describe("links", () => {
       changeRooms((rooms) => rooms.map((r) => (r.roomId === B ? { ...r, link: dead } : r)));
     });
     await on(phone, async () => {
-      removeRoom(B);
+      await removeRoom(B);
       await must(sync());
     });
     await on(laptop, async () => {
-      open(C);
+      await open(C);
       breakOnce(/PUT/, { status: 503, code: "storage_unavailable" });
       await must(sync());
       expect([here(), readCode()?.only]).toEqual([[A, C], []]);
@@ -949,7 +976,7 @@ describe("linkFromList", () => {
     const old = works(B, "edit");
     await reset(B, "edit");
     await on(laptop, async () => {
-      open(B, "edit");
+      await open(B, "edit");
       await must(sync());
     });
     await on(phone, async () => {
@@ -1075,6 +1102,8 @@ describe("the page that says that a link was replaced", () => {
     await Promise.resolve();
     await Promise.resolve();
   }
+  // gone waits until the page has removed the board and left, n times since the test began.
+  const gone = (n = 1): Promise<void> => waitUntil(() => opened.length === n, "the way out");
   const failed = (roomId: string, secret: string) =>
     linkFromList({ host: location.origin, roomId, key: KEY, secret: fromB64u(secret) }, server.client());
   beforeEach(() => void opened.splice(0));
@@ -1085,13 +1114,13 @@ describe("the page that says that a link was replaced", () => {
     const tablet = new Device();
     const old = works(C, "edit");
     await on(tablet, async () => {
-      open(C, "edit");
+      await open(C, "edit");
       await enter(code);
       expect(isOnlyHere(C)).toBe(true);
     });
     await reset(C, "edit");
     await on(phone, async () => {
-      open(C, "edit");
+      await open(C, "edit");
       await must(sync());
     });
     return { code, tablet, old };
@@ -1116,6 +1145,7 @@ describe("the page that says that a link was replaced", () => {
       heal();
       await must(sync());
       remove.click();
+      await gone();
       expect([opened, here(), secretHere(C)]).toEqual([[`/r/${C}`], [A, B, C], works(C, "edit")]);
       await must(sync());
     });
@@ -1127,7 +1157,7 @@ describe("the page that says that a link was replaced", () => {
     const old = works(B, "edit");
     await reset(B, "edit");
     await on(laptop, async () => {
-      open(B, "edit");
+      await open(B, "edit");
       await must(sync());
     });
     await on(phone, async () => {
@@ -1136,6 +1166,7 @@ describe("the page that says that a link was replaced", () => {
       const changed = vi.fn();
       const stop = watchMyBoards(changed);
       page(B, old).click();
+      await gone();
       stop();
       expect([opened, here(), codeState().waiting]).toEqual([["/"], [A], 0]);
       expect(changed).toHaveBeenCalledTimes(1); // so the sync comes in a second
@@ -1151,7 +1182,7 @@ describe("the page that says that a link was replaced", () => {
     const old = { [B]: works(B, "edit"), [C]: works(C, "edit") };
     const tablet = new Device();
     await on(tablet, async () => {
-      open(C, "edit");
+      await open(C, "edit");
       await enter(code);
     });
     await reset(C, "edit");
@@ -1160,6 +1191,7 @@ describe("the page that says that a link was replaced", () => {
       const remove = page(C, old[C] ?? "");
       remove.click();
       remove.click(); // there is nothing any more
+      await gone(2);
       expect([here(), codeState().waiting]).toEqual([[A, B], 0]);
     });
     await reset(B, "edit");
@@ -1176,9 +1208,9 @@ describe("the page that says that a link was replaced", () => {
   // viewAndEdit gives both browsers board C by its view link and its join link, and then replaces that one.
   async function viewAndEdit(): Promise<{ code: string; old: string }> {
     const code = await pair();
-    await on(phone, () => {
-      open(C, "view");
-      open(C, "edit");
+    await on(phone, async () => {
+      await open(C, "view");
+      await open(C, "edit");
     });
     await calm();
     const old = works(C, "edit");
@@ -1191,6 +1223,7 @@ describe("the page that says that a link was replaced", () => {
     const { code, old } = await viewAndEdit();
     await on(laptop, async () => {
       page(C, old).click();
+      await gone();
       expect([opened, here(), codeState().waiting]).toEqual([["/"], [A, B], 1]);
       await must(sync());
       expect([here(), getRoom(C)?.role, secretHere(C), codeState().waiting]).toEqual([[A, B, C], "view", works(C, "view"), 0]);
@@ -1237,7 +1270,7 @@ describe("the page that says that a link was replaced", () => {
   it("does not bring back a board that another device removed meanwhile", async () => {
     const { code, old } = await viewAndEdit();
     await on(phone, async () => {
-      removeRoom(C);
+      await removeRoom(C);
       await must(sync());
     });
     await on(laptop, () => page(C, old).click());
@@ -1249,9 +1282,9 @@ describe("the page that says that a link was replaced", () => {
   it("does not send a dead link that was not in the list yet", async () => {
     const code = await pair();
     await on(laptop, async () => {
-      open(C, "view");
+      await open(C, "view");
       await must(sync());
-      open(C, "edit");
+      await open(C, "edit");
       const old = works(C, "edit");
       await reset(C, "edit");
       page(C, old).click();
@@ -1264,8 +1297,8 @@ describe("the page that says that a link was replaced", () => {
   it("removes a board whose owner link in the list is the refused one, because that is never emptied", async () => {
     const code = await pair();
     await on(laptop, async () => {
-      open(C, "edit");
-      open(C);
+      await open(C, "edit");
+      await open(C);
       await must(sync());
       page(C, works(C, "owner"), "Garden").click();
       await yes();
@@ -1282,6 +1315,7 @@ describe("the page that says that a link was replaced", () => {
       expect(await failed(C, old)).toBeNull();
       expect(isOnlyHere(C)).toBe(true);
       page(C, old).click();
+      await gone();
       expect([here(), isOnlyHere(C)]).toEqual([[A, B], false]);
       heal();
       await must(sync());
@@ -1292,11 +1326,11 @@ describe("the page that says that a link was replaced", () => {
   it("does not come for a board that is only here when its link worked at an earlier sync of the page", async () => {
     const code = await pair();
     await on(phone, async () => {
-      open(C, "view");
+      await open(C, "view");
       await must(sync());
     });
     await on(new Device(), async () => {
-      open(C, "edit");
+      await open(C, "edit");
       await enter(code);
       expect(await asked(() => must(sync()))).toEqual(["GET /my-boards"]); // the answer is remembered
       expect(isOnlyHere(C)).toBe(true);
@@ -1311,14 +1345,14 @@ describe("the page that says that a link was replaced", () => {
   async function twice(view: boolean): Promise<{ code: string; tablet: Device; old: string }> {
     const code = await pair();
     await on(phone, async () => {
-      if (view) open(C, "view");
-      open(C, "edit");
+      if (view) await open(C, "view");
+      await open(C, "edit");
       await must(sync());
     });
     await reset(C, "edit");
     const tablet = new Device();
     await on(tablet, async () => {
-      open(C, "edit");
+      await open(C, "edit");
       await enter(code);
       expect(isOnlyHere(C)).toBe(true);
     });
@@ -1367,8 +1401,8 @@ describe("the first code", () => {
   });
 
   it("is on the server before it is shown, and asks to be saved", async () => {
-    open(A);
-    open(B, "view");
+    await open(A);
+    await open(B, "view");
     during(/POST/, async () => expect([codeState().state, shownCode()]).toEqual(["pending", null]));
     await must(create());
     const code = shownCode();
@@ -1376,7 +1410,7 @@ describe("the first code", () => {
     expect(await listed(code)).toEqual([A, B]);
     expect(codeState()).toMatchObject({ state: "on", saved: false, boards: 2, waiting: 0 });
     expect(boardKept(A)).toBe("no");
-    expect(markCodeSaved(codeState().id)).toEqual({ ok: true });
+    expect(await markCodeSaved(codeState().id)).toEqual({ ok: true });
     expect([codeState().saved, boardKept(A)]).toEqual([true, "yes"]);
     server.fault = () => "down";
     expect(await asked(() => must(create()))).toEqual([]); // there is one already
@@ -1384,9 +1418,9 @@ describe("the first code", () => {
   });
 
   it("shows the server the person's own boards first, and goes on when a link does not work any more", async () => {
-    open(A);
-    open(B, "view");
-    open(C);
+    await open(A);
+    await open(B, "view");
+    await open(C);
     server.rooms.delete(C);
     const sent = server.sent.length;
     await must(create());
@@ -1394,10 +1428,36 @@ describe("the first code", () => {
     expect(proofs).toEqual([C, A]);
   });
 
+  it("a board that had too many new lists today is no reason against the next one", async () => {
+    await open(A);
+    await open(B, "edit");
+    await open(C, "view");
+    server.rooms.delete(B); // a board that does not work in between changes nothing
+    const limit: Fault = { status: 429, code: "rate_limited", message: "Try again in 1 hour." };
+    let proofs = 0;
+    server.fault = (r) => (/POST/.test(r) && ++proofs === 1 ? limit : undefined);
+    expect(await asked(() => must(create()))).toHaveLength(3);
+    expect([codeState().state, await listed(shownCode())]).toEqual(["on", [A, B, C]]);
+  });
+
+  it("too many new lists are said only when no board of this browser can make one", async () => {
+    await open(A);
+    await open(B, "edit");
+    server.rooms.delete(B);
+    const limit: Fault = { status: 429, code: "rate_limited", message: "Try again in 1 hour." };
+    let proofs = 0;
+    server.fault = (r) => (/POST/.test(r) && ++proofs === 1 ? limit : undefined);
+    expect(await create()).toMatchObject({ ok: false, code: "rate_limited", message: "Try again in 1 hour." });
+    expect([proofs, codeState().state]).toEqual([2, "off"]);
+    heal();
+    await must(create()); // later
+    expect(await listed(shownCode())).toEqual([A, B]);
+  });
+
   it("gives up after 5 boards that do not work", async () => {
     for (let i = 10; i < 17; i++) {
       await makeRoom(id(i));
-      open(id(i));
+      await open(id(i));
       server.rooms.delete(id(i));
     }
     expect(await asked(async () => expect(await create()).toMatchObject({ ok: false, code: "code_no_board" }))).toHaveLength(5);
@@ -1405,7 +1465,7 @@ describe("the first code", () => {
   });
 
   it.each<Fault>(["lost", "late", "short", "down", { status: 502, code: "bad_response", done: true }])("is one code when the answer does not arrive: %j", async (fault) => {
-    open(A);
+    await open(A);
     breakOnce(/POST/, fault);
     await must(create());
     await server.arrive();
@@ -1414,13 +1474,13 @@ describe("the first code", () => {
   });
 
   it.each<Fault>(["closed", "closed-late"])("a tab closed in the request (%j): the next visit finishes it", async (fault) => {
-    open(A);
+    await open(A);
     breakOnce(/POST/, fault);
     const closed = new Promise<void>((done) => (server.onClosed = done));
     void create();
     await closed;
     laptop.locks.closeTab();
-    open(B);
+    await open(B);
     expect(codeState()).toMatchObject({ state: "pending", saved: false });
     await must(sync());
     expect(codeState()).toMatchObject({ state: "on", saved: false, waiting: 0 });
@@ -1429,7 +1489,7 @@ describe("the first code", () => {
   });
 
   it("without the server it stays pending, and pressing again goes on with the same code", async () => {
-    open(A);
+    await open(A);
     server.fault = () => "down";
     expect(await create()).toMatchObject({ ok: false, code: "network" });
     const next = readCode()?.next;
@@ -1441,7 +1501,7 @@ describe("the first code", () => {
   });
 
   it("that is given up leaves the new secrets that an earlier code still has to bring", async () => {
-    open(A);
+    await open(A);
     planNewSecrets([app(1)]);
     server.fault = () => "down";
     expect(await create()).toMatchObject({ ok: false, code: "network" });
@@ -1450,7 +1510,7 @@ describe("the first code", () => {
   });
 
   it("that the server refuses in the sync of another tab: this tab says that it is not saved", async () => {
-    open(A);
+    await open(A);
     // The same browser, another page: it has its own memory.
     vi.resetModules();
     const other = await import("./my-boards");
@@ -1471,14 +1531,14 @@ describe("the first code", () => {
     const request = laptop.locks.request.bind(laptop.locks);
     let n = 0;
     vi.spyOn(laptop.locks, "request").mockImplementation(async (...args) => {
-      if (++n === 2) await theirSync(); // just before the sync of createCode
+      if (args[0] === "kanished.code" && ++n === 2) await theirSync(); // just before the sync of createCode
       return request(...args);
     });
     expect(await create()).toMatchObject({ ok: false, code: "code_not_saved" });
   });
 
   it("pressed twice makes one", async () => {
-    open(A);
+    await open(A);
     await Promise.all([must(create()), must(create())]);
     expect(server.lists.size).toBe(1);
     expect(shownCode()).not.toBeNull();
@@ -1489,7 +1549,7 @@ describe("the first code", () => {
     [{ status: 403, code: "record_limit_reached" }, { code: "record_limit_reached" }],
     [{ status: 507, code: "storage_full" }, { code: "storage_full" }],
   ])("that the server refuses is forgotten: %j", async (fault, want) => {
-    open(A);
+    await open(A);
     breakOn(/POST/, fault);
     expect(await create()).toMatchObject({ ok: false, ...want });
     expect([codeState().state, localStorage.getItem(CODE_KEY), here()]).toEqual(["off", null, [A]]);
@@ -1502,7 +1562,7 @@ describe("the first code", () => {
   });
 
   it("is not sent when it cannot be stored", async () => {
-    open(A);
+    await open(A);
     failWrites(CODE_KEY);
     expect(await asked(async () => expect(await create()).toMatchObject({ ok: false, code: "code_storage" }))).toEqual([]);
     failWrites(CODE_KEY, 1); // the time of the request cannot be stored
@@ -1530,7 +1590,7 @@ describe("a new code", () => {
       expect(read()).toEqual(before);
       const made = await prepare();
       const { code } = made;
-      open(C); // sent with it
+      await open(C); // sent with it
       await must(use(made));
       expect([shownCode(), codeState().saved, codeState().changing, codeState().waiting]).toEqual([code, true, false, 0]);
       expect(await listed(code)).toEqual([A, B, C]);
@@ -1570,7 +1630,7 @@ describe("a new code", () => {
       laptop.locks.closeTab();
       expect(codeState()).toMatchObject({ state: "on", changing: true });
       expect([shownCode() === code, sentCode()]).toEqual([false, code]); // the page can show both
-      open(C);
+      await open(C);
       await must(sync());
       expect([shownCode(), sentCode(), codeState().changing]).toEqual([code, null, false]);
       expect(await listed(code)).toEqual([A, B, C]);
@@ -1599,15 +1659,15 @@ describe("a new code", () => {
       const made = await prepare();
       const { code } = made;
       breakOn(/POST/, { status: 429, code: "rate_limited", retryAfter: 86_000 });
-      open(C);
+      await open(C);
       expect(await use(made)).toMatchObject({ ok: false, code: "rate_limited", retryAfter: 86_000 });
       expect([shownCode(), boardKept(C)]).toEqual([old, "yes"]);
       expect(codeState()).toMatchObject({ changing: true, waiting: 1, problem: { code: "rate_limited" } });
       await on(phone, async () => {
         await must(sync());
         expect(here()).toEqual([A, B, C]);
-        open(D);
-        removeRoom(A);
+        await open(D);
+        await removeRoom(A);
         await must(sync());
       });
       expect(await asked(() => must(sync()))).toEqual(["GET /my-boards", "POST /my-boards/code"]);
@@ -1615,7 +1675,7 @@ describe("a new code", () => {
 
       // A refusal of the list itself does not say anything about the new code.
       server.fault = (r) => (r.startsWith("GET") ? undefined : { status: r.startsWith("PUT") ? 507 : 429, code: "storage_full" });
-      updateRoom(B, { name: "Garden" });
+      await updateRoom(B, { name: "Garden" });
       expect(await sync()).toMatchObject({ ok: false, code: "storage_full" });
       expect(codeState()).toMatchObject({ changing: true, refused: null, waiting: 2 });
       heal();
@@ -1761,7 +1821,7 @@ describe("a new code", () => {
       expect(await use(await prepare())).toMatchObject({ ok: false, code: "bad_request" });
       expect([shownCode(), codeState().changing, codeState().refused]).toEqual([old, false, "The server did not accept this request."]);
       heal();
-      open(C);
+      await open(C);
       await must(sync());
       expect(await listed(old)).toEqual([A, B, C]);
       const made = await prepare();
@@ -1815,12 +1875,12 @@ describe("a list that the server does not have any more", () => {
     server.lists.delete(hash);
     if (status === 410) server.retired.add(hash);
     await on(laptop, async () => {
-      open(C);
+      await open(C);
       changeCode((s) => Object.assign(s, { only: [C], todo: EMPTY }));
       expect(await sync()).toMatchObject({ ok: false, code: "code_ended" });
       expect([codeState().state, here()]).toEqual(["ended", [A, B, C]]);
       expect(await asked(async () => (await sync(), await stopSchedule()))).toEqual([]);
-      updateRoom(A, { name: "Renamed" });
+      await updateRoom(A, { name: "Renamed" });
       await must(createCode(server.client()));
       expect(shownCode()).not.toBe(old);
       const list = await listOf(shownCode());
@@ -1829,14 +1889,56 @@ describe("a list that the server does not have any more", () => {
     });
   });
 
+  it.each(["a new code", "another code"])("a code that the person had not saved stays readable until %s is in use", async (what) => {
+    const other = await on(phone, async () => {
+      await makeRoom(D);
+      await open(D);
+      await must(createCode(server.client()));
+      return shownCode() ?? "";
+    });
+    await on(laptop, async () => {
+      await makeRoom(A);
+      await open(A);
+      await must(createCode(server.client()));
+      const code = shownCode();
+      const lists = server.backup();
+      server.lists.clear();
+      expect(await sync()).toMatchObject({ ok: false, code: "code_ended" });
+      expect([codeState().state, codeState().saved, shownCode()]).toEqual(["ended", false, code]);
+      // The code still opens the list when the server has it again.
+      server.restore(lists);
+      expect(await lookUpCode(code ?? "", server.client())).toMatchObject({ ok: true });
+      server.lists.delete((await keys(code ?? "")).hash);
+
+      breakOn(/POST/, { status: 507, code: "storage_full" });
+      expect(await createCode(server.client())).toMatchObject({ ok: false, code: "storage_full" });
+      expect([codeState().state, shownCode()]).toEqual(["ended", code]);
+      heal();
+      if (what === "a new code") await must(createCode(server.client()));
+      else await enter(other);
+      expect(shownCode()).not.toBe(code);
+      expect(localStorage.getItem(CODE_KEY)).not.toContain(code);
+    });
+  });
+
+  it("a code that the person had saved is not kept", async () => {
+    const code = await pair();
+    server.lists.clear();
+    await on(laptop, async () => {
+      expect(await sync()).toMatchObject({ ok: false, code: "code_ended" });
+      expect([codeState().state, shownCode()]).toEqual(["ended", null]);
+      expect(localStorage.getItem(CODE_KEY)).not.toContain(code);
+    });
+  });
+
   it("has no boards, is not saved, and nothing waits for it", async () => {
     await pair();
     const tablet = new Device();
     const code = await on(laptop, () => shownCode() ?? "");
     await on(tablet, async () => {
-      open(C);
+      await open(C);
       await enter(code);
-      updateRoom(A, { name: "Renamed" });
+      await updateRoom(A, { name: "Renamed" });
     });
     await on(laptop, () => must(deleteList(codeState().id, server.client())));
     await on(tablet, async () => {
@@ -1860,7 +1962,7 @@ describe("a list that the server does not have any more", () => {
     const code = await pair();
     const tablet = new Device();
     await on(tablet, async () => {
-      open(C);
+      await open(C);
       await enter(code);
     });
     await on(laptop, () => must(deleteList(codeState().id, server.client())));
@@ -1897,12 +1999,12 @@ describe("a list that the server does not have any more", () => {
     const code = await pair();
     const tablet = new Device();
     await on(tablet, async () => {
-      open(B, "owner");
+      await open(B, "owner");
       addApp(app(1), A);
       await enter(code);
       await must(joinDeviceBoards(codeState(), server.client()));
       changeCode((s) => (s.only = [B, app(1).c])); // as after a removal of what the list has too
-      removeRoom(B);
+      await removeRoom(B);
       changeAiStore((s) => (s.ai = []));
     });
     await on(laptop, () => must(deleteList(codeState().id, server.client())));
@@ -1948,7 +2050,7 @@ describe("entering a code", () => {
     await on(laptop, () => updateRoom(A, { name: "Alpha" }));
     await on(laptop, sync);
     await on(other, async () => {
-      open(C);
+      await open(C);
       const before = read();
       expect(await lookUpCode("nonsense", server.client())).toMatchObject({ ok: false, code: "bad_code" });
       expect(await lookUpCode(await formatCode(newCode()), server.client())).toMatchObject({ ok: false, code: "code_unknown" });
@@ -1962,17 +2064,17 @@ describe("entering a code", () => {
     const code = await pair();
     const tablet = new Device();
     await on(tablet, async () => {
-      open(C, "owner", "Private");
+      await open(C, "owner", "Private");
       const start = server.sent.length;
       await enter(code);
       expect(here()).toEqual([A, B, C]);
       expect(codeState()).toMatchObject({ boards: 2, waiting: 0, onlyHere: { boards: [{ id: C, name: "Private" }], apps: [] } });
       expect([isOnlyHere(C), boardKept(C), isOnlyHere(A)]).toEqual([true, "no", false]);
-      updateRoom(C, { name: "Still private" });
+      await updateRoom(C, { name: "Still private" });
       await must(sync());
       expect(server.sent.slice(start).some((t) => t.includes(C) || t.includes(works(C, "owner")))).toBe(false);
       expect(await listed(code)).toEqual([A, B]);
-      open(D); // added later: joins
+      await open(D); // added later: joins
       await must(sync());
       expect(await listed(code)).toEqual([A, B, D]);
 
@@ -1990,11 +2092,11 @@ describe("entering a code", () => {
     const code = await pair();
     const tablet = new Device();
     await on(laptop, async () => {
-      removeRoom(A);
+      await removeRoom(A);
       await must(sync());
     });
     await on(tablet, async () => {
-      open(A);
+      await open(A);
       await enter(code);
       expect([here(), codeState().onlyHere.boards.length]).toEqual([[A, B], 1]);
       await must(joinDeviceBoards(codeState(), server.client()));
@@ -2008,7 +2110,7 @@ describe("entering a code", () => {
     const code = await pair();
     const tablet = new Device();
     await on(tablet, async () => {
-      open(B, "owner");
+      await open(B, "owner");
       await enter(code);
       expect([getRoom(B)?.role, isOnlyHere(B)]).toEqual(["owner", true]);
       expect((await listOf(code)).boards.find((b) => b.r === B)?.l.owner).toBeUndefined();
@@ -2024,7 +2126,7 @@ describe("entering a code", () => {
     await on(refusedHere, () => open(B, "edit"));
     await reset(B, "edit");
     await on(laptop, async () => {
-      open(B, "edit");
+      await open(B, "edit");
       await must(sync());
     });
     await on(refusedHere, async () => {
@@ -2033,7 +2135,7 @@ describe("entering a code", () => {
     });
     await reset(B, "edit"); // now the list is behind
     await on(worksHere, async () => {
-      open(B, "edit");
+      await open(B, "edit");
       await enter(code);
       expect([isOnlyHere(B), secretHere(B)]).toEqual([true, works(B, "edit")]);
     });
@@ -2042,7 +2144,7 @@ describe("entering a code", () => {
   it("the code of this browser again is only a sync, and keeps what waits", async () => {
     const code = await pair();
     await on(laptop, async () => {
-      open(C);
+      await open(C);
       server.fault = () => "down";
       expect(await lookUpCode(code, server.client())).toMatchObject({ ok: false, code: "network" });
       expect(codeState().waiting).toBe(1);
@@ -2056,15 +2158,15 @@ describe("entering a code", () => {
     const code = await pair();
     const tablet = new Device();
     await on(tablet, async () => {
-      open(C);
+      await open(C);
       const found = await look(code); // two tabs show the same question
       await must(useCode(found, { evenUnsent: false }, server.client()));
       await must(joinDeviceBoards(codeState(), server.client()));
       const { id: list } = codeState();
       expect(await asked(() => must(useCode(found, { evenUnsent: false }, server.client())))).toEqual(["GET /my-boards"]);
       expect(codeState()).toMatchObject({ id: list, waiting: 0, onlyHere: { boards: [], apps: [] } });
-      updateRoom(C, { name: "Garden" });
-      removeRoom(A);
+      await updateRoom(C, { name: "Garden" });
+      await removeRoom(A);
       await must(sync());
     });
     expect((await listOf(code)).boards.find((b) => b.r === C)?.n?.[1]).toBe("Garden");
@@ -2080,7 +2182,7 @@ describe("entering a code", () => {
       during(/GET .my-boards/, async () => { // the first tab reads the list again before it takes the code
         during(/GET .my-boards/, async () => { // it has the code already, the second one waits
           first = codeState().id;
-          open(D);
+          await open(D);
         });
       });
       await Promise.all([enterIt(), enterIt()]);
@@ -2093,12 +2195,12 @@ describe("entering a code", () => {
     const code = await pair();
     const tablet = new Device();
     await on(tablet, async () => {
-      open(C, "edit", "Salary");
+      await open(C, "edit", "Salary");
       await enter(code);
       expect(isOnlyHere(C)).toBe(true);
     });
     await on(laptop, async () => {
-      open(C, "edit", "Ours");
+      await open(C, "edit", "Ours");
       await must(sync());
     });
     await on(tablet, async () => {
@@ -2108,7 +2210,7 @@ describe("entering a code", () => {
       expect(server.sent.slice(start)).toHaveLength(1); // it only read the list
       expect([isOnlyHere(C), boardKept(C), codeState().onlyHere.boards]).toEqual([false, "yes", []]);
       expect(getRoom(C)).toMatchObject({ name: "Ours", memberId: member });
-      updateRoom(C, { name: "Garden" });
+      await updateRoom(C, { name: "Garden" });
       await must(sync());
     });
     await calm();
@@ -2125,13 +2227,13 @@ describe("entering a code", () => {
     const code = await pair();
     const other = new Device();
     const second = await on(other, async () => {
-      open(D);
+      await open(D);
       await must(createCode(server.client()));
       return shownCode() ?? "";
     });
     await on(laptop, async () => {
       const found = await look(second);
-      open(C);
+      await open(C);
       breakOn(/PUT/, { status: 503, code: "storage_unavailable" });
       expect(await useCode(found, { evenUnsent: false }, server.client())).toMatchObject({ ok: false, code: "code_unsent", waiting: 1 });
       expect(shownCode()).toBe(code);
@@ -2144,39 +2246,127 @@ describe("entering a code", () => {
     expect(await listed(code)).toEqual([A, B]);
   });
 
-  it("only copying the boards keeps no code and sends nothing, now or later", async () => {
+  it("only copying the boards keeps no code and changes nothing on the server, now or later", async () => {
     const code = await pair();
     const tablet = new Device();
     await on(tablet, async () => {
-      open(B, "view");
+      await open(B, "view");
       const found = await look(code);
-      expect(await asked(() => must(copyBoards(found)))).toEqual([]);
-      expect([here(), codeState().state, shownCode(), getRoom(B)?.role]).toEqual([[A, B], "off", null, "view"]);
+      // Only the better link of the list is asked for, like in a sync.
+      expect(await asked(async () => expect(await copy(found)).toEqual({ ok: true, count: 2 }))).toEqual([`GET /rooms/${B}`]);
+      expect([here(), codeState().state, shownCode()]).toEqual([[A, B], "off", null]);
+      expect(getRoom(B)).toMatchObject({ role: "edit", link: linkOf(B, "edit"), memberName: "Ana Maria", joined: true });
+      expect(await asked(async () => expect(await copy(found)).toEqual({ ok: true, count: 0 }))).toEqual([]);
     });
     const own = new Device();
     await on(own, async () => {
-      open(C);
+      await open(C);
       await must(createCode(server.client()));
-      await must(copyBoards(await look(code)));
+      await must(copy(await look(code)));
       await must(sync());
       expect([here(), await listed(shownCode()), isOnlyHere(A)]).toEqual([[A, B, C], [C], true]);
     });
+  });
+
+  it("copied boards that the person owns ask for their key to be saved, because nothing else keeps it here", async () => {
+    const code = await pair();
+    const off = (): unknown[] => [A, B].map((r) => getRoom(r)?.ownerKeyReminderOff);
+    await on(new Device(), async () => {
+      const found = await look(code);
+      await open(A, "view");
+      await must(copy(found));
+      expect([getRoom(A)?.role, ...off()]).toEqual(["owner", false, true]);
+    });
+    await on(new Device(), async () => {
+      const found = await look(code);
+      await must(copy(found));
+      expect(off()).toEqual([false, true]);
+    });
+    await on(new Device(), async () => {
+      await open(C);
+      await must(createCode(server.client()));
+      await must(copy(await look(code)));
+      expect(off()).toEqual([true, true]); // a code is kept here
+    });
+  });
+
+  it("copied boards: a link that was replaced gives way, one that works or that nobody can check stays", async () => {
+    const code = await pair();
+    const old = await on(new Device(), async () => {
+      const [found, later] = [await look(code), new Device()];
+      // This browser may do more than the list says, so its own link decides.
+      await open(B);
+      expect(await copy(found)).toEqual({ ok: true, count: 1 });
+      expect(getRoom(B)?.role).toBe("owner");
+      return later;
+    });
+    await on(old, () => open(B, "edit"));
+    await reset(B, "edit");
+    await on(laptop, async () => {
+      await open(B, "edit"); // the new link
+      await must(sync());
+    });
+    await on(old, async () => {
+      const found = await look(code);
+      breakOn(/GET .rooms/, "down");
+      const before = read();
+      expect(await copy(found)).toMatchObject({ ok: false, code: "network" });
+      expect(read()).toEqual(before);
+      breakOn(/GET .rooms/, { status: 503, code: "storage_unavailable" });
+      expect(await copy(found)).toEqual({ ok: true, count: 1 }); // board A
+      expect(secretHere(B)).not.toBe(works(B, "edit"));
+      heal();
+      expect(await copy(found)).toEqual({ ok: true, count: 1 });
+      expect(secretHere(B)).toBe(works(B, "edit"));
+    });
+    // The list has only a view link that works, and the join link of this browser is refused.
+    const viewer = await on(new Device(), async () => {
+      await open(D, "view");
+      await must(createCode(server.client()));
+      return shownCode() ?? "";
+    });
+    const mine = new Device();
+    await on(mine, async () => {
+      await open(D, "edit");
+      expect(await copy(await look(viewer))).toEqual({ ok: true, count: 0 });
+      expect(getRoom(D)?.role).toBe("edit");
+    });
+    await reset(D, "edit");
+    await on(mine, async () => {
+      expect(await copy(await look(viewer))).toEqual({ ok: true, count: 1 });
+      expect(getRoom(D)).toMatchObject({ role: "view", link: linkOf(D, "view") });
+    });
+  });
+
+  it("copied boards: a better link goes into the list of the code that this browser uses", async () => {
+    const code = await pair();
+    const theirs = await on(new Device(), async () => {
+      await open(B);
+      await must(createCode(server.client()));
+      return shownCode() ?? "";
+    });
+    await on(laptop, async () => {
+      expect(await copy(await look(theirs))).toEqual({ ok: true, count: 1 });
+      await must(sync());
+      expect(getRoom(B)?.role).toBe("owner");
+    });
+    expect((await listOf(code)).boards.find((b) => b.r === B)?.l.owner?.[1]).toBe(works(B, "owner"));
   });
 
   it("copied boards: what is in the list already is no board of this device only, and gets its better link", async () => {
     const code = await pair();
     const other = new Device();
     const theirs = await on(other, async () => {
-      open(C, "view");
+      await open(C, "view");
       await must(createCode(server.client()));
       return shownCode() ?? "";
     });
     await on(phone, async () => {
-      open(C);
+      await open(C);
       await must(sync());
     });
     await on(laptop, async () => {
-      await must(copyBoards(await look(theirs))); // before this browser knows that its own list has C
+      await must(copy(await look(theirs))); // before this browser knows that its own list has C
       await must(sync());
       expect([isOnlyHere(C), boardKept(C), getRoom(C)?.role]).toEqual([false, "yes", "owner"]);
     });
@@ -2188,8 +2378,8 @@ describe("entering a code", () => {
     await on(laptop, async () => {
       const found = await on(new Device(), () => look(code));
       const join = (shown = codeState()) => joinDeviceBoards(shown, server.client());
-      removeRoom(A);
-      await must(copyBoards(found));
+      await removeRoom(A);
+      await must(copy(found));
       breakOn(/PUT/, { status: 503, code: "storage_unavailable" });
       expect((await sync()).ok).toBe(false);
       heal();
@@ -2199,15 +2389,15 @@ describe("entering a code", () => {
       expect([here(), isOnlyHere(A), await listed(code)]).toEqual([[A, B], false, [A, B]]);
 
       // Removed and copied in another tab, while the second yes, of a page that still names it, sends what waits.
-      open(C);
+      await open(C);
       const shown = { ...codeState(), onlyHere: { boards: [{ id: A, name: "" }], apps: [] } };
       let copied: Promise<unknown> = Promise.resolve();
       during(/PUT/, async () => {
-        removeRoom(A);
-        copied = copyBoards(found);
+        await removeRoom(A);
+        copied = copy(found);
       });
       await must(join(shown));
-      expect(await copied).toEqual({ ok: true });
+      expect(await copied).toEqual({ ok: true, count: 1 });
       expect([here(), isOnlyHere(A), await listed(code)]).toEqual([[A, B, C], false, [A, B, C]]);
     });
     await calm();
@@ -2217,13 +2407,13 @@ describe("entering a code", () => {
   it("copying that fails changes nothing", async () => {
     const code = await pair();
     await on(new Device(), async () => {
-      open(C);
+      await open(C);
       await must(createCode(server.client()));
       changeCode((s) => (s.only = [D]));
       const found = await on(new Device(), () => look(code));
       const before = read();
       failWrites(ROOMS_KEY);
-      expect(await copyBoards(found)).toMatchObject({ ok: false, code: "code_storage" });
+      expect(await copy(found)).toMatchObject({ ok: false, code: "code_storage" });
       vi.restoreAllMocks();
       expect(read()).toEqual(before);
     });
@@ -2233,11 +2423,11 @@ describe("entering a code", () => {
     const code = await pair();
     const tablet = new Device();
     await on(tablet, async () => {
-      open(C);
+      await open(C);
       addApp(app(1), A);
       const found = await look(code);
       await on(laptop, async () => {
-        open(C);
+        await open(C);
         addApp(app(1), A);
         await must(sync());
       });
@@ -2249,7 +2439,7 @@ describe("entering a code", () => {
   it("changes nothing when the list cannot be read at the choice", async () => {
     const code = await pair();
     await on(new Device(), async () => {
-      open(C);
+      await open(C);
       const found = await look(code);
       const before = read();
       server.fault = () => "down";
@@ -2265,11 +2455,11 @@ describe("entering a code", () => {
     const code = await pair();
     const tablet = new Device();
     await on(tablet, async () => {
-      open(C, "owner", "Private");
+      await open(C, "owner", "Private");
       await enter(code);
-      removeRoom(C);
+      await removeRoom(C);
       changeCode((s) => (s.only = [C])); // as after a removal of a board that the list has too
-      updateRoom(A, { name: "Alpha" });
+      await updateRoom(A, { name: "Alpha" });
       during(/PUT/, async () => open(C));
       await must(sync());
       expect([readCode()?.only, readCode()?.todo.boards.map((b) => b.r)]).toEqual([[], [C]]);
@@ -2278,10 +2468,10 @@ describe("entering a code", () => {
       expect([isOnlyHere(C), await listed(code)]).toEqual([false, [A, B, C]]);
 
       // The same when the write does not work.
-      removeRoom(C);
+      await removeRoom(C);
       await must(sync());
       changeCode((s) => (s.only = [C]));
-      updateRoom(A, { name: "Beta" });
+      await updateRoom(A, { name: "Beta" });
       during(/PUT/, async () => open(C));
       breakOn(/PUT/, { status: 507, code: "storage_full" });
       expect(await sync()).toMatchObject({ ok: false });
@@ -2297,13 +2487,13 @@ describe("entering a code", () => {
   it("a board that is here when the code is entered stays, also when another device removed it before and says so later", async () => {
     const code = await pair();
     await on(phone, () => must(stopCode(codeState().id, { evenUnsent: false }, server.client())));
-    await on(laptop, () => {
-      removeRoom(A); // without a connection
-      removeRoom(B);
+    await on(laptop, async () => {
+      await removeRoom(A); // without a connection
+      await removeRoom(B);
     });
     await on(phone, async () => {
-      open(A);
-      open(B, "view"); // the list has a better link
+      await open(A);
+      await open(B, "view"); // the list has a better link
       await enter(code);
       expect(codeState()).toMatchObject({ waiting: 0, onlyHere: { boards: [] } });
     });
@@ -2321,7 +2511,7 @@ describe("entering a code", () => {
       await both(() => expect(getRoom(r)).toMatchObject({ name: `Board ${r.slice(0, 2)}`, joined: true }));
     };
     const removedOnLaptop = (r: string) => on(laptop, async () => {
-      removeRoom(r);
+      await removeRoom(r);
       await must(sync());
     });
     // Removed between the look at the code and the choice: it stays on this device only, as it is.
@@ -2343,7 +2533,7 @@ describe("entering a code", () => {
     await on(phone, () => open(A));
     await removedOnLaptop(A);
     await on(phone, async () => {
-      during(/PUT/, async () => void updateRoom(A, { name: "Garden" }));
+      during(/PUT/, () => updateRoom(A, { name: "Garden" }));
       await must(sync());
     });
     await calm();
@@ -2356,7 +2546,7 @@ describe("entering a code", () => {
       addApp(app(1), A);
       await must(sync());
       await must(stopCode(codeState().id, { evenUnsent: false }, server.client()));
-      open(C, "owner", "Private");
+      await open(C, "owner", "Private");
       changeAiStore((s) => (s.known[app(1).c] = [A, C].map((r) => ({ r, t: "AAAAAAAAAAA", n: "" }))));
       server.rooms.get(C)?.tokens.push({ tokenId: "AAAAAAAAAAA", kind: "web", rights: "edit", nameBlob: "", secretHash: "" });
       const before = read();
@@ -2372,18 +2562,18 @@ describe("entering a code", () => {
   it("the second yes takes only what the question named, not what stays here since", async () => {
     const code = await pair();
     await on(laptop, async () => {
-      open(C);
+      await open(C);
       addApp(app(1), C);
       changeCode((s) => Object.assign(s, { only: [C, app(1).c], todo: EMPTY }));
       const shown = codeState();
       expect(shown.onlyHere).toEqual({ boards: [{ id: C, name: getRoom(C)?.name }], apps: [{ id: app(1).c, name: "App 1" }] });
       // Another tab copies a board and an app stays here, while the question is open or the yes sends what waits.
       await makeRoom(id(5));
-      open(D);
+      await open(D);
       addApp(app(2), A);
       changeCode((s) => Object.assign(s, { only: [...s.only, D, app(2).c], todo: EMPTY }));
       during(/GET .my-boards/, async () => {
-        open(id(5));
+        await open(id(5));
         changeCode((s) => Object.assign(s, { only: [...s.only, id(5)], todo: EMPTY }));
       });
       await must(joinDeviceBoards(shown, server.client()));
@@ -2400,7 +2590,7 @@ describe("entering a code", () => {
     await put(code, { ...list, boards: [...list.boards, ...more] });
     const tablet = new Device();
     await on(tablet, async () => {
-      open(C);
+      await open(C);
       await enter(code);
       const before = read();
       expect(await joinDeviceBoards(codeState(), server.client())).toMatchObject({ ok: false, code: "list_full" });
@@ -2411,7 +2601,7 @@ describe("entering a code", () => {
   it("the second yes changes nothing when another device took the last place, the list cannot be read, or the apps have no place", async () => {
     const code = await pair();
     await on(new Device(), async () => {
-      open(C);
+      await open(C);
       addApp(app(30), C);
       await known(app(30));
       await enter(code);
@@ -2440,7 +2630,7 @@ describe("entering a code", () => {
   it("the second yes counts when only the upload after it fails", async () => {
     const code = await pair();
     await on(new Device(), async () => {
-      open(C);
+      await open(C);
       await enter(code);
       breakOn(/PUT/, { status: 507, code: "storage_full" });
       expect(await joinDeviceBoards(codeState(), server.client())).toEqual({ ok: true });
@@ -2454,7 +2644,7 @@ describe("entering a code", () => {
   it.each([[ROOMS_KEY, 0], [CODE_KEY, 2]])("a storage that is full once the code is in use is a problem of the list, not of the code (%s)", async (key, from) => {
     const code = await pair();
     await on(new Device(), async () => {
-      open(C);
+      await open(C);
       await must(createCode(server.client()));
       const found = await look(code);
       const used = shownCode();
@@ -2470,7 +2660,7 @@ describe("entering a code", () => {
   it.each(["entering another code", "stopping"])("a change that another tab makes at the last moment is not lost by %s", async (what) => {
     const code = await pair();
     const second = await on(new Device(), async () => {
-      open(D);
+      await open(D);
       await must(createCode(server.client()));
       return shownCode() ?? "";
     });
@@ -2482,11 +2672,11 @@ describe("entering a code", () => {
         // Another tab holds the lock once more after the changes were sent.
         const { locks } = laptop;
         let n = 0;
-        vi.stubGlobal("navigator", { locks: { request: (...args: Parameters<FakeLocks["request"]>) => {
-          if (++n === 2) removeRoom(A);
+        vi.stubGlobal("navigator", { locks: { request: async (...args: Parameters<FakeLocks["request"]>) => {
+          if (args[0] === "kanished.code" && ++n === 2) await removeRoom(A);
           return locks.request(...args);
         } } });
-      } else during(/GET .my-boards/, async () => during(/GET .my-boards/, async () => void removeRoom(A)));
+      } else during(/GET .my-boards/, async () => during(/GET .my-boards/, () => removeRoom(A)));
       expect(await work(false)).toMatchObject({ ok: false, code: "code_unsent", waiting: 1 });
       expect(shownCode()).toBe(code);
       await must(work(false));
@@ -2499,9 +2689,9 @@ describe("entering a code", () => {
     const code = await pair();
     const tablet = new Device();
     await on(tablet, async () => {
-      open(B, "owner");
+      await open(B, "owner");
       await enter(code);
-      removeRoom(B);
+      await removeRoom(B);
       await must(sync());
       expect(here()).toEqual([A]);
       await must(joinDeviceBoards(codeState(), server.client()));
@@ -2521,15 +2711,15 @@ describe("the reminder to save the owner key", () => {
   async function ready(): Promise<string> {
     await pair();
     await on(laptop, async () => {
-      open(B);
+      await open(B);
       await must(sync());
     });
     await on(phone, async () => {
       await must(sync());
-      open(C);
-      open(D);
-      updateRoom(C, { ownerKeyReminderOff: true });
-      updateRoom(B, { ownerKeySaved: true });
+      await open(C);
+      await open(D);
+      await updateRoom(C, { ownerKeyReminderOff: true });
+      await updateRoom(B, { ownerKeySaved: true });
       changeCode((s) => Object.assign(s, { only: [C, D], todo: EMPTY }));
       expect(off()).toEqual({ [A]: true, [B]: true, [C]: true, [D]: false });
     });
@@ -2554,7 +2744,7 @@ describe("the reminder to save the owner key", () => {
     await on(phone, async () => {
       expect(await sync()).toMatchObject({ code: "code_ended" });
       expect(off()).toEqual(back());
-      updateRoom(A, { ownerKeyReminderOff: true });
+      await updateRoom(A, { ownerKeyReminderOff: true });
       expect(await sync()).toMatchObject({ code: "code_ended" });
       await must(stopCode(list, { evenUnsent: false }, server.client()));
       expect(off()[A]).toBe(true);
@@ -2567,7 +2757,7 @@ describe("the reminder to save the owner key", () => {
     const room = id(9);
     await makeRoom(room);
     const theirs = await on(other, async () => {
-      open(room);
+      await open(room);
       await must(createCode(server.client()));
       return shownCode() ?? "";
     });
@@ -2610,14 +2800,14 @@ describe("a page that shows another list than the one in use", () => {
   async function twoLists(): Promise<{ first: string; second: string; page: string; shown: CodeState }> {
     const first = await pair();
     const second = await on(new Device(), async () => {
-      open(C);
+      await open(C);
       await must(createCode(client()));
       return shownCode() ?? "";
     });
     const shown = await on(laptop, async () => {
       addApp(app(1), A);
       await must(sync());
-      open(D);
+      await open(D);
       changeCode((s) => Object.assign(s, { only: [D], todo: EMPTY }));
       return codeState();
     });
@@ -2676,7 +2866,7 @@ describe("a page that shows another list than the one in use", () => {
   it("a code is not entered over a first one that another tab brought into use and saved meanwhile", async () => {
     const { second } = await twoLists();
     await on(new Device(), async () => {
-      open(C);
+      await open(C);
       breakOn(/POST .my-boards/, "down");
       expect((await createCode(client())).ok).toBe(false);
       heal();
@@ -2688,7 +2878,7 @@ describe("a page that shows another list than the one in use", () => {
       during(/POST .my-boards/, async () => void (entering = useCode(found, { evenUnsent: false }, client())));
       await must(sync());
       const first = shownCode();
-      expect([markCodeSaved(list), first === second]).toEqual([{ ok: true }, false]);
+      expect([await markCodeSaved(list), first === second]).toEqual([{ ok: true }, false]);
       expect(await entering).toEqual(changed);
       expect([shownCode(), codeState().id, codeState().saved]).toEqual([first, list, true]);
       // The person sees it now, and can say yes again.
@@ -2702,9 +2892,9 @@ describe("a page that shows another list than the one in use", () => {
     await on(laptop, async () => {
       await enter(second);
       changeCode((s) => (s.saved = false));
-      expect(markCodeSaved(page)).toEqual(changed);
+      expect(await markCodeSaved(page)).toEqual(changed);
       expect(codeState().saved).toBe(false);
-      expect(markCodeSaved(codeState().id)).toEqual({ ok: true });
+      expect(await markCodeSaved(codeState().id)).toEqual({ ok: true });
       expect(codeState().saved).toBe(true);
     });
   });
@@ -2785,7 +2975,7 @@ describe("a page that shows another list than the one in use", () => {
       await must(stopCode(page, { evenUnsent: false }, client()));
       expect(codeState()).toMatchObject({ id: "", state: "off" });
       const off = { ok: false, code: "code_off", message: "This browser does not use a code any more." };
-      expect(markCodeSaved(page)).toEqual(off);
+      expect(await markCodeSaved(page)).toEqual(off);
       const work = [prepareNewCode, () => useNewCode(made, client()), () => joinDeviceBoards(shown, client()), () => deleteList(page, client()), () => stopCode(page, { evenUnsent: false }, client())];
       expect(await asked(async () => {
         for (const one of work) expect(await one()).toEqual(off);
@@ -2835,7 +3025,7 @@ describe("AI apps in the list", () => {
   it("a new one that opens a board which stays here is not sent", async () => {
     const code = await pair();
     await on(laptop, async () => {
-      open(C);
+      await open(C);
       changeCode((s) => Object.assign(s, { only: [C], todo: EMPTY }));
       addApp(app(1), A, C);
       addApp(app(2), A);
@@ -2852,7 +3042,7 @@ describe("AI apps in the list", () => {
     await put(code, { ...(await listOf(code)), ai: apps });
     await on(laptop, async () => {
       addApp(app(30), A);
-      open(C);
+      await open(C);
       await must(sync());
       expect(codeState().problem?.code).toBe("ai_full");
       expect(await listed(code)).toEqual([A, B, C]);
@@ -2910,7 +3100,7 @@ describe("AI apps in the list", () => {
     });
     expect((await listOf(code)).ai.map((a) => a.c)).toEqual(ids(1));
     await on(phone, async () => {
-      open(C);
+      await open(C);
       breakOn(/PUT/, { status: 503, code: "storage_unavailable" });
       expect(await sync()).toMatchObject({ ok: false, code: "storage_unavailable" });
       expect(readCode()?.list.ai.map((a) => a.c)).toEqual(ids(1));
@@ -2933,7 +3123,7 @@ describe("AI apps in the list", () => {
     await on(laptop, () => must(sync()));
     await put(code, { ...older, ai: [app(40), app(41)] });
     await on(laptop, async () => {
-      open(C);
+      await open(C);
       await must(sync());
       expect((await listOf(code)).ai.map((a) => a.c)).toEqual([...apps.slice(0, 18), app(40), app(41)].map((a) => a.c).sort());
       expect(codeState().problem?.code).toBe("ai_full");
@@ -3089,7 +3279,7 @@ describe("AI apps in the list", () => {
     const code = await pair();
     await on(laptop, async () => {
       localStorage.setItem("kanished.ai.v1", JSON.stringify({ v: 2 }));
-      open(C);
+      await open(C);
       await must(sync());
       expect(localStorage.getItem("kanished.ai.v1")).toBe(JSON.stringify({ v: 2 }));
     });
@@ -3126,7 +3316,7 @@ describe("AI apps on two browsers", () => {
     const { id: c, token } = await on(laptop, async () => {
       const got = await connectAiApp({ name: "Claude", boards: [{ roomId: A, access: "edit" }] }, client());
       if (!got.ok) throw new Error(got.code);
-      aiTokenShown(got.id);
+      await aiTokenShown(got.id);
       await must(sync());
       return got;
     });
@@ -3158,7 +3348,7 @@ describe("AI apps on two browsers", () => {
     const { code, c, token } = await connected();
     await on(phone, async () => {
       expect(listAiApps()).toMatchObject({ apps: [{ id: c, name: "Claude" }] });
-      open(C);
+      await open(C);
       await must(setAiBoard(c, C, "read", client()));
       await must(setAiRights(c, A, "read", client()));
       expect(await readAiApp(c, client())).toMatchObject({ app: { boards: [{ roomId: A, access: "read" }, { roomId: C, access: "read" }] } });
@@ -3290,7 +3480,7 @@ describe("AI apps on two browsers", () => {
         if (!withLocks) vi.stubGlobal("navigator", {});
         if (work === "read") expect(await readAiApp(c, client())).toMatchObject({ ok: true, app: { gone: false, boards: [{ roomId: A, status: "open" }] } });
         else if (work === "add") {
-          open(C);
+          await open(C);
           await must(setAiBoard(c, C, "edit", client()));
           expect(await asApp(token)).toEqual([A, C]);
         } else if (work === "remove") {
@@ -3323,7 +3513,7 @@ describe("AI apps on two browsers", () => {
       during(/POST .ai-connection.token/, () => on(laptop, () => must(sync())));
       const got = await newAiAppToken(c, client());
       expect(got.ok && (await asApp(got.token))).toEqual([A]);
-      aiTokenShown(c);
+      await aiTokenShown(c);
       expect(readAiStore().steps).toEqual([]);
     });
   });
@@ -3423,13 +3613,13 @@ describe("AI apps on two browsers", () => {
   async function joinedByPhone(): Promise<{ code: string; c: string; token: string }> {
     const { c, token } = await connected();
     const code = await on(new Device(), async () => {
-      open(D);
+      await open(D);
       await must(createCode(client()));
       return shownCode() ?? "";
     });
     await on(laptop, async () => {
       await must(stopCode(codeState().id, { evenUnsent: false }, client()));
-      open(C, "owner", "Private");
+      await open(C, "owner", "Private");
       await enter(code);
       expect(appNames()).toEqual(["Claude"]);
     });
@@ -3533,7 +3723,7 @@ describe("AI apps on two browsers", () => {
     const { code, c } = await connected();
     await on(phone, async () => {
       await must(stopCode(codeState().id, { evenUnsent: false }, client()));
-      open(C, "owner", "Private");
+      await open(C, "owner", "Private");
       await must(setAiBoard(c, C, "edit", client()));
     });
     return { code, c };
@@ -3566,12 +3756,12 @@ describe("AI apps on two browsers", () => {
   it("a browser that does not know the app is asked to close the board too, and can do it on the board", async () => {
     const { code, c } = await connected();
     await on(laptop, async () => {
-      removeRoom(A);
+      await removeRoom(A);
       await must(sync());
     });
     const tablet = new Device();
     await on(tablet, async () => {
-      open(A);
+      await open(A);
       const before = read();
       expect(await tryCode(code)).toMatchObject({ ok: false, code: "ai_board_here", roomId: A });
       expect(read()).toEqual(before);
@@ -3579,14 +3769,14 @@ describe("AI apps on two browsers", () => {
       await client().withSecret(secrets.get(A)?.owner ?? newSecret()).revokeToken(A, token?.tokenId ?? "");
       // A board that is opened while the lists of the apps are read counts too.
       await on(laptop, async () => {
-        open(D);
+        await open(D);
         await must(setAiBoard(c, D, "read", client()));
-        removeRoom(D);
+        await removeRoom(D);
         await must(sync());
       });
       during(/GET .ai-connection/, async () => open(D));
       expect(await tryCode(code)).toMatchObject({ ok: false, code: "ai_board_here", roomId: D });
-      removeRoom(D);
+      await removeRoom(D);
       await must(tryCode(code));
       expect([isOnlyHere(A), here()]).toEqual([true, [A, B]]);
     });
@@ -3624,7 +3814,7 @@ describe("AI apps on two browsers", () => {
   it("a board that stays on this device is not opened to an app of the list, but to one that stays here too", async () => {
     const { code, c } = await connected();
     await on(laptop, async () => {
-      open(C);
+      await open(C);
       changeCode((s) => Object.assign(s, { only: [C], todo: EMPTY }));
       const requests = await asked(async () => {
         expect(await setAiBoard(c, C, "read", client())).toMatchObject({ ok: false, code: "ai_only_here", roomId: C });
@@ -3635,7 +3825,7 @@ describe("AI apps on two browsers", () => {
       await must(sync());
       expect((await listOf(code)).ai.map((a) => a.c)).toEqual([c]);
       expect(appNames()).toEqual(["Own"]);
-      open(D);
+      await open(D);
       changeCode((s) => Object.assign(s, { only: [...s.only, D], todo: EMPTY }));
       await must(setAiBoard(own.id, D, "read", client()));
       // Only a board that stays here makes the browser look into the list.
@@ -3650,8 +3840,8 @@ describe("AI apps on two browsers", () => {
   it("a board and an app that both stay here: a list that cannot be written, or has ended, is no reason against it", async () => {
     const { code } = await connected();
     await on(laptop, async () => {
-      open(C);
-      open(D);
+      await open(C);
+      await open(D);
       changeCode((s) => Object.assign(s, { only: [C, D], todo: EMPTY }));
       const own = await connectAiApp({ name: "Own", boards: [{ roomId: C, access: "read" }] }, client());
       if (!own.ok) throw new Error(own.code);
@@ -3659,7 +3849,7 @@ describe("AI apps on two browsers", () => {
       const more = Array.from({ length: 199 }, (_, i) => ({ r: b64u(new Uint8Array(16).fill(2).fill(i, 3, 4)), k: b64u(KEY), l: { edit: [T0, b64u(newSecret())] as [number, string] } }));
       await put(code, { ...list, boards: [...list.boards.filter((b) => b.r === A), ...more] });
       await makeRoom(id(9));
-      open(id(9));
+      await open(id(9));
       expect(await sync()).toMatchObject({ ok: false, code: "list_full" });
       await must(setAiBoard(own.id, D, "read", client()));
 
@@ -3677,8 +3867,8 @@ describe("AI apps on two browsers", () => {
   it("an app that opens a board which stays here stays here from the start, and also after a sync that failed", async () => {
     const { code, c } = await connected();
     await on(laptop, async () => {
-      open(C);
-      open(D);
+      await open(C);
+      await open(D);
       changeCode((s) => Object.assign(s, { only: [C, D], todo: EMPTY }));
       const own = await connectAiApp({ name: "Own", boards: [{ roomId: C, access: "read" }] }, client());
       if (!own.ok) throw new Error(own.code);
@@ -3686,9 +3876,9 @@ describe("AI apps on two browsers", () => {
       await must(setAiBoard(own.id, D, "read", client()));
       // An app from before, that only the board says something about.
       addApp(app(1), C);
-      updateRoom(A, { name: "Alpha" });
+      await updateRoom(A, { name: "Alpha" });
       breakOnce(/PUT .my-boards/, { status: 409, code: "conflict" });
-      during(/PUT .my-boards/, async () => void removeRoom(C));
+      during(/PUT .my-boards/, () => removeRoom(C));
       await must(sync());
       expect((await listOf(code)).ai.map((a) => a.c)).toEqual([c]);
       expect(appNames().sort()).toEqual(["App 1", "Own"]);
@@ -3753,7 +3943,7 @@ describe("AI apps on two browsers", () => {
         laptop.locks.closeTab();
         if (first === "the sync") await must(sync());
         expect(await readAiApp(c, client())).toMatchObject({ app: { gone: false, tokenUnseen: true } });
-        aiTokenShown(c);
+        await aiTokenShown(c);
         expect(await readAiApp(c, client())).toMatchObject({ app: { gone: false, tokenUnseen: false } });
       });
     }
@@ -3775,7 +3965,7 @@ describe("AI apps on two browsers", () => {
   // unconfirmed leaves the laptop with an app that the server does not know, and a first code that waits.
   async function unconfirmed(request: Fault): Promise<string> {
     await makeRoom(A);
-    open(A);
+    await open(A);
     const got = await connectAiApp({ name: "Claude", boards: [{ roomId: A, access: "edit" }] }, client());
     if (!got.ok) throw new Error(got.code);
     server.fault = (r) => (r.startsWith("POST") ? request : "down");
@@ -3789,7 +3979,7 @@ describe("AI apps on two browsers", () => {
   it("a first code that is not confirmed knows nothing about an app, and is not sent because of one", async () => {
     await on(laptop, async () => {
       const c = await unconfirmed("down");
-      removeRoom(A);
+      await removeRoom(A);
       expect(await asked(async () => {
         expect(await readAiApp(c, client())).toMatchObject({ ok: true, app: { gone: true } });
         expect(await disconnectAiApp(c, client())).toMatchObject({ ok: false, code: "ai_gone" });
@@ -3829,7 +4019,7 @@ describe("AI apps on two browsers", () => {
     const { code, c } = await connected();
     await on(phone, async () => {
       await must(stopCode(codeState().id, { evenUnsent: false }, client()));
-      open(D);
+      await open(D);
       const found = await look(code);
       let entering: Promise<unknown> = Promise.resolve();
       during(/POST .rooms.*tokens/, async () => {
@@ -3860,7 +4050,7 @@ describe("what codeState and boardKept say", () => {
   it("soon only for a board with a change that waits", async () => {
     const code = await pair();
     await on(laptop, async () => {
-      open(C);
+      await open(C);
       expect(boardKept(C)).toBe("soon");
       await must(sync());
       expect(boardKept(C)).toBe("yes");
@@ -3891,9 +4081,9 @@ describe("what codeState and boardKept say", () => {
     await on(laptop, async () => {
       await must(sync());
       expect(boardKept(B)).toBe("no");
-      updateRoom(B, { name: "Garden" });
+      await updateRoom(B, { name: "Garden" });
       expect([boardKept(B), codeState().waiting]).toEqual(["no", 1]);
-      open(B, "edit");
+      await open(B, "edit");
       expect(boardKept(B)).toBe("soon");
       await must(sync());
       expect(boardKept(B)).toBe("yes");
@@ -3920,11 +4110,11 @@ describe("leaving", () => {
   it("stopping sends what waits first, keeps the boards, and later changes touch only this browser", async () => {
     const code = await pair();
     await on(laptop, async () => {
-      open(C);
+      await open(C);
       await must(stopCode(codeState().id, { evenUnsent: false }, server.client()));
       expect([codeState().state, localStorage.getItem(CODE_KEY), here()]).toEqual(["off", null, [A, B, C]]);
       expect(await asked(async () => {
-        removeRoom(A);
+        await removeRoom(A);
         await must(sync());
       })).toEqual([]);
     });
@@ -3936,7 +4126,7 @@ describe("leaving", () => {
     server.fault = () => "down";
     await on(phone, () => must(stopCode(codeState().id, { evenUnsent: false }, server.client())));
     await on(laptop, async () => {
-      removeRoom(A);
+      await removeRoom(A);
       expect(await stopCode(codeState().id, { evenUnsent: false }, server.client())).toMatchObject({ ok: false, code: "code_unsent", waiting: 1 });
       expect(shownCode()).toBe(code);
       await must(stopCode(codeState().id, { evenUnsent: true }, server.client()));
@@ -3963,7 +4153,7 @@ describe("leaving", () => {
   it("deleting takes a board that only the list has into this browser first; when that fails, the list stays", async () => {
     const code = await pair();
     await on(phone, async () => {
-      open(C);
+      await open(C);
       await must(sync());
     });
     phone.stored = []; // the phone is lost
@@ -4060,7 +4250,7 @@ describe("what a request and this browser hold", () => {
     const p = await parseCode(code);
     await on(laptop, async () => {
       addApp(app(1), A);
-      open(C, "owner", "Secret garden");
+      await open(C, "owner", "Secret garden");
       const real = await connectAiApp({ name: "Claude at home", boards: [{ roomId: A, access: "read" }] }, server.client());
       const manage = (): string => (real.ok ? (readAiStore().ai.find((a) => a.c === real.id)?.x[1] ?? "") : "");
       const oldManage = manage();
@@ -4084,11 +4274,11 @@ describe("what a request and this browser hold", () => {
   it.each([CODE_KEY, ROOMS_KEY])("a storage that is full after the list was written: a text, and the next sync repairs (%s)", async (key) => {
     const code = await pair();
     await on(phone, async () => {
-      open(D);
+      await open(D);
       await must(sync());
     });
     await on(laptop, async () => {
-      open(C);
+      await open(C);
       failWrites(key);
       expect(await sync()).toMatchObject({ ok: false, code: "code_storage" });
       expect(here()).toContain(A);
@@ -4105,7 +4295,7 @@ describe("what a request and this browser hold", () => {
     await on(laptop, async () => {
       localStorage.setItem(CODE_KEY, JSON.stringify({ v: 2 }));
       expect(codeState()).toMatchObject({ state: "off", problem: { code: "list_newer" } });
-      expect([shownCode(), boardKept(A), isOnlyHere(A), markCodeSaved(codeState().id).ok]).toEqual([null, "no", false, false]);
+      expect([shownCode(), boardKept(A), isOnlyHere(A), (await markCodeSaved(codeState().id)).ok]).toEqual([null, "no", false, false]);
       for (const work of [sync(), createCode(server.client()), stopCode(codeState().id, { evenUnsent: true }, server.client()), deleteList(codeState().id, server.client())]) {
         expect(await work).toMatchObject({ ok: false, code: "list_newer" });
       }
@@ -4123,7 +4313,7 @@ describe("what a request and this browser hold", () => {
       const stop = watchMyBoards(() => n++);
       await sync();
       expect(n).toBe(1);
-      markCodeSaved(codeState().id);
+      await markCodeSaved(codeState().id);
       window.dispatchEvent(new StorageEvent("storage", { key: CODE_KEY }));
       window.dispatchEvent(new StorageEvent("storage", { key: "other" }));
       noteChange();
@@ -4184,17 +4374,18 @@ describe("startMyBoards", () => {
     expect(await tick(0)).toBe(1);
     expect(await tick(299_000)).toBe(0);
     expect(await tick(1000)).toBe(1);
-    updateRoom(A, { name: "One" });
+    await updateRoom(A, { name: "One" });
     await Promise.resolve();
     expect(await tick(900)).toBe(0);
     expect(await tick(100)).toBe(2);
     hidden = true;
     expect(await tick(3_600_000)).toBe(0);
-    updateRoom(A, { name: "Two" }); // a change is sent all the same
+    await updateRoom(A, { name: "Two" }); // a change is sent all the same
     await Promise.resolve();
     expect(await tick(1000)).toBe(2);
     show(true);
     expect(await tick(0)).toBe(0); // it was a moment ago
+    expect(await tick(10_000)).toBe(1); // but not dropped: another device can have changed something
     show(false);
     await tick(10_000);
     show(true);
@@ -4203,6 +4394,16 @@ describe("startMyBoards", () => {
     window.dispatchEvent(new Event("online"));
     window.dispatchEvent(new Event(CHANGED));
     expect(await tick(3_600_000)).toBe(0);
+  });
+
+  it("coming back into view puts off no change that waits, also when the page is hidden again", async () => {
+    start();
+    await tick(0);
+    await updateRoom(A, { name: "One" });
+    await Promise.resolve();
+    show(true);
+    show(false);
+    expect(await tick(1000)).toBe(2);
   });
 
   it("tries again after a minute, when the connection is back, and never before the server allows it", async () => {
@@ -4229,7 +4430,7 @@ describe("startMyBoards", () => {
     expect((await useNewCode(made, server.client())).ok).toBe(false);
     start();
     expect(await tick(0)).toBe(2);
-    open(C);
+    await open(C);
     await Promise.resolve();
     await tick(1000);
     expect(await listed(shownCode())).toEqual([A, B, C]);
@@ -4243,13 +4444,13 @@ describe("startMyBoards", () => {
     expect(await createCode(server.client())).toMatchObject({ ok: false, code: "network" });
     breakOn(/POST/, { status: 429, code: "rate_limited", message: "Too many new lists.", retryAfter: 72_000 });
     start();
-    expect(await tick(0)).toBe(2);
+    expect(await tick(0)).toBe(3); // the list, and then each of the two boards
     expect(codeState()).toMatchObject({ state: "off", problem: { code: "rate_limited", message: "Too many new lists." } });
     heal();
     await enter(other);
     expect(codeState()).toMatchObject({ state: "on", problem: null });
     expect(await tick(300_000)).toBe(1); // without a change here
-    open(C);
+    await open(C);
     await Promise.resolve();
     expect(await tick(1000)).toBe(2);
     await must(stopCode(codeState().id, { evenUnsent: false }, server.client()));
@@ -4282,7 +4483,7 @@ describe("startMyBoards", () => {
     expect(await tick(0)).toBe(1);
     heal();
     vi.setSystemTime(Date.now() - 7_200_000);
-    open(C);
+    await open(C);
     await Promise.resolve();
     expect(await tick(59_000)).toBe(0);
     expect(await tick(1000)).toBe(2);
@@ -4291,12 +4492,12 @@ describe("startMyBoards", () => {
   it("a change while a sync runs is sent by the next one", async () => {
     start();
     during(/GET/, async () => {
-      updateRoom(A, { name: "One" });
+      await updateRoom(A, { name: "One" });
       await Promise.resolve();
-      server.before = (r) => {
+      server.before = async (r) => {
         if (r !== GET) return;
         server.before = () => {};
-        updateRoom(A, { name: "Two" });
+        await updateRoom(A, { name: "Two" });
       };
     });
     await tick(0);
@@ -4309,7 +4510,7 @@ describe("startMyBoards", () => {
     localStorage.removeItem(CODE_KEY);
     start();
     expect(await tick(0)).toBe(0);
-    updateRoom(A, { name: "One" });
+    await updateRoom(A, { name: "One" });
     window.dispatchEvent(new Event("online"));
     expect(await tick(600_000)).toBe(0);
   });
@@ -4334,14 +4535,14 @@ describe("three browsers at random on a bad server", () => {
       for (const r of ids) await makeRoom(r);
       await makeRoom(id(50));
       const code = await on(devices[0] as Device, async () => {
-        open(ids[0] ?? "");
+        await open(ids[0] ?? "");
         await must(createCode(server.client()));
-        markCodeSaved(codeState().id);
+        await markCodeSaved(codeState().id);
         return shownCode() ?? "";
       });
       for (const d of devices.slice(1)) {
         await on(d, async () => {
-          if (d === devices[2]) open(id(50), "owner", "Private");
+          if (d === devices[2]) await open(id(50), "owner", "Private");
           await enter(code);
         });
       }
@@ -4356,12 +4557,12 @@ describe("three browsers at random on a bad server", () => {
           const what = rand();
           const r = pick(ids);
           if (what < 0.25) {
-            open(r, pick(["owner", "edit"] as const));
+            await open(r, pick(["owner", "edit"] as const));
             opened.set(r, true);
           } else if (what < 0.35 && getRoom(r) !== null) {
-            removeRoom(r);
+            await removeRoom(r);
             opened.set(r, false);
-          } else if (what < 0.45 && getRoom(r) !== null) updateRoom(r, { name: `Name ${i}` });
+          } else if (what < 0.45 && getRoom(r) !== null) await updateRoom(r, { name: `Name ${i}` });
           else if (what < 0.5) await reset(r, "edit");
           else {
             server.fault = () => (rand() < 0.3 ? pick(faults) : undefined);

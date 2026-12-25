@@ -98,7 +98,7 @@ describe("openOwnerKeyDialog", () => {
     expect(document.querySelector(".share-qr-note")).toBeNull();
 
     (document.querySelector(".owner-key-qr-toggle") as HTMLElement).click();
-    expect(document.querySelector(".owner-key-dialog .share-qr svg")).not.toBeNull();
+    expect(document.querySelector(".owner-key-dialog .share-qr svg")?.getAttribute("aria-label")).toBe("QR code of the owner link");
     expect(document.querySelector(".owner-key-dialog .hint")?.textContent).toBe("Scan to open this room as owner on your phone");
     expect(onSaved).toHaveBeenCalledTimes(1); // already saved by the copy
 

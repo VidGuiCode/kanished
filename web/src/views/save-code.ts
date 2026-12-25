@@ -46,11 +46,11 @@ export function onlyHereText({ boards, apps }: OnlyHere): string {
 // whyGone says what became of the list that a dialog is about, when this browser does not use it any more.
 const whyGone = ({ state }: CodeState): string => messageFor(state === "ended" ? "code_ended" : state === "on" ? "code_changed" : "code_off");
 
-const actions = (...buttons: HTMLElement[]): HTMLElement => h("div", { class: "dialog-actions" }, ...buttons);
+const actions = (...buttons: HTMLElement[]): HTMLElement => h("div", "dialog-actions", ...buttons);
 
 // shell opens a dialog whose content comes in steps. ended runs once, however the dialog closes.
 function shell(title: string, ended: () => void) {
-  const body = h("div", { class: "dialog-body save-code" });
+  const body = h("div", "dialog-body save-code");
   let first: HTMLElement | null = null;
   let open = true;
   const end = (): void => {
@@ -103,8 +103,7 @@ function codeBox(code: string, o: { name?: "old" | "new"; qr: boolean; main: boo
   });
   const ways: HTMLElement[] = [copy];
 
-  const qr = qrToggle("", `${location.origin}/my-boards#c=${code.replaceAll("-", "")}`, {
-    label: "QR code of your personal code",
+  const qr = qrToggle("", `${location.origin}/my-boards#c=${code.replaceAll("-", "")}`, "QR code of your personal code", {
     note: "Scan it with your phone's camera.",
     shown: o.tried,
   });
@@ -132,7 +131,7 @@ function codeBox(code: string, o: { name?: "old" | "new"; qr: boolean; main: boo
     }));
   }
   return {
-    el: h("div", mark === "" ? {} : { role: "group", "aria-label": title }, mark && h("h3", {}, title), groups, spoken, h("div", { class: "share-actions" }, ...ways), note, qr.box),
+    el: h("div", mark === "" ? {} : { role: "group", "aria-label": title }, mark && h("h3", {}, title), groups, spoken, h("div", "share-actions", ...ways), note, qr.box),
     calm: () => copy.classList.remove("share-copy"),
   };
 }
@@ -142,7 +141,7 @@ function codeBox(code: string, o: { name?: "old" | "new"; qr: boolean; main: boo
 // goes on, with text or another name. After ask it is filled too, but the person says with it that the code is saved
 // before it goes on. The second half of a double click does nothing, and neither does an Enter key that is still
 // down.
-function lastButton(text: string, box: Box, wrote: () => boolean, go: () => void): { el: HTMLButtonElement; ready(as?: string): void; ask(): void } {
+function lastButton(text: string, box: Box, wrote: () => boolean | Promise<boolean>, go: () => void): { el: HTMLButtonElement; ready(as?: string): void; ask(): void } {
   let isReady = false;
   const ready = (as = text, goesOn = true): void => {
     isReady = goesOn;
@@ -150,10 +149,10 @@ function lastButton(text: string, box: Box, wrote: () => boolean, go: () => void
     el.className = "dialog-confirm";
     box.calm();
   };
-  const el = button("I wrote it down", "secondary-button", (ev) => {
+  const el = button("I wrote it down", "secondary-button", async (ev) => {
     if ((ev as MouseEvent).detail > 1) return;
     if (isReady) go();
-    else if (wrote()) {
+    else if (await wrote()) {
       ready();
       announce(text); // the button with the focus has another name now
     }
@@ -164,7 +163,7 @@ function lastButton(text: string, box: Box, wrote: () => boolean, go: () => void
   return { el, ready, ask: () => ready("I saved it", false) };
 }
 
-const warning = (text: string): HTMLElement => h("p", { class: "ai-warning" }, text);
+const warning = (text: string): HTMLElement => h("p", "ai-warning", text);
 const lead = (...text: (string | false | undefined)[]): HTMLElement => h("p", { tabindex: "-1" }, text.filter(Boolean).join(" "));
 
 // openSaveCode shows the code of this browser, after it made one when there is none. onClosed runs when the
@@ -197,7 +196,7 @@ export function openSaveCode(o: { intro?: string; onClosed?(): void } = {}): voi
       const why = s.problem?.message ?? "";
       if (told === `pending ${why}`) return;
       told = `pending ${why}`;
-      d.fill(again, h("p", { role: "status" }, why === "" ? CODE_SAVING : NOT_READY), why === "" ? null : h("p", { class: "state-error-inline" }, why), actions(button("Close", "dialog-cancel", close), again));
+      d.fill(again, h("p", { role: "status" }, why === "" ? CODE_SAVING : NOT_READY), why === "" ? null : h("p", "state-error-inline", why), actions(button("Close", "dialog-cancel", close), again));
       if (why !== "") announceAlert(why);
     } else {
       const { code: why = "", message = messageFor("code_not_saved") } = failed ?? s.problem ?? {};
@@ -218,7 +217,7 @@ export function openSaveCode(o: { intro?: string; onClosed?(): void } = {}): voi
         return r.ok ? createCode() : r;
       }),
     );
-    const parts = [h("p", { class: "state-error-inline" }, message), hint === "" ? null : h("p", {}, hint)];
+    const parts = [h("p", "state-error-inline", message), hint === "" ? null : h("p", {}, hint)];
     if (first === undefined) d.fill(cancel, ...parts, actions(cancel));
     else d.fill(go, ...parts, actions(cancel, go));
     announceAlert(message);
@@ -243,15 +242,15 @@ export function openSaveCode(o: { intro?: string; onClosed?(): void } = {}): voi
     const footer = actions();
     const later = button(o.intro === undefined ? "Save later" : "Cancel", "dialog-cancel", close);
     // noted notes that the person has the code. Then there is nothing left to do later.
-    const noted = (): boolean => {
+    const noted = async (): Promise<boolean> => {
       if (saved) return true;
-      const r = markCodeSaved(id);
+      const r = await markCodeSaved(id);
       error.show(r.ok ? "" : r.message);
       if (!r.ok) return false;
       later.remove();
       return (saved = true);
     };
-    const kept = (): void => (noted() ? last.ready() : undefined);
+    const kept = async (): Promise<void> => ((await noted()) ? last.ready() : undefined);
     const tried = (): void => last.ready(saved ? "Done" : "I saved it");
     // While a new code is not confirmed, nobody knows which one works: no phone may scan one of them.
     const next = changing ? sentCode() : null;
@@ -260,7 +259,7 @@ export function openSaveCode(o: { intro?: string; onClosed?(): void } = {}): voi
       name: hasOne ? undefined : "old", qr: !changing, main: !changing,
       ...(saved ? {} : { kept, tried }), // when it is saved there is no last button, and "Copy code" stays the filled one
     });
-    const last = lastButton("Done", box, noted, () => (noted() ? close() : undefined));
+    const last = lastButton("Done", box, noted, async () => (saved || (await noted()) ? close() : undefined));
     if (saved) footer.append(button("Close", "dialog-cancel", close));
     else footer.append(later, last.el);
     const first = lead(
@@ -324,7 +323,7 @@ export function openNewCode(o: { made?: NewCode; used?: "tried" | "saved"; onClo
   function tell(message: string): void {
     sent = true;
     const close = button("Close", "dialog-cancel", d.close);
-    d.fill(close, h("p", { class: "state-error-inline" }, message), actions(close));
+    d.fill(close, h("p", "state-error-inline", message), actions(close));
     announceAlert(message);
   }
 

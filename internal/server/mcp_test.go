@@ -797,7 +797,7 @@ func TestMCPBodies(t *testing.T) {
 	s.Handler().ServeHTTP(rec, broken)
 	wantError(t, "a body that breaks off", rec, 400, "bad_request")
 	s.memoryWait = 10 * time.Millisecond
-	if !s.apiBodies.budget.TryAcquire("someone", apiBodyMemoryPerClient) || !s.apiBodies.budget.TryAcquire("198.51.100.9", apiBodyMemoryPerClient) {
+	if !s.mcpBodies.budget.TryAcquire("someone", mcpBodyMemoryPerClient) || !s.mcpBodies.budget.TryAcquire("198.51.100.9", mcpBodyMemoryPerClient) {
 		t.Fatal("the memory is not free")
 	}
 	if msg := wantError(t, "a large body", app.send(padded(100<<10)), 429, "rate_limited"); !strings.Contains(msg, "busy") {

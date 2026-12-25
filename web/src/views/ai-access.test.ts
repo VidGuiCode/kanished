@@ -10,7 +10,7 @@ import { hashSecret, newSecret } from "../crypto/secrets";
 import { aiTokenShown, connectAiApp, LANDED_MS, listAiApps } from "../device/ai";
 import { changeAiStore, readAiStore } from "../device/ai-store";
 import { changeCode, noteChange } from "../device/code";
-import { getRoom, saveRoom } from "../device/rooms";
+import { getRoom, saveRoom, updateRoom } from "../device/rooms";
 import type { RoomSession } from "../room/session";
 import { FakeServer } from "../testutil/ai-server";
 import { makeFakeSession, makeState, TEST_ROOM } from "../testutil/fakes";
@@ -21,6 +21,8 @@ import {
   AI_CLAUDE,
   AI_DISCONNECT_HINT,
   AI_ELSEWHERE,
+  AI_END_HERE,
+  AI_END_THERE,
   AI_NAME_ERROR,
   AI_NONE,
   AI_NOT_ENDED,
@@ -190,6 +192,8 @@ describe("before anything is connected", () => {
     expect(need<HTMLButtonElement>(".ai-connect").disabled).toBe(true);
     expect(need(".ai-start-note").textContent).toBe(AI_OWNER_ONLY);
     expect(need(".ai-connect").getAttribute("aria-describedby")).toBe(need(".ai-start-note").id);
+    // Nor in claude.ai, where the way ends with "You own no board here" (P3-REVIEW).
+    expect(texts(".ai-start-note")).toEqual([AI_OWNER_ONLY]);
   });
 
   it("a browser that cannot save says so, and Try again looks again", () => {
@@ -885,6 +889,14 @@ describe("a connected app", () => {
     expect(select(A).value).toBe("read");
   });
 
+  it("an app with an address scheme of its own does not look like a website (P3-REVIEW)", async () => {
+    const result = await connectAiApp({ name: "claude.ai:", address: "claude.ai:/cb", boards: [{ roomId: A, access: "read" }] }, server.client());
+    if (!result.ok) throw new Error(result.code);
+    await aiTokenShown(result.id);
+    mount();
+    await waitUntil(() => texts(".ai-app-line").includes("Signed in from an app on this device (claude.ai:). To sign in again, start in the AI app."), "the line");
+  });
+
   it("a stored address that no browser opens does not break the card", async () => {
     const result = await connectAiApp({ name: "Odd", address: "https://xn--a/cb", boards: [{ roomId: A, access: "read" }] }, server.client());
     if (!result.ok) throw new Error(result.code);
@@ -959,6 +971,37 @@ describe("a connected app", () => {
     heal();
     need(".ai-left-retry").click();
     await waitUntil(() => q(".ai-left") === null, "nothing left");
+  });
+
+  it("where this browser has no link that can end the access, it does not offer it and says which link is needed (P3-REVIEW)", async () => {
+    await connected();
+    await updateRoom(B, { role: "view" });
+    view?.close();
+    document.body.replaceChildren();
+    mount();
+    await waitUntil(() => q(`.ai-row[data-room-id="${B}"]`) !== null, "the boards");
+    // Taking the access away works for the app's list, but not for the token of the board.
+    pick(B, "none");
+    const names = (what: string): string => `${what} may still be open to an AI app that should not have access.`;
+    await waitUntil(() => q(".ai-left p")?.textContent === `${names("“Beta”")} ${AI_END_THERE}`, "the notice");
+    expect(AI_END_THERE).toContain("with its join link or owner link");
+    expect(texts(".ai-left button")).toEqual(["I did that"]);
+    // Beside a board that it can end, each is said for itself.
+    breakOn(/^DELETE/, "rate_limited", 429);
+    need(".ai-disconnect").click();
+    await confirm();
+    await waitUntil(() => q(".ai-left-retry") !== null, "the other board");
+    expect(need(".ai-left p").textContent).toBe(`${names("“Alpha”")} ${AI_END_HERE} ${names("“Beta”")} ${AI_END_THERE}`);
+    heal();
+    need(".ai-left-retry").click();
+    await waitUntil(() => q(".ai-left p")?.textContent === `${names("“Beta”")} ${AI_END_THERE}`, "one board less");
+    expect(texts(".ai-left button")).toEqual(["I did that"]);
+    // With the join link it ends by itself on the next visit.
+    await updateRoom(B, { role: "edit" });
+    view?.close();
+    document.body.replaceChildren();
+    mount();
+    await waitUntil(() => tokens(B).length === 0, "the end");
   });
 
   it("a disconnect that is not finished offers only Try again", async () => {

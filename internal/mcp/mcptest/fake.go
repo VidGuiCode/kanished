@@ -37,11 +37,17 @@ type FakeRoom struct {
 	// lock, so a test can Seed a change that another client posted at the same moment.
 	BeforeAppend func(n int)
 
+	// ReadsAfterAppend, when set, stands for a room that cannot be read after a write: Applied then
+	// does not know an appended event until a later Load worked, and each Load after the first Append
+	// asks this function for its error (nil: the read works).
+	ReadsAfterAppend func() error
+
 	mu      sync.Mutex
 	state   *events.State
 	seq     int64
 	appends int
 	applied map[int64]bool // whether the reducer applied each appended event
+	read    int64          // the seq the last Load reached
 }
 
 // NewFakeRoom returns an empty room whose appended events carry actor.
@@ -89,6 +95,12 @@ func (f *FakeRoom) Load(_ context.Context) (*events.State, error) {
 	if f.Err != nil {
 		return nil, f.Err
 	}
+	if f.ReadsAfterAppend != nil && f.appends > 0 {
+		if err := f.ReadsAfterAppend(); err != nil {
+			return nil, err
+		}
+	}
+	f.read = f.seq
 	return f.state, nil
 }
 
@@ -127,6 +139,9 @@ func (f *FakeRoom) Append(_ context.Context, p events.Payload) (int64, error) {
 func (f *FakeRoom) Applied(seq int64) (applied, known bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.ReadsAfterAppend != nil && f.read < seq {
+		return false, false
+	}
 	applied, known = f.applied[seq]
 	return applied, known
 }
