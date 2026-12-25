@@ -38,10 +38,11 @@ test.describe("board clarity (P2-FIX-34)", () => {
     await page.keyboard.press("Escape");
 
     // No card is urgent: the board says so once, and the only Clear filters is the bar's.
-    await expect(page.locator(".filter-empty")).toHaveText("No cards match these filters.");
+    await expect(page.locator(".filter-status")).toHaveText("No cards match");
+    await expect(page.getByText(/match/)).toHaveCount(1);
     await expect(page.locator(".filter-clear")).toHaveCount(1);
     await page.locator(".filter-bar .filter-clear").click();
-    await expect(page.locator(".filter-empty")).toHaveCount(0);
+    await expect(page.locator(".filter-status")).toBeEmpty();
     await expect(card(page, title)).toBeVisible();
 
     // The column menu: "Done column" is ticked on the done column and not on another.

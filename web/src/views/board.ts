@@ -8,7 +8,7 @@ import { columnOf } from "../model/records";
 import { checkCanCreate } from "../model/limits";
 import { errorCode, messageFor } from "../api/messages";
 import { ApiClient } from "../api/client";
-import { newId } from "../crypto/secrets";
+import { newColumnId, paperOf } from "../model/paper";
 import { boardKept, watchMyBoards } from "../device/my-boards";
 import { getRoom, updateRoom } from "../device/rooms";
 import { navigate } from "../router";
@@ -23,6 +23,7 @@ import { closeMenu, menuHead, moreButton } from "../ui/menu";
 import { closeToast, showToast } from "../ui/toast";
 import { raiseDrawer } from "../ui/drawer";
 import { closeAllPanels, topPanel } from "../ui/panels";
+import { afterPress } from "../ui/press";
 import { renderHold } from "../ui/render-hold";
 import { inlineError, offlineBannerLines, renderOfflineBanner, renderSyncBanner, SYNC_BANNER_TEXT } from "../ui/states";
 import { renderRoomClosed } from "./room-closed";
@@ -40,11 +41,12 @@ import { cardsWithout, endOfColumn, keyboardMoveTarget, positionOf, positionToAf
 import type { MovePosition } from "../model/moves";
 import { announce, announceAlert } from "../ui/announce";
 import { renderFilterBar } from "./filter-bar";
-import { renderColumnTabs } from "./column-tabs";
+import { ADD_PAGE, renderColumnTabs } from "./column-tabs";
 import type { ColumnTabs } from "./column-tabs";
 import { isPhoneLayout, onLayoutChange } from "../ui/media";
 import { renderBoardHeader } from "./header";
 import { watchPresence } from "./online";
+import type { Presence } from "./online";
 import { renderMembersPanel } from "./members";
 import { renderLabelManager } from "./labels";
 import { renderArchivedPanel } from "./archived";
@@ -100,19 +102,20 @@ export type LeaveGuard = { needed(): boolean; leave(go: () => void): void };
 // tokensApi is a testing seam for the API tokens page; the board builds its own client from the
 // session's link. address names the page inside the room (the board or its API tokens page,
 // P3-FIX-03): the room view gives the browser's address, and without one the page lives in memory.
+// presence is who is online when the name prompt before the board followed it already.
 // onClosed is called when a permanent failure replaced the board with its page. onGuard gets the
 // question to ask before the browser's Back button leaves the room.
 export function renderBoard(
   root: HTMLElement,
   session: RoomSession,
-  o: { tokensApi?: ApiClient; address?: PageAddress; onClosed?: () => void; onGuard?: (guard: LeaveGuard) => void } = {},
+  o: { tokensApi?: ApiClient; address?: PageAddress; presence?: Presence; onClosed?: () => void; onGuard?: (guard: LeaveGuard) => void } = {},
 ): () => void {
   clear(root);
   const bannerSlot = h("div");
   const msgSlot = h("div");
   const main = h("main", { class: "board", role: "region", "aria-label": "Board", tabindex: "-1" });
   // Accessibility (P2-16): a skip link as the first focusable element, and the hidden hint the
-  // picked-up card is described by.
+  // picked-up card is described by. While a card is picked up, everybody sees it.
   const skipLink = h("a", { href: "#", class: "skip-link" }, "Skip to board");
   skipLink.addEventListener("click", (ev) => {
     ev.preventDefault();
@@ -137,7 +140,7 @@ export function renderBoard(
   const address = o.address ?? memoryAddress();
   // Who is online (P2-17, FR-LINK-06): one list for the header's avatar stack, the Room menu and
   // the People panel.
-  const presence = watchPresence(session, { now: () => Date.now() });
+  const presence = o.presence ?? watchPresence(session, { now: () => Date.now() });
   // The owner key was saved (the owner-key dialog, or Share): the device remembers it and the
   // reminder goes. Storage is optional: on failure the reminder comes back on the next visit.
   const markOwnerKeySaved = (): void => {
@@ -309,9 +312,9 @@ export function renderBoard(
 
   // sidePanel gives the step that opens one of them. render builds the panel; it gets what to call
   // when the panel closes and the control that has the focus back then.
-  const sidePanel = (closeButton: string, render: (onClose: () => void, opener: HTMLElement) => HTMLElement): (() => void) => {
+  const sidePanel = (closeButton: string, render: (onClose: () => void, opener: HTMLElement, cardId?: string) => HTMLElement): ((cardId?: string) => void) => {
     let panel: HTMLElement | null = null;
-    return () => {
+    return (cardId) => {
       if (panel !== null) {
         // Opening it again brings the panel to the front: the last panel in the DOM is on top
         // (P2-FIX-05). A person cannot do it, because the header is inert under an open drawer
@@ -324,13 +327,13 @@ export function renderBoard(
       panel = render(() => {
         panel = null;
         focusOr(opener, boardHeader.menuButton);
-      }, opener);
+      }, opener, cardId);
     };
   };
   // The People panel (P2-08): it marks who is online (FR-LINK-06).
   const openPeople = sidePanel(".members-close", (onClose) => renderMembersPanel(session, { presence, onClose }));
-  // The label manager (P2-09); the card panel can open it too.
-  const openLabelManager = sidePanel(".labels-close", (onClose) => renderLabelManager(session, { onClose }));
+  // The label manager (P2-09); the card panel can open it too, and says for which card.
+  const openLabelManager = sidePanel(".labels-close", (onClose, _, cardId) => renderLabelManager(session, { onClose, cardId }));
   // The Archived panel (P2-13).
   const openArchived = sidePanel(".archived-close", (onClose, opener) =>
     renderArchivedPanel(session, { openCard: (cardId) => openCard(cardId, opener), onClose }),
@@ -352,11 +355,10 @@ export function renderBoard(
   let dropped: DroppedCard | null = null; // the card a drag just let go, for the next render
   let offline = false;
   // What was already spoken (P2-FIX-28): the notes of the save status by their text, the banner by
-  // its kind, and the "no cards match" line. A redraw that shows the same thing again says nothing.
+  // its kind. A redraw that shows the same thing again says nothing.
   const spokenNotes = new Set<string>();
   type Banner = "" | "offline" | "sync" | "limited" | "key";
   let bannerSpoken: Banner = "";
-  let filterEmptySpoken = false;
 
   // save sends one event and reports whether the change was accepted, so a form can give its
   // draft back after a refusal (P2-FIX-04b).
@@ -465,7 +467,7 @@ export function renderBoard(
   let columnTabs: ColumnTabs | null = null;
 
   const scrollToColumn = (columnId: string, slide = true): void => {
-    const col = main.querySelector<HTMLElement>(`[data-column-id="${columnId}"]`);
+    const col = main.querySelector(columnId === ADD_PAGE ? ".add-column" : `[data-column-id="${columnId}"]`);
     col?.scrollIntoView({ behavior: slide && !prefersReducedMotion() ? "smooth" : "auto", inline: "start", block: "nearest" });
   };
 
@@ -522,15 +524,17 @@ export function renderBoard(
         scrollToColumn(columnId);
       },
       counts,
+      canAdd: canEdit(session),
       onActive: (columnId) => {
         menuColumn = columnId;
-        menuButton?.setAttribute("aria-label", `Column actions for ${columnTitleOf(columnId)}`);
+        if (menuButton === null) return;
+        menuButton.disabled = offline || columnId === ADD_PAGE;
+        menuButton.setAttribute("aria-label", columnId === ADD_PAGE ? "Column actions" : `Column actions for ${columnTitleOf(columnId)}`);
       },
     });
     tabsSlot.append(tabs.el);
     if (canEdit(session) && session.state.columns.length > 0) {
       menuButton = moreButton("column-tabs-menu", undefined, "column-tabs-menu"); // onActive names it
-      menuButton.disabled = offline;
       const button = menuButton;
       button.addEventListener("click", () => {
         const col = columnOf(session.state, menuColumn);
@@ -546,7 +550,7 @@ export function renderBoard(
     stopTabsWatch = tabs.watch(main);
     // The rebuild stopped the board on its way to a column: it goes there at once. A new slide would
     // be dropped by the browser together with the old one.
-    if (heading !== null && columnOf(session.state, heading) !== undefined) {
+    if (heading !== null && (heading === ADD_PAGE || columnOf(session.state, heading) !== undefined)) {
       tabs.setActive(heading);
       landOn(heading);
     }
@@ -566,10 +570,12 @@ export function renderBoard(
     `“${columnTitleOf(pos.columnId)}”, position ${pos.index + 1} of ${cardsWithout(session.state, pos.columnId, cardId).length + 1}.`;
 
   const applyPickupStyle = (): void => {
+    pickupHint.className = picked === null ? "sr-only" : "toast"; // everybody sees the keys
     if (picked === null) return;
     const el = main.querySelector(`.card-open[data-card-id="${picked.cardId}"]`);
     el?.classList.add("is-picked");
     el?.setAttribute("aria-describedby", "board-pickup-hint");
+    el?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   };
 
   const cancelPickup = (remote: boolean, columnGone = false): void => {
@@ -694,6 +700,13 @@ export function renderBoard(
     }
   };
   main.addEventListener("keydown", onBoardKeydown);
+  // The keys work only while the picked card has the focus, so a step elsewhere ends the pick-up. It ends
+  // after the click of a press: the redraw would take the pressed button away.
+  main.addEventListener("focusout", () => {
+    void afterPress().then(() => {
+      if (picked !== null && main.isConnected && document.activeElement !== main.querySelector(".is-picked")) cancelPickup(false);
+    });
+  });
 
   const ctx: ColumnCtx = {
     session,
@@ -781,7 +794,7 @@ export function renderBoard(
     applyOffline();
     // The column menu of the phone's tab row is an edit control too.
     const tabsMenu = tabsSlot.querySelector<HTMLButtonElement>(".column-tabs-menu");
-    if (tabsMenu !== null) tabsMenu.disabled = on;
+    if (tabsMenu !== null) tabsMenu.disabled = on || tabsSlot.querySelector(".column-tab-add[aria-current]") !== null;
   }
 
   // The message bar of a refused change. refusal is its message, place says where its typed text is
@@ -822,7 +835,8 @@ export function renderBoard(
     if (change !== undefined) {
       const back = placeBack(session, change, {
         open: (key, value, base) => {
-          if (forms.has(key) && typedInForm(key) !== "" && drafts.get(key) !== value) return false;
+          // A closed form can hold a text too: Escape in "Add card" keeps it.
+          if (typedInForm(key) !== "" && drafts.get(key) !== value) return false;
           drafts.set(key, value);
           drafts.set(`base:${key}`, base);
           drafts.delete(`told:${key}`);
@@ -1099,8 +1113,8 @@ export function renderBoard(
   }, undefined, "Reset to manual order");
   const sortBar = h("div", "sort-bar", sortText, sortReset);
 
-  // renderFilterNotes shows the muted lines above the columns (P2-14): the sorted hint when
-  // dragging is off, and the board-wide empty message when a filter hides every card.
+  // renderFilterNotes shows the muted line above the columns (P2-14): the sorted hint when dragging is
+  // off. How many cards a filter shows, also none, stands in the filter bar alone.
   function renderFilterNotes(): void {
     if (filterState.sort === "manual") {
       sortBar.remove();
@@ -1110,16 +1124,6 @@ export function renderBoard(
       if (sortText.textContent !== text) sortText.textContent = text;
       if (!sortBar.isConnected) noteSlot.prepend(sortBar);
     }
-    // The line is plain text: this runs with every board change, and a role="status" line that is
-    // built again is read again. It is spoken once, when it appears (P2-FIX-28).
-    noteSlot.querySelector(".filter-empty")?.remove();
-    const empty = isFilterActive(filterState.filter) && countVisible().shown === 0;
-    if (empty) {
-      // One "Clear filters" on the screen (P2-FIX-34): the filter bar has it in both layouts.
-      noteSlot.append(h("p", "filter-empty", "No cards match these filters."));
-      if (!filterEmptySpoken) announce("No cards match these filters.");
-    }
-    filterEmptySpoken = empty;
   }
 
   function renderAddColumn(): HTMLElement {
@@ -1160,9 +1164,11 @@ export function renderBoard(
         drafts.set(key, "");
         input.value = "";
         input.focus(); // the form stays open for the next column
-        void save(T_COLUMN_CREATED, { columnId: newId(8), title: c.value, after: lastCol }).then((ok) => {
+        const near = session.state.columns.filter((c) => !c.done).slice(-3).map((c) => paperOf(c.columnId)); // it looks different from them
+        void save(T_COLUMN_CREATED, { columnId: newColumnId((paper) => !near.includes(paper)), title: c.value, after: lastCol }).then((ok) => {
           if (!ok && (drafts.get(key) ?? "") === "") {
             drafts.set(key, raw);
+            forms.add(key); // it may be closed by now
             renderContent();
           }
         });
@@ -1187,12 +1193,13 @@ export function renderBoard(
 
   // unsavedTexts lists what the person typed on this board and did not save: in its forms, in the
   // cards (a date that is only half typed has an empty text), and the refused texts that wait to be
-  // copied.
-  function unsavedTexts(): UnsavedText[] {
+  // copied. A title that Escape put away in a closed form is out of sight and holds nobody back; away
+  // lists it too.
+  function unsavedTexts(away = false): UnsavedText[] {
     const out = refused.slice();
     for (const key of drafts.keys()) {
       const text = typedInForm(key);
-      if (text !== "") out.push({ label: FORM_NAMES[key.split(":")[0] ?? ""] ?? "", text });
+      if (text !== "" && (away || forms.has(key))) out.push({ label: FORM_NAMES[key.split(":")[0] ?? ""] ?? "", text });
     }
     return out.concat(cardDrafts(session), unsavedDates());
   }
@@ -1340,7 +1347,7 @@ export function renderBoard(
     } else if (e.kind === "fatal") {
       // Nothing can be saved in this room any more. What was typed and what was still waiting is
       // shown below the page, to be copied.
-      const texts = unsavedTexts().filter((t) => t.text !== "").concat(session.unsentChanges.flatMap((c) => changeTexts(session.state, c)));
+      const texts = unsavedTexts(true).filter((t) => t.text !== "").concat(session.unsentChanges.flatMap((c) => changeTexts(session.state, c)));
       closed = true;
       stopUnload();
       // Nothing of the board may stay open over the error state (P2-FIX-05).

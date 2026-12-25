@@ -174,6 +174,21 @@ describe("openRoom / renderRoomView", () => {
     expect(input?.value).toBe("Ana");
   });
 
+  it("the join screen has the name of the last room of this browser filled in, and sends it only with the form (P3-FIX-11)", async () => {
+    const other = "Q".repeat(22);
+    saveRoom(record({ roomId: other, link: formatLink({ host: HOST, roomId: other, key: new Uint8Array(32).fill(4), secret: new Uint8Array(32).fill(5) }) }));
+    const root = document.createElement("div");
+    const session = makeFakeSession(makeState(), "edit");
+    openMock.mockResolvedValueOnce(session);
+    openRoom(root, TEST_ROOM, FRAG);
+    await flush();
+    expect(root.querySelector<HTMLInputElement>("#join-name")?.value).toBe("Ana");
+    expect(session.send).not.toHaveBeenCalled();
+    root.querySelector("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await flush();
+    expect(session.send).toHaveBeenCalledWith("member.joined", { memberId: getRoom(TEST_ROOM)?.memberId, name: "Ana", kind: "human" });
+  });
+
   it("P2-05: storage blocked → the join screen works, joining succeeds, nothing throws", async () => {
     vi.stubGlobal("localStorage", {
       getItem: () => {

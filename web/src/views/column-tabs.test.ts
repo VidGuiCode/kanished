@@ -38,6 +38,35 @@ describe("renderColumnTabs", () => {
     expect(tabs.el.querySelector('[aria-current="true"]')).toBeNull();
   });
 
+  it("the page behind the last column has a tab of its own, which is marked there (P3-FIX-11)", () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("IntersectionObserver", undefined);
+    const container = columnsContainer(["colA", "colB"]);
+    const page = document.createElement("div");
+    page.className = "add-column";
+    container.append(page);
+    let at = 0; // the page in view
+    [...container.children].forEach((el, i) => {
+      el.getBoundingClientRect = () => ({ left: (i - at) * 400 }) as DOMRect;
+    });
+    const scrollTo = vi.fn();
+    const onActive = vi.fn();
+    const tabs = renderColumnTabs(makeState(), { scrollTo, onActive, canAdd: true });
+    const add = tabs.el.lastElementChild as HTMLButtonElement;
+    expect(add.getAttribute("aria-label")).toBe("Add column");
+    add.click();
+    expect(scrollTo).toHaveBeenCalledWith("+");
+
+    const stop = tabs.watch(container);
+    at = 2;
+    container.dispatchEvent(new Event("scroll"));
+    vi.advanceTimersByTime(2000);
+    expect(onActive).toHaveBeenLastCalledWith("+");
+    expect(tabs.el.querySelectorAll("[aria-current]")).toHaveLength(1);
+    expect(add.getAttribute("aria-current")).toBe("true");
+    stop();
+  });
+
   it("keeps the name and the count apart, so CSS can cut a long name and keep the count (P2-FIX-33)", () => {
     const state = makeState();
     const long = "Waiting for the legal team and the design agency to review";

@@ -115,7 +115,7 @@ const AA_NON_TEXT = 3;
 type Pair = { fg: string; bg: string; min: number; why: string };
 
 const FIXED_PAIRS: readonly Pair[] = [
-  ...["--note-yellow", "--note-peach", "--note-mint", "--note-blue"].flatMap((bg) =>
+  ...["--note-yellow", "--note-peach", "--note-mint", "--note-blue", "--note-lilac"].flatMap((bg) =>
     ["--text", "--muted", "--accent-text", "--success", "--danger"].map((fg) => ({
       fg, bg, min: AA_TEXT, why: "card title and metadata on sticky notes",
     })),
@@ -311,6 +311,20 @@ describe("theme.css", () => {
           `${ratio.toFixed(2)}:1, needs ${pair.min}:1`;
         expect(Number(ratio.toFixed(2)), message).toBeGreaterThanOrEqual(pair.min);
       }
+    }
+  });
+
+  it("the papers of the columns are told apart in both themes (P3-FIX-11)", () => {
+    const papers = ["yellow", "peach", "mint", "blue", "lilac"];
+    const rgb = (hex: string): number[] => [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16));
+    for (const [theme, map] of [["light", light], ["dark", dark]] as const) {
+      papers.forEach((a, i) => {
+        for (const b of papers.slice(i + 1)) {
+          const [x, y] = [a, b].map((name) => rgb(map.get(`--note-${name}`) ?? ""));
+          const distance = Math.hypot(...(x ?? []).map((v, at) => v - (y?.[at] ?? 0)));
+          expect(distance, `${a} and ${b} (${theme})`).toBeGreaterThan(12);
+        }
+      });
     }
   });
 

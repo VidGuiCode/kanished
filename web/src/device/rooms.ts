@@ -120,6 +120,11 @@ export function listRooms(): DeviceRoom[] {
   }
 }
 
+// lastName is the name of the person in the room that was opened last, or "" when this browser knows none.
+export function lastName(): string {
+  return listRooms().find((r) => r.memberName !== "")?.memberName ?? "";
+}
+
 // getRoom returns the stored record of roomId, or null.
 export function getRoom(roomId: string): DeviceRoom | null {
   try {

@@ -577,13 +577,13 @@ describe("the phone's menu sheet (P2-19b, P2-FIX-39)", () => {
     expect(document.activeElement).toBe(button);
   });
 
-  it("People says how many members are online, because the bar has no avatar stack", () => {
+  it("People says how many are online, because the bar has no avatar stack", () => {
     stubMediaQuery(true);
     const m = mount("owner");
     m.state.members["CCCCCCCCCCC"] = { name: "Bo", kind: "human" };
     const button = q<HTMLButtonElement>(m.root, ".header-menu-button");
     button.click();
-    expect(meta("menu-people")).toBe("1 online of 2");
+    expect(meta("menu-people")).toBe("1 online");
     expect(document.querySelector(".menu .menu-people .dot-live")).not.toBeNull();
     q(document, ".menu-scrim").click();
 
@@ -594,7 +594,7 @@ describe("the phone's menu sheet (P2-19b, P2-FIX-39)", () => {
     expect(document.querySelector(".menu .menu-people .dot-live")).toBeNull();
   });
 
-  it("a viewer who is online is not counted as a member who is online", async () => {
+  it("a viewer who is online counts too, as in the People panel (P3-FIX-11)", async () => {
     vi.useFakeTimers();
     stubMediaQuery(true);
     const m = mount("owner");
@@ -603,7 +603,7 @@ describe("the phone's menu sheet (P2-19b, P2-FIX-39)", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(m.presence.people()).toHaveLength(2);
     q(m.root, ".header-menu-button").click();
-    expect(meta("menu-people")).toBe("1 online of 1");
+    expect(meta("menu-people")).toBe("2 online");
   });
 
   it("Filters says how many are on and opens the filter sheet", () => {

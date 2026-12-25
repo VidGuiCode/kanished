@@ -561,6 +561,11 @@ export class RoomSession {
     this.#presenceSender.start();
   }
 
+  // answerPresence says "I am here" to somebody who just came; people is how many are online now.
+  answerPresence(people: number): void {
+    this.#presenceSender?.answer(people);
+  }
+
   // buildPresence seals this member's presence payload: the member id, the device's display name
   // ("" for a view link, shown as "Viewer") and this page's clock.
   #buildPresence(): Promise<string> {

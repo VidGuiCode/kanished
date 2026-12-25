@@ -6,7 +6,7 @@
 import type { BoardState } from "../model/types";
 import { listen } from "../listen";
 import { columnIdOf, columnsOf } from "../ui/board-dom";
-import { h } from "../ui/dom";
+import { h, textButton } from "../ui/dom";
 import { renderIcon } from "../ui/icon";
 import { countWords } from "../ui/text";
 
@@ -26,6 +26,11 @@ export interface ColumnTabs {
   watch(container: HTMLElement): () => void;
 }
 
+// ADD_PAGE stands for a column id on the page behind the last column, which holds "+ Add column".
+export const ADD_PAGE = "+";
+const pagesOf = (board: Element): Element[] => [...columnsOf(board), ...board.querySelectorAll(".add-column")];
+const pageIdOf = (page: Element): string => columnIdOf(page) || ADD_PAGE;
+
 const OBSERVER_THRESHOLD = 0.6;
 const SCROLL_THROTTLE_MS = 100;
 // A part of the next tab stays in sight beside the tab the strip scrolled to.
@@ -37,10 +42,11 @@ const SLIDE_MS = 1200; // longer than any browser's smooth scroll
 // a card limit shows "n / limit" like its header does, where n is every card in the column: the
 // limit counts them all, whatever the filter shows (P2-FIX-24). The tab of a done column carries a
 // tick and says "done column", because the column's own header is hidden on a phone (P2-FIX-39).
-// onActive is told which column is in view, every time that changes.
+// onActive is told which column is in view, every time that changes. canAdd puts a "+" after the last
+// tab, for the page where a column is added: without it the last column stayed marked there.
 export function renderColumnTabs(
   state: BoardState,
-  o: { scrollTo: (columnId: string) => void; counts?: Record<string, number>; onActive?: (columnId: string) => void },
+  o: { scrollTo: (columnId: string) => void; counts?: Record<string, number>; canAdd?: boolean; onActive?: (columnId: string) => void },
 ): ColumnTabs {
   const el = h("nav", { class: "column-tabs", "aria-label": "Columns" });
   const buttons = new Map<string, HTMLButtonElement>();
@@ -80,8 +86,13 @@ export function renderColumnTabs(
     }
     b.addEventListener("click", () => o.scrollTo(col.columnId));
     buttons.set(col.columnId, b);
-    el.append(b);
   }
+  if (o.canAdd) {
+    const add = textButton("+", "column-tab-add", () => o.scrollTo(ADD_PAGE), `column-tab:${ADD_PAGE}`, "Add column");
+    add.dataset.columnId = ADD_PAGE;
+    buttons.set(ADD_PAGE, add);
+  }
+  el.append(...buttons.values());
 
   // reveal scrolls the strip, and nothing else, until the tab of the column in view is seen.
   const reveal = (b: HTMLElement | undefined): void => {
@@ -135,11 +146,11 @@ export function renderColumnTabs(
       const left = container.getBoundingClientRect().left;
       let bestId = "";
       let best = Number.POSITIVE_INFINITY;
-      for (const col of columnsOf(container)) {
+      for (const col of pagesOf(container)) {
         const distance = Math.abs(col.getBoundingClientRect().left - left);
         if (distance < best) {
           best = distance;
-          bestId = columnIdOf(col);
+          bestId = pageIdOf(col);
         }
       }
       return bestId;
@@ -158,11 +169,11 @@ export function renderColumnTabs(
       inView = (): string => {
         let bestId = "";
         let best = OBSERVER_THRESHOLD;
-        for (const col of columnsOf(container)) {
+        for (const col of pagesOf(container)) {
           const ratio = seen.get(col) ?? 0;
           if (ratio >= best) {
             best = ratio;
-            bestId = columnIdOf(col);
+            bestId = pageIdOf(col);
           }
         }
         return bestId;
@@ -174,7 +185,7 @@ export function renderColumnTabs(
         },
         { root: container, threshold: [OBSERVER_THRESHOLD] },
       );
-      for (const col of columnsOf(container)) observer.observe(col);
+      for (const col of pagesOf(container)) observer.observe(col);
       return () => {
         observer.disconnect();
         stopSlide();

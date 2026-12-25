@@ -49,8 +49,9 @@ a {
 
 /* The desktop board shell (P2-FIX-16): only a rendered board widens the page; the start, join,
    loading and error states keep the concise centered column. The shell caps at 100rem so very wide
-   screens do not stretch the board past its proportion, and the smaller top margin lets the
-   columns begin sooner. */
+   screens do not stretch a board with few columns past its proportion. A board with more columns
+   uses the window before it scrolls sideways (P3-FIX-11). The smaller top margin lets the columns
+   begin sooner. */
 #app:has(main.board) {
   max-width: 100rem;
   margin: 0 auto;
@@ -61,6 +62,14 @@ a {
   flex-direction: column;
   height: 100vh;
   height: 100dvh;
+}
+
+#app:has(.column:nth-of-type(5)) {
+  max-width: 138rem;
+}
+
+#app:has(.column:nth-of-type(7)) {
+  max-width: none;
 }
 
 /* The view between the page and the board. */
@@ -457,6 +466,7 @@ p {
 
 .start-brand {
   display: flex;
+  flex-wrap: wrap; /* very large text: the heading takes a line of its own */
   align-items: center;
   gap: 0.875rem;
   margin-bottom: 1.125rem;
@@ -480,11 +490,6 @@ p {
   font-size: 2.5rem;
   letter-spacing: -0.035em;
   line-height: 1;
-}
-
-.join-brand h1 {
-  line-height: var(--leading-tight);
-  overflow-wrap: anywhere;
 }
 
 .start-lead {
@@ -527,18 +532,24 @@ p {
     repeating-linear-gradient(transparent 0 5px, var(--border) 5px 6px);
 }
 
-@media (min-width: 840px) {
+/* Two columns, for the start page only: the join page has nothing to put in the second one. The
+   widths are in em, so that very large text keeps one column (P3-FIX-11). */
+@media (min-width: 52.5em) {
   .start-brand h1 {
     font-size: 3rem;
   }
 
-  @media (min-width: 1024px) {
+  @media (min-width: 64em) {
     .start-brand h1 {
       font-size: 4rem;
     }
   }
 
-  #app:has(.start-form) {
+  #app:has(.join-brand) {
+    margin-top: 12vh;
+  }
+
+  #app:has(.start-lead) {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     column-gap: clamp(3rem, 7vw, 6rem);
@@ -621,11 +632,38 @@ p {
   }
 }
 
+.join-brand {
+  flex-wrap: nowrap;
+}
+
+.join-brand h1 {
+  font-size: var(--text-2xl);
+  line-height: var(--leading-tight);
+  overflow-wrap: anywhere;
+}
+
 /* Shared states (FR-UI-04). Colours come only from theme.css variables. */
 .state-loading,
 .state-empty {
   color: var(--muted);
   padding: var(--space) 0;
+}
+
+/* A page that is still loading: a note that comes and goes, in the middle of the window (P3-FIX-11). */
+#app > div > .state-loading {
+  padding-top: 30vh;
+  text-align: center;
+}
+
+#app > div > .state-loading::before {
+  content: "";
+  display: block;
+  width: 2rem;
+  height: 2rem;
+  margin: 0 auto 1rem;
+  border-radius: var(--radius) var(--radius) 0;
+  background: var(--accent-border);
+  animation: drawer-fade-in 900ms ease-in-out infinite alternate;
 }
 
 .state-error {
@@ -893,6 +931,7 @@ form input {
   font-size: var(--text-lg);
   font-weight: 600;
   text-align: left;
+  overflow-wrap: anywhere;
 }
 
 @media (hover: hover) {
@@ -926,7 +965,6 @@ form input {
 
   .device-rooms-open {
     grid-column: 1 / 3;
-    overflow-wrap: anywhere;
   }
 
   .device-rooms-remove {
@@ -954,7 +992,7 @@ form input {
 .badge,
 .card-priority,
 .card-blocked-badge,
-.card-due.is-overdue,
+.card-due.is-near,
 .column-done-tag {
   display: inline-flex;
   align-items: center;
@@ -1116,9 +1154,10 @@ form input {
 
 /* Resetting a link (P2-18) */
 /* "Reset link" is as quiet as every small remove action (its class, P2-FIX-54) and stands clear of
-   Copy and the QR button above it, so it is not taken for one of them (P2-FIX-37). */
+   Copy and the QR button above it, so it is not taken for one of them (P2-FIX-37). Its words start
+   where the buttons do. */
 .share-reset {
-  margin-top: calc(var(--space) * 1.5);
+  margin: calc(var(--space) * 1.5) 0 0 calc(-0.55rem - 1px);
 }
 
 .share-reset-note {
@@ -1276,6 +1315,7 @@ form input {
 }
 
 .column-header {
+  flex: none; /* a full column takes nothing from it: the first cards of all columns stand on one line */
   display: flex;
   align-items: center;
   gap: 0.5rem;
@@ -1356,18 +1396,23 @@ form input {
   -webkit-mask-image: linear-gradient(transparent, currentColor 0.375rem calc(100% - 0.75rem), transparent);
   mask-image: linear-gradient(transparent, currentColor 0.375rem calc(100% - 0.75rem), transparent);
 }
-/* Colour follows the column, so filtering or sorting never recolours a note. */
-.column:nth-of-type(4n + 2) {
+/* The colour belongs to the column (model/paper.ts), wherever it stands: yellow, peach, blue or
+   lilac, and mint for the finished cards of a Done column. */
+.column[data-paper="1"] {
   --paper: var(--note-peach);
   --paper-edge: var(--note-peach-edge);
 }
-.column:nth-of-type(4n + 3) {
-  --paper: var(--note-mint);
-  --paper-edge: var(--note-mint-edge);
-}
-.column:nth-of-type(4n) {
+.column[data-paper="2"] {
   --paper: var(--note-blue);
   --paper-edge: var(--note-blue-edge);
+}
+.column[data-paper="3"] {
+  --paper: var(--note-lilac);
+  --paper-edge: var(--note-lilac-edge);
+}
+.column[data-paper="done"] {
+  --paper: var(--note-mint);
+  --paper-edge: var(--note-mint-edge);
 }
 .card-item {
   position: relative;
@@ -1531,7 +1576,7 @@ form input {
   font-weight: 600;
 }
 
-/* Under the title: the states and labels first (Blocked, Overdue, the priority, the label chips),
+/* Under the title: the states and labels first (Blocked, Overdue or due today, the priority, the label chips),
    then, on a line of their own, the counts and the due date on the left and the people on the
    right. The order is set here; the list a screen reader hears keeps the order of the page. The
    line break exists only while both groups do. */
@@ -1546,7 +1591,7 @@ form input {
   order: 1;
 }
 
-.card-meta > .card-due.is-overdue {
+.card-meta > .card-due.is-near {
   order: 2;
 }
 
@@ -1558,14 +1603,14 @@ form input {
   order: 4;
 }
 
-.card-meta:has(> .card-blocked-badge, > .card-due.is-overdue, > .card-priority, > .card-labels):has(> .card-due:not(.is-overdue), > .card-checklist-badge, > .card-comment-badge, > .card-link-badge)::after {
+.card-meta:has(> .card-blocked-badge, > .card-due.is-near, > .card-priority, > .card-labels):has(> .card-due:not(.is-near), > .card-checklist-badge, > .card-comment-badge, > .card-link-badge)::after {
   content: "";
   order: 5;
   flex-basis: 100%;
   height: 0;
 }
 
-.card-meta > .card-due:not(.is-overdue),
+.card-meta > .card-due:not(.is-near),
 .card-meta > .card-checklist-badge,
 .card-meta > .card-comment-badge,
 .card-meta > .card-link-badge {
@@ -1813,6 +1858,11 @@ form input {
   margin-top: 0;
 }
 
+/* The heading and its action stand on one line. */
+.card-panel .card-section-head > h3 {
+  margin: 0;
+}
+
 .card-panel-title {
   margin: 0;
   font-family: var(--font-display);
@@ -1926,7 +1976,11 @@ button.card-panel-column {
   margin-left: auto;
 }
 
-/* Rendered Markdown (P1-08 styles, used from P1-10) */
+/* Rendered Markdown (P1-08 styles, used from P1-10). A long word or link breaks (P3-FIX-11). */
+.md {
+  overflow-wrap: anywhere;
+}
+
 .md p {
   margin: calc(var(--space) / 2) 0;
 }
@@ -2016,7 +2070,7 @@ button.card-panel-column {
 
   /* A tab is never wider than the screen (P2-FIX-33): a long column name is cut with an ellipsis
      and the count after it stays in view. The next tab still shows a part of itself. */
-  .column-tab {
+  .column-tabs > button {
     flex: 0 0 auto;
     display: inline-flex;
     align-items: center;
@@ -2052,7 +2106,7 @@ button.card-panel-column {
     color: var(--success);
   }
 
-  .column-tab[aria-current="true"] {
+  .column-tabs > [aria-current="true"] {
     --b-ink: var(--text);
     --b-fill: var(--bg-raised);
     --b-fill-hover: var(--bg-raised);
@@ -2546,6 +2600,12 @@ button.card-panel-column {
 .card-priority.priority-high { background: var(--priority-high-bg); color: var(--priority-high-fg); }
 .card-priority.priority-urgent { background: var(--priority-urgent-bg); color: var(--priority-urgent-fg); }
 
+/* Due today, and then overdue. */
+.card-due.is-near {
+  background: var(--warning-bg);
+  color: var(--warning-fg);
+}
+
 .card-due.is-overdue {
   background: var(--danger-soft);
   color: var(--danger);
@@ -2650,6 +2710,7 @@ button.card-panel-column {
 }
 
 .link-delete {
+  flex: none;
   margin-left: auto;
 }
 
@@ -2679,7 +2740,7 @@ button.card-panel-column {
 .dep-column {
   color: var(--muted);
   font-size: 0.75rem;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .dep-inactive,
@@ -2741,7 +2802,12 @@ button.card-panel-column {
   font-size: 0.85rem;
 }
 
+/* The Done tag is its tick: the word took the room of the title, which mostly says the same. The gap
+   pushes it out of the tag, and it stays there for a screen reader. */
 .column-done-tag {
+  width: 1.375rem;
+  gap: 2rem;
+  overflow: hidden;
   background: var(--success-soft);
   color: var(--success);
 }
@@ -2751,7 +2817,6 @@ button.card-panel-column {
   color: var(--muted);
 }
 
-/* A small tick before the word. */
 .column-done-tag::before {
   content: "";
   flex: none;
@@ -3200,9 +3265,29 @@ button.card-panel-column {
 }
 
 .filter-search {
-  flex: 1 1 11rem;
+  flex: 0 1 15rem;
   min-width: 9rem;
-  max-width: 24rem;
+}
+
+/* A filter that is switched on or off moves nothing (P3-FIX-11). Where the count and "Clear filters" do
+   not fit beside the rest, they have a line that is there all the time, with Sort. */
+@media (min-width: 641px) and (max-width: 77.5em) and (min-height: 501px) {
+  .filter-bar::before {
+    content: "";
+    order: 1;
+    flex-basis: 100%;
+    margin-top: -0.45rem;
+  }
+
+  .filter-clear,
+  .filter-status,
+  .filter-sort {
+    order: 2;
+  }
+
+  .filter-search {
+    flex-grow: 1;
+  }
 }
 
 /* The filter buttons are paper (the list near the top of this file). A filter that is on has the
@@ -3334,10 +3419,6 @@ button.card-panel-column {
   .tokens-head .tokens-back {
     display: none;
   }
-}
-
-.filter-empty {
-  margin: 0 0 calc(var(--space) / 2);
 }
 
 .filter-menu .menu-empty {
@@ -4153,8 +4234,11 @@ p.token-snippet-steps {
 }
 
 .card.is-picked {
+  --b-shadow: inset 0 0 0 1px var(--note-edge), var(--elev-4);
   outline: 3px solid var(--focus);
   outline-offset: 2px;
+  rotate: 1deg;
+  scroll-margin: 1rem;
 }
 
 /* A dialog field that wraps its control (Move to…): the words are a field label like every other
@@ -4331,6 +4415,11 @@ p.token-snippet-steps {
   box-shadow: var(--elev-3);
   font-weight: 500;
   animation: toast-in var(--dur-2) var(--ease-out);
+}
+
+/* The line with the keys of a picked-up card stands above the place of a message. */
+#board-pickup-hint.toast {
+  margin-bottom: 4rem;
 }
 
 /* On a phone an open card fills the window. The toast stays above the card's footer, so that Move
@@ -4796,6 +4885,7 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
 }
 
 .menu-meta {
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
@@ -5421,17 +5511,29 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
     white-space: nowrap;
   }
 
-  .filter-groups > .filter-search {
-    flex: 1 1 7rem;
-    min-width: 7rem;
+  /* Nothing in it moves when a filter goes on (P3-FIX-11): "Clear filters" comes after Sort, and the
+     count lies over the end of the line, where it is in sight. */
+  .filter-search {
+    width: 8rem;
+    min-width: 0;
   }
 
-  /* The Done tag is its tick: the word would leave no room for the title beside a 44 px button.
-     The gap pushes it out of the tag, and it stays there for a screen reader. */
-  .column-header > .column-done-tag {
-    width: 1.375rem;
-    gap: 2rem;
-    overflow: hidden;
+  .filter-sort {
+    margin: 0;
+  }
+
+  .filter-clear,
+  .filter-status {
+    order: 1;
+  }
+
+  .filter-status:not(:empty) {
+    position: sticky;
+    right: 0;
+    margin: -0.5rem 0;
+    padding: 0.75rem 0.5rem;
+    background: var(--bg);
+    box-shadow: -8px 0 8px var(--bg);
   }
 
   .side-panel,

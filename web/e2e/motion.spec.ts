@@ -31,10 +31,11 @@ const forget = (page: Page): Promise<void> =>
     (window as unknown as { played: Played[] }).played = [];
   });
 
-// settled waits until nothing on the page moves, and says what the animations left behind.
-async function settled(page: Page): Promise<number> {
+// settled waits until nothing on the page moves and the animations left nothing behind. The page hears of
+// the end of an animation one frame later, and takes its copy away then.
+async function settled(page: Page): Promise<void> {
   await expect.poll(() => page.evaluate(() => document.getAnimations().filter((a) => a.playState === "running").length)).toBe(0);
-  return page.locator(".is-leaving, .has-flight, .in-flight").count();
+  await expect(page.locator(".is-leaving, .has-flight, .in-flight")).toHaveCount(0);
 }
 
 async function moveTo(page: Page, title: string, column: string): Promise<void> {
@@ -62,7 +63,7 @@ test.describe("motion on (P2-FIX-49)", () => {
     // One comes from the column on the left, the other one from further down.
     expect(cards.some((p) => /^translate\(-\d/.test(p.from))).toBe(true);
     expect(cards.some((p) => /^translate\(0px, \d/.test(p.from))).toBe(true);
-    expect(await settled(page)).toBe(0);
+    await settled(page);
   });
 
   test("a drawer that closes is gone for the page at once; its copy on the way out is dead", async ({ page }) => {
@@ -84,7 +85,7 @@ test.describe("motion on (P2-FIX-49)", () => {
     await page.locator(".card", { hasText: "A card" }).click();
     await expect(page.getByRole("dialog")).toBeVisible();
     await page.keyboard.press("Escape");
-    expect(await settled(page)).toBe(0);
+    await settled(page);
   });
 });
 
@@ -92,18 +93,38 @@ test.describe("motion on, two keys at once (P2-FIX-50)", () => {
   test.use({ contextOptions: { reducedMotion: "no-preference" } });
 
   test("a second Escape closes the panel under a card that is still on its way out", async ({ page }) => {
+    // The way out is held at its start, so the second key comes in the middle of it on every machine.
+    await page.addInitScript(() => {
+      const held: Animation[] = [];
+      Object.assign(window, { letGo: () => held.splice(0).forEach((a) => a.finish()) });
+      const animate = Element.prototype.animate;
+      Element.prototype.animate = function (this: Element, frames, options) {
+        const animation = animate.call(this, frames, options);
+        if (this.matches(".is-leaving:not(.toast)")) { // the message goes by its own clock
+          animation.pause();
+          held.push(animation);
+        }
+        return animation;
+      };
+    });
+    const letGo = (): Promise<void> => page.evaluate(() => (window as unknown as { letGo: () => void }).letGo());
     await createRoom(page);
     await addCard(page, "To do", "Old card");
     await page.locator(".card", { hasText: "Old card" }).click();
     await page.locator(".card-panel-archive").click();
     await roomMenu(page, "archived");
     await page.locator(".archived-card").first().click();
-    await expect(page.locator(".card-panel")).toBeVisible();
+    await expect(page.locator(".card-panel:not(.is-leaving)")).toBeVisible();
+    await letGo(); // what left before the card opened
     await settled(page);
     await page.keyboard.press("Escape");
+    await expect(page.locator(".card-panel.is-leaving")).toHaveCount(1);
+    await expect(page.locator(".archived-panel:not(.is-leaving)")).toHaveCount(1);
     await page.keyboard.press("Escape");
-    await expect(page.locator(".archived-panel:not(.is-leaving)")).toHaveCount(0, { timeout: 1000 });
-    expect(await settled(page)).toBe(0);
+    await expect(page.locator(".archived-panel:not(.is-leaving)")).toHaveCount(0);
+    await expect(page.locator(".card-panel.is-leaving")).toHaveCount(1); // still on its way
+    await letGo();
+    await settled(page);
   });
 });
 

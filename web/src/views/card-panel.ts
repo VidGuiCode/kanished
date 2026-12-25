@@ -55,7 +55,7 @@ export type CardPanelOpts = {
   returnFocus: HTMLElement | (() => HTMLElement | null);
   onClose?: () => void;
   onCardGone?: () => void;
-  onManageLabels?: () => void; // the board's label manager (P2-09)
+  onManageLabels?: (cardId: string) => void; // the board's label manager (P2-09)
 };
 
 // current keeps the open panel's options too: a card opened from inside the panel (a blocker, a
@@ -467,7 +467,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
     if (e.kind === "state" || e.kind === "rejected" || e.kind === "status") render();
   });
   current = { panel, unsub, close, opts };
-  setPanelHost({ rerender: render, openLabelManager: opts.onManageLabels ?? null, hold });
+  setPanelHost({ rerender: render, openLabelManager: opts.onManageLabels === undefined ? null : () => opts.onManageLabels?.(cardId), hold });
   // The 60 s refresh of the relative times belongs to the panel now, not to the comments section.
   const refresh = setInterval(render, 60_000);
   render();

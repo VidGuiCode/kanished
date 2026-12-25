@@ -221,7 +221,8 @@ test.describe("layers and the layout, pickers and clicks (P2-FIX-53)", () => {
     await page.click(".labels-close");
     await expect(page.locator(".labels-panel")).toHaveCount(0);
     await expect(page.locator(".label-manage")).toBeFocused();
-    await page.locator(".label-option", { hasText: "Bug" }).click();
+    // The new label is on the card already (P3-FIX-11).
+    await expect(page.locator(".label-option", { hasText: "Bug" }).locator("input")).toBeChecked();
     await expect(page.locator(".card-panel .label-chips")).toHaveText("Bug");
     await waitForStoredChanges(page);
   });

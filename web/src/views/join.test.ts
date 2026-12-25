@@ -25,6 +25,7 @@ describe("renderJoin", () => {
   it("heading with and without a room name; the one-line explainer", () => {
     const root = mount(async () => ({ ok: true, id: "e" }), "Alpha");
     expect(root.querySelector("h1")?.textContent).toBe("Join “Alpha”");
+    expect(root.querySelector(".join-brand + p")?.textContent).toBe("Kanished is a shared board for one project. You need no account.");
     expect(root.querySelector(".hint")?.textContent).toContain("Your name is shown to everyone in this room.");
     const bare = mount(async () => ({ ok: true, id: "e" }), "");
     expect(bare.querySelector("h1")?.textContent).toBe("Join this room");

@@ -13,7 +13,7 @@ import type { SendResult } from "../room/session";
 import type { CreatedRoom } from "../room/create";
 import { linkFromList } from "../device/code-sync";
 import { codeState } from "../device/my-boards";
-import { adoptLegacyMemberId, getRoom, newMemberId, roleRank, saveRoomNow, updateRoom, updateRoomNow } from "../device/rooms";
+import { adoptLegacyMemberId, getRoom, lastName, newMemberId, roleRank, saveRoomNow, updateRoom, updateRoomNow } from "../device/rooms";
 import type { DeviceRoom, RoomPatch } from "../device/rooms";
 import { inStorage } from "../device/run";
 import { closeAllDialogs } from "../ui/dialog";
@@ -22,6 +22,8 @@ import { renderLoading } from "../ui/states";
 import { renderBoard } from "./board";
 import type { LeaveGuard } from "./board";
 import { renderJoin } from "./join";
+import { watchPresence } from "./online";
+import type { Presence } from "./online";
 import { renderRoomProblem } from "./error-page";
 import { renderNotFound } from "./not-found";
 import { historyAddress, pageOfPath, roomPath } from "./page-address";
@@ -55,8 +57,9 @@ function boardAddress(root: HTMLElement, roomId: string): HistoryAddress {
 }
 
 // showBoard renders the board of an open session into content and remembers how to take it down.
-function showBoard(root: HTMLElement, content: HTMLElement, session: RoomSession): void {
+function showBoard(root: HTMLElement, content: HTMLElement, session: RoomSession, presence?: Presence): void {
   const cleanupBoard = renderBoard(content, session, {
+    presence,
     address: boardAddress(root, session.roomId),
     // The room is no longer on screen, so its address opens it again ("Open the saved room").
     onClosed: () => shown.delete(root),
@@ -270,8 +273,11 @@ async function openAndRender(
     const unsubscribe = session.subscribe((e) => {
       if (e.kind === "fatal") closed(e.code);
     });
+    // The people in the room answer this tab once, while the prompt is open.
+    const presence = watchPresence(session, { now: () => Date.now() });
     cleanups.set(root, () => {
       unsubscribe();
+      presence.destroy();
       session.stop();
     });
     const join = async (name: string): Promise<SendResult> => {
@@ -288,12 +294,12 @@ async function openAndRender(
       }
       if (session.fatalCode !== null) return res; // while the storage was busy: its page is on screen
       unsubscribe(); // the board follows the session from here
-      showBoard(root, content, session);
+      showBoard(root, content, session, presence);
       return res;
     };
     renderJoin(content, {
       roomName: session.state.name,
-      initialName: record.memberName === "" ? undefined : record.memberName,
+      initialName: record.memberName || lastName(),
       onJoin: join,
     });
     return;

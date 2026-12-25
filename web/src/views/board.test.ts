@@ -909,6 +909,8 @@ describe("renderBoard read-only view role (P2-05)", () => {
       const cleanup = renderBoard(root, makeFakeSession(state, "edit"));
       expect(root.textContent).toContain("Due today");
       expect(root.querySelector(".is-overdue")).toBeNull();
+      // Due today stands out; only the day after it is overdue (P3-FIX-11).
+      expect(root.querySelector(".card-due.is-near")?.textContent).toBe("Due today");
 
       setTestToday("2026-12-02");
       vi.advanceTimersByTime(60_000);
@@ -941,11 +943,10 @@ describe("renderBoard filter and sort (P2-14)", () => {
     sessionStorage.clear();
   });
 
-  it("a filter that hides everything shows No matching cards, the board-wide message and keeps counts", () => {
+  it("a filter that hides everything says so once, and the counts say what is shown (P3-FIX-11)", () => {
     const root = document.createElement("div");
     document.body.append(root);
     renderBoard(root, makeFakeSession(makeState(), "edit"));
-    expect(root.querySelector(".filter-empty")).toBeNull();
 
     vi.useFakeTimers();
     try {
@@ -960,23 +961,23 @@ describe("renderBoard filter and sort (P2-14)", () => {
     const colA = root.querySelector('[data-column-id="colA"]') as HTMLElement;
     const colB = root.querySelector('[data-column-id="colB"]') as HTMLElement;
     expect(colA.querySelectorAll(".card")).toHaveLength(0);
-    expect(colA.querySelector(".empty-note")?.textContent).toBe("No matching cards");
-    expect(colA.querySelector(".column-count")?.textContent).toBe("2"); // still counts every card
+    expect(colA.querySelector(".empty-note")).toBeNull();
+    expect(colA.querySelector(".column-count")?.textContent).toBe("0");
+    expect(colA.querySelector(".column-count")?.getAttribute("aria-label")).toBe("0 cards");
     expect(colB.querySelector(".empty-note")?.textContent).toBe("No cards yet"); // the board's own state
-    expect(root.querySelector(".filter-empty")?.textContent).toContain("No cards match these filters.");
-    expect(root.querySelector(".filter-status")?.textContent).toBe("Showing 0 of 2 cards");
+    expect(root.querySelector(".filter-status")?.textContent).toBe("No cards match");
+    expect(root.textContent?.match(/match/g)).toHaveLength(1);
 
-    // One "Clear filters" on the screen: the bar has it, the line does not repeat it (P2-FIX-34).
-    expect(root.querySelector(".filter-empty .filter-clear")).toBeNull();
+    // One "Clear filters" on the screen (P2-FIX-34).
     expect(root.querySelectorAll(".filter-clear")).toHaveLength(1);
     (root.querySelector(".filter-bar .filter-clear") as HTMLElement).click();
     const colAFresh = root.querySelector('[data-column-id="colA"]') as HTMLElement;
     expect(colAFresh.querySelectorAll(".card")).toHaveLength(2);
     expect(colAFresh.querySelector(".empty-note")).toBeNull();
-    expect(root.querySelector(".filter-empty")).toBeNull();
+    expect(colAFresh.querySelector(".column-count")?.textContent).toBe("2");
   });
 
-  it("on a phone the filter line carries Clear, and the no-match line does not repeat it (P2-FIX-34, P2-FIX-53)", () => {
+  it("on a phone the filter line says that no card matches and carries Clear (P2-FIX-34, P2-FIX-53)", () => {
     stubMediaQuery(true);
     onTestFinished(() => {
       vi.unstubAllGlobals();
@@ -994,13 +995,13 @@ describe("renderBoard filter and sort (P2-14)", () => {
     } finally {
       vi.useRealTimers();
     }
-    expect(root.querySelector(".filter-empty")?.textContent).toBe("No cards match these filters.");
+    expect(root.querySelector(".filter-status")?.textContent).toBe("No cards match");
     const clear = root.querySelector(".filter-line-clear") as HTMLButtonElement;
     expect(clear.hidden).toBe(false);
     expect(clear.getAttribute("aria-label")).toBe("Clear filters");
     clear.click();
     expect(clear.hidden).toBe(true);
-    expect(root.querySelector(".filter-empty")).toBeNull();
+    expect(root.querySelector(".filter-status")?.textContent).toBe("");
     expect(root.querySelectorAll('[data-column-id="colA"] .card')).toHaveLength(2);
     expect((root.querySelector(".filter-search") as HTMLInputElement).value).toBe("");
     expect(document.activeElement).toBe(root.querySelector(".header-menu-button"));
@@ -1193,6 +1194,9 @@ describe("renderBoard keyboard moves (P2-16)", () => {
     key(btn("cardA2"), " ");
     expect(btn("cardA2").classList.contains("is-picked")).toBe(true);
     expect(btn("cardA2").getAttribute("aria-describedby")).toBe("board-pickup-hint");
+    // The keys are on the screen for as long as the card is in the air (P3-FIX-11).
+    const hint = root.querySelector("#board-pickup-hint") as HTMLElement;
+    expect(hint.className).toBe("toast");
     expect(region()).toContain("Picked up “A two”.");
     expect(session.send).not.toHaveBeenCalled();
 
@@ -1209,6 +1213,7 @@ describe("renderBoard keyboard moves (P2-16)", () => {
     expect(session.send).toHaveBeenCalledTimes(1);
     expect(session.send.mock.calls[0]![0]).toBe("card.moved");
     expect(session.send.mock.calls[0]![1]).toEqual({ cardId: "cardA2", columnId: "colB", after: null });
+    expect(hint.className).toBe("sr-only");
     expect(region()).toContain("Dropped “A two” in “Doing”, position 1 of 1.");
   });
 
@@ -1224,6 +1229,24 @@ describe("renderBoard keyboard moves (P2-16)", () => {
     const back = root.querySelector('[data-column-id="colA"] .card-open[data-card-id="cardA1"]');
     expect(back).not.toBeNull();
     expect(region()).toBe("Move cancelled.");
+  });
+
+  // The keys of the line work only while the card has the focus (P3-FIX-11).
+  it.each([".filter-search", '.card-open[data-card-id="cardC1"]'])("a pick-up ends when the focus goes to %s", async (elsewhere) => {
+    const { root, session, btn } = mount();
+    btn("cardA1").focus();
+    key(btn("cardA1"), " ");
+    key(btn("cardA1"), "ArrowRight");
+    window.dispatchEvent(new Event("blur")); // another window: the card keeps the focus of the page
+    await new Promise((done) => setTimeout(done, 5));
+    expect(root.querySelector(".is-picked")).not.toBeNull();
+    root.querySelector<HTMLElement>(elsewhere)?.focus();
+    await vi.waitFor(() => expect(root.querySelector(".is-picked")).toBeNull());
+    expect(root.querySelector("#board-pickup-hint")?.className).toBe("sr-only");
+    expect(root.querySelector('[data-column-id="colA"] .card-open[data-card-id="cardA1"]')).not.toBeNull();
+    expect(document.activeElement).toBe(root.querySelector(elsewhere));
+    expect(region()).toBe("Move cancelled.");
+    expect(session.send).not.toHaveBeenCalled();
   });
 
   it("a drop into a full column that gets another name during the question moves nothing (P2-FIX-50)", async () => {
@@ -1420,6 +1443,68 @@ describe("renderBoard sync banner and beforeunload (P2-FIX-03b)", () => {
 
     root.querySelector<HTMLElement>(".column-title")?.click(); // a rename with the name as it is
     expect(prevented()).toBe(false);
+  });
+});
+
+describe("Escape in the new-card box (P3-FIX-11)", () => {
+  afterEach(() => document.body.replaceChildren());
+
+  it("closes it and keeps the title for the next time; Cancel forgets it", () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    renderBoard(root, makeFakeSession(makeState(), "edit"));
+    const box = (): HTMLTextAreaElement | null => root.querySelector(".add-card-input");
+    const open = (): void => root.querySelector<HTMLElement>(".add-card")?.click();
+    open();
+    const input = box() as HTMLTextAreaElement;
+    input.value = "Half a title";
+    input.dispatchEvent(new Event("input"));
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(box()).toBeNull();
+    open();
+    expect(box()?.value).toBe("Half a title");
+    root.querySelector<HTMLElement>(".add-card-cancel")?.click();
+    open();
+    expect(box()?.value).toBe("");
+  });
+
+  it("a title that was put away stops nobody who leaves, and is among the texts to copy when the room closes", () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState(), "edit");
+    renderBoard(root, session);
+    const asks = (): boolean => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+    root.querySelector<HTMLElement>(".add-card")?.click();
+    const input = root.querySelector(".add-card-input") as HTMLTextAreaElement;
+    input.value = "Half a title";
+    input.dispatchEvent(new Event("input"));
+    expect(asks()).toBe(true); // it is in sight
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(asks()).toBe(false);
+    root.querySelector<HTMLElement>(".add-card")?.click();
+    expect(asks()).toBe(true);
+    root.querySelector(".add-card-input")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    session.notify({ kind: "fatal", code: "room_not_found" });
+    expect(root.querySelector<HTMLTextAreaElement>(".unsaved-text-value")?.value).toBe("Half a title");
+  });
+
+  it("a title that is refused after the box was closed opens it again", async () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState(), "edit");
+    let refuse: (r: unknown) => void = () => undefined;
+    session.send.mockImplementationOnce(() => new Promise((done) => (refuse = done)));
+    renderBoard(root, session);
+    root.querySelector<HTMLElement>(".add-card")?.click();
+    const input = root.querySelector(".add-card-input") as HTMLTextAreaElement;
+    input.value = "Refused";
+    input.dispatchEvent(new Event("input"));
+    root.querySelector<HTMLElement>(".add-card-submit")?.click();
+    await vi.waitFor(() => expect(session.send).toHaveBeenCalled());
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(root.querySelector(".add-card-input")).toBeNull();
+    refuse({ ok: false, code: "offline", message: "You are offline." });
+    await vi.waitFor(() => expect(root.querySelector<HTMLTextAreaElement>(".add-card-input")?.value).toBe("Refused"));
   });
 });
 
@@ -2774,7 +2859,7 @@ describe("the board speaks each message once (P2-FIX-28)", () => {
     expect(politeText()).toBe("Some changes could not be loaded. Retrying…");
   });
 
-  it("“No cards match these filters.” is spoken when it appears, not with every board change", () => {
+  it("“No cards match” is spoken by the filter bar when it appears, not with every board change", async () => {
     const { root, session } = mount();
     // Only the debounce of the search field is faked: the animation frame stays the one above.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -2786,22 +2871,21 @@ describe("the board speaks each message once (P2-FIX-28)", () => {
     } finally {
       vi.useRealTimers();
     }
-    const line = (): HTMLElement | null => root.querySelector(".filter-empty");
-    expect(line()?.getAttribute("role")).toBeNull();
-    expect(politeText()).toBe("No cards match these filters.");
-
-    heard();
-    const before = line();
-    session.notify();
-    session.notify();
-    expect(line()).not.toBe(before); // built again with the board
-    expect(line()?.textContent).toContain("No cards match these filters.");
+    // The status line is a live region of its own, so the board says nothing beside it.
+    const line = root.querySelector(".filter-status") as HTMLElement;
+    expect(line.getAttribute("role")).toBe("status");
+    expect(line.textContent).toBe("No cards match");
     expect(politeText()).toBe("");
 
-    // Clear filters takes the line away and says nothing.
-    (root.querySelector(".filter-bar .filter-clear") as HTMLElement).click();
-    expect(line()).toBeNull();
-    expect(politeText()).toBe("");
+    const written: MutationRecord[] = [];
+    const seen = new MutationObserver((records) => written.push(...records));
+    seen.observe(line, { childList: true, characterData: true, subtree: true });
+    session.notify();
+    session.notify();
+    await Promise.resolve();
+    seen.disconnect();
+    expect(root.querySelector(".filter-status")).toBe(line);
+    expect(written).toHaveLength(0);
   });
 });
 

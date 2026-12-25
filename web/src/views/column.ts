@@ -7,7 +7,8 @@ import { checklistProgress, isOverdue, memberLabel } from "../model/derived";
 import { renderAvatar } from "../ui/avatar";
 import { renderIcon } from "../ui/icon";
 import { renderLabelChip } from "../ui/label-chip";
-import { formatDueDate } from "../model/dates";
+import { addDays, formatDueDate } from "../model/dates";
+import { paperOf } from "../model/paper";
 import { blockers } from "../model/dependencies";
 import { MAX_CARD_TITLE, MAX_COLUMN_TITLE, T_CARD_ARCHIVED, T_CARD_CREATED, T_COLUMN_DELETED, T_COLUMN_MOVED, T_COLUMN_RENAMED, T_COLUMN_UPDATED } from "../model/types";
 import { newId } from "../crypto/secrets";
@@ -34,6 +35,9 @@ import { offerArchiveUndo } from "./archive-undo";
 import { askOverwrite, followStored, inEditorNote, renderChangedNote, wouldOverwrite } from "./card/overwrite";
 import type { TextEdit } from "./card/overwrite";
 
+// What a Done column is, in its menu and under the pointer on its tag.
+const DONE_MEANS = "Cards here count as finished";
+
 // ColumnCtx is the slice of the board view a column needs.
 export interface ColumnCtx {
   session: RoomSession;
@@ -49,7 +53,7 @@ export interface ColumnCtx {
   requestFocus: (key: string) => void;
   consumeFocusRequest: (key: string) => boolean;
   onCardGone: () => void;
-  onManageLabels?: () => void; // the board's label manager (P2-09)
+  onManageLabels?: (cardId: string) => void; // the board's label manager (P2-09)
   today: string; // the board's local date, refreshed daily (P2-10)
   rerender: () => void;
   clearFilters: () => void;
@@ -142,7 +146,7 @@ export function columnMenuItems(ctx: ColumnCtx, col: Column): MenuItem[] {
     {
       label: "Done column",
       checked: col.done,
-      hint: "Cards here no longer block other cards",
+      hint: DONE_MEANS,
       onSelect: () => {
         void ctx.save(T_COLUMN_UPDATED, { columnId: col.columnId, done: !col.done }, newId(16));
       },
@@ -292,11 +296,13 @@ function tileMeta(ctx: ColumnCtx, cardId: string, card: Card): HTMLElement[] {
     badges.push(h("span", "card-labels", ...card.labels.flatMap((id) => ctx.state.labels[id] ?? []).map((l) => renderLabelChip(l))));
   }
   // Priority and due date badges on the tile (P2-10): text, never colour only. Overdue uses
-  // the danger tokens.
+  // the danger tokens, and what is due today the warning tokens.
   if (card.priority !== "none") badges.push(h("span", `card-priority priority-${card.priority}`, capital(card.priority)));
   if (card.dueDate !== null) {
     const due = formatDueDate(card.dueDate, ctx.today);
-    if (isOverdue(ctx.state, cardId, ctx.today)) badge("card-due is-overdue", `Overdue, due ${due}`, `Overdue · ${due}`);
+    if (isOverdue(ctx.state, cardId, ctx.today)) badge("card-due is-near is-overdue", `Overdue, due ${due}`, `Overdue · ${due}`);
+    // The day before tomorrow that is not over: today, unless the card is finished.
+    else if (isOverdue(ctx.state, cardId, addDays(ctx.today, 1))) badges.push(h("span", "card-due is-near", `Due ${due}`));
     else badges.push(h("span", "card-due", `Due ${due}`));
   }
   // Assignee avatars on the tile (P2-08): up to 3, then "+N"; the group names everyone.
@@ -314,7 +320,7 @@ function tileMeta(ctx: ColumnCtx, cardId: string, card: Card): HTMLElement[] {
 
 // renderColumn renders one column section. `visible` (P2-14) is the filter bar's list of visible
 // card ids for this column, in display order; when given, the tiles come from it instead of the
-// column's own order (the header count still counts every card).
+// column's own order, and the header counts them.
 export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly string[] | null): HTMLElement {
   const titleId = `col-title-${col.columnId}`;
   // aria-label is the fallback name: while the title is being renamed the h2 is not rendered, so the
@@ -322,6 +328,7 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
   const section = h("section", {
     class: "column",
     "data-column-id": col.columnId,
+    "data-paper": col.done ? "done" : paperOf(col.columnId),
     "aria-labelledby": titleId,
     "aria-label": col.title,
   });
@@ -405,6 +412,9 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
   }
   // Card count in the header: the plain count, or "n / limit" with a full warning (P2-13). Its
   // accessible name counts in words: "1 card", "2 cards", "1 of 1 card" (P2-FIX-24).
+  // While a filter is on, a plain count says how many cards are shown; a limit counts them all, as on
+  // the tabs of a phone.
+  const shown = (visible ?? col.cards).filter((id) => ctx.state.cards[id]?.archived === false);
   const full = col.limit !== null && col.cards.length >= col.limit;
   const count = h(
     "span",
@@ -412,16 +422,16 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
       class: `column-count${full ? " is-full" : ""}`,
       "aria-label":
         col.limit === null
-          ? countWords(col.cards.length, "card")
+          ? countWords(shown.length, "card")
           : `${col.cards.length} of ${countWords(col.limit, "card")}${full ? ", column is full" : ""}`,
     },
-    col.limit === null ? String(col.cards.length) : `${col.cards.length} / ${col.limit}`,
+    col.limit === null ? String(shown.length) : `${col.cards.length} / ${col.limit}`,
   );
   header.append(count);
 
   // A done column's tag (P2-12): the title alone must not be the only signal.
   if (col.done) {
-    header.append(h("span", { class: "column-done-tag", title: "Cards here count as finished" }, "Done"));
+    header.append(h("span", { class: "column-done-tag", title: DONE_MEANS }, "Done"));
   }
 
   if (canEdit(ctx.session)) {
@@ -433,9 +443,8 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
 
   // Cards: the visible order when the filter bar gave one, else the column's own.
   const list = h("ol", "cards");
-  for (const cardId of visible ?? col.cards) {
-    const card = ctx.state.cards[cardId];
-    if (card === undefined || card.archived) continue;
+  for (const cardId of shown) {
+    const card = ctx.state.cards[cardId]!;
     const li = h("li", "card-item");
     const btn = h(
       "button",
@@ -521,14 +530,9 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
     list.append(li);
   }
   section.append(list);
-  const realCount = col.cards.filter((id) => ctx.state.cards[id] !== undefined && !ctx.state.cards[id]?.archived).length;
-  // "No cards yet" goes while the new-card box is open: the box is the answer to it (P2-FIX-34).
-  if (realCount === 0) {
-    if (!ctx.formOpen(`addcard:${col.columnId}`)) section.append(h("p", "empty-note", "No cards yet"));
-  } else if (visible !== null && visible !== undefined && visible.length === 0) {
-    // The column has cards but the filter hides them all (P2-14).
-    section.append(h("p", "empty-note", "No matching cards"));
-  }
+  // "No cards yet" goes while the new-card box is open: the box is the answer to it (P2-FIX-34). Cards
+  // that a filter hides are there: the filter bar says that none matches.
+  if (col.cards.length + shown.length === 0 && !ctx.formOpen(`addcard:${col.columnId}`)) section.append(h("p", "empty-note", "No cards yet"));
 
   // Add card.
   if (canEdit(ctx.session)) {
@@ -587,6 +591,7 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
           if (ok) showTile(ctx, cardId);
           if (!ok && ctx.draft(addKey) === "") {
             ctx.setDraft(addKey, raw);
+            ctx.setFormOpen(addKey, true); // it may be closed by now
             ctx.rerender();
           }
         })().finally(() => { add.disabled = false; });
@@ -596,7 +601,12 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
         cancel.textContent = leaveWord();
       });
       onEnter(ta, submit, withoutShift);
-      onEscape(ta, () => closeForm(ctx, addKey));
+      // Escape only puts the box away: the title is in it again the next time. Cancel gives it up.
+      onEscape(ta, () => {
+        ctx.setFormOpen(addKey, false);
+        ctx.setDraft(`error:${addKey}`, "");
+        ctx.rerender();
+      });
       section.append(
         h("div", "add-card-form", ta, err.el, h("div", "add-card-actions", add, cancel)),
       );

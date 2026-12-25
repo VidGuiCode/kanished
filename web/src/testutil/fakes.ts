@@ -115,6 +115,7 @@ export function makeFakeSession(state: BoardState, role: "owner" | "edit" | "vie
     },
     notify: (e?: SessionEvent) => listeners.forEach((l) => l(e ?? { kind: "state" })),
     readPresence: (async () => null) as (blob: string) => Promise<PresencePayload | null>,
+    answerPresence: vi.fn(),
     entryDetail: (() => undefined) as RoomSession["entryDetail"],
     // Revoked agents (P2-FIX-36): a test puts member ids into revokedIds; checkTokens is a spy.
     revokedIds: new Set<string>(),

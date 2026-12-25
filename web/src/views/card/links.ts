@@ -173,16 +173,22 @@ function renderAddForm(ctx: CardSectionContext): HTMLElement {
   onEnter(title, submit);
 
   // Escape leaves the form and not the card; what was typed stays as a draft, as in every editor of
-  // the panel (P2-FIX-31).
-  onEscape(form, () => {
+  // the panel (P2-FIX-31). Cancel gives it up.
+  const leave = (): void => {
     formOpen = false;
     formError.message = "";
     focusAfterRender("links:open");
     rerenderPanel();
-  });
+  };
+  onEscape(form, leave);
+  const cancel = textButton("Cancel", "link-cancel secondary-button", () => {
+    clearDraft(ctx.session, ctx.cardId, URL_FIELD);
+    clearDraft(ctx.session, ctx.cardId, TITLE_FIELD);
+    leave();
+  }, "links:cancel");
 
-  // The error line stands under the field it is about, then the button (P2-FIX-28, P2-FIX-50).
-  form.append(url, title, err.el, add);
+  // The error line stands under the field it is about, then the buttons (P2-FIX-28, P2-FIX-50).
+  form.append(url, title, err.el, h("div", "card-panel-actions", add, cancel));
   if (aboutUrl()) url.after(err.el);
   return form;
 }

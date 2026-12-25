@@ -229,15 +229,15 @@ export function renderBoardHeader(
   const menuItems = (phone: boolean): MenuItem[] => {
     const state = session.state;
     const members = Object.keys(state.members).length;
-    // "2 online of 4" counts members only: a view link is no member, and it is in the People panel.
-    const online = o.presence.offline() ? 0 : o.presence.people().filter((p) => p.member).length;
+    // Everybody the People panel marks as online, also somebody with a view link, who is no member.
+    const online = o.presence.offline() ? 0 : o.presence.people().length;
     const items: MenuItem[] = [
       {
         label: "People",
         icon: "people",
         className: "menu-people",
         // The bar of a phone has no avatar stack, so the menu says how many are online.
-        meta: phone && !o.presence.offline() ? `${String(online)} online of ${String(members)}` : String(members),
+        meta: phone && !o.presence.offline() ? `${String(online)} online` : String(members),
         dot: phone && online > 0 ? "live" : undefined,
         onSelect: () => o.actions.people(),
       },

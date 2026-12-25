@@ -276,18 +276,34 @@ describe("the add-link form's error message (P2-FIX-21)", () => {
     (root.querySelector(".link-add-button") as HTMLElement).click();
   }
 
-  it("the add-link form is a panel form with Add link as its last direct child (P2-FIX-28)", () => {
+  it("the add-link form is a panel form that ends with Add link and Cancel (P2-FIX-28, P3-FIX-11)", () => {
     const root = mountForm(sessionWith([]));
     const form = root.querySelector(".link-form") as HTMLElement;
     expect(form.className).toBe("link-form panel-form");
-    expect(form.lastElementChild?.textContent).toBe("Add link");
+    expect(Array.from(form.querySelectorAll("button")).map((b) => b.textContent)).toEqual(["Add link", "Cancel"]);
     // The error line sits between the fields and the button, as in the comment and label forms.
     expect(Array.from(form.children).map((c) => c.className)).toEqual([
       "link-url-input",
       "link-title-input",
       "field-error",
-      "link-add-button",
+      "card-panel-actions",
     ]);
+  });
+
+  it("Cancel closes the form and forgets the typed link; Escape keeps it (P3-FIX-11)", () => {
+    const root = mountForm(sessionWith([]));
+    const url = (): HTMLInputElement | null => root.querySelector(".link-url-input");
+    const open = (): void => (root.querySelector(".link-open") as HTMLElement).click();
+    refuse(root);
+    url()?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(url()).toBeNull();
+    open();
+    expect(url()?.value).toBe("example.com");
+    (root.querySelector(".link-cancel") as HTMLElement).click();
+    expect(url()).toBeNull();
+    open();
+    expect(url()?.value).toBe("");
+    expect(shown(root)).toBe("");
   });
 
   it("stays after a change by another person, with the typed link", () => {

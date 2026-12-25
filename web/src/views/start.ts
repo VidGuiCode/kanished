@@ -13,7 +13,7 @@ import { renderBrandMark } from "../ui/brand";
 import { openField } from "../ui/dialog";
 import { say, submitForm, textField } from "../ui/form";
 import { hasTouchKeyboard, isPhoneLayout, onLayoutChange } from "../ui/media";
-import { listRooms } from "../device/rooms";
+import { lastName, listRooms } from "../device/rooms";
 import { isPersonalCode } from "./code-text";
 import { renderDeviceRooms } from "./device-rooms";
 import { showCreatedRoom } from "./room";
@@ -36,6 +36,8 @@ export function renderStartView(root: HTMLElement): void {
 
   const roomField = textField("room-name", "Room name", { maxlength: MAX_ROOM_NAME + 20, autocomplete: "off" });
   const nameField = textField("display-name", "Your name", { maxlength: MAX_DISPLAY_NAME + 20, autocomplete: "off" });
+  // The name this browser used last. It leaves the field only when the form is sent.
+  nameField.input.value = lastName();
   const submit = h("button", { type: "submit" }, "Create room");
   const formError = h("div", { class: "state-error", role: "alert" });
   say(formError, "");

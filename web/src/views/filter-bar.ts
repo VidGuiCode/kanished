@@ -118,7 +118,6 @@ export function renderFilterBar(
     commit();
   });
   const sortLabel = h("label", "filter-sort", "Sort", sortSelect);
-  el.append(sortLabel);
 
   const clearBtn = textButton("Clear filters", "filter-clear", () => resetFilter());
   // resetFilter empties the filter but keeps the sort (OQ-04 decision).
@@ -131,7 +130,7 @@ export function renderFilterBar(
   groups.append(clearBtn);
 
   const status = h("span", { class: "filter-status", role: "status" });
-  el.append(status);
+  el.append(status, sortLabel);
 
   // The phone's line under the header while a filter is on: the status with "Edit" and "Clear"
   // (P2-FIX-53). Both buttons go with the last filter, so the focus moves on to the menu button.
@@ -331,9 +330,8 @@ export function renderFilterBar(
       const { shown } = o.visibleCount();
       const text = `Show ${countWords(shown, "card")}`;
       if (show.textContent !== text) show.textContent = text;
-      // The status line of the bar is inert under the sheet, so the count is spoken here. The board
-      // itself says that no card matches.
-      const count = active && shown > 0 ? showing() : "";
+      // The status line of the bar is inert under the sheet, so the count is spoken here.
+      const count = active ? showing() : "";
       if (count !== "" && count !== counted) announce(count);
       counted = count;
     };
@@ -410,7 +408,7 @@ export function renderFilterBar(
 
   function showing(): string {
     const { shown, total } = o.visibleCount();
-    return `Showing ${shown} of ${total} cards`;
+    return shown === 0 ? "No cards match" : `Showing ${shown} of ${total} cards`;
   }
 
   function refresh(): void {

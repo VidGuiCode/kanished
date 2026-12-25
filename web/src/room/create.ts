@@ -11,6 +11,7 @@ import { deriveLinkSecret, newId, newKey, newSecret, hashSecret } from "../crypt
 import { SessionError } from "./session";
 import { RoomSession } from "./session";
 import { saveRoom } from "../device/rooms";
+import { newColumnId } from "../model/paper";
 
 // LINK_VERSION is the link version of rooms created here: 1 = the edit/view secrets are derived
 // from the owner secret and can be rebuilt from it (PROTOCOL.md §2 "Derived link secrets").
@@ -75,7 +76,7 @@ export class RoomCreator {
         edit: await deriveLinkSecret(owner, "edit", LINK_VERSION),
         view: await deriveLinkSecret(owner, "view", LINK_VERSION),
       };
-      this.#columnIds = [newId(8), newId(8), newId(8)];
+      this.#columnIds = DEFAULT_COLUMNS.map((_, i) => newColumnId((paper) => paper === i));
       this.#memberId = newId(8);
       this.#eventIds = { roomCreated: newId(16), memberJoined: newId(16) };
     }

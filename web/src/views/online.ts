@@ -83,9 +83,12 @@ export function watchPresence(session: RoomSession, o: { now: () => number }): P
         if (payload === null) return; // not for this room or malformed: ignored silently
         // The server says which link sent the message (PROTOCOL.md §7). Only a link that can edit
         // speaks for a member; from any other one the id and the name inside are a claim.
-        if (e.actor === "link:edit" || e.actor === "link:owner") list.seen(payload, o.now());
-        else if (payload.memberId === session.memberId) return; // your own view link, or a copy of your id
-        else list.seen({ ...payload, memberId: `${VISITOR_ID}${payload.memberId}`, name: "" }, o.now());
+        const byMember = e.actor === "link:edit" || e.actor === "link:owner";
+        if (!byMember && payload.memberId === session.memberId) return; // your own view link, or a copy of your id
+        setSelf(); // your own message is no newcomer
+        const isNew = list.seen(byMember ? payload : { ...payload, memberId: `${VISITOR_ID}${payload.memberId}`, name: "" }, o.now());
+        // Somebody who just came does not know yet who is here.
+        if (isNew) session.answerPresence(people().length);
         changed();
       })();
       return;

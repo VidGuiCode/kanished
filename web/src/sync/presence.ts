@@ -66,11 +66,13 @@ export class OnlineList {
   // MAX_PRESENCE_AGE_MS before now is ignored: it is a replay, or the sender's clock is far behind
   // (OQ-27). Your own blob comes back on the stream too: it must not downgrade your own entry,
   // which never expires and is shown as yours (the view takes your name from the state anyway).
-  seen(p: PresencePayload, now: number): void {
-    if (now - p.at > MAX_PRESENCE_AGE_MS) return;
+  // The answer is true for somebody who was not in the list.
+  seen(p: PresencePayload, now: number): boolean {
+    if (now - p.at > MAX_PRESENCE_AGE_MS) return false;
     const existing = this.#entries.get(p.memberId);
-    if (existing !== undefined && existing.self) return;
+    if (existing !== undefined && existing.self) return false;
     this.#entries.set(p.memberId, { memberId: p.memberId, name: p.name, lastSeen: now, self: false });
+    return existing === undefined;
   }
 
   // setSelf always lists this device, whatever its last message was.
@@ -110,6 +112,11 @@ export interface PresenceDoc {
 
 const DEFAULT_INTERVAL_MS = 20_000;
 
+// SHARE_MS keeps the answers of everybody in a room under the server's limit of 120 presence posts a
+// minute for a link: with n people online, one of them answers at most every n * SHARE_MS, so that all
+// of them together send at most 60,000 / SHARE_MS, about 86, a minute.
+const SHARE_MS = 700;
+
 export interface PresenceSenderOpts {
   post: (blob: string) => Promise<void>;
   build: () => Promise<string>;
@@ -119,10 +126,13 @@ export interface PresenceSenderOpts {
 
 // PresenceSender posts one blob at start, then every intervalMs while the page is visible. A hidden
 // tab stops the timer; showing it again sends at once. Failed posts are ignored (best effort).
+// Every post starts the interval again, so an answer to a newcomer takes the place of the next post.
 export class PresenceSender {
   readonly #o: PresenceSenderOpts;
   readonly #doc: PresenceDoc;
-  #timer: ReturnType<typeof setInterval> | undefined;
+  #timer: ReturnType<typeof setTimeout> | undefined;
+  #answer: ReturnType<typeof setTimeout> | undefined;
+  #last = 0; // when the last post was
   #started = false;
 
   constructor(o: PresenceSenderOpts) {
@@ -135,26 +145,34 @@ export class PresenceSender {
     this.#started = true;
     this.#doc.addEventListener("visibilitychange", this.#onVisibility);
     this.#sendNow();
-    this.#startTimer();
   }
 
   stop(): void {
     this.#started = false;
     this.#doc.removeEventListener("visibilitychange", this.#onVisibility);
-    clearInterval(this.#timer);
+    this.#clear();
+  }
+
+  #clear(): void {
+    clearTimeout(this.#timer);
+    clearTimeout(this.#answer);
+    this.#answer = undefined;
   }
 
   readonly #onVisibility = (): void => {
-    if (!this.#started) return;
-    if (this.#doc.visibilityState === "visible") {
-      this.#sendNow();
-      this.#startTimer();
-    } else {
-      clearInterval(this.#timer);
-    }
+    if (this.#doc.visibilityState === "visible") this.#sendNow();
+    else this.#clear();
+  };
+
+  // sendIfVisible is what both timers do. A tab that opened in the background sent its first post only.
+  readonly #sendIfVisible = (): void => {
+    if (this.#doc.visibilityState === "visible") this.#sendNow();
   };
 
   #sendNow(): void {
+    this.#clear();
+    this.#timer = setTimeout(this.#sendIfVisible, this.#o.intervalMs ?? DEFAULT_INTERVAL_MS);
+    this.#last = Date.now();
     void (async () => {
       try {
         await this.#o.post(await this.#o.build());
@@ -170,10 +188,11 @@ export class PresenceSender {
     if (this.#started) this.#sendNow();
   }
 
-  #startTimer(): void {
-    clearInterval(this.#timer);
-    this.#timer = setInterval(() => {
-      if (this.#doc.visibilityState === "visible") this.#sendNow();
-    }, this.#o.intervalMs ?? DEFAULT_INTERVAL_MS);
+  // answer tells somebody who just came that this tab is here too; people is how many are online now.
+  // One post answers everybody who came meanwhile. The random part spreads the answers of a full room.
+  answer(people: number): void {
+    if (!this.#started || this.#answer !== undefined) return;
+    const wait = Math.max(this.#last + people * SHARE_MS - Date.now(), 250 + Math.random() * 150 * people);
+    this.#answer = setTimeout(this.#sendIfVisible, wait);
   }
 }

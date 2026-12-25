@@ -1746,8 +1746,8 @@ describe("openShareDialog reset link (P2-18)", () => {
     answerNow();
     await waitUntil(() => document.querySelector(".share-check") === null, "the answer");
     await settled();
+    await waitUntil(() => row.querySelector(".share-qr svg") !== null, "the QR code"); // drawn in its own time
     expect(rowOf("edit")).toBe(row);
-    expect(row.querySelector(".share-qr svg")).not.toBeNull();
   });
 
   it("a check that fails late says that the links could not be checked", async () => {

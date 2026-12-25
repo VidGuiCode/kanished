@@ -698,7 +698,12 @@ data: {}
   `{"v":1,"memberId","name","at"}` (`memberId` 11 b64u characters; `name` 0–40 code points after
   trimming, empty for viewers, who are shown as "Viewer"; `at` a number; extra keys ignored).
   Clients send it on open, every 20 s while the page is visible, and when it becomes visible
-  again; receivers list a member as online until 60 s after the last message (receipt time, not
+  again. A visible page that hears from somebody who was not in its list answers once, so that
+  whoever joins, or comes back after their entry was forgotten, sees at once who is there; after a
+  reload they are still in the lists and wait for the next message of the others. With n people online
+  the page waits a random moment and at least n × 0.7 s since its last message, answers everybody who
+  came meanwhile with one message and starts its 20 s again: all pages together stay under the limit
+  of a link. Receivers list a member as online until 60 s after the last message (receipt time, not
   `at`), and forget the entry then. `actor` is set by the server and decides who is meant: only a
   message from `link:edit` or `link:owner` speaks for the member in `memberId`; any other sender is
   shown as "Viewer", whatever id and name the blob holds. Receivers ignore a message whose `at` is more than 10 minutes

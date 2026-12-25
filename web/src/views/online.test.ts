@@ -195,6 +195,34 @@ describe("watchPresence", () => {
   });
 });
 
+describe("somebody who comes learns who is here (P3-FIX-11)", () => {
+  it("answers a new person and a new visitor once, and never itself or somebody it knows", async () => {
+    const { session, presence } = setup({
+      decoder: (blob) => (blob === "me" ? { v: 1, memberId: ME, name: "Ana", at: Date.now() } : decode(blob)),
+    });
+    const answers = vi.mocked(session.answerPresence);
+    await arrive(session, "me");
+    await arrive(session, "me", "link:view");
+    expect(answers).not.toHaveBeenCalled();
+    await arrive(session, "bo");
+    await arrive(session, "bo");
+    expect(answers.mock.calls).toEqual([[2]]); // two people are online now
+    await arrive(session, "viewer", "link:view");
+    await arrive(session, "viewer", "link:view");
+    expect(answers.mock.calls).toEqual([[2], [3]]);
+    presence.destroy();
+  });
+
+  it("answers somebody again who was away for more than a minute", async () => {
+    const { session, presence } = setup();
+    await arrive(session, "bo");
+    await vi.advanceTimersByTimeAsync(80_000);
+    await arrive(session, "bo");
+    expect(session.answerPresence).toHaveBeenCalledTimes(2);
+    presence.destroy();
+  });
+});
+
 describe("renderAvatarStack (P2-FIX-39, FR-LINK-06)", () => {
   it("shows the people who are online first, each with a dot, then the other members", async () => {
     const { session, el } = setup();

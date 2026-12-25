@@ -46,12 +46,12 @@ function pick(panel: HTMLElement, labelId: string, item: "rename" | "colour" | "
   (rowMenu(panel, labelId).querySelector(`.label-menu-${item}`) as HTMLElement).click();
 }
 
-function mount(session: FakeSession): HTMLElement {
+function mount(session: FakeSession, cardId?: string): HTMLElement {
   wireOptimistic(session);
   const opener = document.createElement("button");
   document.body.append(opener);
   opener.focus();
-  const panel = renderLabelManager(session, { onClose: () => opener.focus() });
+  const panel = renderLabelManager(session, { onClose: () => opener.focus(), cardId });
   document.body.append(panel);
   return panel;
 }
@@ -96,6 +96,31 @@ describe("renderLabelManager", () => {
     expect(s.send).toHaveBeenCalledWith("label.created", { labelId: expect.any(String), name: "Bug", color: "red" });
     expect(panel.querySelector<HTMLInputElement>(".label-name-input")?.value).toBe("");
     expect(panel.textContent).toContain("Bug"); // listed after the re-render
+  });
+
+  it("a label made from an open card goes on that card, and from the board menu on none (P3-FIX-11)", async () => {
+    const create = async (panel: HTMLElement, name: string): Promise<void> => {
+      const input = panel.querySelector(".label-name-input") as HTMLInputElement;
+      input.value = name;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      (panel.querySelector(".label-create") as HTMLElement).click();
+      await flush();
+    };
+    const s = sessionWith();
+    await create(mount(s), "Bug");
+    expect(s.send).toHaveBeenCalledTimes(1);
+    expect(Object.values(s.state.cards).flatMap((c) => c.labels)).toEqual([]);
+
+    const cardId = Object.keys(s.state.cards)[0] ?? "";
+    const panel = mount(s, cardId);
+    await create(panel, "Shop");
+    const labelId = Object.keys(s.state.labels).find((id) => s.state.labels[id]?.name === "Shop");
+    expect(s.send).toHaveBeenLastCalledWith("card.labeled", { cardId, labelId });
+
+    // The card is gone meanwhile: the label is made all the same.
+    delete s.state.cards[cardId];
+    await create(panel, "Later");
+    expect(s.send).toHaveBeenLastCalledWith("label.created", expect.objectContaining({ name: "Later" }));
   });
 
   it("a duplicate name in another case shows the message and sends nothing", async () => {

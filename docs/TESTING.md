@@ -98,7 +98,8 @@ Each item: do the steps, compare with the expected result. "✓" only if it full
 - [ ] Delete a column that has cards → the question names the column and says how many of its cards
       are archived and that they can be restored from Archived; "Cancel" keeps everything.
 - [ ] Drag cards with the mouse within a column and to another column, and drag a column to a new
-      place → the order changes; a plain click still opens the card panel.
+      place → the order changes and every column keeps its colour, also when another one is deleted or
+      ticked as Done; a plain click still opens the card panel.
 - [ ] Reload the page (F5) → the board is exactly as you left it. Run `docker compose restart` on the
       VPS and reload again → still the same.
 - [ ] Phone: open the owner link → the board works at phone width: the columns scroll sideways one
@@ -152,7 +153,7 @@ failing item becomes a `P2-FIX-NN` line in PROGRESS.md above the OWNER box (docs
 - [ ] 9. Close the second owner browser of item 6 at least one minute before this item. All three
       headers show three avatars with a dot; pointing at them (or Tab to them) lists Ana, Bo and
       Viewer under "Online now", and People marks the same three "Online". Close **C** → after
-      about a minute **A** shows two.
+      about a minute **A** shows two. Open **C** again → it shows the others within about two seconds.
 - [ ] 10. Turn on flight mode on **B** → "Offline — reconnecting…" appears and editing is paused.
       **A** adds two cards. Turn flight mode off → the banner goes away by itself and **B** shows
       both cards, without reloading.
@@ -169,9 +170,11 @@ failing item becomes a `P2-FIX-NN` line in PROGRESS.md above the OWNER box (docs
       tick two people one after the other → the list does not move under the finger. **B**
       changes their name to "Bob" in People → **A** shows "Bob".
 - [ ] 15. **A** creates labels "bug" (red) and "ui" (blue) and puts "bug" on a card → **B** sees the
-      red chip; creating a second "BUG" is refused.
+      red chip; creating a second "BUG" is refused. A label that is created from an open card ("Edit
+      labels" → "Create a label" or "Manage labels") is on that card at once.
 - [ ] 16. **B** sets priority Urgent and a due date of yesterday on a card in To do → it shows
-      "Urgent" and "Overdue" everywhere; moving it to Done removes "Overdue". A start date after the
+      "Urgent" and "Overdue" everywhere; moving it to Done removes "Overdue". A card that is due
+      today has a yellow "Due today". A start date after the
       due date is refused with a message.
 - [ ] 17. **A** adds a link `https://example.com` titled "Example" → it opens in a new tab on **B**;
       `example.com` without `https://` is refused.
@@ -183,7 +186,7 @@ failing item becomes a `P2-FIX-NN` line in PROGRESS.md above the OWNER box (docs
 - [ ] 20. **A** sets a card limit of 2 on Doing with 2 cards → header shows "2 / 2" in the warning
       colour; adding a third card asks first; "Add anyway" shows "3 / 2".
 - [ ] 21. On **A**, filter by text, label, priority, due "This week" and "Blocked" → only matching
-      cards show, with "Showing N of M cards"; sort by priority puts Urgent first; the address bar
+      cards show, with "Showing N of M cards" or one "No cards match", and nothing in the bar moves; sort by priority puts Urgent first; the address bar
       never shows the filter; reloading the tab keeps the filter. Add a card that the filter does not
       show → "Card added. The filter hides it."; "Clear filters" shows the card.
 - [ ] 22. Open a card that was created, moved and commented on → its History lists those changes

@@ -5,7 +5,7 @@ import { isLabelNameTaken, sortedLabels } from "../model/labels";
 import { getOwn } from "../model/records";
 import { newId } from "../crypto/secrets";
 import { codePoints, trimName } from "../model/validate";
-import { LABEL_COLORS, MAX_LABEL_NAME, T_LABEL_CREATED, T_LABEL_DELETED, T_LABEL_UPDATED } from "../model/types";
+import { LABEL_COLORS, MAX_LABEL_NAME, T_CARD_LABELED, T_LABEL_CREATED, T_LABEL_DELETED, T_LABEL_UPDATED } from "../model/types";
 import type { Label, LabelColor } from "../model/types";
 import type { RoomSession } from "../room/session";
 import { canEdit } from "../room/session";
@@ -30,7 +30,8 @@ function cardsUsing(session: RoomSession, labelId: string): number {
 // renderLabelManager opens the Labels side panel and returns its element. The caller keeps it in
 // the DOM and calls onClose when it should be gone. The frame is ui/side-panel.ts; this file builds
 // only the label rows and the new-label form.
-export function renderLabelManager(session: RoomSession, o: { onClose: () => void }): HTMLElement {
+// cardId is the card it was opened from: a label that is made here goes on that card too.
+export function renderLabelManager(session: RoomSession, o: { onClose: () => void; cardId?: string }): HTMLElement {
   const editable = canEdit(session);
   // The new-label form's draft, kept across a re-render (P2-REVIEW): a remote change must not drop
   // a typed name or the colour picked. The name's error message is kept with it (P2-FIX-21): the
@@ -125,7 +126,7 @@ export function renderLabelManager(session: RoomSession, o: { onClose: () => voi
       }
       if (labels.length === 0) list.append(h("li", "hint", "No labels yet."));
       const nodes: Node[] = [list];
-      if (editable) nodes.push(newLabelForm(session, refresh, draft, error));
+      if (editable) nodes.push(newLabelForm(session, refresh, draft, error, o.cardId ?? ""));
       return nodes;
     },
     // Not the name field on a phone: its focus opens the keyboard and scrolls the heading, with
@@ -181,6 +182,7 @@ function newLabelForm(
   refresh: () => void,
   draft: NewLabelDraft,
   report: (message: string) => void,
+  cardId: string,
 ): HTMLElement {
   const input = h("input", {
     type: "text",
@@ -217,7 +219,9 @@ function newLabelForm(
       input.focus();
       return;
     }
-    void session.send(T_LABEL_CREATED, { labelId: newId(8), name, color: draft.color }).then((res) => {
+    const labelId = newId(8);
+    void session.send(T_LABEL_CREATED, { labelId, name, color: draft.color }).then(async (res) => {
+      if (res.ok && getOwn(session.state.cards, cardId) !== undefined) res = await session.send(T_CARD_LABELED, { cardId, labelId });
       report(res.ok ? "" : res.message); // offline or refused: one line above the body, the draft stays
       if (!res.ok) return;
       draft.name = "";

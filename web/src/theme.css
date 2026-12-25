@@ -33,7 +33,8 @@
   --confetti-2: #f9bd35;
   --confetti-3: #14776d;
   --confetti-4: #6551ad;
-  /* The four papers of the columns, each with the ink of its keyline and its folded corner. */
+  /* The papers of the columns, each with the ink of its keyline and its folded corner. Mint is for
+     the columns whose cards are finished (model/paper.ts). */
   --note-yellow: #fff3b8;
   --note-yellow-edge: #e6cf73;
   --note-peach: #ffe3cd;
@@ -42,6 +43,8 @@
   --note-mint-edge: #a5d3a4;
   --note-blue: #d9ecfb;
   --note-blue-edge: #a6cbe6;
+  --note-lilac: #eedcf5;
+  --note-lilac-edge: #cfb0dc;
 
   --bg-raised: #fffdf7;
   --bg-raised-2: #f7f4eb;
@@ -195,14 +198,16 @@
     --confetti-2: #ffc650;
     --confetti-3: #50cabb;
     --confetti-4: #a898ff;
-    --note-yellow: #333022;
-    --note-yellow-edge: #565035;
-    --note-peach: #382b25;
-    --note-peach-edge: #5f483c;
-    --note-mint: #21332a;
-    --note-mint-edge: #3a5747;
-    --note-blue: #21303c;
-    --note-blue-edge: #3b5265;
+    --note-yellow: #38331b;
+    --note-yellow-edge: #665c2c;
+    --note-peach: #402a20;
+    --note-peach-edge: #704c38;
+    --note-mint: #1c3628;
+    --note-mint-edge: #33614a;
+    --note-blue: #1d3142;
+    --note-blue-edge: #345873;
+    --note-lilac: #3d2b48;
+    --note-lilac-edge: #654d78;
 
     --bg-raised: #292d27;
     --bg-raised-2: #242822;

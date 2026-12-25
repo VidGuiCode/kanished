@@ -50,6 +50,10 @@ export function renderJoin(
     }
   };
   const form = submitForm("start-form", onSubmit, label, input, error, h("p", "hint", "Your name is shown to everyone in this room."), submit);
-  root.append(h("div", "start-brand join-brand", renderBrandMark(28), heading), form);
+  root.append(
+    h("div", "start-brand join-brand", renderBrandMark(28), heading),
+    h("p", {}, "Kanished is a shared board for one project. You need no account."),
+    form,
+  );
   input.focus();
 }

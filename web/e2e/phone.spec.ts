@@ -634,7 +634,7 @@ test.describe("phone layout polish (P2-FIX-24)", () => {
     // The menu says who you are and how many people are online, which the bar has no room for.
     const sheet = await openRoomMenu(page);
     await expect(sheet.locator(".menu-head-name")).toHaveText("Ana");
-    await expect(sheet.locator(".menu-people .menu-meta")).toHaveText("1 online of 1");
+    await expect(sheet.locator(".menu-people .menu-meta")).toHaveText("1 online");
     await page.keyboard.press("Escape");
     await expect(sheet).toHaveCount(0);
     await expect(page.locator(".header-menu-button")).toBeFocused();
@@ -1120,7 +1120,7 @@ test.describe("API tokens page on a phone (P3-02)", () => {
     // Who is online is in the menu: you, of the two members the room has now (the agent of the
     // new token is a member), and one agent is connected.
     const sheet = await openRoomMenu(page);
-    await expect(sheet.locator(".menu-people .menu-meta")).toHaveText("1 online of 2");
+    await expect(sheet.locator(".menu-people .menu-meta")).toHaveText("1 online");
     await expect(sheet.locator(".menu-tokens .menu-meta")).toHaveText("1 agent connected");
     await page.keyboard.press("Escape");
     await expect(sheet).toHaveCount(0);
@@ -1702,6 +1702,34 @@ test.describe("a card on a phone (P2-FIX-50)", () => {
     const titles = await todo.locator(".card-title").allTextContents();
     expect(titles.indexOf("Traveller")).toBeGreaterThan(6);
     await waitForStoredChanges(page);
+  });
+
+  test("a turned phone: a filter that is typed moves nothing in the filter line, and its answer is in sight (P3-FIX-11)", async ({ page }) => {
+    await createRoom(page);
+    await addCard(page, "To do", "Call the printer");
+    await page.locator(".add-card-cancel").click();
+    for (const [width, height] of [[844, 390], [932, 430], [667, 375]] as const) {
+      await page.setViewportSize({ width, height });
+      const places = (): Promise<string[]> =>
+        page.locator(".filter-search, .filter-menu-button, .filter-sort-select, .column-title").evaluateAll((els) =>
+          els.map((el) => {
+            const b = el.getBoundingClientRect();
+            return [b.left, b.top, b.width].map((n) => n.toFixed(1)).join(" ");
+          }),
+        );
+      const before = await places();
+      if (width >= 844) await expect(page.locator(".filter-sort-select")).toBeInViewport({ ratio: 0.99 });
+      for (const [text, status] of [["printer", "Showing 1 of 1 cards"], ["xyz", "No cards match"]] as const) {
+        await page.locator(".filter-search").fill(text);
+        await expect(page.locator(".filter-status")).toHaveText(status);
+        await expect(page.locator(".filter-status")).toBeInViewport({ ratio: 0.99 });
+        expect(await places(), `${String(width)} ${text}`).toEqual(before);
+      }
+      await page.locator(".filter-clear").click(); // the line scrolls to it
+      await expect(page.locator(".filter-status")).toHaveText("");
+      await page.locator(".filter-bar").evaluate((el) => (el.scrollLeft = 0));
+      expect(await places()).toEqual(before);
+    }
   });
 
   test("text at 200 %: the name and the line under it do not meet, the page is never wider than the window, and Add card can be reached", async ({ page }) => {
@@ -2349,7 +2377,7 @@ test.describe("filters, sort and the way back (P2-FIX-53)", () => {
     await page.locator(".filter-sheet").getByRole("button", { name: "Urgent", exact: true }).tap();
     await page.locator(".filter-sheet-close").tap();
 
-    await expect(page.locator(".filter-status")).toHaveText("Showing 0 of 1 cards");
+    await expect(page.locator(".filter-status")).toHaveText("No cards match");
     await expect(page.locator(".filter-note")).toHaveText("Sorted by due date");
     // Each is one line with buttons a finger can hit.
     for (const bar of [".filter-bar", ".sort-bar"]) {
@@ -2503,4 +2531,30 @@ test.describe("what a phone shows stays true and stays in place (P3-FIX-09)", ()
     expect(await boxOf(page.locator(".assignee-picker"))).toEqual(picker);
     await expect(page.locator(".assignee-name")).toHaveCount(3);
   });
+});
+
+test("the page behind the last column has its own tab, “+”, and a new column takes its place (P3-FIX-11)", async ({ page }) => {
+  await createRoom(page);
+  const add = page.getByRole("button", { name: "Add column", exact: true }).and(page.locator(".column-tab-add"));
+  const board = page.locator("main.board");
+  const marked = page.locator(".column-tabs [aria-current]");
+  await expect(marked).toContainText("To do");
+  // A finger that swipes past the last column: no column is marked, and there is none to act on.
+  await board.evaluate((el) => (el.scrollLeft = el.scrollWidth));
+  await expect(add).toHaveAttribute("aria-current", "true");
+  await expect(marked).toHaveCount(1);
+  await expect(page.locator(".column-tabs-menu")).toBeDisabled();
+  await page.locator(".column-tab", { hasText: "To do" }).tap();
+  await expect(marked).toContainText("To do");
+  await expect(page.locator(".column-tabs-menu")).toBeEnabled();
+
+  await add.tap();
+  await expect(page.locator(".add-column-button")).toBeInViewport();
+  const box = await boxOf(add);
+  expect(box.width).toBeGreaterThanOrEqual(44);
+  expect(box.height).toBeGreaterThanOrEqual(44);
+  await page.locator(".add-column-button").tap();
+  await page.locator(".add-column-input").fill("Review");
+  await page.locator(".add-column-submit").tap();
+  await expect(page.locator(".column-tab", { hasText: "Review" })).toHaveCount(1);
 });

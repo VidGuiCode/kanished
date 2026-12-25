@@ -142,6 +142,17 @@ describe("renderStartView", () => {
     expect(root.querySelector(".hint")?.textContent).toBe("Shown to people you share the room with.");
   });
 
+  it("fills in the name that was used last in this browser (P3-FIX-11)", () => {
+    const name = (): string | undefined => {
+      const root = document.createElement("div");
+      renderStartView(root);
+      return root.querySelector<HTMLInputElement>("#display-name")?.value;
+    };
+    expect(name()).toBe("");
+    rememberRoom();
+    expect(name()).toBe("Ana");
+  });
+
   it("the cursor starts in Room name (P2-FIX-37)", () => {
     const root = document.createElement("div");
     document.body.append(root);

@@ -120,27 +120,27 @@ describe("OnlineList", () => {
   });
 });
 
+type FakeDoc = PresenceDoc & { listeners: Array<() => void>; flip(state: string): void };
+
+function fakeDoc(): FakeDoc {
+  const d: FakeDoc = {
+    visibilityState: "visible",
+    listeners: [] as Array<() => void>,
+    addEventListener: (_t: "visibilitychange", l: () => void) => {
+      d.listeners.push(l);
+    },
+    removeEventListener: (_t: "visibilitychange", l: () => void) => {
+      d.listeners = d.listeners.filter((x) => x !== l);
+    },
+    flip(state: string) {
+      d.visibilityState = state;
+      for (const l of d.listeners) l();
+    },
+  };
+  return d;
+}
+
 describe("PresenceSender", () => {
-  type FakeDoc = PresenceDoc & { listeners: Array<() => void>; flip(state: string): void };
-
-  function fakeDoc(): FakeDoc {
-    const d: FakeDoc = {
-      visibilityState: "visible",
-      listeners: [] as Array<() => void>,
-      addEventListener: (_t: "visibilitychange", l: () => void) => {
-        d.listeners.push(l);
-      },
-      removeEventListener: (_t: "visibilitychange", l: () => void) => {
-        d.listeners = d.listeners.filter((x) => x !== l);
-      },
-      flip(state: string) {
-        d.visibilityState = state;
-        for (const l of d.listeners) l();
-      },
-    };
-    return d;
-  }
-
   afterEach(() => {
     vi.useRealTimers();
   });
@@ -201,5 +201,117 @@ describe("PresenceSender", () => {
     doc.flip("visible");
     await vi.advanceTimersByTimeAsync(0);
     expect(post).toHaveBeenCalledTimes(1); // no listener left
+  });
+});
+
+// A room of people who each run a sender and a list, as a page does: what one posts reaches everybody
+// who is there 50 ms later. Every post is written down with its time.
+describe("people answer somebody who comes (P3-FIX-11)", () => {
+  interface Person {
+    id: string;
+    list: OnlineList;
+    sender: PresenceSender;
+    doc: ReturnType<typeof fakeDoc>;
+  }
+  const knows = (p: Person): number => p.list.online(Date.now()).length;
+
+  function room() {
+    vi.useFakeTimers();
+    let seed = 7; // the same "random" numbers in every run
+    vi.spyOn(Math, "random").mockImplementation(() => (seed = (seed * 16807) % 2147483647) / 2147483647);
+    const people: Person[] = [];
+    const posts: { id: string; at: number }[] = [];
+    function relay(id: string): void {
+      posts.push({ id, at: Date.now() });
+      setTimeout(() => {
+        for (const p of people) {
+          if (p.list.seen({ v: 1, memberId: id, name: id, at: Date.now() }, Date.now())) p.sender.answer(knows(p));
+        }
+      }, 50);
+    }
+    function come(id: string): Person {
+      const doc = fakeDoc();
+      const person: Person = { id, list: new OnlineList(), doc, sender: new PresenceSender({ post: async () => relay(id), build: async () => "blob", doc }) };
+      person.list.setSelf(id, id);
+      people.push(person);
+      person.sender.start();
+      return person;
+    }
+    // busiest is the largest number of posts in any 60 s.
+    const busiest = (): number => Math.max(...posts.map((a) => posts.filter((b) => b.at >= a.at && b.at < a.at + 60_000).length));
+    return { people, posts, relay, come, busiest };
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it("somebody who comes knows the other one within two seconds, after one answer", async () => {
+    const { come, posts } = room();
+    come("ana");
+    await vi.advanceTimersByTimeAsync(8_000);
+    posts.length = 0;
+    const bo = come("bo");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(knows(bo)).toBe(2);
+    expect(posts.filter((p) => p.id === "ana")).toHaveLength(1);
+    // Nobody is new any more: only the posts of every 20 s go on.
+    posts.length = 0;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(posts).toHaveLength(6);
+  });
+
+  it("with 20 people everybody is known within 20 seconds, and no minute has more posts than allowed", async () => {
+    const { come, posts, busiest } = room();
+    for (let i = 0; i < 19; i++) {
+      come(`p${String(i)}`);
+      await vi.advanceTimersByTimeAsync(700);
+    }
+    await vi.advanceTimersByTimeAsync(60_000);
+    const last = come("last");
+    const before = posts.length;
+    await vi.advanceTimersByTimeAsync(14_500);
+    expect(knows(last)).toBe(20);
+    expect(posts.length - before).toBeLessThanOrEqual(45); // 20 of the usual ones, 19 answers, and the last one's own
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(busiest()).toBeLessThanOrEqual(120);
+  });
+
+  it("20 people who come at the same moment stay under the limit too", async () => {
+    const { come, people, busiest } = room();
+    for (let i = 0; i < 20; i++) come(`p${String(i)}`);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(people.map(knows)).toEqual(people.map(() => 20));
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(busiest()).toBeLessThanOrEqual(120);
+  });
+
+  it("a stream of new ids cannot make the room answer without end", async () => {
+    const { come, posts, relay } = room();
+    for (let i = 0; i < 5; i++) come(`p${String(i)}`);
+    await vi.advanceTimersByTimeAsync(5_000);
+    posts.length = 0;
+    for (let i = 0; i < 120; i++) {
+      relay(`stranger${String(i)}`);
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    expect(posts.filter((p) => !p.id.startsWith("stranger")).length).toBeLessThanOrEqual(90);
+  });
+
+  it("a hidden tab and a stopped one do not answer", async () => {
+    const { come, posts } = room();
+    const ana = come("ana");
+    const cy = come("cy");
+    await vi.advanceTimersByTimeAsync(5_000);
+    ana.sender.answer(2);
+    ana.doc.flip("hidden");
+    ana.sender.answer(2);
+    cy.sender.answer(2);
+    cy.sender.stop();
+    cy.sender.answer(2);
+    posts.length = 0;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(posts).toEqual([]);
   });
 });
