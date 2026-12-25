@@ -1,7 +1,8 @@
 // Sealed records (PROTOCOL.md §3.1): lists of boards that the server stores and cannot read. Their
 // plaintext is JSON filled up with spaces, so that its length says little about what is in it.
 // Mirrors Go's internal/crypto/record.go; the checks both lists share are here too.
-import { decodeUtf8, parseJson } from "../model/json";
+import { decodeUtf8, isObject, parseJson } from "../model/json";
+import type { JsonObject } from "../model/json";
 import { codePoints, trimAscii } from "../model/validate";
 import { open, seal } from "./aead";
 import { asBuffer, b64u, fromB64u } from "./b64u";
@@ -70,13 +71,6 @@ export function parseList(text: Uint8Array): JsonObject {
   if (!isObject(list)) throw new CryptoError("bad_blob", "not an object");
   if (list.v !== 1) throw new CryptoError("bad_blob", "unknown version");
   return list;
-}
-
-// JsonObject is an object from JSON.parse: its fields are own fields, whatever they are called.
-export type JsonObject = Record<string, unknown>;
-
-export function isObject(x: unknown): x is JsonObject {
-  return typeof x === "object" && x !== null && !Array.isArray(x);
 }
 
 // isSecret32 reports whether x is the base64url text of 32 bytes: a key or a secret of a list.

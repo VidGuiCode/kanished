@@ -2,6 +2,7 @@
 // the browser on the decrypted board; the server never sees it. The state lives in memory and in
 // sessionStorage per room — never in the URL (the fragment holds the room key, the query string
 // reaches the server's logs).
+import { addDays, localDate } from "./dates";
 import { codePoints } from "./validate";
 import { PRIORITIES, type Priority } from "./types";
 
@@ -45,22 +46,10 @@ export function activeFilterCount(f: CardFilter): number {
 // weekRange returns the Monday and Sunday (inclusive) of the ISO week that contains today
 // (OQ-03: past days of the week included, not only today onward).
 export function weekRange(today: string): { start: string; end: string } {
-  const d = new Date(Number(today.slice(0, 4)), Number(today.slice(5, 7)) - 1, Number(today.slice(8, 10)));
-  const day = d.getDay(); // 0 = Sunday
+  const day = localDate(today).getDay(); // 0 = Sunday
   const back = day === 0 ? 6 : day - 1; // days since Monday
-  const start = addDays(d, -back);
-  const end = addDays(start, 6);
-  return { start: iso(start), end: iso(end) };
-}
-
-function addDays(d: Date, n: number): Date {
-  const copy = new Date(d.getFullYear(), d.getMonth(), d.getDate());
-  copy.setDate(copy.getDate() + n);
-  return copy;
-}
-
-function iso(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const start = addDays(today, -back);
+  return { start, end: addDays(start, 6) };
 }
 
 const SORTS: ReadonlySet<string> = new Set(["manual", "priority", "due"]);

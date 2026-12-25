@@ -3,6 +3,7 @@
 // reconnects with backoff, resumes with after=lastSeq, watches a keep-alive timeout and follows the
 // browser's online/offline events.
 import { ApiClient, ApiError, permanentCode } from "../api/client";
+import { isObject } from "../model/json";
 import type { Envelope } from "../model/types";
 import { backoffDelay } from "./backoff";
 
@@ -90,9 +91,8 @@ export type RoomMessage = {
 
 // parseRoomMessage reads the data of a "room" message, or returns null when a field is missing or
 // has the wrong type.
-function parseRoomMessage(raw: unknown): RoomMessage | null {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
-  const r = raw as Record<string, unknown>;
+function parseRoomMessage(r: unknown): RoomMessage | null {
+  if (!isObject(r)) return null;
   const num = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x);
   if (!num(r.expiresAt) || !num(r.inactivityDays) || typeof r.webConnectorActive !== "boolean") return null;
   if (r.webConnectorSince !== null && !num(r.webConnectorSince)) return null;
@@ -134,10 +134,9 @@ export interface EventStreamOptions {
   offlineAfterMs?: number; // default 2_000
 }
 
-function isEnvelopeShape(x: unknown): x is Envelope {
-  if (typeof x !== "object" || x === null || Array.isArray(x)) return false;
-  const r = x as Record<string, unknown>;
+function isEnvelopeShape(r: unknown): r is Envelope {
   return (
+    isObject(r) &&
     typeof r.seq === "number" && Number.isInteger(r.seq) && r.seq >= 1 &&
     typeof r.id === "string" && typeof r.actor === "string" && typeof r.blob === "string" &&
     typeof r.ts === "number" && Number.isFinite(r.ts)
@@ -409,12 +408,9 @@ export class EventStream {
         this._dropped += 1;
         return;
       }
-      if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
-        const r = raw as Record<string, unknown>;
-        if (typeof r.actor === "string" && typeof r.blob === "string") {
-          this.onPresence({ actor: r.actor, blob: r.blob });
-          return;
-        }
+      if (isObject(raw) && typeof raw.actor === "string" && typeof raw.blob === "string") {
+        this.onPresence({ actor: raw.actor, blob: raw.blob });
+        return;
       }
       this._dropped += 1;
       return;

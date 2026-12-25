@@ -41,6 +41,13 @@ describe("h", () => {
     expect(onClick).toHaveBeenCalledTimes(1);
   });
 
+  it("makes a button that submits no form, unless another type is given", () => {
+    expect(h("button").getAttribute("type")).toBe("button");
+    expect(h("button", { class: "x" }, "b").getAttribute("type")).toBe("button");
+    expect(h("button", { type: "submit" }).getAttribute("type")).toBe("submit");
+    expect(h("input", { class: "x" }).hasAttribute("type")).toBe(false);
+  });
+
   it("throws a TypeError for string on* attributes", () => {
     expect(() => h("div", { onclick: "alert(1)" } as never)).toThrow(TypeError);
     expect(() => h("div", { onload: "x" } as never)).toThrow(TypeError);

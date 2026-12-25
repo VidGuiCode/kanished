@@ -3747,19 +3747,6 @@ button.card-panel-column {
   min-width: 0;
 }
 
-.token-snippet-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space);
-}
-
-.token-snippet-title {
-  margin: 0;
-  font-size: 0.85rem;
-  font-weight: 600;
-}
-
 /* A setup line holds the whole token: it wraps inside its box instead of scrolling sideways, on a
    phone too. */
 .token-snippet-text {
@@ -3823,10 +3810,6 @@ p.token-snippet-steps {
   min-width: 0;
   font-family: var(--font-mono);
   font-size: var(--text-sm);
-}
-
-.token-once-foot {
-  margin: 0;
 }
 
 /* A line that opens what stands behind it. */
@@ -3996,8 +3979,11 @@ p.token-snippet-steps {
   gap: 0.2rem var(--space);
 }
 
+/* It stays in the card also with very large text. A message above the first one is in view with it. */
 .ai-access-select {
-  flex: 1 0 9.5rem;
+  flex: 1 0 min(9.5rem, 100%);
+  min-width: 0;
+  scroll-margin-top: 7rem;
 }
 
 .ai-row-name {
@@ -4097,7 +4083,8 @@ p.token-snippet-steps {
   gap: 0 var(--space);
 }
 
-.token-row-error {
+.token-row-error,
+.code-row > .field-error {
   flex-basis: 100%;
   font-size: 0.9rem;
 }
@@ -5635,7 +5622,7 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
 }
 
 /* What leaves the code stands behind a line. */
-.code-row:nth-last-child(2) {
+.code-row:not(.token-row):nth-last-child(2) {
   border-top: 1px solid var(--border);
 }
 
@@ -5781,4 +5768,38 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
   .device-rooms-opened {
     grid-column: 2 / 4;
   }
+}
+
+/* The page an AI app sends a person to (P3-08c). The address counts: it is large and never shortened. */
+.consent-who {
+  display: grid;
+  gap: calc(var(--space) / 4);
+}
+
+.ai-start-note,
+.consent-who,
+.consent-back {
+  overflow-wrap: anywhere;
+}
+
+.consent-who > p,
+.token-form > p {
+  margin: 0;
+}
+
+.consent-who > .consent-at {
+  color: var(--text);
+  font-size: var(--text-xl);
+  font-weight: 700;
+}
+
+/* Marks piled up on a letter of the name do not reach the address above it. */
+.consent-name {
+  overflow: hidden;
+}
+
+.consent-boards {
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }

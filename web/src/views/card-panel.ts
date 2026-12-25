@@ -15,12 +15,13 @@ import type { RoomSession } from "../room/session";
 import type { Card } from "../model/types";
 import { announceAlert } from "../ui/announce";
 import { confirmDialog } from "../ui/dialog";
-import { h, clear } from "../ui/dom";
+import { h, clear, textButton } from "../ui/dom";
 import { fieldError } from "../ui/field-error";
 import { openDrawer } from "../ui/drawer";
 import { renderIcon } from "../ui/icon";
 import { isTopPanel } from "../ui/panels";
 import { captureFocus, captureScroll, focusKeySelector, isRebuilding, nothingFocused, rebuilding, refocus, restoreFocus } from "../ui/focus-keep";
+import { onEnter, onEscape } from "../ui/keys";
 import { renderHold } from "../ui/render-hold";
 import { renderOfflineBanner } from "../ui/states";
 import { checkText } from "../ui/text";
@@ -137,8 +138,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
   const closeDrawer = openDrawer(panel, close);
   // Escape closes the panel — in the bubble phase, so a section (an open edit, the assignee
   // picker) or a dialog can handle Escape itself with preventDefault first.
-  const onKeyDown = (ev: Event) => {
-    const ke = ev as KeyboardEvent;
+  const onKeyDown = (ke: KeyboardEvent) => {
     if (ke.key !== "Escape") return;
     if (ke.defaultPrevented) return; // handled by a section or a dialog
     // A panel opened after this one is on top and answers Escape itself (P2-FIX-05).
@@ -177,7 +177,6 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
     const button = h(
       "button",
       {
-        type: "button",
         class: "card-panel-column quiet-button",
         "aria-haspopup": "menu",
         "aria-expanded": String(isMenuOpenFor("panel:column")),
@@ -228,12 +227,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
     if (card.archived) {
       const banner = h("div", { class: "archived-banner" }, h("p", {}, "This card is archived."));
       if (editable) {
-        const restore = h(
-          "button",
-          { type: "button", class: "archived-banner-restore secondary-button", "data-focus-key": "panel:restore" },
-          "Restore",
-        );
-        restore.addEventListener("click", () => {
+        const restore = textButton("Restore", "archived-banner-restore secondary-button", () => {
           void (async () => {
             // The target column may be full — confirm first, like every restore (P2-13).
             if (!(await confirmRestore(session, card.columnId))) return;
@@ -243,18 +237,13 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
             const ok = await save(T_CARD_RESTORED, { cardId });
             if (!ok) panel.querySelector<HTMLElement>(focusKeySelector("panel:restore"))?.focus();
           })();
-        });
+        }, "panel:restore");
         banner.append(restore);
       }
       panel.append(banner);
     }
 
-    const closeBtn = h(
-      "button",
-      { type: "button", class: "card-panel-close icon-button", "aria-label": "Close", "data-focus-key": "panel:close" },
-      "×",
-    );
-    closeBtn.addEventListener("click", close);
+    const closeBtn = textButton("×", "card-panel-close icon-button", close, "panel:close", "Close");
     // The top bar stays in view while the card scrolls: where the card is, and Close. The title is
     // under it and scrolls away: a long title used to cover half a phone (P2-FIX-50).
     panel.append(h("div", { class: "card-panel-top" }, renderWhere(card, editable), closeBtn));
@@ -315,19 +304,13 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
         mine.value = input.value;
         setDraft(session, cardId, "title", input.value, mine.base);
       });
-      input.addEventListener("keydown", (ev) => {
-        const ke = ev as KeyboardEvent;
-        if (ke.key === "Enter") {
-          ke.preventDefault();
-          commit(true);
-        } else if (ke.key === "Escape") {
-          // Escape leaves the editor and nothing else; the typed text stays as a draft (P2-FIX-31).
-          ke.preventDefault();
-          setDraft(session, cardId, "title", input.value, mine.base);
-          editing = null;
-          focusAfterRender("panel:edit-title");
-          render();
-        }
+      onEnter(input, () => commit(true));
+      // Escape leaves the editor and nothing else; the typed text stays as a draft (P2-FIX-31).
+      onEscape(input, () => {
+        setDraft(session, cardId, "title", input.value, mine.base);
+        editing = null;
+        focusAfterRender("panel:edit-title");
+        render();
       });
       // Chromium fires blur when the rebuild removes the input; that blur is not the user leaving
       // the field and must not save a half-typed title (P2-FIX-04a). A blur towards the button of a
@@ -372,18 +355,8 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
           if ((window.getSelection()?.toString() ?? "") !== "") return;
           startEdit();
         });
-        const editTitle = h(
-          "button",
-          {
-            type: "button",
-            class: "card-panel-edit-title icon-button",
-            "aria-label": "Edit title",
-            title: "Edit title",
-            "data-focus-key": "panel:edit-title",
-          },
-          renderIcon("pencil"),
-        );
-        editTitle.addEventListener("click", startEdit);
+        const editTitle = textButton(renderIcon("pencil"), "card-panel-edit-title icon-button", startEdit, "panel:edit-title", "Edit title");
+        editTitle.title = "Edit title";
         heading.append(editTitle);
       }
     }
@@ -403,8 +376,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
       });
       ta.value = editing.value;
       const err = fieldError(editing, ta);
-      const saveBtn = h("button", { type: "button", class: "card-panel-save", "data-focus-key": "panel:save" }, "Save");
-      const cancelBtn = h("button", { type: "button", class: "card-panel-cancel secondary-button", "data-focus-key": "panel:cancel" }, "Cancel");
+      const saveBtn = textButton("Save", "card-panel-save", () => doSave(), "panel:save");
       // The button that opened the editor takes the focus when the editor goes (P2-FIX-31): "Edit"
       // under a description, "Add a description" on a card without one.
       const focusOpener = () => focusAfterRender("panel:edit-desc", "panel:add-desc");
@@ -440,14 +412,13 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
         mine.value = ta.value;
         setDraft(session, cardId, "description", ta.value, mine.base);
       });
-      saveBtn.addEventListener("click", doSave);
       // Cancel is the person's word that the text can go; Escape only leaves the editor.
-      cancelBtn.addEventListener("click", () => {
+      const cancelBtn = textButton("Cancel", "card-panel-cancel secondary-button", () => {
         clearDraft(session, cardId, "description");
         editing = null;
         focusOpener();
         render();
-      });
+      }, "panel:cancel");
       const editor = h("div", { class: "card-panel-desc-editor" }, ta, err.el);
       const takeStored = (): void => {
         clearDraft(session, cardId, "description");
@@ -463,10 +434,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
       );
       // Escape anywhere in the editor (the text box, Save, Cancel) leaves the editor and keeps the
       // card open and the text as a draft, as in every other editor of the panel (P2-FIX-31).
-      editor.addEventListener("keydown", (ev) => {
-        const ke = ev as KeyboardEvent;
-        if (ke.key !== "Escape" || ke.defaultPrevented) return;
-        ke.preventDefault();
+      onEscape(editor, () => {
         setDraft(session, cardId, "description", ta.value, mine.base);
         editing = null;
         focusOpener();
@@ -480,16 +448,11 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
     } else {
       if (card.description.trim() === "") {
         if (editable) {
-          const addDesc = h(
-            "button",
-            { type: "button", class: "card-panel-add-desc muted-button", "data-focus-key": "panel:add-desc" },
-            "Add a description",
-          );
-          addDesc.addEventListener("click", () => {
+          const addDesc = textButton("Add a description", "card-panel-add-desc muted-button", () => {
             editing = openEditor("description");
             focusRequest = "description";
             render();
-          });
+          }, "panel:add-desc");
           panel.append(addDesc);
         }
       } else {
@@ -497,16 +460,11 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
         md.append(renderMarkdown(card.description));
         panel.append(md);
         if (editable) {
-          const edit = h(
-            "button",
-            { type: "button", class: "card-panel-edit-desc quiet-button", "aria-label": "Edit description", "data-focus-key": "panel:edit-desc" },
-            "Edit",
-          );
-          edit.addEventListener("click", () => {
+          const edit = textButton("Edit", "card-panel-edit-desc quiet-button", () => {
             editing = openEditor("description");
             focusRequest = "description";
             render();
-          });
+          }, "panel:edit-desc", "Edit description");
           descHead.append(edit);
         }
       }
@@ -535,15 +493,8 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
 
     // Move to… (P2-16): the keyboard-accessible move, also available while the board is sorted.
     if (editable && !card.archived) {
-      const moveTo = h(
-        "button",
-        { type: "button", class: "card-panel-move secondary-button", "data-focus-key": "panel:move" },
-        renderIcon("move"),
-        "Move to…",
-      );
-      moveTo.addEventListener("click", () => {
-        void openMoveDialog(session, cardId);
-      });
+      const moveTo = textButton(renderIcon("move"), "card-panel-move secondary-button", () => void openMoveDialog(session, cardId), "panel:move");
+      moveTo.append("Move to…");
       footer.append(moveTo);
     }
 
@@ -552,7 +503,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
     if (editable && !card.archived) {
       const archive = h(
         "button",
-        { type: "button", class: "card-panel-archive secondary-button", "data-focus-key": "panel:archive" },
+        { class: "card-panel-archive secondary-button", "data-focus-key": "panel:archive" },
         renderIcon("archive"),
         "Archive",
       );
@@ -578,12 +529,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
 
     // Delete.
     if (editable) {
-      const del = h(
-        "button",
-        { type: "button", class: "card-panel-delete danger danger-button", "data-focus-key": "panel:delete" },
-        "Delete card",
-      );
-      del.addEventListener("click", () => {
+      const del = textButton("Delete card", "card-panel-delete danger danger-button", () => {
         void confirmDialog({
           title: "Delete card?",
           message: `“${card.title}” will be deleted for everyone. This cannot be undone.`,
@@ -597,7 +543,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
             else giveUpDrafts(session, cardId, false);
           });
         });
-      });
+      }, "panel:delete");
       footer.append(del);
     }
     if (footer.childElementCount > 0) panel.append(footer);

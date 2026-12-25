@@ -1,6 +1,6 @@
 // Shared UI states (FR-UI-04): every screen can show loading, error, empty and offline.
 import { messageFor, errorCode, rateLimitText } from "../api/messages";
-import { h } from "./dom";
+import { h, textButton } from "./dom";
 
 // renderLoading renders a loading state with role="status" for screen readers.
 export function renderLoading(text = "Loading…"): HTMLElement {
@@ -14,22 +14,17 @@ export function renderLoading(text = "Loading…"): HTMLElement {
 export function renderError(err: unknown, onRetry?: () => void, takeFocus = true): HTMLElement {
   const box = h("div", { class: "state-error", role: "alert" }, rateLimitText(err) ?? messageFor(errorCode(err)));
   if (onRetry !== undefined) {
-    const button = h(
-      "button",
-      {
-        type: "button",
-        class: "secondary-button",
-        on: {
-          click: () => onRetry(),
-        },
-      },
-      "Try again",
-    );
+    const button = textButton("Try again", "secondary-button", () => onRetry());
     box.append(button);
     // Focus on render so keyboard users land on the retry path.
     if (takeFocus) queueMicrotask(() => button.focus());
   }
   return box;
+}
+
+// inlineError is a short error text inside a line, for example beside a "Try again".
+export function inlineError(text: string): HTMLElement {
+  return h("span", { class: "state-error-inline" }, text);
 }
 
 // renderEmpty renders an empty state.
@@ -67,19 +62,8 @@ export function renderOfflineBanner(pendingCount = 0): HTMLElement {
 // now" is a secondary button, like every retry (P2-FIX-28).
 export function renderSyncBanner(onRetry: () => void): HTMLElement {
   const box = h("div", { class: "banner-sync" });
-  box.append(h("div", { class: "banner-sync-title" }, SYNC_BANNER_TEXT));
-  const retry = h(
-    "button",
-    {
-      type: "button",
-      class: "banner-sync-retry secondary-button",
-      on: {
-        click: () => onRetry(),
-      },
-    },
-    "Retry now",
-  );
-  box.append(retry);
+  box.append(h("div", {}, SYNC_BANNER_TEXT));
+  box.append(textButton("Retry now", "banner-sync-retry secondary-button", () => onRetry()));
   return box;
 }
 

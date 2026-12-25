@@ -6,7 +6,7 @@ import { isOverdue } from "../../model/derived";
 import { quotedCardTitle } from "../../model/activity";
 import { T_CARD_UPDATED } from "../../model/types";
 import { confirmDialog } from "../../ui/dialog";
-import { h } from "../../ui/dom";
+import { h, textButton } from "../../ui/dom";
 import { fieldError } from "../../ui/field-error";
 import type { FieldError } from "../../ui/field-error";
 import type { CardSectionContext } from "./context";
@@ -161,12 +161,14 @@ function dateInput(ctx: CardSectionContext, label: string, field: DateField, tod
   input.value = refused[field].value ?? ctx.card[field] ?? "";
   // base is the saved date the person knows of: the one the field showed before they changed it.
   let base = refused[field].value !== null ? refused[field].base : ctx.card[field];
-  const clear = h("button", {
-    type: "button",
-    class: "date-clear remove-button",
-    "aria-label": `Clear ${label.toLowerCase()}`,
-    "data-focus-key": `dates:clear:${field}`,
-  }, "Clear");
+  const clear = textButton("Clear", "date-clear remove-button", () => {
+    typing = false;
+    input.value = "";
+    void commit();
+    // The button is gone with the value: the field takes the focus.
+    input.focus();
+    releasePanel(hold);
+  }, `dates:clear:${field}`, `Clear ${label.toLowerCase()}`);
   const syncClear = (): void => {
     clear.style.display = input.value === "" ? "none" : "";
   };
@@ -302,8 +304,7 @@ function dateInput(ctx: CardSectionContext, label: string, field: DateField, tod
       if (!typing) releasePanel(hold);
     }, 0));
   };
-  input.addEventListener("keydown", (ev) => {
-    const ke = ev as KeyboardEvent;
+  input.addEventListener("keydown", (ke: KeyboardEvent) => {
     if (ke.key === "Enter" && typing) {
       ke.preventDefault();
       finishTyping();
@@ -341,14 +342,6 @@ function dateInput(ctx: CardSectionContext, label: string, field: DateField, tod
   // out of the field and saves the date.
   clear.addEventListener("mousedown", (ev) => {
     if (typing) ev.preventDefault();
-  });
-  clear.addEventListener("click", () => {
-    typing = false;
-    input.value = "";
-    void commit();
-    // The button is gone with the value: the field takes the focus.
-    input.focus();
-    releasePanel(hold);
   });
   row.append(input, clear);
   return [row, err.el];

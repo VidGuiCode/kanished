@@ -22,19 +22,18 @@ import { MAX_ROOM_NAME, T_ROOM_RENAMED } from "../model/types";
 import type { RoomSession } from "../room/session";
 import { renderAvatar } from "../ui/avatar";
 import { renderBrandMark } from "../ui/brand";
-import { clear, h } from "../ui/dom";
+import { clear, h, textButton } from "../ui/dom";
 import { promptDialog } from "../ui/dialog";
-import { renderIcon } from "../ui/icon";
-import { openMenu } from "../ui/menu";
+import { renderDot, renderIcon } from "../ui/icon";
+import { menuHead, openMenu } from "../ui/menu";
 import type { MenuItem } from "../ui/menu";
 import { isPhoneLayout } from "../ui/media";
 import { formatDate } from "../ui/time";
+import { ROLE_BADGE } from "./device-rooms";
 import { renderAvatarStack } from "./online";
 import type { Presence } from "./online";
 import { SORT_LABELS } from "./filter-bar";
 import { openShareDialog } from "./share";
-
-const ROLE_BADGE: Record<string, string> = { owner: "Owner", edit: "Can edit", view: "View only" };
 
 // What the two AI connector states mean (FR-TOKEN-05, OQ-09): the badge's tooltip and the words a
 // screen reader gets after the badge text.
@@ -103,7 +102,7 @@ export function renderBoardHeader(
   // button's accessible name (P2-FIX-24).
   const allRooms = h(
     "button",
-    { type: "button", class: "all-rooms-button" },
+    { class: "all-rooms-button" },
     headerIcon("chevron-left"),
     renderBrandMark(20),
     h("span", { class: "all-rooms-text" }, "Rooms"),
@@ -123,7 +122,7 @@ export function renderBoardHeader(
   });
   const nameEl = h("h1", { class: "board-name" }, session.state.name === "" ? "Unnamed room" : session.state.name);
   nameEl.title = nameEl.textContent;
-  const badge = h("span", { class: `role-badge role-${session.role}` }, ROLE_BADGE[session.role] ?? session.role);
+  const badge = h("span", { class: `role-badge role-${session.role}` }, ROLE_BADGE[session.role]);
   if (session.role === "view") badge.setAttribute("aria-label", "You have a view-only link");
   left.append(allRooms, h("span", { class: "header-divider", "aria-hidden": "true" }), nameEl, badge);
 
@@ -135,22 +134,19 @@ export function renderBoardHeader(
   if (ownerKey !== null) {
     const open = h(
       "button",
-      { type: "button", class: "key-chip-open", title: OWNER_KEY_HELP },
-      h("span", { class: "dot-ember", "aria-hidden": "true" }),
+      { class: "key-chip-open", title: OWNER_KEY_HELP },
+      renderDot("ember"),
       "Key not saved",
       h("span", { class: "sr-only" }, `. ${OWNER_KEY_HELP}`),
     );
     open.addEventListener("click", () => ownerKey.open());
-    const dismiss = h(
-      "button",
-      { type: "button", class: "key-chip-dismiss", "aria-label": "Hide this reminder on this device", title: "Hide this reminder on this device" },
-      "×",
-    );
-    dismiss.addEventListener("click", () => {
+    const hide = "Hide this reminder on this device";
+    const dismiss = textButton("×", "key-chip-dismiss", () => {
       ownerKey.dismiss();
       // The chip is gone: the focus goes to the menu, where "Save owner key" still is.
       menuButton().focus();
-    });
+    }, undefined, hide);
+    dismiss.title = hide;
     chip.append(open, dismiss);
     left.append(chip);
   }
@@ -178,7 +174,7 @@ export function renderBoardHeader(
       h(
         "span",
         { class: active ? "badge badge-ai" : "badge badge-ai-used", title: help },
-        active ? h("span", { class: "dot-live", "aria-hidden": "true" }) : null,
+        active ? renderDot("live") : null,
         text,
         h("span", { class: "sr-only" }, `. ${help}`),
       ),
@@ -192,21 +188,19 @@ export function renderBoardHeader(
   // Who is in the room and who is online (FR-LINK-06): a click opens the People panel.
   const stack = renderAvatarStack(session, o.presence, { onOpen: () => o.actions.people() });
 
-  const share = h("button", { type: "button", class: "share-button" }, headerIcon("share"), h("span", { class: "share-text" }, "Share"));
-  share.addEventListener("click", () => {
-    void openShareDialog(session, { device: o.device, onOwnerKeySaved: o.onOwnerKeySaved });
-  });
+  const share = textButton(headerIcon("share"), "share-button", () => void openShareDialog(session, { device: o.device, onOwnerKeySaved: o.onOwnerKeySaved }));
+  share.append(h("span", { class: "share-text" }, "Share"));
 
   // The Room menu: one button on the desktop layout, the three-line button on a phone.
   const roomButton = h(
     "button",
-    { type: "button", class: "room-menu-button secondary-button", "aria-haspopup": "menu", "aria-expanded": "false" },
+    { class: "room-menu-button secondary-button", "aria-haspopup": "menu", "aria-expanded": "false" },
     "Room",
     headerIcon("chevron-down"),
   );
   const phoneButton = h(
     "button",
-    { type: "button", class: "header-menu-button", "aria-haspopup": "menu", "aria-expanded": "false", "aria-label": "Menu" },
+    { class: "header-menu-button", "aria-haspopup": "menu", "aria-expanded": "false", "aria-label": "Menu" },
     headerIcon("menu"),
   );
   // The ember dot on the phone's button stands for the chip, which a phone has no room for.
@@ -214,8 +208,8 @@ export function renderBoardHeader(
   phoneButton.append(phoneDot);
   const menuButton = (): HTMLButtonElement => (phoneButton.hidden ? roomButton : phoneButton);
 
-  // menuHead is the line that says who you are. It is no menu item: nothing happens on a press.
-  const menuHead = (phone: boolean): HTMLElement => {
+  // whoHead is the line that says who you are. It is no menu item: nothing happens on a press.
+  const whoHead = (phone: boolean): HTMLElement => {
     const memberId = session.memberId;
     const member = memberId !== null ? getOwn(session.state.members, memberId) : undefined;
     const name = member !== undefined && member.name !== "" ? member.name : (o.device?.memberName ?? "");
@@ -230,7 +224,7 @@ export function renderBoardHeader(
       head.append(h("span", { class: "menu-head-words" }, h("strong", { class: "menu-head-name" }, session.role === "view" ? "Viewer" : "You")));
     }
     // A phone has no room for the role badge in the bar, so the head line carries it.
-    if (phone) head.append(h("span", { class: `role-badge role-${session.role}` }, ROLE_BADGE[session.role] ?? session.role));
+    if (phone) head.append(h("span", { class: `role-badge role-${session.role}` }, ROLE_BADGE[session.role]));
     return head;
   };
 
@@ -341,7 +335,7 @@ export function renderBoardHeader(
     const phone = isPhoneLayout();
     openMenu(anchor, menuItems(phone), {
       label: "Room",
-      head: menuHead(phone),
+      head: whoHead(phone),
       className: "room-menu",
       align: "end",
       sheet: phone,
@@ -360,7 +354,7 @@ export function renderBoardHeader(
       })),
       {
         label: "Sort cards",
-        head: h("div", { class: "menu-head" }, h("strong", { class: "menu-head-name" }, "Sort cards")),
+        head: menuHead("Sort cards"),
         className: "room-menu",
         sheet: true,
         fallbackFocus: menuButton,

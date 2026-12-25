@@ -326,7 +326,8 @@ test.describe("connecting an AI agent (P3-FIX-03)", () => {
     expect((await page.locator(".tokens-page").innerText()).toLowerCase()).not.toContain("docker");
     await expect(page.locator(".token-snippet-steps")).toHaveCount(0);
 
-    // The JSON config: the text is the config, and the token's line wraps under its own start.
+    // The JSON config stands behind its title: the text is the config, and the token's line wraps under its own start.
+    await page.locator(".token-snippet > summary").nth(1).click();
     const json = await page.locator(".token-snippet-text").nth(1).evaluate((el) => el.textContent ?? "");
     expect(JSON.parse(json)).toEqual({ mcpServers: { kanished: { command: "kanished", args: ["mcp"], env: { KANISHED_TOKEN: token } } } });
     const line = await wrappedLine(page, token);
@@ -391,8 +392,8 @@ test.describe("connecting an AI agent (P3-FIX-03)", () => {
       await expect(copy).toHaveText("Copied");
       expect(await page.evaluate(() => (window as unknown as { copied: string[] }).copied.pop())).toBe(text);
     }
-    // claude.ai is not offered as long as it cannot connect.
-    await expect(page.locator(".token-once-foot")).toHaveText("claude.ai cannot connect yet.");
+    // claude.ai signs in by itself (oauth.spec.ts): nobody is told to give it a token.
+    await expect(page.locator(".token-once")).not.toContainText("claude.ai");
 
     // Clean up: the room has no AI app when the test ends.
     await page.click(".token-done");

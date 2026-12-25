@@ -2,7 +2,7 @@
 // The rules themselves are proven against Go by testdata/vectors/decode.json and
 // snapshots/content.json; here are the edges of the byte decoder and the cost of hostile input.
 import { describe, expect, it } from "vitest";
-import { decodeUtf8, MAX_JSON_DEPTH, parseJson, wellFormed } from "./json";
+import { decodeUtf8, isObject, MAX_JSON_DEPTH, parseJson, wellFormed } from "./json";
 
 const BROKEN = "\ufffd";
 
@@ -72,5 +72,12 @@ describe("wellFormed", () => {
     for (const text of ["a\ud800", "\udc00b", "\ud800\ud800\udc00", "\ud83d\ude00", "\\ud800"]) {
       expect(parseJson(JSON.stringify(text)), JSON.stringify(text)).toBe(wellFormed(text));
     }
+  });
+});
+
+describe("isObject", () => {
+  it("takes neither a list nor null for an object", () => {
+    expect([{}, { a: 1 }].every(isObject)).toBe(true);
+    expect([null, undefined, [], "x", 1, true].some(isObject)).toBe(false);
   });
 });

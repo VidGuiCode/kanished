@@ -1,8 +1,9 @@
 // A small server for the tests of device/ and the views above it (excluded from coverage like
 // *.test.ts): boards with their tokens, sealed AI connections and sealed lists of boards, by the rules
-// of PROTOCOL.md §6.1 and §6.4 to §6.6. A test can break any request and can close a tab in the middle
+// of PROTOCOL.md §6.1 and §6.4 to §6.6, and the two answers for the sign-in page (§12). A test can break any request and can close a tab in the middle
 // of one.
 import { ApiClient } from "../api/client";
+import { parseAiToken } from "../crypto/ai";
 import { fromB64u } from "../crypto/b64u";
 import { hashSecret, newId } from "../crypto/secrets";
 
@@ -47,11 +48,21 @@ export type Fault =
   | "down" | "lost" | "late" | "closed" | "closed-late" | "short"
   | { status: number; code: string; message?: string; retryAfter?: number; done?: true };
 
+// FakeSignIn is what an AI app asks for when it sends a person to the sign-in page. redirectTo: something is
+// wrong with the request, and this is the return address with the error.
+export interface FakeSignIn {
+  redirectUri: string;
+  clientName?: string;
+  redirectTo?: string;
+}
+
 export class FakeServer {
   readonly rooms = new Map<string, FakeRoom>();
   readonly records = new Map<string, FakeRecord>(); // by hash of auth
   readonly lists = new Map<string, FakeList>(); // the lists of boards, by hash of auth
   readonly retired = new Set<string>(); // hashes of the codes that were replaced or deleted
+  readonly signIns = new Map<string, FakeSignIn>(); // by the query of the page
+  readonly codes: string[] = []; // the token behind each code that was given out
   readonly requests: string[] = []; // "METHOD /path", without a query
   readonly sent: string[] = []; // everything in each request, as text
   arrive: () => Promise<unknown> = async () => {}; // does the last "late" request
@@ -97,6 +108,11 @@ export class FakeServer {
     if (fault === "closed") return this.closeTab();
     const broken = typeof fault === "object" ? error(fault.status, fault.code, fault.message, fault.retryAfter) : null;
     if (broken !== null && !(typeof fault === "object" && fault.done === true)) return broken;
+    if (path.startsWith("/oauth/")) {
+      const answer = await this.signIn(request, query ?? "", init.body);
+      if (fault === "lost") throw new TypeError("failed to fetch");
+      return broken ?? answer;
+    }
     const bearer = String((init.headers as Record<string, string>).Authorization).replace("Bearer ", "");
     const auth = await hashSecret(fromB64u(bearer));
     const body = (init.body === undefined ? {} : JSON.parse(String(init.body))) as Record<string, unknown>;
@@ -117,6 +133,23 @@ export class FakeServer {
       return new Response(text.slice(0, text.length / 2), { status: answer.status });
     }
     return broken ?? answer;
+  }
+
+  private async signIn(request: string, query: string, body: RequestInit["body"]): Promise<Response> {
+    if (request === "GET /oauth/authorize/info") {
+      const asked = this.signIns.get(query);
+      if (asked === undefined) return error(400, "bad_request", "Unknown app.");
+      const { redirectUri, redirectTo, clientName = "" } = asked;
+      return json(200, redirectTo === undefined ? { clientName, redirectUri } : { redirectUri, redirectTo });
+    }
+    const sent = JSON.parse(String(body)) as { query: string; decision: string; token?: string };
+    const asked = this.signIns.get(sent.query);
+    if (asked === undefined) return error(400, "bad_request", "Unknown app.");
+    if (sent.decision !== "allow") return json(200, { redirectTo: `${asked.redirectUri}?error=access_denied` });
+    const token = sent.token ?? "";
+    const hash = await hashSecret(parseAiToken(token));
+    if (![...this.records.values()].some((r) => r.tokenHash === hash)) return error(400, "bad_request", "No such connection.");
+    return json(200, { redirectTo: `${asked.redirectUri}?code=C${this.codes.push(token)}` });
   }
 
   // onClosed is resolved when a tab was closed in a request; the code in it waits for ever.

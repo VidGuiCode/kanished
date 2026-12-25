@@ -7,6 +7,14 @@
 // of Go's encoding/json; JSON.parse has none.
 export const MAX_JSON_DEPTH = 10_000;
 
+// JsonObject is an object from JSON.parse: its fields are own fields, whatever they are called.
+export type JsonObject = Record<string, unknown>;
+
+// isObject reports whether x is one: neither a list nor null.
+export function isObject(x: unknown): x is JsonObject {
+  return typeof x === "object" && x !== null && !Array.isArray(x);
+}
+
 // decodeUtf8 decodes UTF-8 with one U+FFFD for every byte that is not part of a valid sequence, as
 // Go does (TextDecoder makes one for a whole cut sequence). A byte order mark stays in the text,
 // where JSON then refuses it.

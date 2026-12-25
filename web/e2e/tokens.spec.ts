@@ -160,7 +160,7 @@ test.describe("API tokens page (P3-02)", () => {
     // The join link may not open the board to an AI app; a local token works.
     await roomMenu(memberPage, "tokens");
     await expect(memberPage.locator(".ai-connect")).toBeDisabled();
-    await expect(memberPage.locator(".ai-start-note")).toHaveText("Only the owner can allow this");
+    await expect(memberPage.locator(".ai-start-note").first()).toHaveText("Only the owner can allow this");
     const name = `Local ${mark()}`;
     const token = await createToken(memberPage, name, { read: true });
     expect(token).toMatch(/^kan_local_[A-Za-z0-9_-]+$/);

@@ -3,6 +3,7 @@
 // URL, never a reload. The fragment of /my-boards is a personal code: it leaves the address before
 // anything else runs, and goes to the view as an argument and nowhere else.
 import { canEncrypt, renderInsecurePage } from "./views/error-page";
+import { renderConsent } from "./views/consent";
 import { LINK_SEEN, renderMyBoards } from "./views/my-boards";
 import { holdRoom, leaveRoom, renderRoomView } from "./views/room";
 import { renderNotFound } from "./views/not-found";
@@ -45,7 +46,10 @@ function render(link: string | null): void {
   }
   leaveRoom(root);
   if (codePathRe.test(path)) renderMyBoards(root, { navigate, link });
-  else renderNotFound(root, () => navigate("/"));
+  else if (path === "/oauth/authorize") {
+    // The answer takes the place of this page in the history, so Back does not offer it again.
+    renderConsent(root, { navigate, query: location.search.slice(1), leave: (url) => location.replace(url) });
+  } else renderNotFound(root, () => navigate("/"));
 }
 
 // moved renders after the browser changed the address (Back, Forward, a new part after #), unless

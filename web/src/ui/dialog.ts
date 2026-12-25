@@ -281,8 +281,8 @@ export function promptDialog(opts: PromptOpts): Promise<string | null> {
     if (opts.initial !== undefined) input.value = opts.initial;
     const error = h("p", { class: "dialog-error", role: "alert", id: errorId });
     error.style.display = "none";
-    const cancel = h("button", { type: "button", class: "dialog-cancel" }, "Cancel");
-    const confirm = h("button", { type: "button", class: "dialog-confirm" }, opts.confirmLabel);
+    const cancel = textButton("Cancel", "dialog-cancel", () => done(null));
+    const confirm = textButton(opts.confirmLabel, "dialog-confirm", () => void submit());
     const body = h(
       "div",
       { class: "dialog-body" },
@@ -321,8 +321,6 @@ export function promptDialog(opts: PromptOpts): Promise<string | null> {
       }
       done(value);
     };
-    cancel.addEventListener("click", () => done(null));
-    confirm.addEventListener("click", () => void submit());
     onEnter(input, () => void submit());
   });
 }

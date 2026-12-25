@@ -223,11 +223,13 @@ A failing item becomes a fix line in PROGRESS.md above the OWNER box
 - [ ] 1. Board header (owner link) → "Room" → "API tokens" ("For AI agents") → the page "API tokens" with a create
       form and "No API tokens yet." The view link's Room menu has no "API tokens".
 - [ ] 2. The part "Claude and other web apps" says, **before** you connect anything, that the server can
-      read a board while an AI app works on it. "Connect an AI app" → every board says "No access".
+      read a board while an AI app works on it. Beside the button "Connect with a token" stand the steps for
+      claude.ai with the address of your server. Press the button → every board says "No access".
 - [ ] 3. Under "New local token" create "Claude local", Read and edit → the token is shown once with two
-      setup blocks (Claude Code, JSON). Each "Copy" button copies exactly the
-      text shown. After "Done — I copied it" the token is gone from the page; the list shows
-      "Claude local · Local · Read and edit · Never".
+      setup blocks. "Claude Code (bridge)" is open; press the title "Other MCP clients (JSON config)" to
+      open the second one. Each "Copy" button copies exactly the text shown. After "Done — I copied it"
+      the token is gone from the page; the list shows "Claude local · Local · Read and edit ·
+      Never".
 - [ ] 4. Open the members list on the board → "Claude local" is there as an agent and can be
       assigned to a card.
 
@@ -249,11 +251,8 @@ A failing item becomes a fix line in PROGRESS.md above the OWNER box
 
 #### An AI connection with its token (Claude Code over HTTP)
 
-Items 13 to 15 and the claude.ai part of item 16 need the sign-in for AI apps (P3-08). The words on its
-page can still change.
-
 - [ ] 10. Create a second room "Milestone 3b" in the same browser and add a card "Only here". On the API
-      tokens page: "Connect an AI app", name "Claude HTTP", "This board" and "Milestone 3" (under "Other
+      tokens page: "Connect with a token", name "Claude HTTP", "This board" and "Milestone 3" (under "Other
       boards") both Read and edit → a warning about text on one board shows; after "Connect" the token (`kan_ai_…`) is shown once; the
       header of both boards shows "AI connector active" on the desktop and on the phone.
 - [ ] 11. Run the copied line `claude mcp add --scope user --transport http kanished-web https://<host>/mcp --header "Authorization: Bearer kan_ai_…"`
@@ -269,14 +268,24 @@ page can still change.
 #### claude.ai with OAuth
 
 - [ ] 13. In claude.ai: Settings → Connectors → Add custom connector → name "Kanished", URL
-      `https://<host>/mcp` → Connect → a Kanished page opens and shows the boards of this browser, none
-      of them ticked. Choose "Milestone 3", Read and edit → you return to claude.ai and the connector is
-      connected.
+      `https://<host>/mcp` → Connect → a Kanished page opens: "Connect this AI app?", below it
+      `claude.ai` in large letters and what the app calls itself. No warning about the address. Every
+      board of this browser says "No access". Choose "Read and edit" for "Milestone 3" and press
+      "Connect" → you return to claude.ai and the connector is connected. Press Back in the browser → the
+      Kanished page does not come back. On the API tokens page the app says "Signed in from claude.ai. To
+      sign in again, start in the AI app." and has no "New token".
 - [ ] 14. In a claude.ai chat with the connector on: "Show my Kanished board, then add a comment
       'Hello from claude.ai' to any card in Doing." → the comment shows in the browser within a
       second.
-- [ ] 15. Click Connect again but press "Cancel" on the Kanished page → claude.ai shows that the
-      connection was refused; nothing changes on the board.
+- [ ] 15. Disconnect the connector in claude.ai (not in Kanished) and click Connect again → the Kanished
+      page shows "Milestone 3 Read and edit" with the button "Use these boards". Press "Cancel" →
+      claude.ai shows that the connection was refused; nothing changes on the board. Connect once more
+      and press "Use these boards" → claude.ai is connected again, and the API tokens page still has one
+      app from claude.ai.
+- [ ] 15a. Copy the address of the Kanished page while it is open (Connect again in claude.ai) and open
+      it in a private window → "This browser does not know your boards", with "Open my boards here" and
+      "Cancel". Open `https://<host>/oauth/authorize` → "This sign-in link does not work", with "Back to
+      start".
 
 #### Disconnect, burn, privacy
 
@@ -284,7 +293,7 @@ page can still change.
       token is not valid any more."; claude.ai still works. Disconnect claude.ai too → its next request
       fails; the header shows `AI connector was used since <today's date>` on desktop and phone, and it
       stays.
-- [ ] 17. Open the tokens page with the **join** link in a browser that owns no board. "Connect an AI app"
+- [ ] 17. Open the tokens page with the **join** link in a browser that owns no board. "Connect with a token"
       is off there ("Only the owner can allow this"); a local token works. In Share (owner), reset the join link. The
       dialog lists the local token created with the old join link and names the AI connections that stay
       open. Choose `Reset and revoke these`. That token stops working at once.

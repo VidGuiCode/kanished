@@ -1,7 +1,7 @@
 // Payload validation (PROTOCOL.md §4.3), a port of Go internal/events/validate.go. Never throws;
 // the reason is a fixed short text and never contains user text.
 import { isCalendarDate } from "./dates";
-import { wellFormed } from "./json";
+import { isObject, wellFormed } from "./json";
 import { isLinkUrl } from "./links";
 import {
   LABEL_COLORS,
@@ -71,11 +71,6 @@ export function validShortId(s: string): boolean {
 // a real calendar date with a year from 0001 to 9999 — the same as Go IsCalendarDate.
 export function validDate(s: string): boolean {
   return isCalendarDate(s);
-}
-
-// isPlainObject reports whether v is a non-null, non-array object.
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
 // has reports whether data has the key (absent and null are different).
@@ -151,14 +146,14 @@ function dateField(data: Record<string, unknown>, key: string): string | null | 
 // validatePayload checks a payload's shape and text limits without any state (PROTOCOL.md §4.3),
 // in the same order as Go Validate. Never throws; reasons are fixed short texts.
 export function validatePayload(p: unknown): Validation {
-  if (!isPlainObject(p)) return { ok: false, reason: "payload is not an object" };
+  if (!isObject(p)) return { ok: false, reason: "payload is not an object" };
   if (p.v !== 1) return { ok: false, reason: "v must be 1" };
   if (typeof p.type !== "string" || !KNOWN_TYPES.has(p.type)) {
     return { ok: false, reason: "unknown event type" };
   }
   if (typeof p.by !== "string" || !validMemberId(p.by)) return { ok: false, reason: "bad by" };
   if (!isInt(p.at, 0, Number.MAX_SAFE_INTEGER)) return { ok: false, reason: "at out of range" };
-  if (!isPlainObject(p.data)) return { ok: false, reason: "data is not an object" };
+  if (!isObject(p.data)) return { ok: false, reason: "data is not an object" };
   const data = p.data;
   const type = p.type;
 
@@ -171,7 +166,7 @@ export function validatePayload(p: unknown): Validation {
       if (!Array.isArray(cols) || cols.length < 1) return { ok: false, reason: "columns must be a non-empty array" };
       const seen = new Set<string>();
       for (const c of cols) {
-        if (!isPlainObject(c)) return { ok: false, reason: "column is not an object" };
+        if (!isObject(c)) return { ok: false, reason: "column is not an object" };
         const id = idField(c, "columnId", false);
         if (id === null || seen.has(id)) return { ok: false, reason: "bad or duplicate columnId" };
         seen.add(id);

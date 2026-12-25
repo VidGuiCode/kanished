@@ -9,6 +9,7 @@
 // show() speaks the message once through the page's alert region (ui/announce.ts), which no
 // rebuild touches; a line that is only drawn again says nothing.
 import { announceAlert } from "./announce";
+import { h } from "./dom";
 
 // FieldErrorSlot holds the message of one field across re-renders; "" means no error. The view
 // owns it and resets it where it resets the field's draft.
@@ -26,8 +27,7 @@ export interface FieldError {
 // fieldError builds the error line of slot. Typing in any of `fields` clears it. Building the
 // line never speaks; show() speaks its message once.
 export function fieldError(slot: FieldErrorSlot, ...fields: HTMLElement[]): FieldError {
-  const el = document.createElement("p");
-  el.className = "field-error";
+  const el = h("p", { class: "field-error" });
   const paint = (): void => {
     el.textContent = slot.message;
     el.style.display = slot.message === "" ? "none" : "";

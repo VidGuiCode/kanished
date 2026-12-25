@@ -19,10 +19,6 @@ export interface Snippet {
 // (FR-MCP-08), so the note names the README section and gives no link.
 export const PROGRAM_NOTE = "Needs the kanished program on this computer: see “The kanished program” in the README.";
 
-// CLAUDE_AI_LATER is what the app says about claude.ai as long as it cannot connect.
-// TODO(P3-08c): replace it by the steps for claude.ai when the sign-in page is there.
-export const CLAUDE_AI_LATER = "claude.ai cannot connect yet.";
-
 // localSnippets returns the setup blocks of a local token: the bridge lines. The bridge gets its
 // token in the environment: every account on the computer can read the arguments of a running program.
 export function localSnippets(token: string): Snippet[] {

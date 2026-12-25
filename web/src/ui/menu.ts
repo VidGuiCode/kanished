@@ -5,7 +5,7 @@
 // screen (P2-FIX-39).
 import { h } from "./dom";
 import { focusKeySelector, focusOr, refocus } from "./focus-keep";
-import { renderIcon } from "./icon";
+import { renderDot, renderIcon } from "./icon";
 import type { IconName } from "./icon";
 import { leave } from "./motion";
 import { enableSheetDrag } from "./sheet-drag";
@@ -41,12 +41,23 @@ export type MenuOptions = {
   fallbackFocus?: () => HTMLElement;
 };
 
+// moreButton is the button "⋯" that opens a menu of actions. label is its name for a screen reader, key: see
+// ui/focus-keep.ts.
+export function moreButton(look: string, label: string | undefined, key: string): HTMLButtonElement {
+  return h("button", { class: `${look} icon-button`, "aria-haspopup": "menu", "aria-expanded": "false", "aria-label": label, "data-focus-key": key }, "⋯");
+}
+
+// menuHead is the head line of a menu that is only a name.
+export function menuHead(name: string): HTMLElement {
+  return h("div", { class: "menu-head" }, h("strong", { class: "menu-head-name" }, name));
+}
+
 let current: {
   menu: HTMLElement;
   scrim: HTMLElement | null;
   anchor: HTMLElement;
   onDocDown: (ev: Event) => void;
-  onKeyDown: (ev: Event) => void;
+  onKeyDown: (ev: KeyboardEvent) => void;
   stopLayout: () => void;
   fallbackFocus: (() => HTMLElement) | undefined;
   owner: HTMLElement | null; // the drawer the menu was opened from, or null on the plain page
@@ -164,7 +175,7 @@ export function openMenu(anchor: HTMLElement, items: MenuItem[], o: MenuOptions 
       h("span", { class: "menu-label" }, item.label),
       item.hint !== undefined ? h("span", { class: "menu-hint" }, item.hint) : null,
     );
-    const b = h("button", { type: "button", role, class: cls.join(" "), disabled: item.disabled === true });
+    const b = h("button", { role, class: cls.join(" "), disabled: item.disabled === true });
     if (item.icon !== undefined) {
       const icon = renderIcon(item.icon);
       icon.classList.add("menu-icon");
@@ -176,7 +187,7 @@ export function openMenu(anchor: HTMLElement, items: MenuItem[], o: MenuOptions 
         h(
           "span",
           { class: "menu-meta" },
-          item.dot !== undefined ? h("span", { class: `dot-${item.dot}`, "aria-hidden": "true" }) : null,
+          item.dot !== undefined ? renderDot(item.dot) : null,
           item.meta,
         ),
       );
@@ -190,7 +201,7 @@ export function openMenu(anchor: HTMLElement, items: MenuItem[], o: MenuOptions 
     }
     const side = h(
       "button",
-      { type: "button", role: "menuitem", class: `menu-side ${item.side.className ?? ""}`.trim() },
+      { role: "menuitem", class: `menu-side ${item.side.className ?? ""}`.trim() },
       item.side.label,
     );
     select(side, item.side.onSelect);
@@ -210,9 +221,8 @@ export function openMenu(anchor: HTMLElement, items: MenuItem[], o: MenuOptions 
   document.body.append(menu);
   if (o.sheet !== true) placeMenu(menu, anchor, o.align);
 
-  const onKeyDown = (ev: Event) => {
+  const onKeyDown = (ke: KeyboardEvent) => {
     if (dialogOpen()) return; // a question that came up over the menu has the keys
-    const ke = ev as KeyboardEvent;
     if (ke.key === "Escape") {
       ke.preventDefault();
       closeCurrent();

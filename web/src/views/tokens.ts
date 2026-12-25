@@ -21,7 +21,7 @@ import { importKey, open, seal } from "../crypto/aead";
 import { hashSecret, newId, newSecret } from "../crypto/secrets";
 import { formatToken } from "../crypto/token";
 import { T_MEMBER_JOINED } from "../model/types";
-import { wellFormed } from "../model/json";
+import { isObject, wellFormed } from "../model/json";
 import { codePoints, trimAscii } from "../model/validate";
 import type { RoomSession } from "../room/session";
 import { announce, announceAlert } from "../ui/announce";
@@ -30,7 +30,7 @@ import { clear, h, textButton } from "../ui/dom";
 import { fieldError } from "../ui/field-error";
 import { focusOr, nothingFocused } from "../ui/focus-keep";
 import { onEnter, onEscape } from "../ui/keys";
-import { renderEmpty, renderError, renderLoading } from "../ui/states";
+import { inlineError, renderEmpty, renderError, renderLoading } from "../ui/states";
 import { formatDateTime } from "../ui/time";
 import { renderAiAccess } from "./ai-access";
 import { localSnippets } from "./snippets";
@@ -55,10 +55,7 @@ export async function tokenName(key: CryptoKey, roomId: string, nameBlob: string
   try {
     const plain = await open(key, roomId, "token-name", nameBlob);
     const parsed: unknown = JSON.parse(new TextDecoder().decode(plain));
-    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-      const name = (parsed as Record<string, unknown>).name;
-      if (typeof name === "string" && name !== "") return name;
-    }
+    if (isObject(parsed) && typeof parsed.name === "string" && parsed.name !== "") return parsed.name;
   } catch {
     // Not readable with this room key: the row still shows, with the fallback name.
   }
@@ -155,7 +152,7 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
   const title = h("h2", { id: `${id}-title`, class: "tokens-title", tabindex: "-1" }, "API tokens");
   const back = textButton("Back to board", "tokens-back secondary-button", () => leave());
   const memberSlot = h("div", { class: "tokens-member-slot" });
-  const createSlot = h("div", { class: "tokens-create-slot" });
+  const createSlot = h("div");
   const listSlot = h("div", { class: "tokens-list-slot" });
   const lead = h(
     "p",
@@ -223,7 +220,7 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
   };
   const rightsRead = radio("rights", "read", "Read only", false);
   const rightsEdit = radio("rights", "edit", "Read and edit", true);
-  const create = h("button", { type: "button", class: "token-create" }, "Create token");
+  const create = textButton("Create token", "token-create", () => void submit());
   const form = h(
     "div",
     { class: "token-form panel-form" },
@@ -280,7 +277,6 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
     if (!result.memberAdded) showMemberRetry(result.addMember);
     void loadList(false);
   };
-  create.addEventListener("click", () => void submit());
   onEnter(nameInput, () => void submit());
   createSlot.append(form);
 
@@ -411,40 +407,7 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
 
   // tokenRow builds one row: name, kind, rights, created, last used and Revoke.
   function tokenRow(info: TokenInfo, name: string): HTMLElement {
-    const revoke = h(
-      "button",
-      { type: "button", class: "token-revoke danger-button compact-button", "aria-label": `Revoke the token “${name}”` },
-      "Revoke",
-    );
-    const problem = h("span", { class: "token-row-error" });
-    const doRevoke = async (): Promise<void> => {
-      clear(problem);
-      revoke.disabled = true;
-      revoke.textContent = "Revoking…";
-      try {
-        await api.revokeToken(session.roomId, info.tokenId);
-      } catch (err) {
-        if (closed) return;
-        // Already revoked from somewhere else: the list just has to catch up.
-        if (!(err instanceof ApiError && err.status === 404 && err.code === "not_found")) {
-          revoke.disabled = false;
-          revoke.textContent = "Revoke";
-          const message = rateLimitText(err) ?? messageFor(errorCode(err));
-          const retry = textButton("Try again", "retry-button", () => void doRevoke());
-          problem.append(h("span", { class: "state-error-inline" }, message), retry);
-          announceAlert(message);
-          return;
-        }
-      }
-      void session.checkTokens(); // the agent of this token is "(revoked)" from now on (P2-FIX-36)
-      if (closed) return;
-      // The row goes with the refresh; the heading takes the focus its button had.
-      title.focus();
-      announce(`The token “${name}” was revoked.`);
-      void loadList(false);
-      if (info.kind === "web") ai.refresh();
-    };
-    revoke.addEventListener("click", () => {
+    const revoke = textButton("Revoke", "token-revoke danger-button compact-button", () => {
       void (async () => {
         let yes: boolean;
         try {
@@ -460,7 +423,35 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
         }
         if (yes && !closed) await doRevoke();
       })();
-    });
+    }, undefined, `Revoke the token “${name}”`);
+    const problem = h("span", { class: "token-row-error" });
+    const doRevoke = async (): Promise<void> => {
+      clear(problem);
+      revoke.disabled = true;
+      revoke.textContent = "Revoking…";
+      try {
+        await api.revokeToken(session.roomId, info.tokenId);
+      } catch (err) {
+        if (closed) return;
+        // Already revoked from somewhere else: the list just has to catch up.
+        if (!(err instanceof ApiError && err.status === 404 && err.code === "not_found")) {
+          revoke.disabled = false;
+          revoke.textContent = "Revoke";
+          const message = rateLimitText(err) ?? messageFor(errorCode(err));
+          const retry = textButton("Try again", "retry-button", () => void doRevoke());
+          problem.append(inlineError(message), retry);
+          announceAlert(message);
+          return;
+        }
+      }
+      void session.checkTokens(); // the agent of this token is "(revoked)" from now on (P2-FIX-36)
+      if (closed) return;
+      // The row goes with the refresh; the heading takes the focus its button had.
+      title.focus();
+      announce(`The token “${name}” was revoked.`);
+      void loadList(false);
+      if (info.kind === "web") ai.refresh();
+    };
     return h(
       "li",
       { class: "token-row", "data-token-id": info.tokenId },
@@ -470,7 +461,7 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
         h("span", { class: "token-row-name" }, name),
         h(
           "span",
-          { class: "token-row-facts" },
+          {},
           h("span", { class: "token-row-kind" }, KIND_TEXT[info.kind]),
           " · ",
           h("span", { class: "token-row-rights" }, RIGHTS_TEXT[info.rights]),

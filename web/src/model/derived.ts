@@ -2,7 +2,7 @@
 // Blocked/Overdue. today is a YYYY-MM-DD string; dates compare as strings.
 import { wellFormed } from "./json";
 import type { BoardState, Card } from "./types";
-import { isCalendarDate } from "./dates";
+import { isCalendarDate, localToday } from "./dates";
 import { getOwn } from "./records";
 import type { CardFilter, CardSort } from "./filter";
 import { weekRange } from "./filter";
@@ -35,12 +35,7 @@ export function isOverdue(state: BoardState, cardId: string, today: string): boo
 }
 
 // todayLocal returns today's local calendar date as YYYY-MM-DD.
-export function todayLocal(now = new Date()): string {
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, "0");
-  const d = String(now.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
+export const todayLocal = localToday;
 
 // checklistProgress returns how many of the card's checklist items are done and how many there
 // are (0/0 when the checklist is empty).

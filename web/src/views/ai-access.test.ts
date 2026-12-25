@@ -18,20 +18,20 @@ import { waitUntil } from "../testutil/wait";
 import { announceAlert } from "../ui/announce";
 import { closeAllDialogs } from "../ui/dialog";
 import {
+  AI_CLAUDE,
   AI_DISCONNECT_HINT,
   AI_ELSEWHERE,
-  AI_MIX_WARNING,
   AI_NAME_ERROR,
   AI_NONE,
   AI_NOT_ENDED,
-  AI_OWNER_ONLY,
   AI_REMOVE,
-  AI_TRADE_OFF,
+  AI_UNFINISHED,
   AI_UNSEEN,
   AI_WORKS_WITH,
   renderAiAccess,
 } from "./ai-access";
 import type { AiAccessView } from "./ai-access";
+import { AI_MIX_WARNING, AI_OWNER_ONLY, AI_TRADE_OFF } from "./ai-boards";
 import { LEAVE_CREATING_AI_MESSAGE, LEAVE_MESSAGE, renderTokensView } from "./tokens";
 
 const A = TEST_ROOM;
@@ -173,11 +173,13 @@ describe("before anything is connected", () => {
     expect(need(".ai-title").textContent).toBe("Claude and other web apps");
     expect(need(".ai-trade-off").textContent).toBe(AI_TRADE_OFF);
     expect(AI_TRADE_OFF).toContain("the server can read that board");
-    expect(need(".ai-start-note").textContent).toBe(AI_WORKS_WITH);
-    expect(AI_WORKS_WITH).toContain("claude.ai cannot connect yet");
+    const claude = `${AI_CLAUDE[0]}${location.origin}/mcp${AI_CLAUDE[1]}`;
+    expect(texts(".ai-start-note")).toEqual([AI_WORKS_WITH, claude]);
+    expect(claude).toMatch(/^claude\.ai: do not use the button\. In claude\.ai open Settings, Connectors, Add custom connector/);
+    expect(claude).toContain("Your server must be reachable from the internet over https.");
     expect(AI_NONE).toContain("in this browser"); // another device can have one
     expect(need(".state-empty").textContent).toBe(AI_NONE);
-    expect(texts(".ai-access button")).toEqual(["Connect an AI app"]);
+    expect(texts(".ai-access button")).toEqual(["Connect with a token"]);
     expect(server.requests).toEqual([]);
   });
 
@@ -303,7 +305,7 @@ describe("connecting", () => {
     expect(need<HTMLInputElement>(".token-address").value).toBe(`${location.origin}/mcp`);
     expect(texts(".token-snippet-title")).toEqual(["Claude Code", "Other apps"]);
     expect(Array.from(document.querySelectorAll<HTMLDetailsElement>(".token-snippet")).map((d) => d.open)).toEqual([true, false]);
-    expect(need(".token-once-foot").textContent).toContain("claude.ai cannot connect yet");
+    expect(need(".token-once").textContent).not.toContain("claude.ai"); // it signs in and needs no token
     expect(tokens(A).map((t) => [t.kind, t.rights])).toEqual([["web", "edit"]]);
     expect(tokens(B).map((t) => [t.kind, t.rights])).toEqual([["web", "read"]]);
     expect(tokens(C)).toEqual([]);
@@ -865,6 +867,41 @@ describe("a connected app", () => {
     localStorage.setItem("kanished.ai.v1", JSON.stringify(store));
     view?.refresh();
     await waitUntil(() => texts(".ai-app-line").includes(AI_UNSEEN), "the line");
+  });
+
+  it("an app that signed in says from where; only a new sign-in gives it a new token", async () => {
+    const address = "https://claude.ai/api/mcp/auth_callback";
+    const result = await connectAiApp({ name: "Claude", address, boards: [{ roomId: A, access: "read" }] }, server.client());
+    if (!result.ok) throw new Error(result.code);
+    mount();
+    // One line says it: an app that did not finish has not signed in.
+    await waitUntil(() => texts(".ai-app-line").join() === `claude.ai: ${AI_UNFINISHED}`, "the line");
+    expect(need(".ai-new-token").hidden).toBe(true);
+    expect(need(".ai-disconnect").hidden).toBe(false);
+    aiTokenShown(result.id);
+    view?.refresh();
+    await waitUntil(() => texts(".ai-app-line").join() === "Signed in from claude.ai. To sign in again, start in the AI app.", "the finished sign-in");
+    expect(need(".ai-new-token").hidden).toBe(true);
+    expect(select(A).value).toBe("read");
+  });
+
+  it("a stored address that no browser opens does not break the card", async () => {
+    const result = await connectAiApp({ name: "Odd", address: "https://xn--a/cb", boards: [{ roomId: A, access: "read" }] }, server.client());
+    if (!result.ok) throw new Error(result.code);
+    aiTokenShown(result.id);
+    mount();
+    await waitUntil(() => texts(".ai-app-line").includes("Signed in from an app. To sign in again, start in the AI app."), "the line");
+  });
+
+  it("an app that cannot be read says from where it is, not that it signed in", async () => {
+    const result = await connectAiApp({ name: "Claude", address: "https://claude.ai/api/mcp/auth_callback", boards: [{ roomId: A, access: "read" }] }, server.client());
+    if (!result.ok) throw new Error(result.code);
+    server.fault = () => "down";
+    mount();
+    expect(texts(".ai-app-line")).toEqual(["claude.ai"]);
+    await waitUntil(() => q(".ai-app .retry-button") !== null, "the error");
+    expect(texts(".ai-app-line")[0]).toBe("claude.ai");
+    expect(need(".ai-app").textContent).not.toContain("Signed in from");
   });
 
   it("Disconnect asks, closes every board and takes the app away", async () => {

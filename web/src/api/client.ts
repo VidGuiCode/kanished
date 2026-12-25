@@ -6,6 +6,7 @@ import { b64u } from "../crypto/b64u";
 import { validConnectionId } from "../crypto/ai";
 import { validRoomId, validShortId } from "../crypto/secrets";
 import { isCalendarDate } from "../model/dates";
+import { isObject } from "../model/json";
 import type { Envelope } from "../model/types";
 
 // Both JSON requests and the stream use whole seconds on 429 only.
@@ -120,6 +121,11 @@ export type AiConnectionInfo = {
 // idempotent retry of the same event id.
 export type PostEventResult = { seq: number; ts: number; existed: boolean };
 
+// SignInRequest is what an AI app asks for when it sends a person to the page /oauth/authorize (PROTOCOL.md §12).
+// clientName is what the app says about itself. redirectTo is there when something is wrong with the request:
+// the return address with the error for the app.
+export type SignInRequest = { clientName: string; redirectUri: string; redirectTo?: string };
+
 // uploadTimeoutMs is the limit for a large upload, a snapshot (up to 8 MiB) or a person's list: the
 // browser tells nothing about its progress. At 1 Mbit/s 8 MiB take 67 s.
 const uploadTimeoutMs = 120_000;
@@ -139,10 +145,6 @@ function need(ok: boolean): asserts ok {
   if (!ok) throw new ApiError(0, "bad_request", "invalid argument");
 }
 
-function isRecord(x: unknown): x is Record<string, unknown> {
-  return typeof x === "object" && x !== null && !Array.isArray(x);
-}
-
 function isNum(x: unknown): x is number {
   return typeof x === "number" && Number.isFinite(x);
 }
@@ -152,12 +154,12 @@ function isStr(x: unknown): x is string {
 }
 
 function isEnvelope(x: unknown): x is Envelope {
-  return isRecord(x) && isNum(x.seq) && isStr(x.id) && isStr(x.actor) && isNum(x.ts) && isStr(x.blob);
+  return isObject(x) && isNum(x.seq) && isStr(x.id) && isStr(x.actor) && isNum(x.ts) && isStr(x.blob);
 }
 
 function isRoomInfo(x: unknown): x is RoomInfo {
   return (
-    isRecord(x) &&
+    isObject(x) &&
     isStr(x.roomId) &&
     (x.role === "view" || x.role === "edit" || x.role === "owner") &&
     isNum(x.createdAt) &&
@@ -167,7 +169,7 @@ function isRoomInfo(x: unknown): x is RoomInfo {
     typeof x.webConnectorActive === "boolean" &&
     (x.webConnectorSince === undefined || x.webConnectorSince === null || isNum(x.webConnectorSince)) &&
     (x.limits === undefined ||
-      (isRecord(x.limits) &&
+      (isObject(x.limits) &&
         isNum(x.limits.maxCardsPerRoom) &&
         isNum(x.limits.maxColumnsPerBoard) &&
         isNum(x.limits.maxRoomSize))) &&
@@ -175,13 +177,13 @@ function isRoomInfo(x: unknown): x is RoomInfo {
     (x.formatVersion === undefined ||
       (isNum(x.formatVersion) && Number.isInteger(x.formatVersion) && x.formatVersion >= 1)) &&
     (x.linkVersions === undefined ||
-      (isRecord(x.linkVersions) && isNum(x.linkVersions.view) && isNum(x.linkVersions.edit)))
+      (isObject(x.linkVersions) && isNum(x.linkVersions.view) && isNum(x.linkVersions.edit)))
   );
 }
 
 function isTokenInfo(x: unknown): x is TokenInfo {
   return (
-    isRecord(x) &&
+    isObject(x) &&
     isStr(x.tokenId) &&
     validShortId(x.tokenId) &&
     (x.kind === "local" || x.kind === "web") &&
@@ -190,7 +192,7 @@ function isTokenInfo(x: unknown): x is TokenInfo {
     isNum(x.createdAt) &&
     (x.lastUsedAt === null || isNum(x.lastUsedAt)) &&
     (x.createdBy === undefined ||
-      (isRecord(x.createdBy) &&
+      (isObject(x.createdBy) &&
         (x.createdBy.role === "edit" || x.createdBy.role === "owner") &&
         isNum(x.createdBy.linkVersion)))
   );
@@ -198,7 +200,7 @@ function isTokenInfo(x: unknown): x is TokenInfo {
 
 function isAiConnectionInfo(x: unknown): x is AiConnectionInfo {
   return (
-    isRecord(x) &&
+    isObject(x) &&
     isStr(x.connectionId) &&
     validConnectionId(x.connectionId) &&
     isVersion(x.version) &&
@@ -224,7 +226,7 @@ function isHash(x: unknown): x is string {
 
 // readVersion reads the answer to every write of a sealed record.
 function readVersion(raw: unknown): { version: number } {
-  need(isRecord(raw) && isVersion(raw.version));
+  need(isObject(raw) && isVersion(raw.version));
   return { version: raw.version };
 }
 
@@ -242,7 +244,7 @@ function parseJson(text: string): unknown {
 // never contains secrets, but only the code is used by the UI.
 function refusal(res: Response, text: string): ApiError {
   const raw = parseJson(text);
-  const e = isRecord(raw) && isRecord(raw.error) && isStr(raw.error.code) && isStr(raw.error.message) ? raw.error : null;
+  const e = isObject(raw) && isObject(raw.error) && isStr(raw.error.code) && isStr(raw.error.message) ? raw.error : null;
   return new ApiError(
     res.status,
     e === null ? "bad_response" : (e.code as string),
@@ -291,13 +293,13 @@ export class ApiClient {
   // sent unchanged (no trimming, no normalization).
   async createRoom(secretHashes: SecretHashes, linkVersion?: number, createPassword?: string): Promise<string> {
     // Same shape the server requires (PROTOCOL.md §2): 64 lowercase hex chars per hash.
-    need(isRecord(secretHashes) && isHash(secretHashes.view) && isHash(secretHashes.edit) && isHash(secretHashes.owner));
+    need(isObject(secretHashes) && isHash(secretHashes.view) && isHash(secretHashes.edit) && isHash(secretHashes.owner));
     need(linkVersion === undefined || linkVersion === 0 || linkVersion === 1);
     const body: Record<string, unknown> = { secretHashes };
     if (linkVersion !== undefined) body.linkVersion = linkVersion;
     if (typeof createPassword === "string" && createPassword !== "") body.createPassword = createPassword;
     return this.request("POST", "/rooms", body, 201, (raw) => {
-      need(isRecord(raw) && isStr(raw.roomId));
+      need(isObject(raw) && isStr(raw.roomId));
       return raw.roomId;
     });
   }
@@ -319,7 +321,7 @@ export class ApiClient {
     this.checkRoomId(roomId);
     need(isStr(body?.id) && isStr(body?.blob));
     return this.request("POST", `/rooms/${roomId}/events`, body, null, (raw, status) => {
-      need(isRecord(raw) && isNum(raw.seq) && isNum(raw.ts));
+      need(isObject(raw) && isNum(raw.seq) && isNum(raw.ts));
       return { seq: raw.seq, ts: raw.ts, existed: status === 200 };
     }, { keepalive: true });
   }
@@ -330,7 +332,7 @@ export class ApiClient {
     need(Number.isInteger(after) && after >= 0 && Number.isInteger(limit) && limit >= 1);
     const q = `?after=${after}&limit=${limit}`;
     return this.request("GET", `/rooms/${roomId}/events${q}`, undefined, null, (raw) => {
-      need(isRecord(raw) && Array.isArray(raw.events) && raw.events.every(isEnvelope) && isNum(raw.lastSeq));
+      need(isObject(raw) && Array.isArray(raw.events) && raw.events.every(isEnvelope) && isNum(raw.lastSeq));
       return { events: raw.events as Envelope[], lastSeq: raw.lastSeq };
     });
   }
@@ -343,7 +345,7 @@ export class ApiClient {
     need(before === undefined || (Number.isInteger(before) && before >= 1));
     const q = before === undefined ? "" : `?before=${before}`;
     return this.request("GET", `/rooms/${roomId}/snapshot${q}`, undefined, null, (raw) => {
-      need(isRecord(raw) && isNum(raw.upToSeq) && (raw.blob === null || isStr(raw.blob)));
+      need(isObject(raw) && isNum(raw.upToSeq) && (raw.blob === null || isStr(raw.blob)));
       if (raw.blob === null) return null;
       const formatVersion = raw.formatVersion ?? 1;
       need(isNum(formatVersion) && Number.isInteger(formatVersion) && formatVersion >= 1);
@@ -355,7 +357,7 @@ export class ApiClient {
   // server answers 204, or 409 outdated_client when this app is older than the server.
   async putSnapshot(roomId: string, body: { upToSeq: number; blob: string; formatVersion: number }): Promise<void> {
     this.checkRoomId(roomId);
-    need(isRecord(body) && isNum(body.upToSeq) && isStr(body.blob) && isNum(body.formatVersion));
+    need(isObject(body) && isNum(body.upToSeq) && isStr(body.blob) && isNum(body.formatVersion));
     await this.request("PUT", `/rooms/${roomId}/snapshot`, body, 204, () => undefined, this.upload());
   }
 
@@ -374,7 +376,7 @@ export class ApiClient {
   async listTokens(roomId: string): Promise<TokenInfo[]> {
     this.checkRoomId(roomId);
     return this.request("GET", `/rooms/${roomId}/tokens`, undefined, 200, (raw) => {
-      need(isRecord(raw) && Array.isArray(raw.tokens) && raw.tokens.every(isTokenInfo));
+      need(isObject(raw) && Array.isArray(raw.tokens) && raw.tokens.every(isTokenInfo));
       return raw.tokens as TokenInfo[];
     });
   }
@@ -387,11 +389,11 @@ export class ApiClient {
     body: { secretHash: string; kind: "local" | "web"; rights: "read" | "edit"; nameBlob: string },
   ): Promise<{ tokenId: string }> {
     this.checkRoomId(roomId);
-    need(isRecord(body) && isHash(body.secretHash) && isStr(body.nameBlob) && body.nameBlob !== "");
+    need(isObject(body) && isHash(body.secretHash) && isStr(body.nameBlob) && body.nameBlob !== "");
     need((body.kind === "local" || body.kind === "web") && (body.rights === "read" || body.rights === "edit"));
     const payload = { secretHash: body.secretHash, kind: body.kind, rights: body.rights, nameBlob: body.nameBlob };
     return this.request("POST", `/rooms/${roomId}/tokens`, payload, 201, (raw) => {
-      need(isRecord(raw) && isStr(raw.tokenId) && validShortId(raw.tokenId));
+      need(isObject(raw) && isStr(raw.tokenId) && validShortId(raw.tokenId));
       return { tokenId: raw.tokenId };
     });
   }
@@ -495,7 +497,7 @@ export class ApiClient {
   // getMyBoards reads the list.
   async getMyBoards(): Promise<{ version: number; list: string }> {
     return this.request("GET", "/my-boards", undefined, 200, (raw) => {
-      need(isRecord(raw) && isVersion(raw.version) && isBlob(raw.list));
+      need(isObject(raw) && isVersion(raw.version) && isBlob(raw.list));
       return { version: raw.version, list: raw.list };
     });
   }
@@ -520,6 +522,29 @@ export class ApiClient {
   // the stored version (else 409 conflict). Answers 204.
   async deleteMyBoards(ifVersion?: number): Promise<void> {
     await this.deleteRecord("/my-boards", ifVersion);
+  }
+
+  // The two calls below are for the page an AI app sends a person to (PROTOCOL.md §12). query is that of the page,
+  // without its "?".
+
+  // readSignIn reads who asks and where the answer goes.
+  async readSignIn(query: string): Promise<SignInRequest> {
+    return this.request("GET", `/oauth/authorize/info?${query}`, undefined, 200, (raw) => {
+      need(isObject(raw));
+      const { clientName = "", redirectUri, redirectTo } = raw;
+      need(isStr(clientName) && isStr(redirectUri) && (redirectTo === undefined || isStr(redirectTo)));
+      return { clientName, redirectUri, redirectTo };
+    });
+  }
+
+  // answerSignIn sends what the person decided: the call token of an AI connection, or null for no. It returns the
+  // address to go to. That of a request with an error is no answer to the decision.
+  async answerSignIn(query: string, token: string | null): Promise<string> {
+    const body = token === null ? { query, decision: "deny" } : { query, decision: "allow", token };
+    return this.request("POST", "/oauth/consent", body, 200, (raw) => {
+      need(isObject(raw) && isStr(raw.redirectTo) && raw.redirectUri === undefined);
+      return raw.redirectTo;
+    });
   }
 
   // openStream opens the Server-Sent Events stream of roomId (PROTOCOL.md §7) and resolves with
@@ -576,10 +601,10 @@ export class ApiClient {
     need(validRoomId(roomId));
   }
 
-  // fetch sends one request with the credential of this client.
+  // fetch sends one request with the credential of this client. /oauth/ is no part of the API.
   private fetch(path: string, init: RequestInit & { headers: Record<string, string> }): Promise<Response> {
     if (this.secret !== null) init.headers.Authorization = `Bearer ${b64u(this.secret)}`;
-    return this.fetchFn(this.baseUrl + path, {
+    return this.fetchFn(path.startsWith("/oauth/") ? path : this.baseUrl + path, {
       ...init,
       credentials: "omit",
       cache: "no-store",

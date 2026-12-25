@@ -16,17 +16,18 @@ import { listRooms, removeRoom, storageAvailable } from "../device/rooms";
 import type { DeviceRoom } from "../device/rooms";
 import { h, textButton } from "../ui/dom";
 import { captureFocus, nothingFocused, restoreFocus } from "../ui/focus-keep";
+import { renderDot } from "../ui/icon";
 import { renderHold } from "../ui/render-hold";
 import { renderEmpty } from "../ui/states";
 import { formatDateTime, formatRelative } from "../ui/time";
 import { showToast } from "../ui/toast";
-import { codeNotice, renderCodeProblem, renderCodeSaving } from "./code-notice";
+import { codeNotice, listGone, renderCodeProblem, renderCodeSaving } from "./code-notice";
 import { countWords } from "./online";
 import { askRemoveRoom, onlyHere } from "./remove-room";
 import { openSaveCode } from "./save-code";
 
 const FEW = 8; // so many boards show before the others are asked for
-const ROLE_BADGE: Record<DeviceRoom["role"], string> = { owner: "Owner", edit: "Can edit", view: "View only" };
+export const ROLE_BADGE: Record<DeviceRoom["role"], string> = { owner: "Owner", edit: "Can edit", view: "View only" };
 
 // displayName is the room name, or "Unnamed room" when it is not known yet.
 function displayName(r: DeviceRoom): string {
@@ -87,7 +88,7 @@ export function renderDeviceRooms(
       if (nothingFocused()) section.querySelector<HTMLElement>(".device-rooms-head button")?.focus();
     };
     const open = textButton(text, "key-chip-open", saved ? openCode : () => openSaveCode({ onClosed }), "code:news");
-    open.prepend(h("span", { class: "dot-ember", "aria-hidden": "true" }));
+    open.prepend(renderDot("ember"));
     return h("span", { class: "key-chip" }, open);
   }
 
@@ -101,7 +102,7 @@ export function renderDeviceRooms(
         hasBoards ? save("Save my boards with a new code") : null,
         button("Go on without a code", "code:forget", () => void forget(id)),
       );
-      return [[codeNotice(`${messageFor("code_ended")} Your boards are still in this browser.`, ways)], []];
+      return [[codeNotice(listGone(), ways)], []];
     }
     if (state === "on") return [[problem === null ? null : renderCodeProblem(problem)], []];
     if (problem?.code === "list_newer") return [[renderCodeProblem(problem)], []];
@@ -127,7 +128,7 @@ export function renderDeviceRooms(
         heading,
         h(
           "p",
-          { class: "device-rooms-blocked" },
+          {},
           "This browser does not let Kanished remember rooms (storage is blocked). Keep your links somewhere safe.",
         ),
       );

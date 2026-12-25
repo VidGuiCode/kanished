@@ -2,7 +2,7 @@
 // board state and the session's event details (P2-FIX-25). The relative times refresh through
 // the panel's own 60 s re-render (P2-FIX-04a); the "Show all" depth survives those re-renders
 // (it is kept per open card).
-import { h, clear } from "../../ui/dom";
+import { h, clear, textButton } from "../../ui/dom";
 import { renderIcon } from "../../ui/icon";
 import { formatDateTime, formatRelative, isoDateTime } from "../../ui/time";
 import { cardHistory } from "../../model/activity";
@@ -26,7 +26,7 @@ export function renderHistorySection(ctx: CardSectionContext, now: () => number)
   const box = h("div", { class: "history-box", id: "card-history" }); // refilled without touching the heading
   const toggle = h(
     "button",
-    { type: "button", class: "history-toggle quiet-button", "aria-controls": "card-history", "data-focus-key": "history:toggle" },
+    { class: "history-toggle quiet-button", "aria-controls": "card-history", "data-focus-key": "history:toggle" },
     "History",
     renderIcon("chevron-down"),
   );
@@ -67,17 +67,12 @@ function buildContent(
   for (const line of shown) list.append(renderLine(line, now()));
   out.push(list);
   if (lines.length > shown.length) {
-    const btn = h(
-      "button",
-      { type: "button", class: "history-more muted-button", "data-focus-key": "history:more" },
-      `Show all (${lines.length})`,
-    );
-    btn.addEventListener("click", () => {
+    const btn = textButton(`Show all (${lines.length})`, "history-more muted-button", () => {
       expandedCard = ctx.cardId;
       render();
       // The button is gone once every line is shown: the list itself takes the focus (P2-REVIEW).
       document.querySelector<HTMLElement>(`[data-focus-key="history:list:${ctx.cardId}"]`)?.focus();
-    });
+    }, "history:more");
     out.push(btn);
   }
   out.push(h("p", { class: "history-note" }, "Only the last 100 changes of a card are kept."));

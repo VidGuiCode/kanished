@@ -2071,12 +2071,13 @@ test.describe("connecting an AI agent on a phone (P3-FIX-03)", () => {
     await inside(page.locator(".tokens-recommended"));
     await fits();
 
-    // A local token: two setup blocks, each inside the screen.
+    // A local token: two setup blocks, the second behind its title, each inside the screen.
     await page.fill(".token-name-input", `Phone agent ${mark()}`);
     await page.locator(".token-create").tap();
     await expect(page.locator(".token-once-title")).toHaveText("Copy your token now");
     const token = await page.locator(".token-value").inputValue();
     await expect(page.locator(".token-snippet")).toHaveCount(2);
+    await page.locator(".token-snippet > summary").nth(1).tap();
     for (const box of await page.locator(".token-snippet-text").all()) await inside(box);
     await fits();
     // The token's line of the JSON config wraps under its own start, not at the edge of the box.

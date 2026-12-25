@@ -4,7 +4,7 @@
 //
 // Other people change the board while the dialog is open. A position is therefore kept as the card
 // it follows and not as a number, and everything is read again when Move is pressed.
-import { h } from "../ui/dom";
+import { h, textButton } from "../ui/dom";
 import { openDialog } from "../ui/dialog";
 import { announce } from "../ui/announce";
 import { fieldError } from "../ui/field-error";
@@ -82,23 +82,7 @@ export function openMoveDialog(session: RoomSession, cardId: string): Promise<vo
     fillPositions(currentAfter() ?? TOP);
     colSelect.addEventListener("change", () => fillPositions(TOP));
 
-    const move = h("button", { type: "button", class: "dialog-confirm" }, "Move");
-    const cancel = h("button", { type: "button", class: "dialog-cancel" }, "Cancel");
-    const body = h(
-      "div",
-      { class: "dialog-body" },
-      h("label", { class: "dialog-field" }, "Column", colSelect),
-      h("label", { class: "dialog-field" }, "Position", posSelect),
-      err.el,
-      h("div", { class: "dialog-actions" }, cancel, move),
-    );
-
-    const dialog = openDialog(`Move “${card.title}”`, body, colSelect, resolve); // Escape: nothing sent
-    cancel.addEventListener("click", () => {
-      dialog.close();
-      resolve();
-    });
-    move.addEventListener("click", () => {
+    const move = textButton("Move", "dialog-confirm", () => {
       const columnId = colSelect.value;
       const position = posSelect.value;
       const from = positionOf(session.state, cardId);
@@ -153,6 +137,20 @@ export function openMoveDialog(session: RoomSession, cardId: string): Promise<vo
         else showToast({ text: res.message, alert: true });
       })().then(resolve);
     });
+    const cancel = textButton("Cancel", "dialog-cancel", () => {
+      dialog.close();
+      resolve();
+    });
+    const body = h(
+      "div",
+      { class: "dialog-body" },
+      h("label", { class: "dialog-field" }, "Column", colSelect),
+      h("label", { class: "dialog-field" }, "Position", posSelect),
+      err.el,
+      h("div", { class: "dialog-actions" }, cancel, move),
+    );
+
+    const dialog = openDialog(`Move “${card.title}”`, body, colSelect, resolve); // Escape: nothing sent
   });
 }
 

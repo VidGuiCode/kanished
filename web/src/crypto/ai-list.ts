@@ -1,10 +1,10 @@
 // The list of boards of an AI connection (PROTOCOL.md §9.2): which rooms an AI app may open, with the
 // token secret and the room key of each. Go reads the same list in internal/ailist.
+import { isObject } from "../model/json";
 import { MAX_ROOM_NAME } from "../model/types";
 import { CryptoError } from "./errors";
 import {
   isName,
-  isObject,
   isSecret32,
   ListFullError,
   noneTwice,

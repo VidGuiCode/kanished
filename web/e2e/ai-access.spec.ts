@@ -233,7 +233,7 @@ test.describe("Claude and other web apps (P3-19)", () => {
     await openAndJoin(member, edit, `Mem ${mark()}`);
     await roomMenu(member, "tokens");
     await expect(member.locator(".ai-connect")).toBeDisabled();
-    await expect(member.locator(".ai-start-note")).toHaveText("Only the owner can allow this");
+    await expect(member.locator(".ai-start-note").first()).toHaveText("Only the owner can allow this");
     // A member who owns another board can connect that one; this one stays disabled.
     await createRoom(member, { roomName: `Own ${mark()}` });
     await waitForStoredChanges(member);

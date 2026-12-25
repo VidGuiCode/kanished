@@ -7,9 +7,10 @@
 import { b64u } from "../crypto/b64u";
 import type { MyAi } from "../crypto/my-boards";
 import { fitMyBoards, parseMyBoards } from "../crypto/my-boards";
-import { isObject, isSecret32, ListFullError } from "../crypto/record";
+import { isSecret32, ListFullError } from "../crypto/record";
 import { validConnectionId } from "../crypto/ai";
 import { newId, newSecret, validRoomId, validShortId } from "../crypto/secrets";
+import { isObject } from "../model/json";
 import { readCode } from "./code";
 import { joinAi } from "./code-rules";
 import { DeviceError } from "./errors";

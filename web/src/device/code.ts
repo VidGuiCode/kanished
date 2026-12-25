@@ -4,8 +4,8 @@
 // the room, so a closed tab or a lost connection leaves the change for the next sync.
 import { parseMyBoards } from "../crypto/my-boards";
 import type { MyBoards } from "../crypto/my-boards";
-import { isObject } from "../crypto/record";
 import { newId } from "../crypto/secrets";
+import { isObject } from "../model/json";
 import { EMPTY, missing, noteInto, ROLES } from "./code-rules";
 import { DeviceError } from "./errors";
 import type { DeviceRoom } from "./rooms";

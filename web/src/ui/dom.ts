@@ -20,13 +20,14 @@ export type Attrs = {
 const bannedAttrs = new Set(["innerhtml", "outerhtml", "srcdoc"]);
 
 // h creates one element. Strings and numbers in children become text nodes, so
-// h("p", null, "<b>x</b>") renders the literal text "<b>x</b>".
+// h("p", null, "<b>x</b>") renders the literal text "<b>x</b>". A button submits no form unless its type says so.
 export function h<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   attrs?: Attrs | null,
   ...children: Child[]
 ): HTMLElementTagNameMap[K] {
   const el = document.createElement(tag);
+  if (tag === "button") el.setAttribute("type", "button");
   if (attrs !== null && attrs !== undefined) {
     for (const [name, value] of Object.entries(attrs)) {
       if (name === "on") {
@@ -64,9 +65,10 @@ export function h<K extends keyof HTMLElementTagNameMap>(
   return el;
 }
 
-// textButton creates a button with a text. look: its classes, "" for the filled one. key: see ui/focus-keep.ts.
-export function textButton(text: string, look: string, click: EventListener, key?: string): HTMLButtonElement {
-  return h("button", { type: "button", class: look === "" ? null : look, "data-focus-key": key, on: { click } }, text);
+// textButton creates a button with a text (or an icon). look: its classes, "" for the filled one. key: see
+// ui/focus-keep.ts. label: its name for a screen reader, where the text alone does not say enough.
+export function textButton(text: Child, look: string, click: EventListener, key?: string, label?: string): HTMLButtonElement {
+  return h("button", { class: look === "" ? null : look, "aria-label": label, "data-focus-key": key, on: { click } }, text);
 }
 
 // clear removes all children of el.

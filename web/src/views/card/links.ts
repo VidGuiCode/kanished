@@ -1,7 +1,7 @@
 // The links section of the card panel (P2-11, FR-CARD-05): the card's links as safe anchors
 // (http and https only, PROTOCOL.md §4.3 "Link URL rule"), each with its host in muted text;
 // editable sessions add and delete links. Read-only sessions see the anchors without controls.
-import { h } from "../../ui/dom";
+import { h, textButton } from "../../ui/dom";
 import { fieldError } from "../../ui/field-error";
 import { isLinkUrl, linkHost } from "../../model/links";
 import { codePoints, trimAscii } from "../../model/validate";
@@ -65,13 +65,12 @@ function hasDraft(ctx: CardSectionContext): boolean {
 
 // renderOpenButton is the button that shows the add form and puts the cursor into it.
 function renderOpenButton(ctx: CardSectionContext): HTMLElement {
-  const open = h("button", { type: "button", class: "link-open muted-button", "data-focus-key": "links:open" }, "+ Add link");
-  open.addEventListener("click", () => {
+  const open = textButton("+ Add link", "link-open muted-button", () => {
     formOpen = true;
     const form = renderAddForm(ctx);
     open.replaceWith(form);
     form.querySelector<HTMLElement>(".link-url-input")?.focus();
-  });
+  }, "links:open");
   return open;
 }
 
@@ -87,28 +86,12 @@ function renderLink(ctx: CardSectionContext, l: CardLink): HTMLElement {
     li.append(h("span", { class: "link-text" }, label));
     return li;
   }
-  const a = document.createElement("a");
-  a.href = l.url;
-  a.setAttribute("target", "_blank");
-  a.setAttribute("rel", "noopener noreferrer nofollow");
-  a.setAttribute("class", "link-anchor");
-  a.append(document.createTextNode(label));
-  li.append(a);
+  li.append(h("a", { href: l.url, target: "_blank", rel: "noopener noreferrer nofollow", class: "link-anchor" }, label));
   if (l.title !== "") li.append(h("span", { class: "link-host" }, linkHost(l.url)));
   if (ctx.editable) {
-    const del = h(
-      "button",
-      {
-        type: "button",
-        class: "link-delete remove-button",
-        "aria-label": `Delete link ${l.title !== "" ? l.title : linkHost(l.url)}`,
-        "data-focus-key": `links:delete:${l.linkId}`,
-      },
-      "Delete",
-    );
-    del.addEventListener("click", () => {
+    const del = textButton("Delete", "link-delete remove-button", () => {
       void changes.send(ctx, T_LINK_DELETED, { cardId: ctx.cardId, linkId: l.linkId });
-    });
+    }, `links:delete:${l.linkId}`, `Delete link ${l.title !== "" ? l.title : linkHost(l.url)}`);
     li.append(del);
   }
   return li;
@@ -145,7 +128,7 @@ function renderAddForm(ctx: CardSectionContext): HTMLElement {
     setDraft(ctx.session, ctx.cardId, TITLE_FIELD, title.value);
   });
 
-  const add = h("button", { type: "button", class: "link-add-button" }, "Add link");
+  const add = textButton("Add link", "link-add-button", () => submit());
   const showErr = (text: string, focus: HTMLInputElement): void => {
     err.show(text);
     focus.after(err.el);
@@ -191,7 +174,6 @@ function renderAddForm(ctx: CardSectionContext): HTMLElement {
       again?.focus();
     });
   };
-  add.addEventListener("click", submit);
   onEnter(url, submit);
   onEnter(title, submit);
 

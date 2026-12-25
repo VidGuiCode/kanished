@@ -126,7 +126,7 @@ export interface AvatarStack {
 // with a dot, then the other members of the room. onOpen opens the People panel.
 export function renderAvatarStack(session: RoomSession, presence: Presence, o: { onOpen: () => void }): AvatarStack {
   const el = h("span", { class: "people-stack" });
-  const button = h("button", { type: "button", class: "people-stack-button", "aria-haspopup": "dialog" });
+  const button = h("button", { class: "people-stack-button", "aria-haspopup": "dialog" });
   const avatars = h("span", { class: "avatar-stack", "aria-hidden": "true" });
   button.append(avatars);
   // The names of who is online, shown under the pointer and under the keyboard focus. The button's

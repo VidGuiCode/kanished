@@ -7,6 +7,7 @@
 // column that no longer exists is "a deleted column", a card that no longer exists is "a card".
 // All text is plain words built with string concatenation; card titles are user content and are
 // never parsed as HTML anywhere.
+import { isObject } from "./json";
 import type { BoardState } from "./types";
 import { codePoints } from "./validate";
 import { memberLabel } from "./derived";
@@ -203,10 +204,6 @@ function linkName(state: BoardState, data: Record<string, unknown>): string | un
   if (link.title !== "") return quoted(cut(link.title));
   const host = linkHost(link.url);
   return host !== "" ? cut(host) : undefined;
-}
-
-function isObject(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
 function findColumn(state: BoardState, columnId: unknown): BoardState["columns"][number] | undefined {

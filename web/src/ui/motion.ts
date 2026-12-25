@@ -11,6 +11,7 @@
 // "reduce motion", in a hidden tab and in a browser without the Web Animations API the functions do
 // nothing. Only transform and opacity are animated, so no frame needs a layout.
 import { h } from "./dom";
+import { mediaMatches } from "./media";
 
 const MOVE_MS = 260;
 const ENTER_MS = 200;
@@ -24,8 +25,7 @@ const MAX_MOVES = 80;
 
 // prefersReducedMotion says that the person asked their system for less motion.
 export function prefersReducedMotion(): boolean {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
-  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  return mediaMatches("(prefers-reduced-motion: reduce)");
 }
 
 // canAnimate is the one question every animation asks first.

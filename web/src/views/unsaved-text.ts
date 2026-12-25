@@ -20,7 +20,7 @@ import type { BoardState, Card } from "../model/types";
 import type { Change } from "../room/change";
 import type { RoomSession } from "../room/session";
 import { copyText } from "../ui/copy";
-import { h } from "../ui/dom";
+import { h, textButton } from "../ui/dom";
 import { clearCardDrafts, draftCards, draftFields, gaveUpDrafts, getDraft, setDraft, settleGivenUp } from "./card/drafts";
 
 // UnsavedText is one text with the words that say what it was meant for.
@@ -190,25 +190,24 @@ function fits(session: RoomSession, p: Place): boolean {
 
 // renderUnsavedTexts shows texts that have no field any more, each with its own Copy button.
 export function renderUnsavedTexts(title: string, texts: readonly UnsavedText[]): HTMLElement {
-  return h("section", { class: "unsaved-texts", "aria-label": title }, h("p", { class: "unsaved-texts-title" }, title), ...texts.map(renderText));
+  return h("section", { class: "unsaved-texts", "aria-label": title }, h("p", {}, title), ...texts.map(renderText));
 }
 
 function renderText(item: UnsavedText): HTMLElement {
   const field = h("textarea", { class: "unsaved-text-value", readonly: "", "aria-label": item.label });
   field.rows = Math.min(8, item.text.split("\n").length + 1);
   field.value = item.text;
-  const copy = h("button", { type: "button", class: "unsaved-text-copy secondary-button compact-button", "aria-label": `Copy: ${item.label}` }, "Copy");
+  const copy = textButton("Copy", "unsaved-text-copy secondary-button compact-button", () => {
+    const copied = (): void => {
+      note.textContent = "Copied.";
+    };
+    copyText(item.text, copied, byHand);
+  }, undefined, `Copy: ${item.label}`);
   const note = h("span", { class: "unsaved-text-note", role: "status" });
   const byHand = (): void => {
     field.focus();
     field.select();
     note.textContent = "Press Ctrl+C to copy.";
   };
-  copy.addEventListener("click", () => {
-    const copied = (): void => {
-      note.textContent = "Copied.";
-    };
-    copyText(item.text, copied, byHand);
-  });
   return h("div", { class: "unsaved-text" }, h("span", { class: "field-label" }, item.label), field, h("div", { class: "unsaved-text-actions" }, copy, note));
 }

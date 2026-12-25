@@ -15,18 +15,18 @@ import {
 import type { CodeResult, CodeState, FoundList, Left, NewCode } from "../device/my-boards";
 import { compareNames, getRoom, listRooms } from "../device/rooms";
 import { announce, announceAlert } from "../ui/announce";
-import { renderBrandMark } from "../ui/brand";
 import { askDialog, closeAllDialogs, confirmDialog } from "../ui/dialog";
 import { h, textButton } from "../ui/dom";
 import { fieldError } from "../ui/field-error";
 import { captureFocus, captureScroll, nothingFocused, restoreFocus } from "../ui/focus-keep";
+import { renderDot } from "../ui/icon";
 import { hasTouchKeyboard } from "../ui/media";
 import { renderHold } from "../ui/render-hold";
 import { renderLoading } from "../ui/states";
 import { closeToast, showToast } from "../ui/toast";
 import { renderCodeField } from "./code-field";
-import { CODE_SAVING, codeNotice, NOT_READY, RELOAD, reloadButton, renderCodeProblem, tryButton } from "./code-notice";
-import { renderErrorPage } from "./error-page";
+import { CODE_SAVING, codeNotice, listGone, NOT_READY, RELOAD, reloadButton, renderCodeProblem, tryButton } from "./code-notice";
+import { renderBrandLine, renderErrorPage } from "./error-page";
 import { countWords } from "./online";
 import { NEW_WORKS, NO_BOARDS, OLD_WORKS, onlyHereText, openNewCode, openSaveCode } from "./save-code";
 
@@ -135,7 +135,6 @@ function isSaved(intro: string): Promise<boolean> {
 
 // A message that says which code works stays longer: after it nothing in this browser knows the two codes.
 const longer = (came: string): { ms?: number } => (came === "" ? {} : { ms: 12_000 });
-const listGone = (): string => `${messageFor("code_ended")} Your boards are still in this browser.`;
 const boardName = (name: string): string => name || "Unnamed board";
 const title = (text: string): HTMLElement => h("h2", { tabindex: "-1" }, text);
 
@@ -196,8 +195,7 @@ export function renderMyBoards(root: HTMLElement, o: MyBoardsOpts): void {
 
   function show(...parts: (HTMLElement | null)[]): void {
     entry = null;
-    const brand = h("div", { class: "problem-brand" }, renderBrandMark(20), h("h1", {}, "Kanished"));
-    page.replaceChildren(brand, h("section", { class: "my-boards" }, ...parts));
+    page.replaceChildren(renderBrandLine(), h("section", { class: "my-boards" }, ...parts));
   }
   const focusTitle = (): void => page.querySelector<HTMLElement>("h2")?.focus();
   // reveal brings a line into view that a phone may not show: what is under way, or why it did not work.
@@ -327,7 +325,7 @@ export function renderMyBoards(root: HTMLElement, o: MyBoardsOpts): void {
     show(
       head("Your personal code"),
       s.changing ? null : h("p", { class: "code-lead" }, s.boards === 0 ? NO_BOARDS : `It opens your list of ${countWords(s.boards, "board")} in any browser.`),
-      s.saved ? null : h("p", { class: "code-unsaved" }, h("span", { class: "dot-ember", "aria-hidden": "true" }), "Not saved yet. Nobody can restore a lost code."),
+      s.saved ? null : h("p", { class: "code-unsaved" }, renderDot("ember"), "Not saved yet. Nobody can restore a lost code."),
       ...notices,
       showCode,
       busy ? h("p", { role: "status" }, doing) : null,

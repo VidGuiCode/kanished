@@ -12,7 +12,7 @@ import type { BlockedFilter, CardFilter, CardSort, DueFilter } from "../model/fi
 import type { BoardState, LabelColor, Priority } from "../model/types";
 import type { RoomSession } from "../room/session";
 import { announce } from "../ui/announce";
-import { clear, h } from "../ui/dom";
+import { clear, h, textButton } from "../ui/dom";
 import { openDrawer } from "../ui/drawer";
 import { captureFocus, focusOr, restoreFocus } from "../ui/focus-keep";
 import { moveInMenu, placeMenu } from "../ui/menu";
@@ -104,7 +104,6 @@ export function renderFilterBar(
     const b = h(
       "button",
       {
-        type: "button",
         class: "filter-menu-button",
         "aria-haspopup": "menu",
         "aria-expanded": "false",
@@ -134,7 +133,7 @@ export function renderFilterBar(
   const sortLabel = h("label", { class: "filter-sort" }, "Sort", sortSelect);
   el.append(sortLabel);
 
-  const clearBtn = h("button", { type: "button", class: "filter-clear" }, "Clear filters");
+  const clearBtn = textButton("Clear filters", "filter-clear", () => resetFilter());
   // resetFilter empties the filter but keeps the sort (OQ-04 decision).
   const resetFilter = (): void => {
     Object.assign(filter, emptyFilter());
@@ -142,7 +141,6 @@ export function renderFilterBar(
     window.clearTimeout(debounce);
     commit();
   };
-  clearBtn.addEventListener("click", resetFilter);
   groups.append(clearBtn);
 
   const status = h("span", { class: "filter-status", role: "status" });
@@ -150,21 +148,11 @@ export function renderFilterBar(
 
   // The phone's line under the header while a filter is on: the status with "Edit" and "Clear"
   // (P2-FIX-53). Both buttons go with the last filter, so the focus moves on to the menu button.
-  const edit = h(
-    "button",
-    { type: "button", class: "filter-edit secondary-button compact-button", "aria-label": "Edit filters" },
-    "Edit",
-  );
-  edit.addEventListener("click", () => openSheet(edit));
-  const lineClear = h(
-    "button",
-    { type: "button", class: "filter-line-clear secondary-button compact-button", "aria-label": "Clear filters" },
-    "Clear",
-  );
-  lineClear.addEventListener("click", () => {
+  const edit = textButton("Edit", "filter-edit secondary-button compact-button", () => openSheet(edit), undefined, "Edit filters");
+  const lineClear = textButton("Clear", "filter-line-clear secondary-button compact-button", () => {
     resetFilter();
     focusOr(null, fallbackFocus);
-  });
+  }, undefined, "Clear filters");
   el.append(edit, lineClear);
 
   // applyLayout follows the phone layout: the stylesheet hides the desktop controls on a phone. A
@@ -270,7 +258,6 @@ export function renderFilterBar(
         const b = h(
           "button",
           {
-            type: "button",
             role: multi ? "menuitemcheckbox" : "menuitemradio",
             class: "menu-item",
           },
@@ -306,8 +293,7 @@ export function renderFilterBar(
       if (t !== null && (popup.contains(t) || anchor.contains(t))) return;
       closeMenu();
     };
-    const onKeyDown = (ev: Event): void => {
-      const ke = ev as KeyboardEvent;
+    const onKeyDown = (ke: KeyboardEvent): void => {
       if (ke.key === "Escape") {
         ke.preventDefault();
         closeMenu();
@@ -348,8 +334,12 @@ export function renderFilterBar(
     if (!isPhoneLayout() || sheet !== null) return;
     const id = `${barId}-sheet`;
     const title = h("h2", { id: `${id}-title`, class: "filter-sheet-title" }, "Filters");
-    const clearAll = h("button", { type: "button", class: "filter-sheet-clear secondary-button" }, "Clear all");
-    const closeBtn = h("button", { type: "button", class: "filter-sheet-close icon-button", "aria-label": "Close" }, "×");
+    const clearAll = textButton("Clear all", "filter-sheet-clear secondary-button", () => {
+      field.value = "";
+      closeBtn.focus(); // the pressed button is disabled with the last filter
+      resetFilter();
+    });
+    const closeBtn = textButton("×", "filter-sheet-close icon-button", () => close(), undefined, "Close");
     const field = h("input", {
       type: "search",
       class: "filter-search",
@@ -359,7 +349,7 @@ export function renderFilterBar(
     field.value = filter.text;
     field.addEventListener("input", () => onSearchInput(field));
     const choices = h("div", { class: "filter-choices" });
-    const show = h("button", { type: "button", class: "filter-sheet-done" });
+    const show = h("button", { class: "filter-sheet-done" });
     const panel = h(
       "div",
       { class: "filter-sheet", role: "dialog", "aria-labelledby": title.id },
@@ -399,23 +389,18 @@ export function renderFilterBar(
           const row = h("div", { class: "filter-chips" });
           for (const e of g.list) {
             if (e.value === "any") continue; // no chip pressed means "Any"
-            const b = h(
-              "button",
-              { type: "button", class: "filter-chip secondary-button", "data-focus-key": `filter:${g.kind}:${e.value}` },
-              e.chip === true ? renderLabelChip({ name: e.label, color: labelColorOf(e.value) }) : e.label,
-            );
-            b.addEventListener("click", () => {
+            const b = textButton(e.chip === true ? renderLabelChip({ name: e.label, color: labelColorOf(e.value) }) : e.label, "filter-chip secondary-button", () => {
               // A pressed chip of one value goes back to "Any".
               const entry = !g.multi && e.checked() ? g.list.find((x) => x.value === "any") : e;
               entry?.pick();
               commit();
-            });
+            }, `filter:${g.kind}:${e.value}`);
             chips.push({ button: b, checked: e.checked });
             row.append(b);
           }
           if (g.list.length === 0) row.append(h("p", { class: "hint" }, g.empty ?? ""));
           const heading = h("h3", { id: `${id}-${g.kind}`, class: "filter-choice-title" }, g.label);
-          choices.append(h("div", { class: "filter-choice", role: "group", "aria-labelledby": heading.id }, heading, row));
+          choices.append(h("div", { role: "group", "aria-labelledby": heading.id }, heading, row));
         }
         restoreFocus(choices, focus);
       }
@@ -435,12 +420,6 @@ export function renderFilterBar(
       closeDrawer();
       focusOr(opener, fallbackFocus);
     };
-    clearAll.addEventListener("click", () => {
-      field.value = "";
-      closeBtn.focus(); // the pressed button is disabled with the last filter
-      resetFilter();
-    });
-    closeBtn.addEventListener("click", close);
     show.addEventListener("click", close);
     document.addEventListener("keydown", onKeyDown, true);
     sheet = { close, refresh: refreshSheet, rebuild };

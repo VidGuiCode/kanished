@@ -1,7 +1,7 @@
 // Pure time formatting for the UI (P2-03 "Rooms on this device"). No locale APIs: month names come
 // from a fixed array and minutes are zero-padded by hand, so the output is identical in every
 // browser locale (and testable without ICU).
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+import { MONTHS } from "../model/dates";
 
 // formatRelative renders ms relative to now: "just now" under a minute (also for future times),
 // "N min ago" under an hour, "N h ago" under a day, "N d ago" under 7 days, then formatDate.

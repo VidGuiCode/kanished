@@ -1,4 +1,5 @@
 // What the start page and the page of the personal code both say when the list of the boards is not up to date.
+import { messageFor } from "../api/messages";
 import { syncMyBoards } from "../device/my-boards";
 import { announce, announceAlert } from "../ui/announce";
 import { h, textButton } from "../ui/dom";
@@ -11,6 +12,9 @@ export const RELOAD: readonly string[] = ["list_newer", "outdated_client"];
 const OFFLINE = ["network", "timeout"];
 // The problems that have a sentence of their own.
 const NAMED = [...RELOAD, "list_full", "ai_full", "rate_limited", "code_busy", "ai_busy", "code_storage", "browser_storage", "storage_full", "storage_unavailable"];
+
+// listGone says that the list has ended.
+export const listGone = (): string => `${messageFor("code_ended")} Your boards are still in this browser.`;
 
 // codeNotice is a box that says what is wrong, with the way on.
 export function codeNotice(text: string, ...buttons: HTMLElement[]): HTMLElement {

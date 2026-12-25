@@ -10,7 +10,7 @@ import type { RoomSession } from "../room/session";
 import { makeFakeSession, makeState, TEST_ROOM } from "../testutil/fakes";
 import { waitUntil } from "../testutil/wait";
 import { closeAllDialogs } from "../ui/dialog";
-import { AI_TRADE_OFF } from "./ai-access";
+import { AI_TRADE_OFF } from "./ai-boards";
 import {
   createTokenFlow,
   LEAVE_CREATING_MESSAGE,
@@ -383,6 +383,7 @@ describe("renderTokensView: the token, shown once", () => {
     expect(need(".token-once-lead").textContent).toBe("It is shown only once. Anyone with this token can read and change this board.");
     expect(need<HTMLInputElement>(".token-value").readOnly).toBe(true);
     expect(texts(".token-snippet-title")).toEqual(["Claude Code (bridge)", "Other MCP clients (JSON config)"]);
+    expect(Array.from(document.querySelectorAll<HTMLDetailsElement>(".token-snippet")).map((d) => d.open)).toEqual([true, false]);
     expect(texts(".token-snippet-text")[0]).toBe(`claude mcp add kanished -e KANISHED_TOKEN="${token}" -- kanished mcp`);
     expect(texts(".token-snippet-note")).toEqual(["Needs the kanished program on this computer: see “The kanished program” in the README."]);
     // The form is away while the token shows, and the one filled button is Done.

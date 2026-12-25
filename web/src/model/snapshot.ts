@@ -4,7 +4,7 @@
 // loading from the events.
 import { MAX_AUDIT, MAX_HISTORY_PER_CARD, withLimits } from "./reducer";
 import { isCalendarDate } from "./dates";
-import { parseJson } from "./json";
+import { isObject, parseJson } from "./json";
 import { isLinkUrl } from "./links";
 import { labelKey } from "./labels";
 import { emptyRecord, getOwn } from "./records";
@@ -45,10 +45,6 @@ export const MAX_SNAPSHOT_TEXT = 8 * 1024 * 1024;
 // non-enumerable, so JSON.stringify drops it (like Go's unexported field).
 export function serializeState(state: BoardState): string {
   return JSON.stringify(state);
-}
-
-function isObj(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
 function isStr(v: unknown): v is string {
@@ -94,31 +90,31 @@ function isDateOrNull(v: unknown): v is string | null {
 }
 
 function parseMember(v: unknown): Member | null {
-  if (!isObj(v) || !hasExactlyKeys(v, ["name", "kind"])) return null;
+  if (!isObject(v) || !hasExactlyKeys(v, ["name", "kind"])) return null;
   if (!isStr(v.name) || !isStr(v.kind) || !MEMBER_KINDS.has(v.kind)) return null;
   return { name: v.name, kind: v.kind as Member["kind"] };
 }
 
 function parseLabel(v: unknown): Label | null {
-  if (!isObj(v) || !hasExactlyKeys(v, ["name", "color"])) return null;
+  if (!isObject(v) || !hasExactlyKeys(v, ["name", "color"])) return null;
   if (!isStr(v.name) || !isStr(v.color)) return null;
   return { name: v.name, color: v.color as Label["color"] };
 }
 
 function parseColumn(v: unknown): Column | null {
-  if (!isObj(v) || !hasExactlyKeys(v, ["columnId", "title", "done", "limit", "cards"])) return null;
+  if (!isObject(v) || !hasExactlyKeys(v, ["columnId", "title", "done", "limit", "cards"])) return null;
   if (!isStr(v.columnId) || !isStr(v.title) || !isBool(v.done) || !isStrArray(v.cards)) return null;
   if (v.limit !== null && (!isInt(v.limit) || v.limit < 1 || v.limit > 999)) return null;
   return { columnId: v.columnId, title: v.title, done: v.done, limit: v.limit, cards: v.cards };
 }
 
 function parseChecklistItem(v: unknown): v is ChecklistItem {
-  return isObj(v) && hasExactlyKeys(v, ["itemId", "text", "done"]) && isStr(v.itemId) && isStr(v.text) && isBool(v.done);
+  return isObject(v) && hasExactlyKeys(v, ["itemId", "text", "done"]) && isStr(v.itemId) && isStr(v.text) && isBool(v.done);
 }
 
 function parseComment(v: unknown): v is Comment {
   return (
-    isObj(v) &&
+    isObject(v) &&
     hasExactlyKeys(v, ["commentId", "by", "at", "text", "edited"]) &&
     isStr(v.commentId) &&
     isStr(v.by) &&
@@ -129,7 +125,7 @@ function parseComment(v: unknown): v is Comment {
 }
 
 function parseCardLink(v: unknown): v is Card["links"][number] {
-  return isObj(v) && hasExactlyKeys(v, ["linkId", "url", "title"]) && isStr(v.linkId) && isStr(v.url) && isStr(v.title);
+  return isObject(v) && hasExactlyKeys(v, ["linkId", "url", "title"]) && isStr(v.linkId) && isStr(v.url) && isStr(v.title);
 }
 
 // actorId follows PROTOCOL §6.3: `by` is a member id of §1 (a token's member included) or "ai".
@@ -145,7 +141,7 @@ function recordId(v: unknown): boolean {
 // parseHistoryEntry checks the fields of §5; cardId and columnId are optional context fields and
 // must be record ids when present, with no other keys.
 function parseHistoryEntry(v: unknown): v is HistoryEntry {
-  if (!isObj(v)) return false;
+  if (!isObject(v)) return false;
   for (const k of Object.keys(v)) {
     if (k !== "seq" && k !== "type" && k !== "by" && k !== "at" && k !== "cardId" && k !== "columnId") return false;
   }
@@ -156,7 +152,7 @@ function parseHistoryEntry(v: unknown): v is HistoryEntry {
 }
 
 function parseAuditEntry(v: unknown): v is AuditEntry {
-  if (!isObj(v)) return false;
+  if (!isObject(v)) return false;
   for (const k of Object.keys(v)) {
     if (k !== "seq" && k !== "type" && k !== "by" && k !== "at" && k !== "actor" && k !== "cardId" && k !== "columnId") {
       return false;
@@ -171,7 +167,7 @@ function parseAuditEntry(v: unknown): v is AuditEntry {
 
 function parseCard(v: unknown): Card | null {
   if (
-    !isObj(v) ||
+    !isObject(v) ||
     !hasExactlyKeys(v, [
       "title",
       "description",
@@ -345,7 +341,7 @@ function checkStateRules(s: BoardState): boolean {
 export function parseSnapshotState(text: string, limits: Limits): BoardState | null {
   if (typeof text !== "string" || text.length > MAX_SNAPSHOT_TEXT) return null;
   const raw = parseJson(text);
-  if (!isObj(raw)) return null;
+  if (!isObject(raw)) return null;
   if (!hasExactlyKeys(raw, ["name", "members", "columns", "cards", "labels", "audit", "lastSeq", "ignored"])) {
     return null;
   }
@@ -353,7 +349,7 @@ export function parseSnapshotState(text: string, limits: Limits): BoardState | n
   if (!isInt(raw.lastSeq) || raw.lastSeq < 1) return null;
   if (!isInt(raw.ignored) || raw.ignored < 0) return null;
 
-  if (!isObj(raw.members)) return null;
+  if (!isObject(raw.members)) return null;
   const members: Record<string, Member> = emptyRecord();
   for (const [id, m] of Object.entries(raw.members)) {
     const pm = parseMember(m);
@@ -361,7 +357,7 @@ export function parseSnapshotState(text: string, limits: Limits): BoardState | n
     members[id] = pm;
   }
 
-  if (!isObj(raw.labels)) return null;
+  if (!isObject(raw.labels)) return null;
   const labels: Record<string, Label> = emptyRecord();
   for (const [id, l] of Object.entries(raw.labels)) {
     const pl = parseLabel(l);
@@ -379,7 +375,7 @@ export function parseSnapshotState(text: string, limits: Limits): BoardState | n
     columns.push(pc);
   }
 
-  if (!isObj(raw.cards)) return null;
+  if (!isObject(raw.cards)) return null;
   const cards: Record<string, Card> = emptyRecord();
   for (const [id, c] of Object.entries(raw.cards)) {
     const pc = parseCard(c);

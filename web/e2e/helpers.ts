@@ -166,7 +166,7 @@ export async function expectOnTop(loc: Locator, timeout = 5000): Promise<void> {
   await expect.poll(() => isOnTop(loc), { timeout }).toBe(true);
 }
 
-// connectAiApp fills the open form "Connect an AI app" on the API tokens page and returns the token that
+// connectAiApp presses "Connect with a token" on the API tokens page and returns the token that
 // is shown once (P3-19). boards names the rows: "This board" or the name of another board. The token and
 // its secret are recorded for the teardown scan.
 export async function connectAiApp(page: Page, name: string, boards: Record<string, "read" | "edit">): Promise<string> {

@@ -2,6 +2,7 @@
 // internal/crypto/token.go. The JSON key order is fixed: u, r, t, s, k.
 import { b64u, fromB64u } from "./b64u";
 import { CryptoError } from "./errors";
+import { isObject } from "../model/json";
 import { parseOrigin } from "./link";
 import { validRoomId, validShortId } from "./secrets";
 
@@ -50,8 +51,8 @@ export function parseToken(s: string): ApiToken {
   } catch {
     throw new CryptoError("bad_token");
   }
-  if (typeof obj !== "object" || obj === null || Array.isArray(obj)) throw new CryptoError("bad_token");
-  const rec = obj as Record<string, unknown>;
+  if (!isObject(obj)) throw new CryptoError("bad_token");
+  const rec = obj;
   if (Object.keys(rec).length !== 5) throw new CryptoError("bad_token");
   for (const name of ["u", "r", "t", "s", "k"]) {
     if (typeof rec[name] !== "string") throw new CryptoError("bad_token");

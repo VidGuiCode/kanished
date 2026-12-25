@@ -6,7 +6,7 @@
 // "not available" / return false and never throw to the caller. saveRoom, updateRoom and removeRoom are
 // what the person does: with a personal code they note the change for the list of their boards first
 // (device/code.ts noteRoom). changeRooms is what the list does here, and notes nothing.
-import { wellFormed } from "../model/json";
+import { isObject, wellFormed } from "../model/json";
 import { parseLink } from "../crypto/link";
 import { newId, validRoomId, validShortId } from "../crypto/secrets";
 import { noteRoom } from "./code";
@@ -80,9 +80,8 @@ function isDeviceRole(r: unknown): r is DeviceRole {
 
 // parseEntry validates one stored entry. Missing ownerKey… booleans default to false (records
 // written before P2-04). Returns null for anything invalid — such entries are skipped on read.
-function parseEntry(x: unknown): DeviceRoom | null {
-  if (typeof x !== "object" || x === null || Array.isArray(x)) return null;
-  const r = x as Record<string, unknown>;
+function parseEntry(r: unknown): DeviceRoom | null {
+  if (!isObject(r)) return null;
   if (typeof r.roomId !== "string" || !validRoomId(r.roomId)) return null;
   if (typeof r.host !== "string" || r.host === "") return null;
   if (typeof r.link !== "string") return null;

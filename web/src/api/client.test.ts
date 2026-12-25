@@ -489,6 +489,55 @@ describe("ApiClient AI connection and list of boards", () => {
   });
 });
 
+describe("ApiClient for the sign-in page (P3-08c)", () => {
+  const ASKED = { clientName: "Claude", redirectUri: "https://claude.ai/cb" };
+  const client = (answer: () => Response) => {
+    const { calls, fetchFn } = fakeFetch(answer);
+    return { calls, api: new ApiClient({ fetchFn }) };
+  };
+
+  it("readSignIn passes the query on as it is, outside /api/v1 and without a secret", async () => {
+    const { calls, api } = client(() => jsonResponse(200, ASKED));
+    await expect(api.readSignIn("client_id=kc1_x&state=a%20b+c&state=")).resolves.toEqual(ASKED);
+    expect(calls.map((c) => c.url)).toEqual(["/oauth/authorize/info?client_id=kc1_x&state=a%20b+c&state="]);
+    expect(calls[0]?.init).toMatchObject({ method: "GET", headers: {} });
+  });
+
+  it("readSignIn takes an answer with an error for the app, which has no name", async () => {
+    const { redirectUri } = ASKED;
+    const { api } = client(() => jsonResponse(200, { redirectUri, redirectTo: `${redirectUri}?error=x` }));
+    await expect(api.readSignIn("x")).resolves.toEqual({ clientName: "", redirectUri, redirectTo: `${redirectUri}?error=x` });
+  });
+
+  it.each([null, [], {}, { clientName: "x" }, { ...ASKED, clientName: 5 }, { ...ASKED, redirectUri: null }, { ...ASKED, redirectTo: 5 }])(
+    "readSignIn refuses %j", async (answer) => {
+      await expect(client(() => jsonResponse(200, answer)).api.readSignIn("x")).rejects.toMatchObject({ code: "bad_response" });
+    });
+
+  it("answerSignIn sends the token only with a yes, in the body", async () => {
+    const { calls, api } = client(() => jsonResponse(200, { redirectTo: "https://claude.ai/cb?code=x" }));
+    await expect(api.answerSignIn("a=b", "kan_ai_x")).resolves.toBe("https://claude.ai/cb?code=x");
+    await api.answerSignIn("a=b", null);
+    expect(calls.map((c) => c.url)).toEqual(["/oauth/consent", "/oauth/consent"]);
+    expect(calls.map((c) => JSON.parse(String(c.init.body)) as unknown)).toEqual([
+      { query: "a=b", decision: "allow", token: "kan_ai_x" },
+      { query: "a=b", decision: "deny" },
+    ]);
+    expect(calls.map((c) => c.init.headers)).toEqual([{ "Content-Type": "application/json" }, { "Content-Type": "application/json" }]);
+  });
+
+  it.each([null, {}, { redirectTo: 5 }, { redirectUri: "https://claude.ai/cb", redirectTo: "https://claude.ai/cb?error=x" }])(
+    "answerSignIn takes %j for no answer to the decision", async (answer) => {
+      await expect(client(() => jsonResponse(200, answer)).api.answerSignIn("x", "t")).rejects.toMatchObject({ code: "bad_response" });
+    });
+
+  it("both pass the server's sentence on", async () => {
+    const { api } = client(() => errorResponse(400, "bad_request"));
+    await expect(api.readSignIn("x")).rejects.toMatchObject({ status: 400, code: "bad_request" });
+    await expect(api.answerSignIn("x", null)).rejects.toMatchObject({ status: 400, code: "bad_request" });
+  });
+});
+
 describe("ApiClient errors", () => {
   it.each([
     [429, "12", 12], [429, "0", 0], [429, null, undefined], [429, "2.5", undefined],

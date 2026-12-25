@@ -25,12 +25,17 @@ export type ErrorPageOpts = {
   keepFocus?: boolean;
 };
 
+// renderBrandLine is the first line of a page outside a board.
+export function renderBrandLine(): HTMLElement {
+  return h("div", { class: "problem-brand" }, renderBrandMark(20), h("h1", {}, "Kanished"));
+}
+
 // renderErrorPage builds the page and returns its box; the caller puts it into the page. The
 // first action takes the focus, so the way on is one key press away; one that removes something never does.
 export function renderErrorPage(o: ErrorPageOpts): HTMLElement {
   const box = h("div", { class: o.className === undefined ? "problem-page" : `problem-page ${o.className}`, role: "alert" });
   box.append(
-    h("div", { class: "problem-brand" }, renderBrandMark(20), h("h1", {}, "Kanished")),
+    renderBrandLine(),
     h("h2", {}, o.title),
     h("p", {}, o.text),
   );

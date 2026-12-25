@@ -4,7 +4,7 @@
 // closes it and returns the focus to the opener.
 // Live: new entries appear at the top on every state event, keeping the page depth the user has
 // opened and without moving the focus.
-import { h } from "../ui/dom";
+import { h, textButton } from "../ui/dom";
 import { renderSidePanel } from "../ui/side-panel";
 import { quotedCardTitle, roomActivity } from "../model/activity";
 import { renderWhen } from "./card/history";
@@ -40,15 +40,10 @@ export function renderActivityPanel(session: RoomSession, o: ActivityPanelOpts):
 
       const more = h("div", { class: "activity-more-row" });
       if (shown < session.state.audit.length) {
-        const btn = h(
-          "button",
-          { type: "button", class: "activity-more muted-button", "data-focus-key": "activity:more" },
-          "Show more",
-        );
-        btn.addEventListener("click", () => {
+        const btn = textButton("Show more", "activity-more muted-button", () => {
           shown += PAGE;
           refresh();
-        });
+        }, "activity:more");
         more.append(btn);
       }
       const note = h("p", { class: "activity-note" }, "Only the last 2,000 changes of the room are kept.");
@@ -87,12 +82,7 @@ function appendTextWithCardButton(
     return;
   }
   li.append(line.text.slice(0, at));
-  const btn = h(
-    "button",
-    { type: "button", class: "activity-card", "aria-label": `Open ${quoted}` },
-    quoted,
-  );
-  btn.addEventListener("click", () => o.openCard(line.cardId!));
+  const btn = textButton(quoted, "activity-card", () => o.openCard(line.cardId!), undefined, `Open ${quoted}`);
   li.append(btn);
   li.append(line.text.slice(at + quoted.length));
 }

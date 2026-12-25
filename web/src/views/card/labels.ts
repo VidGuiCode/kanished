@@ -3,7 +3,7 @@
 // the label manager. Read-only sessions see the chips only.
 import { sortedLabels } from "../../model/labels";
 import { T_CARD_LABELED, T_CARD_UNLABELED } from "../../model/types";
-import { h } from "../../ui/dom";
+import { h, textButton } from "../../ui/dom";
 import { renderLabelChip } from "../../ui/label-chip";
 import type { CardSectionContext } from "./context";
 import { renderSection, withAction } from "./context";
@@ -44,13 +44,8 @@ export function renderLabelsSection(ctx: CardSectionContext): HTMLElement {
       if (labels.length === 0) body.push(h("p", { class: "hint label-picker-empty" }, "No labels yet."));
       else body.push(box);
 
-      const manage = h(
-        "button",
-        { type: "button", class: "label-manage secondary-button compact-button", "data-focus-key": "labels:manage" },
-        labels.length === 0 ? "Create a label" : "Manage labels",
-      );
+      const manage = textButton(labels.length === 0 ? "Create a label" : "Manage labels", "label-manage secondary-button compact-button", () => openLabelManager(), "labels:manage");
       manage.addEventListener("keydown", picker.onKeyDown);
-      manage.addEventListener("click", () => openLabelManager());
       body.push(manage);
     }
   }

@@ -17,13 +17,13 @@ import { formatLink } from "../crypto/link";
 import { deriveLinkSecret, hashSecret } from "../crypto/secrets";
 import type { DeviceRole, DeviceRoom } from "../device/rooms";
 import type { RoomSession } from "../room/session";
-import { clear, h } from "../ui/dom";
+import { clear, h, textButton } from "../ui/dom";
 import { announce, announceAlert } from "../ui/announce";
 import { copyHint, copyText, showCopied } from "../ui/copy";
 import { askDialog, openDialog } from "../ui/dialog";
 import { isPhoneLayout } from "../ui/media";
 import { qrToggle } from "../ui/qr-toggle";
-import { renderError, renderLoading } from "../ui/states";
+import { inlineError, renderError, renderLoading } from "../ui/states";
 import { openOwnerKeyDialog } from "./owner-key";
 import { tokenName } from "./tokens";
 
@@ -498,7 +498,7 @@ export async function openShareDialog(
   const api = o.api ?? new ApiClient({ secret: session.link.secret });
   const resets = resetsOf(session, api);
   const body = h("div", { class: "dialog-body share-dialog" });
-  const closeBtn = h("button", { type: "button", class: "dialog-cancel share-close" }, "Close");
+  const closeBtn = textButton("Close", "dialog-cancel share-close", () => close());
   // The row whose Reset link was pressed, until its question is answered.
   let asking: LinkRole | null = null;
   // While the question is prepared and open the rows stay as they are: it is about the link they show.
@@ -521,7 +521,6 @@ export async function openShareDialog(
     dialog.close();
     resets.close(view);
   };
-  closeBtn.addEventListener("click", close);
   resets.open(api, view);
 
   // resetRow answers "Reset link": it asks, and sends the reset.
@@ -638,12 +637,11 @@ export async function openShareDialog(
     statusShown.set(status, error);
     clear(status);
     if (run === undefined || error === null) return;
-    const action = h("button", { type: "button", class: "retry-button" }, run.conflict ? "Reload" : "Try again");
-    action.addEventListener("click", () => {
+    const action = textButton(run.conflict ? "Reload" : "Try again", "retry-button", () => {
       if (run.sending || resets.runs[role] !== run) return;
       void (run.conflict ? resets.reload(role, run) : resets.send(role, run));
     });
-    status.append(h("span", { class: "state-error-inline" }, errorText(error)), action);
+    status.append(inlineError(errorText(error)), action);
     if (body.isConnected && run.shown === "no") run.shown = "here";
   }
 
@@ -667,17 +665,15 @@ export async function openShareDialog(
     tokensShown = { error, notice };
     clear(revokeBox);
     if (error !== null) {
-      const retry = h("button", { type: "button", class: "retry-button" }, "Try again");
-      retry.addEventListener("click", () => void resets.revokeRest());
-      revokeBox.append(h("span", { class: "state-error-inline" }, error), retry);
+      const retry = textButton("Try again", "retry-button", () => void resets.revokeRest());
+      revokeBox.append(inlineError(error), retry);
     }
     if (notice === null) return;
     const looks = { revoked: "share-revoke-done", named: "share-revoke-named", unchecked: "state-error-inline" };
     revokeBox.append(h("span", { class: looks[notice.kind] }, notice.text));
     const left = notice.left;
     if (left === null) return;
-    const revoke = h("button", { type: "button", class: "share-revoke-left danger-button compact-button" }, "Revoke these");
-    revoke.addEventListener("click", () => {
+    const revoke = textButton("Revoke these", "share-revoke-left danger-button compact-button", () => {
       resets.notice = null;
       void resets.revoke(left.tokens, left.complete);
     });
@@ -728,8 +724,7 @@ export async function openShareDialog(
     }
     if (session.role === "owner") {
       // It opens a dialog, so it is a secondary button (P2-FIX-28).
-      const ownerKey = h("button", { type: "button", class: "owner-key-button secondary-button" }, "Owner key…");
-      ownerKey.addEventListener("click", () => {
+      const ownerKey = textButton("Owner key…", "owner-key-button secondary-button", () => {
         close(); // closing drops all link strings of this dialog
         openOwnerKeyDialog({
           roomName: name,
@@ -782,16 +777,9 @@ export async function openShareDialog(
     const resetStatus = h("span", { class: "share-reset-status" });
     const addReset = (): void => {
       if (session.role !== "owner") return;
-      const btn = h(
-        "button",
-        // It disconnects everyone who uses the link: a gap from Copy (P2-FIX-37), and the quiet look
-        // of a remove action (P2-FIX-54). The red button is the last step, in the question.
-        { type: "button", class: "share-reset remove-button", "aria-label": l.role === "edit" ? "Reset the join link" : "Reset the view link" },
-        "Reset link",
-      );
-      btn.addEventListener("click", () => {
-        void resetRow(l.role);
-      });
+      // It disconnects everyone who uses the link: a gap from Copy (P2-FIX-37), and the quiet look
+      // of a remove action (P2-FIX-54). The red button is the last step, in the question.
+      const btn = textButton("Reset link", "share-reset remove-button", () => void resetRow(l.role), undefined, l.role === "edit" ? "Reset the join link" : "Reset the view link");
       row.append(btn, resetStatus);
     };
     if (l.link === null) {
@@ -810,25 +798,23 @@ export async function openShareDialog(
     const input = h("input", { type: "text", readonly: true, class: "share-link", "aria-label": l.role === "edit" ? "Join link" : "View link" });
     input.value = link;
     input.addEventListener("focus", () => input.select());
-    const copy = h("button", { type: "button", class: "share-copy" }, "Copy");
-    const note = h("span", { class: "share-copy-note", role: "status" });
-    const byHand = (): void => {
-      input.focus();
-      input.select();
-      note.textContent = copyHint();
-    };
-    copy.addEventListener("click", () => {
+    const copy = textButton("Copy", "share-copy", () => {
       const copied = (): void => {
         showCopied(copy, "Copy");
         note.textContent = "";
       };
       copyText(link, copied, byHand);
     });
+    const note = h("span", { class: "share-copy-note", role: "status" });
+    const byHand = (): void => {
+      input.focus();
+      input.select();
+      note.textContent = copyHint();
+    };
     // On a phone the link mostly goes into another app: the phone's own share sheet (P2-FIX-54).
     let native: HTMLButtonElement | null = null;
     if (isPhoneLayout() && typeof navigator.share === "function") {
-      native = h("button", { type: "button", class: "share-native" }, "Share link");
-      native.addEventListener("click", () => {
+      native = textButton("Share link", "share-native", () => {
         note.textContent = "";
         navigator.share({ url: link }).catch((err: unknown) => {
           // AbortError: the person closed the sheet. InvalidStateError: a second tap while it opens.

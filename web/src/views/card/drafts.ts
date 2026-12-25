@@ -6,7 +6,7 @@
 // The drafts live in memory only, on the room's session object: they are never written to
 // localStorage, sessionStorage, a cookie or the server, and they are gone when the room is left or
 // the page reloads. A draft is decrypted content a person typed (AGENTS.md rule 10).
-import { h } from "../../ui/dom";
+import { h, textButton } from "../../ui/dom";
 
 // Draft is one unsaved text with the stored text its editor started from, so an editor that opens
 // with it later still sees a change made meanwhile (card/overwrite.ts).
@@ -118,14 +118,9 @@ export function draftFields(session: object, cardId: string, prefix: string): st
 // re-render builds it again (P2-FIX-24). field names the editor, so two open editors keep their
 // own button apart for the focus.
 export function renderDraftNote(field: string, onDiscard: () => void): HTMLElement {
-  const discard = h(
-    "button",
-    { type: "button", class: "draft-discard muted-button compact-button", "data-focus-key": `draft:discard:${field}` },
-    "Discard",
-  );
+  const discard = textButton("Discard", "draft-discard muted-button compact-button", () => onDiscard(), `draft:discard:${field}`);
   // The press must not take the focus out of the field: a title saves when its field loses the
   // focus, and that would save the very text the person drops (P2-FIX-31).
   discard.addEventListener("mousedown", (ev) => ev.preventDefault());
-  discard.addEventListener("click", onDiscard);
   return h("p", { class: "draft-note" }, h("span", {}, "Your unsaved text is back."), discard);
 }

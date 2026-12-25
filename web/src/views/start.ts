@@ -39,6 +39,7 @@ export function renderStartView(root: HTMLElement): void {
     type: "text",
     maxlength: String(MAX_ROOM_NAME + 20),
     autocomplete: "off",
+    "aria-describedby": "room-name-error",
   });
   const nameErr = h("p", { class: "field-error", id: "room-name-error", role: "alert" });
   nameErr.style.display = "none";
@@ -47,11 +48,10 @@ export function renderStartView(root: HTMLElement): void {
     type: "text",
     maxlength: String(MAX_DISPLAY_NAME + 20),
     autocomplete: "off",
+    "aria-describedby": "display-name-error",
   });
   const displayErr = h("p", { class: "field-error", id: "display-name-error", role: "alert" });
   displayErr.style.display = "none";
-  roomName.setAttribute("aria-describedby", "room-name-error");
-  displayName.setAttribute("aria-describedby", "display-name-error");
   const submit = h("button", { type: "submit" }, "Create room");
   const formError = h("div", { class: "state-error", role: "alert" });
   formError.style.display = "none";
@@ -108,14 +108,9 @@ export function renderStartView(root: HTMLElement): void {
     const name = trimAscii(displayName.value);
     let firstInvalid: HTMLElement | null = null;
     const setErr = (input: HTMLElement, err: HTMLElement, msg: string | null) => {
-      if (msg === null) {
-        err.style.display = "none";
-        err.textContent = "";
-      } else {
-        err.style.display = "";
-        err.textContent = msg;
-        if (firstInvalid === null) firstInvalid = input;
-      }
+      err.style.display = msg === null ? "none" : "";
+      err.textContent = msg;
+      if (msg !== null) firstInvalid ??= input;
     };
     setErr(roomName, nameErr, room === "" ? "Please enter a room name." : codePoints(room) > MAX_ROOM_NAME ? "The room name is too long." : null);
     setErr(
@@ -221,8 +216,8 @@ function openPasswordDialog(
   // Plain text: the message is spoken once through announceAlert (P2-FIX-24).
   const error = h("p", { class: "dialog-error", id: "create-password-error" });
   error.style.display = "none";
-  const cancel = h("button", { type: "button", class: "dialog-cancel" }, "Cancel");
-  const confirm = h("button", { type: "button", class: "dialog-confirm" }, "Create room");
+  const cancel = textButton("Cancel", "dialog-cancel", () => close());
+  const confirm = textButton("Create room", "dialog-confirm", () => submit());
   const body = h(
     "div",
     { class: "dialog-body" },
@@ -268,8 +263,6 @@ function openPasswordDialog(
       cancel.disabled = false;
     });
   };
-  cancel.addEventListener("click", close);
-  confirm.addEventListener("click", submit);
   onEnter(input, submit);
   input.addEventListener("input", () => input.removeAttribute("aria-invalid"));
   return { wrong, close };

@@ -84,7 +84,7 @@ export function sectionPicker(name: string, parts: string, first: string): Secti
         rerenderPanel();
         (isOpen ? cardSection(name)?.querySelector<HTMLElement>(first) : toggleInDom())?.focus();
       };
-      const attrs = { type: "button", class: className, "aria-expanded": String(isOpen), "data-focus-key": `${name}:toggle`, on: { click } };
+      const attrs = { class: className, "aria-expanded": String(isOpen), "data-focus-key": `${name}:toggle`, on: { click } };
       return h("button", attrs, label);
     },
     check: (id, className, checked, onChange) => {

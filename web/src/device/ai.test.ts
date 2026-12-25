@@ -209,7 +209,7 @@ describe("connectAiApp", () => {
     const { id, token } = await connect();
     const now = Date.now();
     expect(readAiStore().ai).toEqual([{ c: id, x: [now, expect.stringMatching(/^.{43}$/)], n: "Claude", u: "", at: now }]);
-    expect(listAiApps()).toEqual({ ok: true, apps: [{ id, name: "Claude", connectedAt: now, ending: false }] });
+    expect(listAiApps()).toEqual({ ok: true, apps: [{ id, name: "Claude", address: "", connectedAt: now, ending: false }] });
     const stored = JSON.stringify(localStorage);
     expect(stored).not.toContain("kan_ai_");
     expect(stored).not.toContain(token.slice("kan_ai_".length));
@@ -914,7 +914,7 @@ describe("newAiAppToken", () => {
     const { id, token } = await connect();
     let lost = false;
     server.fault = (r) => (lost ? "down" : ((lost = /token$/.test(r)), lost ? "lost" : undefined));
-    expect(await newAiAppToken(id, server.client())).toMatchObject({ ok: false, code: "network" });
+    expect(await newAiAppToken(id, server.client())).toMatchObject({ ok: false, code: "network", unsure: true });
     heal();
     expect(await openAsApp(token)).toBeNull();
     expect(await readAiApp(id, server.client())).toMatchObject({ app: { tokenUnseen: true } });
@@ -923,7 +923,9 @@ describe("newAiAppToken", () => {
   it("a refusal leaves the old token as it is", async () => {
     const { id, token } = await connect();
     breakOn(/token$/, { status: 429, code: "rate_limited" });
-    expect(await newAiAppToken(id, server.client())).toMatchObject({ ok: false, code: "rate_limited" });
+    const result = await newAiAppToken(id, server.client());
+    expect(result).toMatchObject({ ok: false, code: "rate_limited" });
+    expect(result).not.toHaveProperty("unsure");
     expect(await openAsApp(token)).not.toBeNull();
     await expectClean();
   });

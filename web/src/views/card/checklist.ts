@@ -10,12 +10,12 @@ import { codePoints, trimAscii } from "../../model/validate";
 import { T_CHECKLIST_ADDED, T_CHECKLIST_DELETED, T_CHECKLIST_MOVED, T_CHECKLIST_UPDATED } from "../../model/types";
 import type { ChecklistItem } from "../../model/types";
 import { newId } from "../../crypto/secrets";
-import { h } from "../../ui/dom";
+import { h, textButton } from "../../ui/dom";
 import { fieldError } from "../../ui/field-error";
 import type { FieldErrorSlot } from "../../ui/field-error";
 import { focusKeySelector } from "../../ui/focus-keep";
-import { onEnter, onEscape } from "../../ui/keys";
-import { openMenu } from "../../ui/menu";
+import { onEnter, onEscape, withoutShift } from "../../ui/keys";
+import { moreButton, openMenu } from "../../ui/menu";
 import { getOwn } from "../../model/records";
 import type { CardSectionContext } from "./context";
 import { cardSection, renderSection } from "./context";
@@ -119,7 +119,7 @@ export function renderChecklistSection(ctx: CardSectionContext): HTMLElement {
     });
     const row = h("div", { class: "checklist-add-row" });
     const err = fieldError(addError, input);
-    const add = h("button", { type: "button", class: "checklist-add-button" }, "Add");
+    const add = textButton("Add", "checklist-add-button", () => submitAdd());
     const submitAdd = () => {
       if (add.disabled) return;
       const text = trimAscii(input.value);
@@ -147,7 +147,6 @@ export function renderChecklistSection(ctx: CardSectionContext): HTMLElement {
         again?.focus(); // keeps focus on the add field
       });
     };
-    add.addEventListener("click", submitAdd);
     onEnter(input, submitAdd);
     row.append(input, add);
     body.push(row);
@@ -183,8 +182,8 @@ function renderItem(ctx: CardSectionContext, item: ChecklistItem, index: number,
       setDraft(ctx.session, ctx.cardId, field, ta.value, mine.base);
     });
     const err = fieldError(edit, ta);
-    const save = h("button", { type: "button", class: "checklist-edit-save compact-button" }, "Save");
-    const cancel = h("button", { type: "button", class: "checklist-edit-cancel secondary-button compact-button" }, "Cancel");
+    const save = textButton("Save", "checklist-edit-save compact-button", () => commit());
+    const cancel = textButton("Cancel", "checklist-edit-cancel secondary-button compact-button", () => leave(true));
     const commit = () => {
       const value = trimAscii(mine.value);
       if (value === "") {
@@ -232,15 +231,7 @@ function renderItem(ctx: CardSectionContext, item: ChecklistItem, index: number,
       focusAfterRender(menuButtonKey(item.itemId));
       rerenderPanel();
     };
-    save.addEventListener("click", commit);
-    cancel.addEventListener("click", () => leave(true));
-    ta.addEventListener("keydown", (ev) => {
-      const ke = ev as KeyboardEvent;
-      if (ke.key === "Enter" && !ke.shiftKey) {
-        ke.preventDefault(); // Enter saves, Shift+Enter inserts a newline
-        commit();
-      }
-    });
+    onEnter(ta, commit, withoutShift);
     // Escape anywhere in the editor (the text box, Save, Cancel) only leaves the editor.
     onEscape(li, () => leave(false));
     // The editor stacks: the text box over the whole width, the error and Save / Cancel below it
@@ -292,18 +283,7 @@ function renderItem(ctx: CardSectionContext, item: ChecklistItem, index: number,
     // One button opens the item's menu (P2-FIX-40): Edit, Move up, Move down and Delete. Move up
     // is disabled on the first item and Move down on the last, so an entry of the menu never
     // changes its place. The button is always there and is a normal tab stop.
-    const more = h(
-      "button",
-      {
-        type: "button",
-        class: "checklist-item-menu icon-button",
-        "aria-haspopup": "menu",
-        "aria-expanded": "false",
-        "aria-label": `Actions for: ${label80}`,
-        "data-focus-key": menuButtonKey(item.itemId),
-      },
-      "⋯",
-    );
+    const more = moreButton("checklist-item-menu", `Actions for: ${label80}`, menuButtonKey(item.itemId));
     // The panel can be built again while the menu is open (another person's change), so an entry
     // reads the list as it is when it is pressed. An item that is gone by then does nothing.
     const place = (): { ids: string[]; index: number } | null => {

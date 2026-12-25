@@ -5,7 +5,7 @@
 // - an editor with typed text shows the stored text under the field, and saving asks first.
 import { announce } from "../../ui/announce";
 import { confirmDialog } from "../../ui/dialog";
-import { h } from "../../ui/dom";
+import { h, textButton } from "../../ui/dom";
 
 // TextEdit is the open editor of one stored text.
 export interface TextEdit {
@@ -52,14 +52,9 @@ function changedText(what: string): string {
 // that takes it over. It is plain text, because a rebuild builds it again. field keeps the
 // button's focus apart from the ones of other editors.
 export function renderChangedNote(field: string, what: string, stored: string, onTake: () => void): HTMLElement {
-  const take = h(
-    "button",
-    { type: "button", class: "changed-note-take secondary-button compact-button", "data-focus-key": `changed:take:${field}` },
-    `Use this ${what}`,
-  );
+  const take = textButton(`Use this ${what}`, "changed-note-take secondary-button compact-button", () => onTake(), `changed:take:${field}`);
   // As in the draft note: a press must not take the focus out of a field that saves on blur.
   take.addEventListener("mousedown", (ev) => ev.preventDefault());
-  take.addEventListener("click", onTake);
   return h(
     "div",
     { class: "changed-note" },

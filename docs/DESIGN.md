@@ -127,11 +127,20 @@ same reason refreshes in the 10 minutes after a renewal give tokens that are wor
 the newest tokens can still lose its sign-in, and the person signs in again.
 Restoring a backup of the server can bring an ended sign-in back.
 
+To connect claude.ai: open Settings, Connectors, Add custom connector there, and enter
+`https://board.example.com/mcp`. The server must be reachable from the internet over https. claude.ai then opens a
+page of Kanished, in the browser that knows the boards. Anybody can register an app with any name, so the page shows
+the address the answer goes to in large letters, and the name only as what the app calls itself. It warns about
+every address except those of claude.ai, ChatGPT and programs on the person's own device, asks a second time there,
+and sends nobody to such an address unasked. The person chooses the boards; nothing is chosen in advance. When the
+same app asks again, one press gives it the boards it had. The page also says to go on only when the person started
+this in the AI app a moment ago: a link that somebody sent could connect that person's AI app to the boards.
+
 The part "Claude and other web apps" of the API tokens page does all this: the first connection, the
 boards and rights of each app, a new token, and the end. Only the owner of a board can open it to an app,
 and no board is chosen in advance. The page warns when an app may edit one board and reach others,
-because text on one board can lead it to copy from another. claude.ai itself needs the sign-in of P3-08,
-which is not built yet. The web connector token of one room (`kan_web_...`) is gone: no server accepts it.
+because text on one board can lead it to copy from another. The web connector
+token of one room (`kan_web_...`) is gone: no server accepts it.
 
 **Tools (both ways):** PROTOCOL.md §11 is the list. P3-05 narrows it to OQ-10: an agent's
   `delete_card` archives the card, and agents get no burn tool in v1.

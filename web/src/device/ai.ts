@@ -74,6 +74,7 @@ export type AiResult<T = object> = (({ ok: true } & T) | AiFailure) & { left: Ai
 export interface AiApp {
   id: string; // connection id
   name: string; // may be ""
+  address: string; // the exact return address of an app that signed in, "" for one that got a token
   connectedAt: number;
   // Disconnecting it was not finished. The next visit does it (finishAiSteps), or disconnecting again:
   // offer nothing else for it.
@@ -114,7 +115,7 @@ export function listAiApps(): { ok: true; apps: AiApp[] } | AiFailure {
     const { ai, steps } = readAiStore();
     const active = ai.filter((a) => a.off !== true).sort((a, b) => b.at - a.at || (a.c < b.c ? -1 : 1));
     const ending = new Set(steps.filter((s) => s.do === "disconnect").map((s) => s.c));
-    return { ok: true, apps: active.map((a) => ({ id: a.c, name: a.n, connectedAt: a.at, ending: ending.has(a.c) })) };
+    return { ok: true, apps: active.map((a) => ({ id: a.c, name: a.n, address: a.u, connectedAt: a.at, ending: ending.has(a.c) })) };
   } catch (err) {
     return failure(err);
   }
@@ -343,7 +344,8 @@ export function removeAiBoard(id: string, roomId: string, api = new ApiClient())
 }
 
 // newAiAppToken gives an AI app a new token, which exists only in this result. Call aiTokenShown when it
-// is on screen. The old one stops at once; the boards stay as they are.
+// is on screen. The old one stops at once; the boards stay as they are. unsure in a failure: the old one can have
+// stopped all the same.
 export function newAiAppToken(id: string, api = new ApiClient()): Promise<AiResult<{ token: string }>> {
   return run(async () => {
     // The person can leave before the token is on screen. The next visit then knows it by "mine".
@@ -367,7 +369,8 @@ export function newAiAppToken(id: string, api = new ApiClient()): Promise<AiResu
         }));
       });
     } catch (err) {
-      if (sure) quietly(() => dropStep(step));
+      if (!sure) throw unsure(err);
+      quietly(() => dropStep(step));
       throw err;
     }
     quietly(() => {
@@ -692,7 +695,7 @@ async function onBoard<T>(roomId: string, answer: Promise<T>, changes = false): 
 }
 
 // unsure is the error of a change that may have happened all the same (AiFailure).
-function unsure(err: unknown, roomId: string): DeviceError {
+function unsure(err: unknown, roomId?: string): DeviceError {
   return new DeviceError(codeOf(err), { roomId, text: failure(err).message, unsure: true });
 }
 
@@ -1009,7 +1012,7 @@ async function disconnect(api: ApiClient, step: StepOf<"disconnect">, remove = f
 }
 
 // leftOpen returns the boards that may still be open to an AI app although no list should have them.
-function leftOpen(): AiLeft[] {
+export function leftOpen(): AiLeft[] {
   const left = new Map<string, AiLeft>();
   quietly(() => {
     for (const s of readAiStore().steps) {

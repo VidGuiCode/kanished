@@ -9,9 +9,9 @@ import { T_MEMBER_RENAMED } from "../model/types";
 import type { Member } from "../model/types";
 import type { RoomSession } from "../room/session";
 import { renderAvatar } from "../ui/avatar";
-import { h } from "../ui/dom";
+import { h, textButton } from "../ui/dom";
 import { promptDialog } from "../ui/dialog";
-import { renderIcon } from "../ui/icon";
+import { renderDot, renderIcon } from "../ui/icon";
 import { renderSidePanel } from "../ui/side-panel";
 import type { Presence } from "./online";
 
@@ -49,7 +49,7 @@ export function renderMembersPanel(session: RoomSession, o: { onClose: () => voi
   void session.checkTokens(); // the list says which agents were revoked (P2-FIX-36)
   // onlineMark is the "Online" mark of a row: a dot and the word, so colour is not the only sign.
   const onlineMark = (): HTMLElement =>
-    h("span", { class: "member-online" }, h("span", { class: "dot-live", "aria-hidden": "true" }), "Online");
+    h("span", { class: "member-online" }, renderDot("live"), "Online");
   // words are the two lines of a row (P2-FIX-54): the name, and under it "Online · Person".
   const words = (name: string, online: boolean, kind: string): HTMLElement =>
     h(
@@ -80,14 +80,8 @@ export function renderMembersPanel(session: RoomSession, o: { onClose: () => voi
         row.append(avatar);
         row.append(words(id === session.memberId ? `${m.name} (you)` : memberLabel(session.state, id, session.isRevoked), online, m.kind === "agent" ? "Agent" : "Person"));
         if (id === session.memberId && session.role !== "view") {
-          const change = h(
-            "button",
-            { type: "button", class: "member-rename icon-button", "aria-label": "Rename yourself", title: "Rename yourself", "data-focus-key": "members:rename" },
-            renderIcon("pencil"),
-          );
-          change.addEventListener("click", () => {
-            void changeName(session, refresh, error);
-          });
+          const change = textButton(renderIcon("pencil"), "member-rename icon-button", () => void changeName(session, refresh, error), "members:rename", "Rename yourself");
+          change.title = "Rename yourself";
           row.append(change);
         }
         list.append(row);

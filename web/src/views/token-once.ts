@@ -4,7 +4,7 @@
 // held it, also in nodes that are out of the page already.
 import { announce } from "../ui/announce";
 import { copyText } from "../ui/copy";
-import { h } from "../ui/dom";
+import { h, textButton } from "../ui/dom";
 import type { Snippet } from "./snippets";
 
 const COPY_HINT = "Press Ctrl+C (or ⌘C) to copy.";
@@ -20,14 +20,12 @@ export interface TokenOnce {
 let seq = 0;
 
 // renderTokenOnce builds the panel. address, when given, is a second field above the token: where an
-// AI app connects to. fold puts each block behind its title, the first one open.
+// AI app connects to. Each setup block is behind its title, the first one open.
 export function renderTokenOnce(o: {
   token: string;
   address?: string;
   lead: string;
   snippets: Snippet[];
-  fold?: boolean;
-  foot?: string;
   level?: "h3" | "h4"; // of the title: h4 inside a part that has a title of its own
   onDone: () => void;
 }): TokenOnce {
@@ -40,7 +38,22 @@ export function renderTokenOnce(o: {
   // refused permission) it selects the text in target and shows how to copy by hand.
   function copyButton(label: string, text: () => string, target: HTMLElement): { button: HTMLButtonElement; note: HTMLElement } {
     // The visible word is "Copy" on every button; label says what it copies.
-    const button = h("button", { type: "button", class: "token-copy secondary-button compact-button", "aria-label": label }, "Copy");
+    const button = textButton("Copy", "token-copy secondary-button compact-button", () => {
+      const value = text();
+      if (value === "") return;
+      const copied = (): void => {
+        if (closed) return;
+        note.textContent = "";
+        button.textContent = "Copied";
+        announce("Copied.");
+        const timer = setTimeout(() => {
+          timers.delete(timer);
+          button.textContent = "Copy";
+        }, 2000);
+        timers.add(timer);
+      };
+      copyText(value, copied, byHand);
+    }, undefined, label);
     const note = h("span", { class: "token-copy-note" });
     const byHand = (): void => {
       if (target instanceof HTMLInputElement) {
@@ -58,22 +71,6 @@ export function renderTokenOnce(o: {
       note.textContent = COPY_HINT;
       announce(COPY_HINT);
     };
-    button.addEventListener("click", () => {
-      const value = text();
-      if (value === "") return;
-      const copied = (): void => {
-        if (closed) return;
-        note.textContent = "";
-        button.textContent = "Copied";
-        announce("Copied.");
-        const timer = setTimeout(() => {
-          timers.delete(timer);
-          button.textContent = "Copy";
-        }, 2000);
-        timers.add(timer);
-      };
-      copyText(value, copied, byHand);
-    });
     return { button, note };
   }
 
@@ -116,31 +113,16 @@ export function renderTokenOnce(o: {
       for (const step of snippet.steps) steps.append(h("li", {}, ...withCode(step)));
     }
     const note = snippet.note === undefined ? null : h("p", { class: "hint token-snippet-note" }, snippet.note);
-    if (o.fold === true) {
-      const block = h(
+    panel.append(
+      h(
         "details",
         { class: "token-snippet fold", open: i === 0 },
         h("summary", { class: "token-snippet-title" }, snippet.title),
         h("div", { class: "fold-body" }, steps, note, pre, h("div", { class: "token-snippet-copy" }, copy.button, copy.note)),
-      );
-      panel.append(block);
-      return;
-    }
-    panel.append(
-      h(
-        "div",
-        { class: "token-snippet" },
-        h("div", { class: "token-snippet-head" }, h("h4", { class: "token-snippet-title" }, snippet.title), copy.button),
-        steps,
-        pre,
-        copy.note,
-        note,
       ),
     );
   });
-  if (o.foot !== undefined) panel.append(h("p", { class: "hint token-once-foot" }, o.foot));
-  const done = h("button", { type: "button", class: "token-done" }, "Done — I copied it");
-  done.addEventListener("click", () => o.onDone());
+  const done = textButton("Done — I copied it", "token-done", () => o.onDone());
   panel.append(done);
 
   return {

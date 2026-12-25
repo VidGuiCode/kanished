@@ -1,12 +1,12 @@
 // A person's own list of boards (PROTOCOL.md §9.3), sealed with a key that comes from the personal
 // code. Only browsers read it. Two lists are merged in device/merge.ts.
+import { isObject } from "../model/json";
 import { MAX_MEMBER_NAME, MAX_ROOM_NAME } from "../model/types";
 import { codePoints } from "../model/validate";
 import { validConnectionId } from "./ai";
 import { CryptoError } from "./errors";
 import {
   isName,
-  isObject,
   isSecret32,
   ListFullError,
   noneTwice,

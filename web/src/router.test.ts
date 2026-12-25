@@ -233,6 +233,33 @@ describe("router", () => {
   });
 });
 
+describe("the sign-in page of an AI app (P3-08c)", () => {
+  const consent = vi.fn((root: HTMLElement, o: { query: string; navigate(path: string): void; leave(url: string): void }) => root.replaceChildren(o.query));
+  beforeEach(() => {
+    vi.doMock("./views/consent", () => ({ renderConsent: consent }));
+    consent.mockClear();
+  });
+  afterEach(() => {
+    vi.doUnmock("./views/consent");
+    document.body.replaceChildren();
+    history.pushState(null, "", "/");
+  });
+
+  it("gets the query as the app wrote it, and leads to the boards of the person", async () => {
+    const root = await boot("/oauth/authorize?client_id=kc1_x&state=a%20b+c&state=");
+    expect(root.textContent).toBe("client_id=kc1_x&state=a%20b+c&state=");
+    consent.mock.calls[0]?.[1].navigate("/my-boards");
+    expect(location.pathname).toBe("/my-boards");
+  });
+
+  it("without a query it is the same page, and another address below /oauth/ is not", async () => {
+    await boot("/oauth/authorize");
+    expect(consent.mock.calls.map((c) => c[1].query)).toEqual([""]);
+    await boot("/oauth/other");
+    expect(consent).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("a link with a personal code (P3-21)", () => {
   const CODE = "7K3M9QTXABCD00115678WXYZ12FG";
   // start boots the app with the page /my-boards replaced by one that notes what it gets.

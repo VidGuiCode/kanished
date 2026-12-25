@@ -10,13 +10,13 @@ import type { Label, LabelColor } from "../model/types";
 import type { RoomSession } from "../room/session";
 import { canEdit } from "../room/session";
 import { confirmDialog, promptDialog } from "../ui/dialog";
-import { h } from "../ui/dom";
+import { h, textButton } from "../ui/dom";
 import { onEnter } from "../ui/keys";
 import { fieldError } from "../ui/field-error";
 import { focusKeySelector } from "../ui/focus-keep";
 import { renderLabelChip } from "../ui/label-chip";
 import { hasTouchKeyboard } from "../ui/media";
-import { openMenu } from "../ui/menu";
+import { moreButton, openMenu } from "../ui/menu";
 import { renderSidePanel } from "../ui/side-panel";
 
 const DEFAULT_COLOR: LabelColor = "gray";
@@ -93,18 +93,7 @@ export function renderLabelManager(session: RoomSession, o: { onClose: () => voi
             });
           };
           const name = `Actions for: ${l.name}`;
-          const more = h(
-            "button",
-            {
-              type: "button",
-              class: "label-menu-button icon-button",
-              "aria-haspopup": "menu",
-              "aria-expanded": "false",
-              "aria-label": name,
-              "data-focus-key": `label:menu:${l.labelId}`,
-            },
-            "⋯",
-          );
+          const more = moreButton("label-menu-button", name, `label:menu:${l.labelId}`);
           more.addEventListener("click", () => {
             openMenu(
               more,
@@ -174,7 +163,6 @@ function colourDots(o: {
       type: "radio",
       name: o.group,
       value: c,
-      class: "label-colour-radio",
       "data-focus-key": `${o.focusKey}:${c}`,
     });
     radio.checked = c === o.current;
@@ -224,7 +212,7 @@ function newLabelForm(
       draft.color = color;
     },
   });
-  const create = h("button", { type: "button", class: "label-create", "data-focus-key": "label:create" }, "Create");
+  const create = textButton("Create", "label-create", () => submit(), "label:create");
   const submit = () => {
     const name = trimAscii(input.value);
     if (name === "") {
@@ -258,7 +246,6 @@ function newLabelForm(
       refresh();
     });
   };
-  create.addEventListener("click", submit);
   onEnter(input, submit);
   return h("div", { class: "label-new panel-form" }, h("label", { class: "field-label", for: input.id }, "Label name"), input, err.el, radios, create);
 }

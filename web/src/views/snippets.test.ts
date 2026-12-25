@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { formatAiToken } from "../crypto/ai";
 import { formatToken } from "../crypto/token";
 import { TEST_ROOM } from "../testutil/fakes";
-import { aiAddress, aiSnippets, CLAUDE_AI_LATER, localSnippets, PROGRAM_NOTE } from "./snippets";
+import { aiAddress, aiSnippets, localSnippets, PROGRAM_NOTE } from "./snippets";
 
 const ORIGIN = "https://board.example.com";
 const LOCAL = "kan_local_abc-DEF_123";
@@ -65,8 +65,7 @@ describe("setup blocks", () => {
     expect(first?.text).toBe(aiSnippets(AI, ORIGIN)[0]?.text);
   });
 
-  it("claude.ai is said not to work yet, and nothing offers a retired token", () => {
-    expect(CLAUDE_AI_LATER).toBe("claude.ai cannot connect yet.");
+  it("a token is never offered to claude.ai, which signs in instead, and nothing offers a retired token", () => {
     const all = JSON.stringify([localSnippets(LOCAL), aiSnippets(AI, ORIGIN), aiSnippets(AI, ORIGIN, true)]);
     expect(all).not.toContain("kan_web_");
     expect(all).not.toContain("claude.ai");

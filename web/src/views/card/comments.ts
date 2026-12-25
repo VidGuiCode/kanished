@@ -2,7 +2,7 @@
 // comments, oldest first, each with its author and time. Authors edit and delete their own
 // comments; the owner can delete any. Read-only sessions see the thread without controls.
 import { confirmDialog } from "../../ui/dialog";
-import { h } from "../../ui/dom";
+import { h, textButton } from "../../ui/dom";
 import { fieldError } from "../../ui/field-error";
 import { formatDateTime, formatRelative, isoDateTime } from "../../ui/time";
 import { renderMarkdown } from "../../markdown/render";
@@ -14,7 +14,7 @@ import { newId } from "../../crypto/secrets";
 import type { CardSectionContext } from "./context";
 import { renderSection } from "./context";
 import { sectionSender } from "./send";
-import { onEscape } from "../../ui/keys";
+import { onEnter, onEscape, withCtrl } from "../../ui/keys";
 import { focusAfterRender, onPanelClose, rerenderPanel } from "./panel-host";
 import { clearDraft, draftFields, getDraft, getDraftBase, renderDraftNote, setDraft } from "./drafts";
 import { askOverwrite, followStored, missesDraft, renderChangedNote, wouldOverwrite } from "./overwrite";
@@ -100,7 +100,7 @@ export function renderCommentsSection(ctx: CardSectionContext, now: () => number
     });
     ta.value = getDraft(ctx.session, ctx.cardId, ADD_FIELD) ?? "";
     const err = fieldError(addError, ta);
-    const add = h("button", { type: "button", class: "comment-add-button" }, "Comment");
+    const add = textButton("Comment", "comment-add-button", () => submit());
     const submit = () => {
       if (add.disabled) return;
       const text = ta.value;
@@ -130,17 +130,10 @@ export function renderCommentsSection(ctx: CardSectionContext, now: () => number
         again?.focus();
       });
     };
-    add.addEventListener("click", submit);
     ta.addEventListener("input", () => {
       setDraft(ctx.session, ctx.cardId, ADD_FIELD, ta.value);
     });
-    ta.addEventListener("keydown", (ev) => {
-      const ke = ev as KeyboardEvent;
-      if (ke.key === "Enter" && (ke.ctrlKey || ke.metaKey)) {
-        ke.preventDefault(); // Ctrl/Cmd+Enter submits
-        submit();
-      }
-    });
+    onEnter(ta, submit, withCtrl);
     body.push(h("div", { class: "comment-add panel-form" }, h("label", { class: "field-label", for: "comment-add-input" }, "Add a comment"), ta, err.el, add));
   }
 
@@ -169,8 +162,8 @@ function renderComment(ctx: CardSectionContext, c: Comment, now: number): HTMLEl
     const field = `${EDIT_FIELD}${c.commentId}`;
     ta.value = edit.value;
     const err = fieldError(edit, ta);
-    const save = h("button", { type: "button", class: "comment-edit-save compact-button" }, "Save");
-    const cancel = h("button", { type: "button", class: "comment-edit-cancel secondary-button compact-button" }, "Cancel");
+    const save = textButton("Save", "comment-edit-save compact-button", () => commit());
+    const cancel = textButton("Cancel", "secondary-button compact-button", () => leave(true));
     const commit = () => {
       const value = mine.value;
       if (trimAscii(value) === "") {
@@ -214,19 +207,11 @@ function renderComment(ctx: CardSectionContext, c: Comment, now: number): HTMLEl
       focusAfterRender(editButtonKey(c.commentId));
       rerenderPanel();
     };
-    save.addEventListener("click", commit);
-    cancel.addEventListener("click", () => leave(true));
     ta.addEventListener("input", () => {
       mine.value = ta.value;
       setDraft(ctx.session, ctx.cardId, field, ta.value, mine.base);
     });
-    ta.addEventListener("keydown", (ev) => {
-      const ke = ev as KeyboardEvent;
-      if (ke.key === "Enter" && (ke.ctrlKey || ke.metaKey)) {
-        ke.preventDefault(); // Ctrl/Cmd+Enter saves
-        commit();
-      }
-    });
+    onEnter(ta, commit, withCtrl);
     // Escape anywhere in the editor (the text box, Save, Cancel) only leaves the editor.
     onEscape(li, () => leave(false));
     li.append(ta, err.el);
@@ -251,7 +236,7 @@ function renderComment(ctx: CardSectionContext, c: Comment, now: number): HTMLEl
   const meta = h("p", { class: "comment-meta" }, h("strong", { class: "comment-author" }, own ? `${author} (you)` : author));
   const time = h("time", { class: "comment-time", datetime: isoDateTime(c.at), title: formatDateTime(c.at) }, formatRelative(c.at, now));
   meta.append(" ", time);
-  if (c.edited) meta.append(" ", h("span", { class: "comment-edited" }, "(edited)"));
+  if (c.edited) meta.append(" ", "(edited)");
   li.append(meta);
 
   const text = h("div", { class: "comment-text md" });
@@ -261,21 +246,15 @@ function renderComment(ctx: CardSectionContext, c: Comment, now: number): HTMLEl
   if (ctx.editable && (own || ctx.session.role === "owner")) {
     const actions = h("div", { class: "comment-actions" });
     if (own) {
-      const editBtn = h(
-        "button",
-        { type: "button", class: "comment-edit quiet-button", "data-focus-key": editButtonKey(c.commentId) },
-        "Edit",
-      );
-      editBtn.addEventListener("click", () => {
+      const editBtn = textButton("Edit", "comment-edit quiet-button", () => {
         edit = openEdit(ctx, c.commentId, c.text);
         focusEdit = true;
         rerenderPanel();
-      });
+      }, editButtonKey(c.commentId));
       actions.append(editBtn);
     }
     // The owner can delete any comment; authors delete their own (PROTOCOL.md §4.5 rule 12).
-    const del = h("button", { type: "button", class: "comment-delete remove-button" }, "Delete");
-    del.addEventListener("click", () => {
+    const del = textButton("Delete", "comment-delete remove-button", () => {
       void confirmDialog({
         title: "Delete this comment?",
         message: "The comment will be removed for everyone. This cannot be undone.",

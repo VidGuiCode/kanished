@@ -1,7 +1,7 @@
 // The Archived side panel (P2-13, FR-CARD-12): every archived card with its column, a search
 // field, and Restore / Delete on editable sessions. The panel follows the board live.
 import { confirmDialog } from "../ui/dialog";
-import { h } from "../ui/dom";
+import { h, textButton } from "../ui/dom";
 import { isPhoneLayout } from "../ui/media";
 import { renderSidePanel } from "../ui/side-panel";
 import { closeToast } from "../ui/toast";
@@ -83,8 +83,7 @@ function renderRow(
   const card = session.state.cards[cardId];
   const li = h("li", { class: "archived-row" });
   if (card === undefined) return li;
-  const title = h("button", { type: "button", class: "archived-card", "data-focus-key": `archived:card:${cardId}` }, card.title);
-  title.addEventListener("click", () => o.openCard(cardId));
+  const title = textButton(card.title, "archived-card", () => o.openCard(cardId), `archived:card:${cardId}`);
   const col = session.state.columns.find((c) => c.columnId === card.columnId);
   li.append(title);
   li.append(
@@ -94,17 +93,10 @@ function renderRow(
   if (editable) {
     // Restore puts something back, so it is a secondary button; Delete removes the card for good,
     // so it has the danger style, like "Delete card" in the card panel (P2-FIX-28).
-    const restore = h("button", { type: "button", class: "archived-restore secondary-button compact-button", "data-focus-key": `archived:restore:${cardId}` }, "Restore");
-    restore.addEventListener("click", () => {
+    const restore = textButton("Restore", "archived-restore secondary-button compact-button", () => {
       void restoreCard(session, cardId, report);
-    });
-    const del = h("button", {
-      type: "button",
-      class: "archived-delete danger-button compact-button",
-      "aria-label": `Delete ${card.title} for good`,
-      "data-focus-key": `archived:delete:${cardId}`,
-    }, "Delete");
-    del.addEventListener("click", () => {
+    }, `archived:restore:${cardId}`);
+    const del = textButton("Delete", "archived-delete danger-button compact-button", () => {
       void confirmDialog({
         title: "Delete card?",
         message: `Delete “${card.title}” for good? This cannot be undone.`,
@@ -118,7 +110,7 @@ function renderRow(
           report(res.ok ? "" : res.message);
         });
       });
-    });
+    }, `archived:delete:${cardId}`, `Delete ${card.title} for good`);
     // One group, so a narrow row wraps the two together and never leaves Delete alone.
     li.append(h("span", { class: "archived-actions" }, restore, del));
   }

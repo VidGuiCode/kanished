@@ -15,11 +15,12 @@ import type { Role } from "../api/client";
 import { canEdit } from "../room/session";
 import type { RoomSession } from "../room/session";
 import { confirmDialog } from "../ui/dialog";
-import { h } from "../ui/dom";
+import { h, textButton } from "../ui/dom";
 import { draftErrorSlot, fieldError } from "../ui/field-error";
 import type { FieldError } from "../ui/field-error";
 import { focusKeySelector, isRebuilding, nothingFocused } from "../ui/focus-keep";
-import { closeMenu, isMenuOpenFor, openMenu } from "../ui/menu";
+import { onEnter, onEscape, withoutShift } from "../ui/keys";
+import { closeMenu, isMenuOpenFor, menuHead, moreButton, openMenu } from "../ui/menu";
 import type { MenuItem, MenuOptions } from "../ui/menu";
 import { checkText } from "../ui/text";
 import { openCardPanel } from "./card-panel";
@@ -331,16 +332,8 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
         }
       });
     };
-    input.addEventListener("keydown", (ev) => {
-      const ke = ev as KeyboardEvent;
-      if (ke.key === "Enter") {
-        ke.preventDefault();
-        commit(true);
-      } else if (ke.key === "Escape") {
-        ke.preventDefault();
-        closeForm(ctx, renameKey);
-      }
-    });
+    onEnter(input, () => commit(true));
+    onEscape(input, () => closeForm(ctx, renameKey));
     // A rebuild that removes this node is not the user leaving the field (D-027).
     input.addEventListener("blur", (ev) => {
       if (!isRebuilding() && !inEditorNote((ev as FocusEvent).relatedTarget)) commit(false);
@@ -385,18 +378,7 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
   }
 
   if (canEdit(ctx.session)) {
-    const menuButton = h(
-      "button",
-      {
-        type: "button",
-        class: "icon-button column-menu",
-        "aria-label": `Column actions for ${col.title}`,
-        "aria-haspopup": "menu",
-        "aria-expanded": "false",
-        "data-focus-key": `col-menu:${col.columnId}`,
-      },
-      "⋯",
-    );
+    const menuButton = moreButton("column-menu", `Column actions for ${col.title}`, `col-menu:${col.columnId}`);
     menuButton.addEventListener("click", () => openColumnMenu(ctx, col, menuButton));
     header.append(menuButton);
   }
@@ -411,7 +393,6 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
     const btn = h(
       "button",
       {
-        type: "button",
         class: "card card-open",
         "data-card-id": cardId,
         "data-focus-key": `card:${cardId}`,
@@ -511,7 +492,6 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
       const actions = h(
         "button",
         {
-          type: "button",
           class: "card-actions",
           "aria-label": `Actions for ${card.title}`,
           "aria-haspopup": "menu",
@@ -554,7 +534,7 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
           actions,
           items,
           phone
-            ? { label: `Actions for ${card.title}`, sheet: true, head: h("div", { class: "menu-head" }, h("strong", { class: "menu-head-name" }, card.title)) }
+            ? { label: `Actions for ${card.title}`, sheet: true, head: menuHead(card.title) }
             : {},
         );
       });
@@ -585,11 +565,11 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
       });
       ta.value = ctx.draft(addKey);
       const err = formError(ctx, addKey, ta);
-      const add = h("button", { type: "button", class: "add-card-submit" }, "Add");
+      const add = textButton("Add", "add-card-submit", () => submit());
       // After the first card there is nothing left to cancel: the button says "Done". With a title
       // in the field it says "Cancel" again, because it throws that title away (P2-FIX-50).
       const leaveWord = (): string => (addedIn === addKey && ta.value.trim() === "" ? "Done" : "Cancel");
-      const cancel = h("button", { type: "button", class: "add-card-cancel" }, leaveWord());
+      const cancel = textButton(leaveWord(), "add-card-cancel", () => closeForm(ctx, addKey));
       const submit = () => {
         if (add.disabled) return;
         const raw = ta.value;
@@ -633,22 +613,12 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
           }
         })().finally(() => { add.disabled = false; });
       };
-      add.addEventListener("click", submit);
-      cancel.addEventListener("click", () => closeForm(ctx, addKey));
       ta.addEventListener("input", () => {
         ctx.setDraft(addKey, ta.value);
         cancel.textContent = leaveWord();
       });
-      ta.addEventListener("keydown", (ev) => {
-        const ke = ev as KeyboardEvent;
-        if (ke.key === "Enter" && !ke.shiftKey) {
-          ke.preventDefault();
-          submit();
-        } else if (ke.key === "Escape") {
-          ke.preventDefault();
-          closeForm(ctx, addKey);
-        }
-      });
+      onEnter(ta, submit, withoutShift);
+      onEscape(ta, () => closeForm(ctx, addKey));
       section.append(
         h("div", { class: "add-card-form" }, ta, err.el, h("div", { class: "add-card-actions" }, add, cancel)),
       );
@@ -658,20 +628,11 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
         if (nothingFocused()) ta.focus();
       });
     } else {
-      const addBtn = h(
-        "button",
-        {
-          type: "button",
-          class: "add-card",
-          "data-focus-key": addKey,
-        },
-        "+ Add card",
-      );
-      addBtn.addEventListener("click", () => {
+      const addBtn = textButton("+ Add card", "add-card", () => {
         addedIn = null;
         ctx.setFormOpen(addKey, true);
         ctx.rerender();
-      });
+      }, addKey);
       section.append(addBtn);
     }
   }

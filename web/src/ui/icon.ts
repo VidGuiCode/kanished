@@ -3,7 +3,8 @@
 // An icon is decoration: it is aria-hidden and the element around it carries the words (a tile
 // badge has its accessible name, "3 comments"). The lines take the text colour of that element
 // (currentColor), so an icon follows the theme and the state of its badge without a rule of its own.
-const SVG_NS = "http://www.w3.org/2000/svg";
+import { h } from "./dom";
+import { svg } from "./svg";
 
 export type IconName =
   | "checklist"
@@ -92,38 +93,21 @@ const ICONS: Record<IconName, readonly Shape[]> = {
 // renderIcon builds the icon `name`. The stylesheet sizes it with the text around it (.icon); a
 // place that needs a fixed size (a menu row, a header button) gives the icon a class of its own.
 export function renderIcon(name: IconName): SVGSVGElement {
-  const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("class", `icon icon-${name}`);
-  svg.setAttribute("viewBox", "0 0 16 16");
-  svg.setAttribute("width", "12");
-  svg.setAttribute("height", "12");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.5");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("focusable", "false");
-  for (const shape of ICONS[name]) {
-    if ("d" in shape) {
-      const path = document.createElementNS(SVG_NS, "path");
-      path.setAttribute("d", shape.d);
-      svg.append(path);
-    } else if ("circle" in shape) {
-      const circle = document.createElementNS(SVG_NS, "circle");
-      circle.setAttribute("cx", String(shape.circle[0]));
-      circle.setAttribute("cy", String(shape.circle[1]));
-      circle.setAttribute("r", String(shape.circle[2]));
-      svg.append(circle);
-    } else {
-      const rect = document.createElementNS(SVG_NS, "rect");
-      rect.setAttribute("x", String(shape.rect[0]));
-      rect.setAttribute("y", String(shape.rect[1]));
-      rect.setAttribute("width", String(shape.rect[2]));
-      rect.setAttribute("height", String(shape.rect[3]));
-      rect.setAttribute("rx", String(shape.rect[4]));
-      svg.append(rect);
+  const parts = ICONS[name].map((shape) => {
+    if ("d" in shape) return svg("path", shape);
+    if ("circle" in shape) {
+      const [cx, cy, r] = shape.circle;
+      return svg("circle", { cx, cy, r });
     }
-  }
-  return svg;
+    const [x, y, width, height, rx] = shape.rect;
+    return svg("rect", { x, y, width, height, rx });
+  });
+  const look = { fill: "none", stroke: "currentColor", "stroke-width": 1.5, "stroke-linecap": "round", "stroke-linejoin": "round" };
+  return svg("svg", { class: `icon icon-${name}`, viewBox: "0 0 16 16", width: 12, height: 12, ...look, "aria-hidden": "true", focusable: "false" }, ...parts);
+}
+
+// renderDot is the small dot before a state: "live" for online or active, "ember" for "this needs you". It is
+// decoration like an icon.
+export function renderDot(kind: "live" | "ember"): HTMLElement {
+  return h("span", { class: `dot-${kind}`, "aria-hidden": "true" });
 }

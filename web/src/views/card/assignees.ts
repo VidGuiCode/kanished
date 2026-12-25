@@ -5,7 +5,7 @@ import { memberLabel } from "../../model/derived";
 import { T_CARD_ASSIGNED, T_CARD_UNASSIGNED } from "../../model/types";
 import { memberIdsSorted } from "../members";
 import { renderAvatar } from "../../ui/avatar";
-import { h } from "../../ui/dom";
+import { h, textButton } from "../../ui/dom";
 import type { CardSectionContext } from "./context";
 import { renderSection, withAction } from "./context";
 import { sectionPicker } from "./picker";
@@ -25,10 +25,9 @@ export function renderAssigneesSection(ctx: CardSectionContext): HTMLElement {
     const row = h("li", { class: "assignee-row" });
     row.append(renderAvatar(memberLabel(ctx.state, id), id), h("span", { class: "assignee-name" }, name));
     if (ctx.editable) {
-      const rm = h("button", { type: "button", class: "assignee-remove remove-button", "aria-label": `Unassign ${name}` }, "Remove");
-      rm.addEventListener("click", () => {
+      const rm = textButton("Remove", "assignee-remove remove-button", () => {
         void ctx.session.send(T_CARD_UNASSIGNED, { cardId: ctx.cardId, memberId: id });
-      });
+      }, undefined, `Unassign ${name}`);
       row.append(rm);
     }
     list.append(row);

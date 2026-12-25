@@ -1046,6 +1046,37 @@ idempotent: browsers that merge the same lists in any order end with the same on
   rights again after 2 minutes, because the lost request can arrive after a newer one. After a failure the
   person's newest choice counts.
 
+**Sign-in page (P3-08c)**, `/oauth/authorize` (§12)
+
+- **Read first:** the page reads the request with `info`. Nothing is made before the person decided. With a personal
+  code it syncs the list at the same time, and waits for that at most 3 s: a board or an app that only the list
+  knows is then there. A sync that fails does not stop the sign-in.
+- **Who asks:** what counts is the host of the return address as `new URL().host` gives it, never shortened. The
+  name is only what the app says: it is shown without control and direction characters, cut to 40 code points, and
+  as such. **Known** are exactly `https://claude.ai/api/mcp/auth_callback`,
+  `https://chatgpt.com/connector_platform_oauth_redirect`, `https://chatgpt.com/connector/oauth/<id>` (one part of
+  `[A-Za-z0-9_-]`), and `localhost`, `127.0.0.1` and `[::1]`. Every other address gets a warning and a second
+  question before anything is made. An address that this browser cannot open is a link that does not work.
+- **Leaving:** the page goes to the return address by itself only when it is known, or after a **Connect** that the
+  person confirmed. In every other case (Cancel, an error for the app) there is a button "Back to `<host>`": anybody
+  can register an app, and a link to Kanished must not become a way to any website. It leaves with
+  `location.replace`, so that Back does not show the page again.
+- **Connect:** make the AI connection (above) with the return address as `u`. A known app is saved under the name it
+  gives itself, every other one under its host, because all members of the boards see that name. Then sync once
+  more, at most 3 s, so that the person's other browsers can manage the app, and then send the consent. `T` stays in
+  a variable of the page until the answer is there. The step for `T` (above) ends only then: when the tab closes
+  before, the API tokens page says that the sign-in was not finished.
+- **A consent that fails** (no answer, `429`, `5xx`) is tried again alone, with the same connection and the same
+  `T`. Every other refusal stays, so the connection is taken back. **Cancel** after a failed consent disconnects the
+  app too, syncs once more (at most 3 s, so that the person's other browsers do not keep the app), sends `deny`, and
+  names what it could not end. That is only what this page opened: a board that another app left open is not named
+  here. A `deny` without an answer, or with `429` or `5xx`, is offered again alone.
+- **The same boards again:** when connections with this return address have open boards, the page offers each of
+  them with its boards, the newest first, and one press gives that connection a new token (above) and sends the
+  consent. "Choose boards" is always there too. It is never offered for a program on this device, whose address does
+  not say which program it is. When the new token is made and the consent is given up, the earlier sign-in has
+  ended, and the page says so. When the answer about the new token got lost, the page says that it may have ended.
+
 **Personal code (P3-20, P3-21)**
 
 - **A page acts only on the list it shows.** Another tab can have entered another code since. Saying that the
@@ -1395,8 +1426,9 @@ consent endpoints (our own) use §10. Every answer under `/oauth/` except the pa
   text, after `&` when it is not empty. What the app registered stays as it is, byte for byte.
 - **The page `GET /oauth/authorize`** has `Cross-Origin-Opener-Policy: unsafe-none`. An app can open it in a
   pop-up, which would lose the window that opened it with the `same-origin` of all other pages. No page of
-  Kanished can be put into a frame. **Not in the code yet:** the page itself. The address
-  serves the web app, which does not know it.
+  Kanished can be put into a frame. The page is a part of the web app. It shows where the answer goes and what
+  the app calls itself, the person chooses boards, and the page makes the AI connection and sends the consent. The
+  order of its steps, and when it leaves by itself, stands in §9.6.
 - **`GET /oauth/authorize/info?<authorization request>`** is for the page:
   - fatal → `400 bad_request` with a sentence for the person;
   - an error for the app → `200 {"redirectUri","redirectTo"}`: the return address, and the same with the

@@ -13,15 +13,16 @@ import { getRoom, updateRoom } from "../device/rooms";
 import { navigate } from "../router";
 import { canEdit, RoomSession } from "../room/session";
 import { MAX_COLUMN_TITLE, T_COLUMN_CREATED } from "../model/types";
-import { clear, h } from "../ui/dom";
+import { clear, h, textButton } from "../ui/dom";
 import { captureFocus, focusKeySelector, focusOr, nothingFocused, rebuilding, restoreFocus } from "../ui/focus-keep";
+import { onEnter, onEscape } from "../ui/keys";
 import { closeAllDialogs, confirmDialog, promptDialog } from "../ui/dialog";
-import { closeMenu } from "../ui/menu";
+import { closeMenu, menuHead, moreButton } from "../ui/menu";
 import { closeToast, showToast } from "../ui/toast";
 import { raiseDrawer } from "../ui/drawer";
 import { closeAllPanels, topPanel } from "../ui/panels";
 import { renderHold } from "../ui/render-hold";
-import { offlineBannerLines, renderOfflineBanner, renderSyncBanner, SYNC_BANNER_TEXT } from "../ui/states";
+import { inlineError, offlineBannerLines, renderOfflineBanner, renderSyncBanner, SYNC_BANNER_TEXT } from "../ui/states";
 import { renderRoomClosed } from "./room-closed";
 import { checkText } from "../ui/text";
 import { closeForm, closeStaleColumnMenu, formError, openColumnMenu, renderColumn } from "./column";
@@ -101,8 +102,8 @@ export function renderBoard(
   o: { tokensApi?: ApiClient; address?: PageAddress; onClosed?: () => void; onGuard?: (guard: LeaveGuard) => void } = {},
 ): () => void {
   clear(root);
-  const bannerSlot = h("div", { class: "banner-slot" });
-  const msgSlot = h("div", { class: "msg-slot" });
+  const bannerSlot = h("div");
+  const msgSlot = h("div");
   const main = h("main", { class: "board", role: "region", "aria-label": "Board", tabindex: "-1" });
   // Accessibility (P2-16): a skip link as the first focusable element, and the hidden hint the
   // picked-up card is described by.
@@ -118,7 +119,7 @@ export function renderBoard(
   );
   // The filter bar and the notes above the columns (P2-14).
   const filterSlot = h("div", { class: "filter-slot" });
-  const noteSlot = h("div", { class: "filter-note-slot" });
+  const noteSlot = h("div");
   // The device record of this room (P2-03), if this browser remembers it; it feeds the name in
   // the Room menu, the Share role and the owner-key reminder.
   const device = getRoom(session.roomId);
@@ -537,23 +538,13 @@ export function renderBoard(
     });
     tabsSlot.append(tabs.el);
     if (canEdit(session) && session.state.columns.length > 0) {
-      menuButton = h(
-        "button",
-        {
-          type: "button",
-          class: "icon-button column-tabs-menu",
-          "aria-haspopup": "menu",
-          "aria-expanded": "false",
-          "data-focus-key": "column-tabs-menu",
-        },
-        "⋯",
-      );
+      menuButton = moreButton("column-tabs-menu", undefined, "column-tabs-menu"); // onActive names it
       menuButton.disabled = offline;
       const button = menuButton;
       button.addEventListener("click", () => {
         const col = session.state.columns.find((c) => c.columnId === menuColumn);
         if (col === undefined) return;
-        const head = h("div", { class: "menu-head" }, h("strong", { class: "menu-head-name" }, col.title));
+        const head = menuHead(col.title);
         openColumnMenu(ctx, col, button, { sheet: true, head, label: `Column actions for ${col.title}` });
       });
       tabsSlot.append(button);
@@ -707,8 +698,7 @@ export function renderBoard(
   };
 
   // One delegated keydown listener for the whole board (the tiles re-render often).
-  const onBoardKeydown = (ev: Event): void => {
-    const ke = ev as KeyboardEvent;
+  const onBoardKeydown = (ke: KeyboardEvent): void => {
     if (ke.defaultPrevented) return;
     const target = ke.target as HTMLElement | null;
     if (ke.key === "Escape" && picked !== null) {
@@ -785,7 +775,7 @@ export function renderBoard(
     } else if (session.rateLimitMessage) {
       // The queue retries automatically. Announce once, not every second.
       kind = "limited";
-      bannerSlot.append(h("div", { class: "banner-sync" }, h("div", { class: "banner-sync-title" }, session.rateLimitMessage)));
+      bannerSlot.append(h("div", { class: "banner-sync" }, h("div", {}, session.rateLimitMessage)));
       if (bannerSpoken !== kind) announce(session.rateLimitMessage);
     } else if (session.syncError !== null) {
       kind = "sync";
@@ -983,13 +973,9 @@ export function renderBoard(
     if (refusal === null) return;
     const bar = h("div", { class: "msg-bar" }, h("span", { class: "msg-bar-text" }, refusalText()));
     for (const id of kept) {
-      const open = h("button", { type: "button", class: "msg-open-card secondary-button compact-button", "data-focus-key": `refused:${id}` });
-      open.textContent = `Open “${session.state.cards[id]?.title ?? ""}”`;
-      open.addEventListener("click", () => openCard(id));
-      bar.append(open);
+      bar.append(textButton(`Open “${session.state.cards[id]?.title ?? ""}”`, "msg-open-card secondary-button compact-button", () => openCard(id), `refused:${id}`));
     }
-    const dismiss = h("button", { type: "button", class: "icon-button", "aria-label": "Dismiss", "data-focus-key": "refused:dismiss" }, "×");
-    dismiss.addEventListener("click", hideRefusal);
+    const dismiss = textButton("×", "icon-button", hideRefusal, "refused:dismiss", "Dismiss");
     bar.append(dismiss);
     msgSlot.append(bar);
     if (refused.length > 0) msgSlot.append(renderUnsavedTexts("This text is not on the board. Copy what you need.", refused));
@@ -1004,11 +990,10 @@ export function renderBoard(
     const st = saveStatusEl;
     while (st.lastChild !== null && st.lastChild !== saveLine) st.lastChild.remove();
     if (status.kind === "notApplied") {
-      st.append(h("span", { class: "state-error-inline" }, NOT_APPLIED));
+      st.append(inlineError(NOT_APPLIED));
     } else if (status.kind === "error") {
-      const message = h("span", { class: "state-error-inline" }, messageFor(errorCode(status.err)));
-      const retry = h("button", { type: "button", class: "retry-button" }, "Try again");
-      retry.addEventListener("click", () => {
+      const message = inlineError(messageFor(errorCode(status.err)));
+      const retry = textButton("Try again", "retry-button", () => {
         if (status.kind === "error") status.retry();
       });
       st.append(message, retry);
@@ -1023,19 +1008,17 @@ export function renderBoard(
 
     // Unreadable-events note, dismissible.
     if (session.unreadable > 0 && !unreadableDismissed) {
-      const dismiss = h("button", { type: "button", class: "icon-button", "aria-label": "Dismiss" }, "×");
-      dismiss.addEventListener("click", () => {
+      const dismiss = textButton("×", "icon-button", () => {
         unreadableDismissed = true;
         renderStatus();
-      });
+      }, undefined, "Dismiss");
       note("unreadable-note", `Some data could not be read (${session.unreadable} changes).`, dismiss);
     }
 
     // This page is older than the server's format version: it writes no snapshot any more and the
     // user reloads to get the current one (PROTOCOL.md §4.6). Not dismissible, and its own control.
     if (session.outdated) {
-      const reload = h("button", { type: "button", class: "retry-button" }, "Reload");
-      reload.addEventListener("click", () => window.location.reload());
+      const reload = textButton("Reload", "retry-button", () => window.location.reload());
       note("outdated-note", "A new version of Kanished is available. Reload the page to see every change.", reload);
     }
 
@@ -1123,16 +1106,11 @@ export function renderBoard(
   // The line that says the cards are sorted, with the way back to manual order (P2-FIX-53). It is
   // built once: a redraw of the board must not take a pressed or focused button away.
   const sortText = h("p", { class: "filter-note" });
-  const sortReset = h(
-    "button",
-    { type: "button", class: "sort-reset secondary-button compact-button", "aria-label": "Reset to manual order" },
-    "Reset",
-  );
-  const sortBar = h("div", { class: "sort-bar" }, sortText, sortReset);
-  sortReset.addEventListener("click", () => {
+  const sortReset = textButton("Reset", "sort-reset secondary-button compact-button", () => {
     filterBar.setSort("manual");
     focusOr(filterSlot.querySelector<HTMLElement>(".filter-sort-select"), boardHeader.menuButton);
-  });
+  }, undefined, "Reset to manual order");
+  const sortBar = h("div", { class: "sort-bar" }, sortText, sortReset);
 
   // renderFilterNotes shows the muted lines above the columns (P2-14): the sorted hint when
   // dragging is off, and the board-wide empty message when a filter hides every card.
@@ -1171,8 +1149,8 @@ export function renderBoard(
       input.value = drafts.get(key) ?? "";
       // The message is kept with the drafts, so this rebuild on every change keeps it (P2-FIX-21).
       const err = formError(ctx, key, input);
-      const add = h("button", { type: "button", class: "add-column-submit" }, "Add");
-      const cancel = h("button", { type: "button", class: "add-column-cancel" }, "Cancel");
+      const add = textButton("Add", "add-column-submit", () => submit());
+      const cancel = textButton("Cancel", "add-column-cancel", () => closeForm(ctx, key));
       const submit = () => {
         const c = checkText(input.value, MAX_COLUMN_TITLE, true, "Enter a column title.");
         if (!c.ok) {
@@ -1202,30 +1180,19 @@ export function renderBoard(
           }
         });
       };
-      add.addEventListener("click", submit);
-      cancel.addEventListener("click", () => closeForm(ctx, key));
       input.addEventListener("input", () => drafts.set(key, input.value));
-      input.addEventListener("keydown", (ev) => {
-        const ke = ev as KeyboardEvent;
-        if (ke.key === "Enter") {
-          ke.preventDefault();
-          submit();
-        } else if (ke.key === "Escape") {
-          ke.preventDefault();
-          closeForm(ctx, key);
-        }
-      });
+      onEnter(input, submit);
+      onEscape(input, () => closeForm(ctx, key));
       box.append(h("div", { class: "add-column-form" }, input, err.el, h("div", { class: "add-card-actions" }, add, cancel)));
       // Focus the field only when nothing else is focused (see the add-card form in column.ts).
       queueMicrotask(() => {
         if (nothingFocused()) input.focus();
       });
     } else {
-      const btn = h("button", { type: "button", class: "add-column-button", "data-focus-key": key }, "+ Add column");
-      btn.addEventListener("click", () => {
+      const btn = textButton("+ Add column", "add-column-button", () => {
         forms.add(key);
         renderContent();
-      });
+      }, key);
       box.append(btn);
     }
     return box;

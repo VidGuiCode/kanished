@@ -6,7 +6,7 @@
 // there. A view supplies only its body, its texts and its close callback.
 import type { RoomSession } from "../room/session";
 import { announceAlert } from "./announce";
-import { clear, h } from "./dom";
+import { clear, h, textButton } from "./dom";
 import { captureFocus, captureScroll, rebuilding, restoreFocus } from "./focus-keep";
 import { openDrawer } from "./drawer";
 import { isTopPanel, layerAbove } from "./panels";
@@ -77,8 +77,7 @@ export function renderSidePanel(o: SidePanelOpts): SidePanel {
     closeDrawer();
     o.onClose(); // returns the focus to the opener
   };
-  const onKeyDown = (ev: Event): void => {
-    const ke = ev as KeyboardEvent;
+  const onKeyDown = (ke: KeyboardEvent): void => {
     // Only the panel on top closes: a card panel opened above this one answers Escape instead, and
     // so does a dialog or the menu of a row (P2-FIX-54).
     if (ke.key === "Escape" && !layerAbove() && isTopPanel(panel)) {
@@ -92,12 +91,7 @@ export function renderSidePanel(o: SidePanelOpts): SidePanel {
   // The head is built once and re-appended: its close button keeps one listener and stays the same
   // node across a re-render.
   const head = h("div", { class: `${o.name}-head` }, h("h2", {}, o.title));
-  const closeBtn = h(
-    "button",
-    { type: "button", class: `${o.name}-close icon-button`, "aria-label": "Close", "data-focus-key": `${o.name}:close` },
-    "×",
-  );
-  closeBtn.addEventListener("click", close);
+  const closeBtn = textButton("×", `${o.name}-close icon-button`, close, `${o.name}:close`, "Close");
   head.append(closeBtn);
 
   // The error line sits above the body and is rebuilt with the frame, so a refusal survives a

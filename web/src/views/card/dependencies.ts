@@ -3,7 +3,7 @@
 // by title and refuses cycle candidates, and the read-only "Blocks" list. Read-only sessions see
 // the lists without controls.
 import { wellFormed } from "../../model/json";
-import { h } from "../../ui/dom";
+import { h, textButton } from "../../ui/dom";
 import { blockers, blocking, wouldCreateCycle } from "../../model/dependencies";
 import { T_DEPENDENCY_ADDED, T_DEPENDENCY_REMOVED } from "../../model/types";
 import type { BoardState, Card } from "../../model/types";
@@ -61,7 +61,6 @@ export function renderDependenciesSection(ctx: CardSectionContext): HTMLElement 
 
   if (ctx.editable) {
     const toggle = h("button", {
-      type: "button",
       class: "dep-add quiet-button",
       "aria-expanded": String(pickerOpen),
       "data-focus-key": "deps:toggle",
@@ -110,15 +109,9 @@ function renderBlockerRow(ctx: CardSectionContext, card: Card, b: { cardId: stri
     );
   }
   if (ctx.editable) {
-    const remove = h("button", {
-      type: "button",
-      class: "dep-remove remove-button",
-      "aria-label": `Remove blocker ${card.title}`,
-      "data-focus-key": `deps:remove:${b.cardId}`,
-    }, "Remove");
-    remove.addEventListener("click", () => {
+    const remove = textButton("Remove", "dep-remove remove-button", () => {
       void changes.send(ctx, T_DEPENDENCY_REMOVED, { cardId: ctx.cardId, blockedBy: b.cardId });
-    });
+    }, `deps:remove:${b.cardId}`, `Remove blocker ${card.title}`);
     li.append(remove);
   }
   return li;
@@ -127,16 +120,11 @@ function renderBlockerRow(ctx: CardSectionContext, card: Card, b: { cardId: stri
 // cardButton renders the button that opens another card's panel; focus returns to it.
 function cardButton(ctx: CardSectionContext, cardId: string, cls: string): HTMLButtonElement {
   const card = ctx.state.cards[cardId];
-  const btn = h("button", {
-    type: "button",
-    class: `dep-card ${cls}`,
-    "data-focus-key": `deps:card:${cardId}`,
-  }, card?.title ?? "Unknown card");
-  btn.addEventListener("click", () => {
+  const btn = textButton(card?.title ?? "Unknown card", `dep-card ${cls}`, () => {
     // The related card opens with this panel's callbacks, so a deleted card is still reported and
     // "Manage labels" still works (P2-FIX-06). The focus target is resolved at close (P2-FIX-04a).
     openRelatedCard(ctx.session, cardId);
-  });
+  }, `deps:card:${cardId}`);
   return btn as HTMLButtonElement;
 }
 
@@ -192,8 +180,7 @@ function renderPicker(ctx: CardSectionContext): HTMLElement {
     paint();
     listbox.scrollTop = 0; // and shows its first match
   });
-  input.addEventListener("keydown", (ev) => {
-    const ke = ev as KeyboardEvent;
+  input.addEventListener("keydown", (ke: KeyboardEvent) => {
     if (ke.key === "ArrowDown" || ke.key === "ArrowUp") {
       ke.preventDefault();
       stepActive(ctx, matches, ke.key === "ArrowDown" ? 1 : -1);

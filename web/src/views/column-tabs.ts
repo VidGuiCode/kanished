@@ -52,7 +52,7 @@ export function renderColumnTabs(
   const countOf = (columnId: string): number => o.counts?.[columnId] ?? cardsIn(columnId);
 
   for (const col of state.columns) {
-    const b = h("button", { type: "button", class: "column-tab", "data-column-id": col.columnId, "data-focus-key": `column-tab:${col.columnId}` });
+    const b = h("button", { class: "column-tab", "data-column-id": col.columnId, "data-focus-key": `column-tab:${col.columnId}` });
     // The name and the count are two parts (P2-FIX-33): a long name is cut with an ellipsis by
     // CSS and the count stays in view. The text of the button is still "<name> (<count>)", so the
     // whole name is its accessible name.

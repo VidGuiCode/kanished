@@ -7,7 +7,7 @@
 // once, through the page's live region (ui/announce.ts); the toast is no live region itself. It
 // lives on document.body above every panel, and a drawer never makes it inert (ui/drawer.ts).
 import { announce, announceAlert } from "./announce";
-import { h } from "./dom";
+import { h, textButton } from "./dom";
 import { leave } from "./motion";
 
 export type ToastOpts = {
@@ -61,8 +61,7 @@ export function showToast(opts: ToastOpts): () => void {
   };
   if (opts.action !== undefined) {
     const action = opts.action;
-    const button = h("button", { type: "button", class: "toast-action" }, action.label);
-    button.addEventListener("click", () => {
+    const button = textButton(action.label, "toast-action", () => {
       entry.close();
       action.onSelect();
     });
