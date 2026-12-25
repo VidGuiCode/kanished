@@ -548,9 +548,9 @@ hold for every request.
 | Request | Body → Response |
 |---|---|
 | `POST /ai-connection` | `{room, roomSecret, connectionId, tokenHash, wrapped, mine, list}` → `201 {"version":1}` |
-| `GET /ai-connection` | → `{connectionId, version, mine, list, lastUsedDay}` (`YYYY-MM-DD`, or `null` when no AI app used it yet) |
+| `GET /ai-connection` | → `{connectionId, version, mine, list, lastUsedDay, signedIn}` (`YYYY-MM-DD`, or `null` when no AI app used it yet; `signedIn`: the connection has a sign-in, §12, which an app gets with its first tokens) |
 | `PUT /ai-connection` | `{ifVersion, list}` → `200 {version}` |
-| `POST /ai-connection/token` | `{ifVersion, tokenHash, wrapped, mine, list}` → `200 {version}`; the old token stops at once |
+| `POST /ai-connection/token` | `{ifVersion, tokenHash, wrapped, mine, list}` → `200 {version}`; the old token stops at once, and a sign-in with it: its key is deleted |
 | `POST /ai-connection/secret` | `{ifVersion, newAuthHash, mine}` → `200 {version}`; the old `auth` stops at once |
 | `DELETE /ai-connection`, optional `?ifVersion=<version>` | → `204`; with `ifVersion` only that version (§6.6) |
 
@@ -1068,6 +1068,15 @@ idempotent: browsers that merge the same lists in any order end with the same on
 - **Removing a board from the browser** ends no access. So the question before it names the connected AI apps that
   have the board in `known`, and says to end that first. Reading an app takes the boards whose token has ended out
   of `known`.
+- **Apps and boards with the same name:** the page and the sign-in page show when each app was connected (`at`). A name
+  that another connection in this browser has already is proposed with ` 2`, ` 3` and so on. Boards with the same name have
+  the time this browser last opened them and their id beside the name, also in a sentence that names them; `list_boards`
+  (§11) names the same id. A member whose name another agent of the board has too is shown with the kind of its token and
+  the time it was made, as in "Active tokens", and with the first 4 characters of its token id when that is the same too.
+- **An app without a sign-in:** `signedIn` is false when the app never fetched its tokens and also when its sign-in has
+  ended. It is false for a moment after every consent too: the app fetches its tokens only then. The page says one
+  sentence that is true for all three. While nobody is signed in it reads the app again after 2, 5, 10, 20, 40 and 62 s,
+  because a code lives 60 s, and whenever the person comes back to the page.
 - **What the page says:** a board counts as closed only when its token is not in the room's token list. When
   the answer to a change got lost, the page says that it does not know what the app may do, and it reads the
   rights again after 2 minutes, because the lost request can arrive after a newer one. After a failure the
@@ -1083,7 +1092,8 @@ idempotent: browsers that merge the same lists in any order end with the same on
   as such. **Known** are exactly `https://claude.ai/api/mcp/auth_callback`,
   `https://chatgpt.com/connector_platform_oauth_redirect`, `https://chatgpt.com/connector/oauth/<id>` (one part of
   `[A-Za-z0-9_-]`), and `localhost`, `127.0.0.1` and `[::1]`. Every other address gets a warning and a second
-  question before anything is made. An address with a scheme of its own is shown as "an app on this device
+  question before anything is made. On `claude.ai` and `chatgpt.com` with another path the page shows the whole address and
+  says that the path is what it does not know. An address with a scheme of its own is shown as "an app on this device
   (`com.example.app:`)" and named by the scheme with its colon, so that `claude.ai:` does not look like the
   website. An address that this browser cannot open is a link that does not work.
 - **Leaving:** the page goes to the return address by itself in three cases: after a **Connect**, which the person
@@ -1093,21 +1103,24 @@ idempotent: browsers that merge the same lists in any order end with the same on
   case there is a button "Back to `<host>`": anybody can register an app, and a link to Kanished must not become a way
   to any website. It leaves with `location.replace`, so that Back does not show the page again.
 - **Connect:** make the AI connection (above) with the return address as `u`. A known app is saved under the name it
-  gives itself, every other one under its host, because all members of the boards see that name. A host of more than
+  gives itself, every other one under its host, because all members of the boards see that name; on the two known
+  websites with an unknown path the name is "Unknown app on `<host>`". A host of more than
   40 characters is saved as `…` and its last 39 characters, because its domain stands at the end. The scheme of an app
   with an address scheme of its own keeps its beginning: over 40 characters it is its first 38 and `…:`. Then sync once
   more, at most 3 s, so that the person's other browsers can manage the app, and then send the consent. `T` stays in
   a variable of the page until the answer is there. The step for `T` (above) ends only then: when the tab closes
-  before, the API tokens page says that the sign-in was not finished.
+  before, the API tokens page says that nobody is signed in.
 - **A consent that fails** (no answer, `429`, `5xx`) is tried again alone, with the same connection and the same
   `T`. Every other refusal stays, so the connection is taken back. **Cancel** after a failed consent disconnects the
   app too, syncs once more (at most 3 s, so that the person's other browsers do not keep the app), sends `deny`, and
   names what it could not end. That is only what this page opened: a board that another app left open is not named
   here. A `deny` without an answer, or with `429` or `5xx`, is offered again alone.
 - **The same boards again:** when connections with this return address have open boards, the page offers each of
-  them with its boards, the newest first, and one press gives that connection a new token (above) and sends the
+  them with its name and its boards, the newest first, and one press gives that connection a new token (above) and sends the
   consent. "Choose boards" is always there too. It is never offered for a program on this device or an address with a
-  scheme of its own, because such an address does not say which program it is. When the new token is made and the consent is given up, the earlier sign-in has
+  scheme of its own, because such an address does not say which program it is. When a program on this device asks with the name of an
+  app that is on the list of connected apps already, the page says so, with the time of connecting and where to disconnect
+  it. That is true too when that sign-in was never finished. When the new token is made and the consent is given up, the earlier sign-in has
   ended, and the page says so. When the answer about the new token got lost, the page says that it may have ended.
 
 **Personal code (P3-20, P3-21)**

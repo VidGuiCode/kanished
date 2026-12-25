@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
+- Codex has its own steps on the API tokens page: for signing in, for the local bridge and for a token (P3-FIX-10).
 - End-to-end tests of the MCP bridge, the `/mcp` endpoint and the sign-in of AI apps, with a search of all files, all logs and everything the bridge sends for content and secrets (P3-09)
 - claude.ai can connect: add `https://<your server>/mcp` there as a custom connector, and a page of Kanished asks which boards it may use and what it may do on each. The page shows the address the access goes to, warns about every address that Kanished does not know and asks a second time there. When the same app signs in again, one press gives it the boards it had. The app stands on the API tokens page like the others, with where it signed in from; a sign-in that was not finished is named there. The button for apps with a token is now called "Connect with a token", with the steps for claude.ai beside it (P3-08c).
 - Second part of the sign-in for claude.ai and other web AI apps: with the consent of a person an app gets an access token for one hour and a refresh token, and `/mcp` takes the access token. The server stores neither, nor a hash of them. Each AI connection has one sign-in, which ends at once when you disconnect the app, give the connection a new token or sign in again, and also when an old refresh token comes back that someone may have copied. The server upgrades `instance.db` at its first start; an older version of Kanished cannot open the file after that (P3-08b).
@@ -153,6 +154,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MCP bridge: kanished mcp --token runs the board tools locally over stdio; the server never sees the room key (P3-06)
 
 ### Changed
+- The API tokens page is easier to follow: it asks which AI app you want to connect and then shows only the steps for that one, the simplest way first. claude.ai and ChatGPT need an address, Claude Code and Codex can sign in without a token too, and the private way over the bridge, where the server never reads the board, stands beside them. The page still says before anything is connected what the server can read (P3-FIX-10).
+- A connected AI app stands once on the API tokens page, with the day and time of connecting, and ends with "Disconnect" everywhere. A second connection of the same app gets a name of its own, and the sign-in page of a program on your computer says when an app of that name is on your list already (P3-FIX-10).
 - Clearer answers of the MCP tools: who can change a read-only token, what helps when a column is full, that a changed card or a blocker is archived, and what it means when `get_board` names no date, assignee or blocker for a card (P3-FIX-07).
 - The web app is about 5 KB smaller to load and works as before: rules that stood in several places have one, and code and styles that nothing needed are gone (P3-FIX-08)
 - Before you connect an AI app the page also says that whoever runs the server could change what it keeps (P3-FIX-06)
@@ -243,6 +246,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A new room whose server cannot be reached says that, and no longer that something is wrong with the data (P3-FIX-09)
 - A name or a title of only invisible characters is refused like an empty one (P3-FIX-09)
 - A screen reader hears once that the connection is back, also when another message follows at once, and an old message no longer stays behind for it (P3-FIX-09)
+- The setup lines for the bridge say for which folder they work and what to do when a board is connected there already. Claude Code keeps the old board then, and the page did not say so (P3-FIX-10).
+- Boards with the same name are told apart, by the time you last opened them and their id, wherever you give an AI app access or look at it. Two agents of the same name on a board show their kind and since when they are there, in People and in the Assign list (P3-FIX-10).
+- An AI app that never finished signing in is no longer shown as signed in, and the page shows by itself when the sign-in is done (P3-FIX-10).
+- The sign-in page shows the whole address when it knows the website but not the address on it, and such an app is not saved under the plain name of the real one (P3-FIX-10).
+- When you give a board back to an AI app, the page says that the app is a new member there and that its cards must be assigned again (P3-FIX-10).
 - AI agents see which other agents were revoked: the tools write "(revoked)" behind the name, list these agents last and refuse to assign a card to one. A name that a living and a revoked agent share means the living one. An older server does not say who was revoked, then nobody is marked (P3-FIX-07).
 - An AI app whose access to a board was closed and opened again hears from `next_task` about the open cards of its earlier self and can offer to take them over. Without a task the answer says which agent it looked for and that cards of people are not included (P3-FIX-07).
 - `kanished mcp` starts also when its token was revoked, the server cannot be reached or its certificate is not trusted, and every tool answers with the reason. Until now AI programs showed only "Connection closed". A server that was away is tried again at the next call (P3-FIX-07).

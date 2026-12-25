@@ -1,4 +1,4 @@
-// ai-access.spec.ts (P3-19): "Claude and other web apps" on the API tokens page against the real
+// ai-access.spec.ts (P3-19): the AI apps on the API tokens page against the real
 // server. An AI app is connected in the browser and used the way an app does it: with requests to
 // /mcp that hold nothing but the token that was shown once.
 //
@@ -8,7 +8,7 @@ import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import { b64u } from "../src/crypto/b64u";
 import { parseAiToken } from "../src/crypto/ai";
-import { addCard, aiRow, baseUrl, boxOf, collectRequests, connectAiApp, createRoom, mark, newAiToken, openAndJoin, roomMenu, waitForStoredChanges } from "./helpers";
+import { addCard, aiRow, baseUrl, boxOf, collectRequests, connectAiApp, createRoom, mark, newAiToken, openAndJoin, openWay, roomMenu, waitForStoredChanges } from "./helpers";
 
 const T = 10_000;
 
@@ -54,7 +54,7 @@ async function twoBoards(page: Page): Promise<{ alpha: string; beta: string; bet
 
 const card = (page: Page) => page.locator(".ai-app");
 
-test.describe("Claude and other web apps (P3-19)", () => {
+test.describe("AI apps (P3-19)", () => {
   test("connect, use, add a board, change rights, remove it, new token, disconnect", async ({ page }) => {
     test.setTimeout(60_000);
     const requests = collectRequests(page);
@@ -67,6 +67,7 @@ test.describe("Claude and other web apps (P3-19)", () => {
     await expect(page.locator(".ai-access .state-empty")).toHaveText("No AI app is connected in this browser.");
 
     // Nothing is chosen in advance.
+    await openWay(page, "With a token");
     await page.click(".ai-connect");
     await expect(page.locator(".ai-form select")).toHaveCount(2);
     for (const select of await page.locator(".ai-form select").all()) await expect(select).toHaveValue("none");
@@ -81,7 +82,7 @@ test.describe("Claude and other web apps (P3-19)", () => {
     expect(token).toMatch(/^kan_ai_[A-Za-z0-9_-]{43}$/);
     await expect(page.locator(".ai-trade-off")).toBeHidden();
     await expect(page.locator(".token-address")).toHaveValue(`${baseUrl()}/mcp`);
-    await expect(page.locator(".token-snippet-text").first()).toHaveText(
+    await expect(page.locator(".token-once .token-snippet-text")).toHaveText(
       `claude mcp add --scope user --transport http kanished-web ${baseUrl()}/mcp --header "Authorization: Bearer ${token}"`,
     );
     await page.click(".token-done");
@@ -119,9 +120,9 @@ test.describe("Claude and other web apps (P3-19)", () => {
     const now = await callTool(token, "create_card", { board: alpha, title: `Yes ${mark()}`, column: "To do" });
     expect(now, now.text).toMatchObject({ failed: false });
 
-    // Remove it again.
+    // Remove it again. The row says what that means for the cards when it comes back (P3-FIX-10).
     await aiRow(card(page), alpha).locator("select").selectOption("none");
-    await expect(aiRow(card(page), alpha).locator(".ai-row-note")).toHaveText("Saved");
+    await expect(aiRow(card(page), alpha).locator(".ai-row-note")).toHaveText("Saved. An app that gets a board back is a new member there: assign its cards again.");
     await expect(card(page).locator(".ai-warning")).toBeHidden();
     expect((await callTool(token, "get_board", { board: alpha })).failed).toBe(true);
     expect((await callTool(token, "get_board", { board: beta })).text).toContain(title);
@@ -132,7 +133,7 @@ test.describe("Claude and other web apps (P3-19)", () => {
     await page.locator(".dialog .dialog-confirm").click();
     const second = await newAiToken(page);
     expect(second).not.toBe(token);
-    await expect(page.locator(".token-snippet-steps li").first()).toHaveText("Remove the old entry: claude mcp remove kanished-web");
+    await expect(page.locator(".token-once .token-snippet-steps li").first()).toHaveText("Remove the old entry: claude mcp remove kanished-web");
     await page.click(".token-done");
     expect((await callTool(token, "list_boards")).status).toBe(401);
     expect((await callTool(second, "get_board")).text).toContain(title);
@@ -181,6 +182,7 @@ test.describe("Claude and other web apps (P3-19)", () => {
     const { alpha } = await twoBoards(page);
     // The last request fails: everything made before is taken back.
     await page.route("**/api/v1/ai-connection", (route) => route.fulfill({ status: 507, json: { error: { code: "storage_full", message: "full" } } }));
+    await openWay(page, "With a token");
     await page.click(".ai-connect");
     await page.locator(".ai-others > summary").click();
     await aiRow(page.locator(".ai-form"), "This board").locator("select").selectOption("read");
@@ -196,7 +198,7 @@ test.describe("Claude and other web apps (P3-19)", () => {
     await expect(page.locator(".ai-left > p").first()).toContainText("may still be open to an AI app", { timeout: T });
     await expect(page.locator(".ai-left > p").first()).toContainText(alpha);
     await page.locator(".ai-left-retry").click();
-    await expect(page.locator(".ai-left-problem")).toHaveText("That did not work. Try again, or revoke the token on that board.", { timeout: T });
+    await expect(page.locator(".ai-left-problem")).toHaveText("That did not work. Try again, or disconnect the app on that board.", { timeout: T });
     await page.unrouteAll();
     await page.locator(".ai-left-retry").click();
     await expect(page.locator(".ai-left")).toHaveCount(0, { timeout: T });
@@ -232,12 +234,13 @@ test.describe("Claude and other web apps (P3-19)", () => {
     const member = await ctx.newPage();
     await openAndJoin(member, edit, `Mem ${mark()}`);
     await roomMenu(member, "tokens");
-    await expect(member.locator(".ai-connect")).toBeDisabled();
-    await expect(member.locator(".ai-start-note").first()).toHaveText("Only the owner can allow this");
+    await expect(member.locator(".ai-start-note")).toHaveText("Only the owner of this board can connect claude.ai, ChatGPT and other web apps.");
+    await expect(member.locator(".ai-access input")).toHaveCount(3);
     // A member who owns another board can connect that one; this one stays disabled.
     await createRoom(member, { roomName: `Own ${mark()}` });
     await waitForStoredChanges(member);
     await roomMenu(member, "tokens");
+    await openWay(member, "With a token");
     await member.click(".ai-connect");
     await member.locator(".ai-others > summary").click();
     const row = aiRow(member.locator(".ai-form"), `Shared ${mark()}`);
@@ -269,7 +272,14 @@ test.describe("Claude and other web apps (P3-19)", () => {
     await waitForStoredChanges(page);
     await roomMenu(page, "tokens");
     await expect(page.locator(".tokens-title")).toBeFocused();
-    await page.locator(".ai-connect").focus();
+    await page.getByRole("radio", { name: "Claude Code" }).focus();
+    await page.keyboard.press("Space");
+    // Sign in and Private stand before it.
+    const summary = page.locator(".ai-ways summary", { hasText: "With a token" });
+    await summary.focus();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Tab");
+    await expect(page.locator(".ai-connect")).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(page.locator(".ai-form .token-form-title")).toBeFocused();
     await page.keyboard.press("Tab");
@@ -298,7 +308,7 @@ test.describe("Claude and other web apps (P3-19)", () => {
     await expect(select).toHaveValue("edit");
     await expect(page.locator(".ai-app .ai-row-note")).toHaveText("Saved");
     await expect(select).toBeFocused();
-    await page.getByRole("button", { name: "Disconnect Claude" }).focus();
+    await page.getByRole("button", { name: "Disconnect Claude Code" }).focus();
     await page.keyboard.press("Enter");
     await page.keyboard.press("Tab");
     await page.keyboard.press("Enter");
@@ -323,7 +333,7 @@ test.describe("Claude and other web apps (P3-19)", () => {
               if (b.getBoundingClientRect().right > inside) out.push(`${b.className} stands out of ${card.className}`);
             }
           }
-          for (const el of document.querySelectorAll<HTMLElement>(".ai-access button, .ai-access select, .ai-access input, .ai-access summary")) {
+          for (const el of document.querySelectorAll<HTMLElement>(".ai-access button, .ai-access select, .ai-access input:not([type=radio]), .ai-access .token-option, .ai-access summary")) {
             const r = el.getBoundingClientRect();
             if (r.width === 0) continue;
             if (r.height < 44 || r.width < 44 || r.left < 0 || r.right > 360.5) out.push(`${el.className || el.tagName}: ${Math.round(r.left)} ${Math.round(r.width)}x${Math.round(r.height)}`);
@@ -340,6 +350,8 @@ test.describe("Claude and other web apps (P3-19)", () => {
       const bar = await boxOf(page.locator(".board-header"));
       expect(top, title).toBeGreaterThanOrEqual(bar.y + bar.height);
     };
+    await fits();
+    await openWay(page, "With a token");
     await fits();
     await page.click(".ai-connect");
     await belowBar(".ai-form .token-form-title");
@@ -359,9 +371,8 @@ test.describe("Claude and other web apps (P3-19)", () => {
     await page.click(".ai-submit");
     await newAiToken(page);
     await belowBar(".token-once-title");
-    await page.locator(".token-snippet > summary").nth(1).click();
     await fits();
-    const text = await boxOf(page.locator(".token-snippet-text").first());
+    const text = await boxOf(page.locator(".token-once .token-snippet-text"));
     expect(text.x + text.width).toBeLessThanOrEqual(360.5);
     await page.click(".token-done");
     await belowBar(".ai-title");
@@ -385,7 +396,7 @@ test.describe("Claude and other web apps (P3-19)", () => {
       localStorage.setItem("kanished.ai.v1", JSON.stringify(store));
     });
     await page.reload();
-    await expect(card(page).locator(".ai-app-line").first()).toContainText("Signed in from aaaa", { timeout: T });
+    await expect(card(page).locator(".ai-app-line").first()).toContainText("aaaa", { timeout: T });
     await fits();
     // Its name also stands in the question before a board leaves the browser.
     await page.goto(baseUrl());

@@ -6,7 +6,7 @@ import { expect, test } from "@playwright/test";
 import type { Browser, BrowserContext, Page } from "@playwright/test";
 import { b64u } from "../src/crypto/b64u";
 import { parseToken } from "../src/crypto/token";
-import { addCard, baseUrl, boxOf, card, checklistMenu, createRoom, linksOf, mark, openAndJoin, openBoard, recordSecrets, roomMenu, waitForStoredChanges } from "./helpers";
+import { addCard, baseUrl, boxOf, card, checklistMenu, createRoom, linksOf, mark, openAndJoin, openBoard, openWay, recordSecrets, roomMenu, waitForStoredChanges } from "./helpers";
 
 const T = 5000;
 const NOT_KEPT = "This browser does not keep this room. Save the owner key now, or you can lose the room.";
@@ -296,6 +296,7 @@ test("Activity says who added an AI agent, and not that the person joined again"
   await createRoom(page, { roomName: `Agents ${mark()}`, displayName: "Ana" });
   await roomMenu(page, "tokens");
   const name = `Helper ${mark()}`;
+  await openWay(page, "Private");
   await page.fill(".token-name-input", name);
   await page.click(".token-create");
   const file = process.env.KANISHED_E2E_SECRETS;

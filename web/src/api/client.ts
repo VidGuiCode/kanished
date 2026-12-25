@@ -109,13 +109,14 @@ export interface TokenInfo {
 
 // AiConnectionInfo is the body of GET /api/v1/ai-connection (PROTOCOL.md §6.4): the sealed list of one
 // AI connection and the owner's sealed copy of its key. lastUsedDay is "YYYY-MM-DD", or null when no
-// AI app used the connection yet.
+// AI app used the connection yet. signedIn: an AI app is signed in at the connection.
 export type AiConnectionInfo = {
   connectionId: string;
   version: number;
   mine: string;
   list: string;
   lastUsedDay: string | null;
+  signedIn: boolean;
 };
 
 // PostEventResult is the answer of POST /api/v1/rooms/{id}/events; existed is true for the 200
@@ -201,6 +202,7 @@ const isAiConnectionInfo = shape<AiConnectionInfo>({
   mine: isBlob,
   list: isBlob,
   lastUsedDay: orNull(isCalendarDate),
+  signedIn: isBool,
 });
 
 // Version is the answer to every write of a sealed record.

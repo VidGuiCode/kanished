@@ -1,7 +1,7 @@
-// "Claude and other web apps" (P3-19, FR-TOKEN-01/02/05/08): the first part of the API tokens page.
-// One AI app gets one token and works on the boards the person opens to it, here or on any other
-// board of theirs. The part has three faces, one at a time: the connected apps, the form that
-// connects one, and a new token, which is shown once.
+// The AI apps (P3-19, FR-TOKEN-01/02/05/08): the first part of the API tokens page. It begins with the question which
+// app to connect (views/ai-ways.ts); the connected ones follow. An AI app signs in or gets one token, and works on
+// the boards the person opens to it, here or on any other board of theirs. The part has three faces, one at a time:
+// the question with the connected apps, the form that connects one with a token, and a new token, shown once.
 //
 // All work is done by device/ai.ts, which never throws: a result is ok or has a text, and names the
 // boards that may still be open. A change of one board is sent at once and shown in its own row, so
@@ -16,6 +16,7 @@ import {
   disconnectAiApp,
   finishAiSteps,
   forgetAiLeft,
+  freeName,
   hasAiSteps,
   LANDED_MS,
   listAiApps,
@@ -28,7 +29,7 @@ import {
   setAiRights,
   watchAiApps,
 } from "../device/ai";
-import type { AiApp, AiAppBoard, AiFailure, AiLeft, AiResult } from "../device/ai";
+import type { AiApp, AiAppBoard, AiAppState, AiFailure, AiLeft, AiResult } from "../device/ai";
 import { codeState, watchMyBoards } from "../device/my-boards";
 import { MAX_MEMBER_NAME } from "../model/types";
 import { codePoints, trimName } from "../model/validate";
@@ -38,29 +39,32 @@ import { confirmDialog } from "../ui/dialog";
 import { clear, h, textButton } from "../ui/dom";
 import { fieldError } from "../ui/field-error";
 import { captureFocus, nothingFocused, restoreFocus } from "../ui/focus-keep";
-import { onEnter } from "../ui/keys";
+import { onEnter, onEscape } from "../ui/keys";
 import { inlineError, renderEmpty, renderLoading } from "../ui/states";
+import { formatDateTime } from "../ui/time";
 import { aiAddress, aiSnippets } from "./snippets";
+import type { AiKind } from "./snippets";
+import { renderAiWays } from "./ai-ways";
 import { askerOf } from "./ai-asker";
-import { AI_OWNER_ONLY, AI_TRADE_OFF, aiRooms, boardNames, boardPicker, choiceOf, connectForm, lastUsedText } from "./ai-boards";
+import { AI_TRADE_OFF, aiRooms, boardNames, boardPicker, choiceOf, connectForm, lastUsedText } from "./ai-boards";
 import type { Board, Choice, Row } from "./ai-boards";
 import { renderTokenOnce } from "./token-once";
 import type { TokenOnce } from "./token-once";
 
-export const AI_WORKS_WITH = "Works with Claude Code and other AI apps.";
 export const AI_DISCONNECT_HINT = "Removing Kanished in the AI app does not end access here. Disconnect it here too.";
 export const AI_NAME_ERROR = "Give the AI app a name (up to 40 characters).";
 export const AI_NONE = "No AI app is connected in this browser.";
-export const AI_ELSEWHERE = "To end the access of an app from another device, revoke it under “Active tokens”.";
+export const AI_ELSEWHERE = "To end the access of an app from another device, disconnect it under “Active tokens”.";
 export const AI_REMOVE =
   "This ends its access only to the boards that this browser knows of. It may go on working if another browser manages it now.";
-export const AI_END_HERE = "End it here, or open that board and revoke the token under “Active tokens”.";
+export const AI_END_HERE = "End it here, or open that board and disconnect the app under “Active tokens”.";
 export const AI_END_THERE =
-  "This browser can't end it: open that board with its join link or owner link, then API tokens, and revoke the token under “Active tokens”.";
-export const AI_NOT_ENDED = "That did not work. Try again, or revoke the token on that board.";
-// The steps for claude.ai stand beside the button: whoever pressed it first would make a connection that nobody uses.
-export const AI_CLAUDE = ["claude.ai: do not use the button. In claude.ai open Settings, Connectors, Add custom connector, and enter ", ". Then choose the boards on the page that opens. Your server must be reachable from the internet over https."];
-export const AI_UNFINISHED = "The sign-in was not finished. Start it again in the AI app, or disconnect it here.";
+  "This browser can't end it: open that board with its join link or owner link, then API tokens, and disconnect the app under “Active tokens”.";
+export const AI_NOT_ENDED = "That did not work. Try again, or disconnect the app on that board.";
+// True while the app is still fetching its tokens, when it never did, and when its sign-in has ended.
+export const AI_NOT_SIGNED_IN = "Nobody is signed in now. If you just connected it, wait a minute. Otherwise start again in the AI app, or disconnect it here.";
+// Every opening of a board makes a new token, whose member is a new one (PROTOCOL.md §9.1).
+export const AI_NEW_MEMBER = "Saved. An app that gets a board back is a new member there: assign its cards again.";
 export const AI_UNSEEN = "The last new token was never shown. Make another one.";
 
 const SAVED_MS = 2000;
@@ -74,17 +78,19 @@ export interface AiAccessView {
   giveUp(): void; // the person leaves without the token
   refresh(): void; // the tokens of this board changed
   setListed(web: boolean): void; // whether "Active tokens" lists a web AI app
+  kind(): AiKind; // the app the person wants to connect
+  lock(on: boolean): void; // a local token is on screen or being made
   close(): void;
 }
 
 let viewSeq = 0;
 
 // renderAiAccess builds the part. onStep says when a step (the form or a token) wants the page for
-// itself; onChanged says that tokens of this board may have changed; onCode opens the page of the personal
-// code. api is a testing seam.
+// itself; onChanged says that tokens of this board may have changed, onRead that an app was read (appTokens); onCode
+// opens the page of the personal code. local makes a token for the bridge. api is a testing seam.
 export function renderAiAccess(
   session: RoomSession,
-  o: { onStep: (active: boolean) => void; onChanged: () => void; onCode?: () => void; api?: ApiClient },
+  o: { onStep: (active: boolean) => void; onChanged: () => void; onRead?: () => void; onCode?: () => void; local: HTMLElement; api?: ApiClient },
 ): AiAccessView {
   const api = o.api ?? new Client();
   const id = `ai-${++viewSeq}`;
@@ -94,27 +100,21 @@ export function renderAiAccess(
   let listed = false;
   let once: TokenOnce | null = null;
   const cards = new Map<string, Card>();
-  const timers = new Set<ReturnType<typeof setTimeout>>();
+  const timers: ReturnType<typeof setTimeout>[] = [];
   const after = (ms: number, work: () => void): void => {
-    const timer = setTimeout(() => {
-      timers.delete(timer);
-      if (!closed) work();
-    }, ms);
-    timers.add(timer);
+    timers.push(setTimeout(work, ms));
   };
 
-  const title = h("h3", { id: `${id}-title`, class: "ai-title", tabindex: "-1" }, "Claude and other web apps");
+  const title = h("h3", { class: "ai-title", tabindex: "-1" }, "Connected apps");
   const leftSlot = h("div", "ai-left-slot");
   const listSlot = h("div", "ai-list-slot");
-  const start = textButton("Connect with a token", "ai-connect", () => openForm());
+  const start = textButton("Connect with a token", "ai-connect secondary-button", () => openForm());
   const mayConnect = aiRooms(session.roomId).some(mayAllow);
-  const startNote = h("p", { id: `${id}-start`, class: "hint ai-start-note" });
-  const home = h("div", "ai-home", listSlot, h("div", "ai-start", start, startNote,
-    // The way through claude.ai needs a board of the person's own too.
-    mayConnect && h("p", "hint ai-start-note", AI_CLAUDE[0], h("code", {}, aiAddress(location.origin)), AI_CLAUDE[1])));
+  const ways = renderAiWays(id, mayConnect, o.local, start);
+  const home = h("div", "ai-home", ways.el, title, listSlot);
   const stepSlot = h("div", "ai-step");
   const tradeOff = h("p", "ai-trade-off", AI_TRADE_OFF);
-  const el = h("section", { class: "ai-access", "aria-labelledby": title.id }, title, tradeOff, leftSlot, home, stepSlot);
+  const el = h("div", "ai-access", mayConnect && tradeOff, leftSlot, home, stepSlot);
 
   // ---- Steps: the form, and the token ------------------------------------------------------------
 
@@ -137,7 +137,7 @@ export function renderAiAccess(
   function setMaking(on: boolean): void {
     making = on;
     if (on) givenUp = false;
-    start.disabled = on || !mayConnect;
+    start.disabled = on;
     for (const card of cards.values()) card.lock();
   }
 
@@ -149,12 +149,11 @@ export function renderAiAccess(
       lead: again
         ? `The old token of “${app.name}” does not work any more. The new one is shown only once: give it to that app.`
         : `Give it to “${app.name}”. It is shown only once, and anyone with it can use the boards you chose.`,
-      snippets: aiSnippets(token, location.origin, again),
+      snippets: aiSnippets(token, location.origin, again, again ? "web" : ways.kind()),
       level: "h4",
       onDone: () => {
         endStep();
         title.focus();
-        announce("The token is hidden. It is not shown again.");
       },
     });
     showStep(once.el);
@@ -165,10 +164,12 @@ export function renderAiAccess(
   // openForm shows the form that connects an AI app.
   function openForm(): void {
     const apps = listAiApps();
-    const taken = apps.ok && apps.apps.some((a) => a.name === "Claude");
-    const heading = h("h4", { id: `${id}-form`, class: "token-form-title", tabindex: "-1" }, "Connect an AI app");
+    // The members count too: another person can have connected the same app (People and Assign show the names).
+    const taken = [...(apps.ok ? apps.apps : []), ...Object.values(session.state.members)].map((x) => x.name);
+    const kind = ways.kind();
+    const heading = h("h4", { id: `${id}-form`, class: "token-form-title", tabindex: "-1" }, "Connect with a token");
     const name = h("input", { type: "text", id: `${id}-name`, class: "ai-name", autocomplete: "off" });
-    name.value = taken ? "" : "Claude";
+    name.value = freeName(kind === "code" ? "Claude Code" : kind === "codex" ? "Codex" : "", taken);
     const nameErr = fieldError({ message: "" }, name);
     const typed = (): string => trimName(name.value);
     const back = (): void => {
@@ -205,11 +206,7 @@ export function renderAiAccess(
     });
     onEnter(name, form.submit);
     // Escape closes the form first, the page after it.
-    form.el.addEventListener("keydown", (ev) => {
-      if (ev.key !== "Escape" || ev.defaultPrevented || making) return;
-      ev.preventDefault();
-      back();
-    });
+    onEscape(form.el, back, () => !making);
     showStep(form.el);
     heading.focus();
   }
@@ -234,6 +231,7 @@ export function renderAiAccess(
   interface Card {
     el: HTMLElement;
     show(app: AiApp): void; // reads the app again
+    ask(): Promise<void>; // asks again whether an app is signed in, when none was
     outdated(): boolean; // what it shows may not be true any more
     lock(): void; // New token waits while another token is being made
   }
@@ -243,7 +241,9 @@ export function renderAiAccess(
     const name = first.name === "" ? "AI app" : first.name;
     const { address } = first; // an app that signed in gets a new token only by signing in again
     const heading = h("h4", { id: `${id}-app-${appId}`, class: "ai-app-name" }, name);
-    const used = h("p", "ai-app-used");
+    // The time tells two connections of the same app apart.
+    const connected = `Connected: ${formatDateTime(first.connectedAt)}`;
+    const used = h("p", "ai-app-used", connected);
     const host = askerOf(address)?.at ?? "an app";
     // Whether the sign-in was finished is known only after the app was read.
     const from = address === "" ? null : h("p", "ai-app-line", host);
@@ -289,7 +289,14 @@ export function renderAiAccess(
     let gone = false; // this browser cannot manage the app any more
     let acting = false; // one of the two buttons is at work
     let now = first;
+    let away = false; // no app was signed in when this was read last
+    let waits = 0;
+    const ended = new Set<string>(); // boards that the person closed here: they read what comes with that
 
+    const callEnd = (word: string, label: string): void => {
+      end.textContent = word;
+      end.setAttribute("aria-label", label);
+    };
     const lock = (): void => {
       renew.disabled = acting || making;
       end.disabled = acting;
@@ -322,10 +329,8 @@ export function renderAiAccess(
         runs++;
         reading = false;
         picker = null;
-        used.textContent = "";
         fill(line("Disconnecting is not finished yet."));
-        end.textContent = "Try again";
-        end.setAttribute("aria-label", `Try again: disconnect ${name}`);
+        callEnd("Try again", `Try again: disconnect ${name}`);
         return;
       }
       void load();
@@ -359,22 +364,50 @@ export function renderAiAccess(
       unsure = false;
       const { app } = result;
       if (app.gone) {
+        away = false;
         picker = null;
-        used.textContent = "";
         renew.hidden = true;
-        end.textContent = "Remove";
-        end.setAttribute("aria-label", `Remove ${name}`);
+        callEnd("Remove", `Remove ${name}`);
         fill(line(loadError));
         return;
       }
-      used.textContent = lastUsedText(app.lastUsedDay);
       const opened = picker?.isOpen() ?? false;
       const boards = boardsOf(app.boards.filter((b) => b.status !== "gone"));
+      for (const b of boards) if (ended.has(b.roomId) && b.choice === "none") b.message = AI_NEW_MEMBER;
       const saved = new Map(boards.map((b) => [b.roomId, b.choice]));
       const open = new Set(boards.filter((b) => b.choice !== "none").map((b) => b.roomId));
       picker = boardPicker(id, session.roomId, boards, "open", (row) => void save(row, saved, open), opened);
-      if (from !== null) from.textContent = app.tokenUnseen ? `${host}: ${AI_UNFINISHED}` : `Signed in from ${host}. To sign in again, start in the AI app.`;
+      facts(app);
+      wait();
       fill(picker.el, ...(app.tokenUnseen && from === null ? [line(AI_UNSEEN)] : []));
+      o.onRead?.();
+    }
+
+    function facts(app: AiAppState): void {
+      used.textContent = `${connected} · ${lastUsedText(app.lastUsedDay)}`;
+      if (from === null) return;
+      const said = `Signed in from ${host}. To sign in again, start in the AI app.`;
+      if (away && app.signedIn) announce(said);
+      away = !app.signedIn;
+      from.textContent = app.signedIn ? said : `${host}: ${AI_NOT_SIGNED_IN}`;
+    }
+
+    // An app gets its tokens after this browser knows of it, within the minute that its code lives, and nothing else
+    // tells this page. So ask looks a few times. The rows stay as they are, because the person may be using one.
+    function wait(): void {
+      const turn = ++waits;
+      for (const seconds of [2, 5, 10, 20, 40, 62]) after(seconds * 1000, () => {
+        if (turn === waits) void ask();
+      });
+    }
+    async function ask(): Promise<void> {
+      if (!away || reading || saving > 0) return;
+      const run = ++runs;
+      reading = true; // a change that begins now is followed by reading all again
+      const result = await readAiApp(appId, api);
+      if (closed || run !== runs) return;
+      reading = false;
+      if (result.ok && !result.app.gone) facts(result.app);
     }
 
     // save sends what a row says. A choice that is made while an earlier one is on its way is sent
@@ -437,8 +470,14 @@ export function renderAiAccess(
           break;
         }
         saved.set(roomId, want);
-        if (want === "none") open.delete(roomId);
-        else open.add(roomId);
+        if (want === "none") {
+          open.delete(roomId);
+          ended.add(roomId);
+          done = AI_NEW_MEMBER;
+        } else {
+          open.add(roomId);
+          done = ended.delete(roomId) ? AI_NEW_MEMBER : "Saved";
+        }
       }
       busy.delete(roomId);
       saving--;
@@ -448,7 +487,7 @@ export function renderAiAccess(
       if (done !== "") {
         row.note(done);
         announce(done);
-        after(SAVED_MS, () => {
+        if (done === "Saved") after(SAVED_MS, () => {
           if (!busy.has(roomId) && row.el.querySelector(".ai-row-note")?.textContent === done) row.note("");
         });
       }
@@ -477,7 +516,7 @@ export function renderAiAccess(
       if (button.isConnected && !button.hidden) button.focus();
       else title.focus();
     }
-    return { el: card, show, outdated: () => loadError !== "" || unsure || stale, lock };
+    return { el: card, show, ask, outdated: () => loadError !== "" || unsure || stale, lock };
   }
 
   // ---- The connected apps ------------------------------------------------------------------------
@@ -494,8 +533,6 @@ export function renderAiAccess(
       return;
     }
     const { apps } = result;
-    start.classList.toggle("secondary-button", apps.length > 0); // the one main action until an app is there
-    startNote.textContent = !mayConnect ? AI_OWNER_ONLY : apps.length === 0 ? AI_WORKS_WITH : "";
     for (const known of cards.keys()) if (!apps.some((a) => a.id === known)) cards.delete(known);
     const items = apps.map((app) => {
       const card = cards.get(app.id) ?? appCard(app);
@@ -544,7 +581,11 @@ export function renderAiAccess(
     if (leftSlot.childElementCount > 0) announceAlert("");
   }
 
+  let named = ""; // what the notice says: its words also change with the time, and it speaks only once
   function renderLeft(left: AiLeft[]): void {
+    // Without a join or owner link of a board this browser cannot end it, however often it tries.
+    const can = left.filter((l) => mayEnd(l.roomId));
+    if (named === (named = JSON.stringify([left, can]))) return;
     if (left.length === 0) {
       const lost = leftSlot.contains(document.activeElement);
       hushLeft();
@@ -552,12 +593,9 @@ export function renderAiAccess(
       if (lost) title.focus();
       return;
     }
-    // Without a join or owner link of a board this browser cannot end it, however often it tries.
-    const can = left.filter((l) => mayEnd(l.roomId));
     const say = (boards: AiLeft[], how: string): string =>
       boards.length === 0 ? "" : `${boardNames(boards)} may still be open to an AI app that should not have access. ${how}`;
     const text = `${say(can, AI_END_HERE)} ${say(left.filter((l) => !can.includes(l)), AI_END_THERE)}`.trim();
-    if (leftSlot.querySelector("p")?.textContent === text) return;
     const retry = textButton("End access", "ai-left-retry secondary-button compact-button", () => {
       retry.disabled = true;
       clear(problem);
@@ -590,8 +628,6 @@ export function renderAiAccess(
 
   // ---- Start ---------------------------------------------------------------------------------------
 
-  start.disabled = !mayConnect;
-  start.setAttribute("aria-describedby", startNote.id);
   renderList();
   void finish();
   let reload = false;
@@ -617,6 +653,10 @@ export function renderAiAccess(
     if (hasAiSteps()) void finish();
     else if ([...cards.values()].some((c) => c.outdated())) refresh();
   });
+  // Coming back from the AI app: nothing in this browser changed when it got its tokens. (Leaving asks too: harmless.)
+  const stopLook = listen(document, "visibilitychange", () => {
+    for (const card of cards.values()) void card.ask();
+  });
 
   return {
     el,
@@ -632,6 +672,8 @@ export function renderAiAccess(
       listed = web;
       if (cards.size === 0) renderList();
     },
+    kind: ways.kind,
+    lock: ways.lock,
     close: () => {
       closed = true;
       hushLeft();
@@ -640,8 +682,8 @@ export function renderAiAccess(
       stopWatch();
       stopCode();
       stopOnline();
+      stopLook();
       for (const timer of timers) clearTimeout(timer);
-      timers.clear();
     },
   };
 }

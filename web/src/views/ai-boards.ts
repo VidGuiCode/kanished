@@ -13,7 +13,7 @@ import { h, textButton } from "../ui/dom";
 import type { Child } from "../ui/dom";
 import { fieldError } from "../ui/field-error";
 import { nothingFocused } from "../ui/focus-keep";
-import { formatDate } from "../ui/time";
+import { formatDate, formatRelative } from "../ui/time";
 
 // The trade-off stands on the page before anything is connected (FR-TOKEN-05).
 export const AI_TRADE_OFF =
@@ -45,9 +45,23 @@ export function aiRooms(here?: string): DeviceRoom[] {
 
 export type Board = { roomId: string; name: string; choice: Choice; may: boolean; status: AiAppBoard["status"] | "new"; message?: string };
 
-// boardNames lists boards in a sentence.
-export function boardNames(boards: { name: string }[]): string {
-  return [...new Set(boards.map((b) => `“${b.name === "" ? "Unnamed board" : b.name}”`))].join(", ");
+// boardNames lists boards in a sentence, each once, and tells those of the same name apart.
+export function boardNames(boards: readonly { roomId: string; name: string }[]): string {
+  return [...new Map(boards.map((b) => [b.roomId, b])).values()].map((b) => {
+    const mark = tellApart(b, boards);
+    return `“${b.name || "Unnamed board"}”${mark && ` (${mark})`}`;
+  }).join(", ");
+}
+
+// tellApart returns what tells a board from others with the same name in the list boards or in this browser: when it
+// was opened, as in the list of the start page, and the id that the AI app names (list_boards, PROTOCOL.md §11.1).
+// It is "" when no other board has the name.
+export function tellApart(b: { roomId: string; name: string }, boards: readonly { roomId: string; name: string }[]): string {
+  const plain = (name: string): string => name.trim().toLowerCase();
+  const rooms = aiRooms();
+  if (![...rooms, ...boards].some((x) => x.roomId !== b.roomId && plain(x.name) === plain(b.name))) return "";
+  const at = rooms.find((r) => r.roomId === b.roomId)?.lastOpenedAt ?? 0;
+  return `${at > 0 ? `Opened ${formatRelative(at, Date.now())}, ` : ""}id ${b.roomId}`;
 }
 
 // lastUsedText says when an app was used last. day is "YYYY-MM-DD".
@@ -71,7 +85,7 @@ export interface Row {
 
 // boardRow is one board with its list box. A person who does not own the board can only take the
 // access away, when there is some.
-function boardRow(id: string, here: string | undefined, b: Board, onPick: (row: Row) => void): Row {
+function boardRow(id: string, here: string | undefined, b: Board, mark: string, onPick: (row: Row) => void): Row {
   const rowId = `${id}-${++rowSeq}`;
   const shown = b.roomId === here ? "This board" : b.name === "" ? "Unnamed board" : b.name;
   const select = h("select", { id: rowId, class: "ai-access-select", "data-focus-key": `${id}:${b.roomId}` });
@@ -95,7 +109,7 @@ function boardRow(id: string, here: string | undefined, b: Board, onPick: (row: 
     el: h(
       "div",
       { class: b.may ? "ai-row" : "ai-row is-disabled", "data-room-id": b.roomId },
-      h("label", { class: "ai-row-name", for: rowId }, shown),
+      h("label", { class: "ai-row-name", for: rowId }, shown, mark !== "" && h("span", "ai-row-mark", mark)),
       select,
       note,
     ),
@@ -136,7 +150,7 @@ export function boardPicker(id: string, here: string | undefined, boards: Board[
   const el = h("div", "ai-boards");
   const others = h("div", "fold-body");
   for (const b of boards) {
-    const row = boardRow(id, here, b, (r) => {
+    const row = boardRow(id, here, b, tellApart(b, boards), (r) => {
       update();
       onPick(r);
     });

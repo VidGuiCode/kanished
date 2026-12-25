@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { formatLink } from "../crypto/link";
 import type { AiFailure } from "../device/ai";
-import { saveRoom } from "../device/rooms";
+import { saveRoom, updateRoom } from "../device/rooms";
 import { waitUntil } from "../testutil/wait";
 import { h } from "../ui/dom";
-import { aiRooms, boardNames, connectForm, lastUsedText } from "./ai-boards";
+import { aiRooms, boardNames, connectForm, lastUsedText, tellApart } from "./ai-boards";
 import type { ChosenBoard } from "./ai-boards";
 
 const A = "AAAAAAAAAAAAAAAAAAAAAA";
@@ -93,6 +93,27 @@ describe("the boards", () => {
     // Above the first board, where the focus is: the list can be longer than the screen.
     expect(need(".field-error").nextElementSibling).toBe(need(".ai-boards"));
     expect(document.activeElement).toBe(document.querySelector(".ai-row select"));
+  });
+});
+
+describe("boards of the same name (P3-FIX-10)", () => {
+  const marks = (): (string | undefined)[] => [A, B, C].map((id) => document.querySelector(`.ai-row[data-room-id="${id}"] .ai-row-mark`)?.textContent);
+
+  it("say when they were opened and their id, which the AI app names too; the others do not", async () => {
+    mount();
+    expect(marks()).toEqual([undefined, undefined, undefined]);
+    document.body.replaceChildren();
+    await updateRoom(B, { name: " alpha", lastOpenedAt: Date.now() - 3 * 3_600_000 });
+    mount();
+    expect(marks()).toEqual([expect.stringMatching(new RegExp(`^Opened .+, id ${A}$`)), `Opened 3 h ago, id ${B}`, undefined]);
+    // A screen reader reads it with the name.
+    expect(need(`.ai-row[data-room-id="${B}"] .ai-row-mark`).closest("label")?.htmlFor).toBe(select(B).id);
+  });
+
+  it("a board that is not in this browser has only its id, and is told apart from one that is", () => {
+    const far = { roomId: "ICEiIyQlJicoKSorLC0uLw", name: "Alpha" };
+    expect(tellApart(far, [far])).toBe(`id ${far.roomId}`);
+    expect(tellApart({ ...far, name: "Delta" }, [far])).toBe("");
   });
 });
 
@@ -186,7 +207,14 @@ describe("connectForm", () => {
 
 describe("the texts both pages use", () => {
   it("boardNames names each board once, also one without a name", () => {
-    expect(boardNames([{ name: "Alpha" }, { name: "" }, { name: "Alpha" }])).toBe("“Alpha”, “Unnamed board”");
+    const [alpha, none] = [{ roomId: A, name: "Alpha" }, { roomId: "ICEiIyQlJicoKSorLC0uLw", name: "" }];
+    expect(boardNames([alpha, none, alpha])).toBe("“Alpha”, “Unnamed board”");
+  });
+
+  it("boardNames names two boards of one name as two, each with what tells it apart (P3-FIX-10)", async () => {
+    await updateRoom(B, { name: "Alpha", lastOpenedAt: Date.now() - 3 * 3_600_000 });
+    const text = boardNames([{ roomId: A, name: "Alpha" }, { roomId: B, name: "Alpha" }, { roomId: C, name: "Gamma" }]);
+    expect(text).toMatch(new RegExp(`^“Alpha” \\(Opened .+, id ${A}\\), “Alpha” \\(Opened 3 h ago, id ${B}\\), “Gamma”$`));
   });
 
   it("lastUsedText gives the day, or says that there was none", () => {

@@ -85,19 +85,39 @@ func TestSignInLife(t *testing.T) {
 		t.Errorf("after the use: step %d, day %q, %v", at.Step, used.LastUsedDay, err)
 	}
 
-	// Changes of the connection by its person keep the sign-in: what ends then is up to the wrapped key.
-	next := randomRecord(t, AIConnections, 5500)
-	if _, err := in.ReplaceToken(ctx, hash, 1, next.TokenHash, next.Wrapped, next.Mine, next.List, day0); err != nil {
-		t.Fatal(err)
+	// Its person sees that somebody is signed in, but nothing of the sign-in. A new secret for the person changes
+	// nothing for the app. A new call token ends the sign-in, whose tokens open nothing after it.
+	signedIn := func(hash string) bool {
+		t.Helper()
+		rec, err := in.Record(ctx, AIConnections, hash, day0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rec.SignedIn
 	}
+	next := randomRecord(t, AIConnections, 5500)
 	newHash := randomHash(t)
-	if _, err := in.ReplaceSecret(ctx, hash, 2, newHash, next.Mine, day0); err != nil {
+	if _, err := in.ReplaceSecret(ctx, hash, 1, newHash, next.Mine, day0); err != nil {
 		t.Fatal(err)
 	}
 	wantSignIn(t, in, id, at)
+	if !signedIn(newHash) {
+		t.Error("nobody is signed in after a new secret for the person")
+	}
+	if _, err := in.ReplaceToken(ctx, newHash, 2, next.TokenHash, next.Wrapped, next.Mine, next.List, day0); err != nil {
+		t.Fatal(err)
+	}
+	wantSignIn(t, in, id, SignIn{})
+	if signedIn(newHash) {
+		t.Error("still signed in after a new call token")
+	}
 
+	setSignIn(t, in, id, first)
 	setSignIn(t, in, id, SignIn{})
 	wantSignIn(t, in, id, SignIn{})
+	if signedIn(newHash) {
+		t.Error("still signed in after the end of the sign-in")
+	}
 	setSignIn(t, in, id, first)
 	if err := in.DeleteRecord(ctx, AIConnections, newHash, 0, day0); err != nil {
 		t.Fatal(err)
@@ -249,11 +269,13 @@ func oldInstance(t *testing.T, dir string) map[RecordKind]map[string]Record {
 	return recs
 }
 
-func wantOldRecords(t *testing.T, in *Instance, recs map[RecordKind]map[string]Record) {
+func wantOldRecords(t *testing.T, in *Instance, recs map[RecordKind]map[string]Record, signedIn bool) {
 	t.Helper()
 	for kind, byHash := range recs {
 		for hash, rec := range byHash {
-			wantRecord(t, in, kind, hash, day0, stored(rec))
+			want := stored(rec)
+			want.SignedIn = signedIn && kind == AIConnections
+			wantRecord(t, in, kind, hash, day0, want)
 		}
 	}
 }
@@ -275,7 +297,7 @@ func TestInstanceUpgrade(t *testing.T) {
 		if v := fileVersion(t, in); v != 2 || in.old {
 			t.Errorf("start %d: version %d, old %v", start+1, v, in.old)
 		}
-		wantOldRecords(t, in, recs)
+		wantOldRecords(t, in, recs, start > 0)
 		for _, rec := range recs[AIConnections] {
 			if start == 0 {
 				wantSignIn(t, in, rec.ConnectionID, SignIn{})
@@ -284,7 +306,7 @@ func TestInstanceUpgrade(t *testing.T) {
 			setSignIn(t, in, rec.ConnectionID, at)
 			wantSignIn(t, in, rec.ConnectionID, at)
 		}
-		wantOldRecords(t, in, recs)
+		wantOldRecords(t, in, recs, true)
 		var check string
 		if err := in.db.QueryRowContext(t.Context(), `PRAGMA integrity_check`).Scan(&check); err != nil || check != "ok" {
 			t.Errorf("integrity_check: %q, %v", check, err)

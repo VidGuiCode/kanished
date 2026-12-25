@@ -3,8 +3,9 @@
 // (views/ai-access.ts) use the same panel. It never stores the token; wipe() empties every place that
 // held it, also in nodes that are out of the page already.
 import { announce } from "../ui/announce";
-import { copyText } from "../ui/copy";
+import { copyText, showCopied } from "../ui/copy";
 import { h, textButton } from "../ui/dom";
+import type { Child } from "../ui/dom";
 import type { Snippet } from "./snippets";
 
 const COPY_HINT = "Press Ctrl+C (or ⌘C) to copy.";
@@ -14,6 +15,56 @@ export interface TokenOnce {
   focusTitle(): void;
   focusCopy(): void; // the Copy button of the token
   wipe(): void; // takes the panel and every copy of the token away
+}
+
+// copyButton copies text() and says so for two seconds. Without the clipboard (an old browser, a
+// refused permission) it selects the text in target and shows how to copy by hand.
+function copyButton(label: string, text: () => string, target: HTMLElement): { button: HTMLButtonElement; note: HTMLElement } {
+  // The visible word is "Copy" on every button; label says what it copies.
+  const button = textButton("Copy", "token-copy secondary-button compact-button", () => {
+    const value = text();
+    if (value === "") return;
+    const copied = (): void => {
+      if (!button.isConnected) return;
+      note.textContent = "";
+      showCopied(button, "Copy");
+    };
+    copyText(value, copied, byHand);
+  }, undefined, label);
+  const note = h("span", "token-copy-note");
+  const byHand = (): void => {
+    if (target instanceof HTMLInputElement) {
+      target.focus();
+      target.select();
+    } else {
+      getSelection()?.selectAllChildren(target);
+    }
+    note.textContent = COPY_HINT;
+    announce(COPY_HINT);
+  };
+  return { button, note };
+}
+
+// fold is a line that opens what stands behind it.
+export function fold(title: string, open: boolean, ...body: Child[]): HTMLElement {
+  return h("details", { class: "token-snippet fold", open }, h("summary", "token-snippet-title", title), h("div", "fold-body", ...body));
+}
+
+// snippetParts builds what a setup block has under its title. wipe empties every place that held its text.
+export function snippetParts({ title, steps = [], text, copyLabel }: Snippet): { parts: Child[]; wipe(): void } {
+  let value = text;
+  const pre = h("pre", { class: "token-snippet-text", tabindex: "0" });
+  fillSnippet(pre, text);
+  const copy = copyButton(copyLabel ?? `Copy: ${title}`, () => value, pre);
+  const list = steps.length === 1
+    ? h("p", "token-snippet-steps", ...withCode(steps[0] ?? "")) // one step needs no number
+    : steps.length > 0 && h("ol", "token-snippet-steps", ...steps.map((step) => h("li", {}, ...withCode(step))));
+  return {
+    parts: [list, pre, h("div", "token-snippet-copy", copy.button, copy.note)],
+    wipe: () => {
+      value = pre.textContent = "";
+    },
+  };
 }
 
 // Each panel gets its own ids.
@@ -29,44 +80,8 @@ export function renderTokenOnce(o: {
   level?: "h3" | "h4"; // of the title: h4 inside a part that has a title of its own
   onDone: () => void;
 }): TokenOnce {
-  let { token, snippets } = o;
-  let closed = false;
-  const timers = new Set<ReturnType<typeof setTimeout>>();
+  let { token } = o;
   const heading = h(o.level ?? "h3", { id: `token-once-${++seq}`, class: "token-once-title", tabindex: "-1" }, "Copy your token now");
-
-  // copyButton copies text() and says so for two seconds. Without the clipboard (an old browser, a
-  // refused permission) it selects the text in target and shows how to copy by hand.
-  function copyButton(label: string, text: () => string, target: HTMLElement): { button: HTMLButtonElement; note: HTMLElement } {
-    // The visible word is "Copy" on every button; label says what it copies.
-    const button = textButton("Copy", "token-copy secondary-button compact-button", () => {
-      const value = text();
-      if (value === "") return;
-      const copied = (): void => {
-        if (closed) return;
-        note.textContent = "";
-        button.textContent = "Copied";
-        announce("Copied.");
-        const timer = setTimeout(() => {
-          timers.delete(timer);
-          button.textContent = "Copy";
-        }, 2000);
-        timers.add(timer);
-      };
-      copyText(value, copied, byHand);
-    }, undefined, label);
-    const note = h("span", "token-copy-note");
-    const byHand = (): void => {
-      if (target instanceof HTMLInputElement) {
-        target.focus();
-        target.select();
-      } else {
-        getSelection()?.selectAllChildren(target);
-      }
-      note.textContent = COPY_HINT;
-      announce(COPY_HINT);
-    };
-    return { button, note };
-  }
 
   // valueField is a read-only field with its Copy button.
   function valueField(cls: string, name: string, copyLabel: string, value: () => string) {
@@ -93,44 +108,25 @@ export function renderTokenOnce(o: {
   } else {
     panel.append(main.line, main.copy.note);
   }
-  const pres: HTMLElement[] = [];
-  snippets.forEach((snippet, i) => {
-    const pre = h("pre", { class: "token-snippet-text", tabindex: "0" });
-    fillSnippet(pre, snippet.text);
-    pres.push(pre);
-    const copy = copyButton(snippet.copyLabel ?? `Copy: ${snippet.title}`, () => snippets[i]?.text ?? "", pre);
-    let steps: HTMLElement | null = null;
-    if (snippet.steps?.length === 1) {
-      steps = h("p", "token-snippet-steps", ...withCode(snippet.steps[0] ?? "")); // one step needs no number
-    } else if (snippet.steps !== undefined) {
-      steps = h("ol", "token-snippet-steps");
-      for (const step of snippet.steps) steps.append(h("li", {}, ...withCode(step)));
-    }
-    const note = snippet.note === undefined ? null : h("p", "hint token-snippet-note", snippet.note);
-    panel.append(
-      h(
-        "details",
-        { class: "token-snippet fold", open: i === 0 },
-        h("summary", "token-snippet-title", snippet.title),
-        h("div", "fold-body", steps, note, pre, h("div", "token-snippet-copy", copy.button, copy.note)),
-      ),
-    );
+  const blocks = o.snippets.map(snippetParts);
+  o.snippets.forEach(({ title }, i) => panel.append(fold(title, i === 0, ...(blocks[i]?.parts ?? []))));
+  const done = textButton("Done — I copied it", "token-done", () => {
+    o.onDone();
+    announce("The token is hidden. It is not shown again.");
   });
-  const done = textButton("Done — I copied it", "token-done", () => o.onDone());
   panel.append(done);
 
   return {
     el: panel,
     focusTitle: () => heading.focus(),
-    focusCopy: () => main.copy.button.focus(),
+    focusCopy: () => {
+      panel.closest("details")?.setAttribute("open", "");
+      main.copy.button.focus();
+    },
     wipe: () => {
-      closed = true;
-      for (const timer of timers) clearTimeout(timer);
-      timers.clear();
       token = "";
-      snippets = [];
       main.field.value = "";
-      for (const pre of pres) pre.textContent = "";
+      for (const block of blocks) block.wipe();
       panel.remove();
     },
   };

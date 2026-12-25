@@ -166,7 +166,7 @@ func TestAIConnectionLife(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != 200 {
 			t.Fatalf("read: %d %s", rec.Code, rec.Body.String())
 		}
-		want := map[string]any{"connectionId": body["connectionId"], "version": float64(version), "mine": mine, "list": list, "lastUsedDay": day}
+		want := map[string]any{"connectionId": body["connectionId"], "version": float64(version), "mine": mine, "list": list, "lastUsedDay": day, "signedIn": false}
 		if fmt.Sprint(got) != fmt.Sprint(want) {
 			t.Errorf("read version %d: other content than written, or other fields", version)
 		}

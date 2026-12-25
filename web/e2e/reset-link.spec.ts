@@ -9,7 +9,7 @@ import { b64u } from "../src/crypto/b64u";
 import { formatLink, parseLink } from "../src/crypto/link";
 import { deriveLinkSecret } from "../src/crypto/secrets";
 import { parseToken } from "../src/crypto/token";
-import { baseUrl, createRoom, joinRoom, linksOf, mark, recordSecrets, roomMenu } from "./helpers";
+import { baseUrl, createRoom, joinRoom, linksOf, mark, openWay, recordSecrets, roomMenu } from "./helpers";
 
 // linkAtVersion derives the join or view link at a given link version (a reset moves it to 2) and
 // records its secret for the teardown scan.
@@ -285,6 +285,7 @@ async function memberToken(browser: Browser, edit: string, name: string): Promis
   await member.goto(edit);
   await joinRoom(member, `Mem ${mark()}`);
   await roomMenu(member, "tokens");
+  await openWay(member, "Private");
   await member.fill(".token-name-input", name);
   await member.locator('.token-choice-rights input[value="edit"]').check();
   await member.click(".token-create");

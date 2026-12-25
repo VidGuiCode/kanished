@@ -397,7 +397,7 @@ describe("ApiClient AI connection and list of boards", () => {
   const sealed = { wrapped: "AQw", mine: "AQm", list: "AQl" };
   const create = { room: ROOM, roomSecret: SECRET, connectionId: ROOM, tokenHash: HASH, ...sealed };
   const list = { room: ROOM, roomSecret: SECRET, list: "AQl" };
-  const info = { connectionId: ROOM, version: 3, mine: "AQm", list: "AQl", lastUsedDay: "2026-12-23" };
+  const info = { connectionId: ROOM, version: 3, mine: "AQm", list: "AQl", lastUsedDay: "2026-12-23", signedIn: true };
   const TOKEN = "AAAAAAAAAAA";
   type Run = (api: ApiClient) => Promise<unknown>;
 
@@ -445,6 +445,7 @@ describe("ApiClient AI connection and list of boards", () => {
     for (const bad of [
       { connectionId: "x" }, { version: 1.5 }, { version: "3" }, { mine: "" }, { mine: "a b" }, { list: null },
       { lastUsedDay: "2026-02-30" }, { lastUsedDay: undefined }, { lastUsedDay: 5 },
+      { signedIn: undefined }, { signedIn: 1 },
     ]) {
       await expect(read({ ...info, ...bad })).rejects.toMatchObject({ code: "bad_response" });
     }

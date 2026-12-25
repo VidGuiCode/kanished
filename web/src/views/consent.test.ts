@@ -5,9 +5,9 @@ import { b64u } from "../crypto/b64u";
 import { formatLink } from "../crypto/link";
 import { hashSecret, newSecret } from "../crypto/secrets";
 import { aiTokenShown, connectAiApp, disconnectAiApp, listAiApps, removeAiBoard } from "../device/ai";
-import { readAiStore } from "../device/ai-store";
+import { changeAiStore, readAiStore } from "../device/ai-store";
 import { createCode, syncMyBoards } from "../device/my-boards";
-import { removeRoom, listRooms, saveRoom } from "../device/rooms";
+import { removeRoom, listRooms, saveRoom, updateRoom } from "../device/rooms";
 import { FakeLocks, FakeServer } from "../testutil/ai-server";
 import { waitUntil } from "../testutil/wait";
 import { closeAllDialogs } from "../ui/dialog";
@@ -22,6 +22,8 @@ import {
   CONSENT_NOT_OWNER,
   CONSENT_OPEN,
   CONSENT_OWN,
+  consentOdd,
+  consentTwin,
   CONSENT_UNKNOWN,
   renderConsent,
 } from "./consent";
@@ -155,6 +157,90 @@ describe("who asks", () => {
     await shows("It is a program on this device.");
     expect(need(".consent-at").textContent).toBe("localhost:33418");
     expect(text()).not.toContain(CONSENT_UNKNOWN);
+  });
+});
+
+describe("what looks the same and is not (P3-FIX-10)", () => {
+  // minute sets the time of this computer: 25 December 2026, 14:05 and so on.
+  const minute = (n: number): void => void vi.setSystemTime(new Date(2026, 11, 25, 14, n));
+
+  it("an unknown address on a known website stands there whole, with what is unknown, and its app never gets the plain name", async () => {
+    const odd = "https://claude.ai/some/page?next=x";
+    mount(odd);
+    await shows(consentOdd("claude.ai"));
+    expect(text()).not.toContain(CONSENT_UNKNOWN);
+    expect(need(".consent-at").textContent).toBe(odd);
+    pick(A, "read");
+    button("Connect").click();
+    await waitUntil(() => q(".dialog") !== null, "the question");
+    expect(need(".dialog h2").textContent).toBe(`Connect ${odd}?`);
+    need(".dialog .dialog-confirm").click();
+    await waitUntil(() => left.length > 0, "the way back");
+    expect(readAiStore().ai.map((a) => a.n)).toEqual(["Unknown app on claude.ai"]);
+  });
+
+  it("two earlier connections of the app stand with the time of connecting, and the next one gets a name of its own", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    minute(5);
+    await connected({ [A]: "read" });
+    minute(6);
+    await connected({ [B]: "read" });
+    mount();
+    await shows(CONSENT_AGAIN);
+    expect([...document.querySelectorAll(".code-row .hint")].map((e) => e.textContent).sort()).toEqual([
+      "Connected: 25 Dec 2026, 14:05 · Not used yet", "Connected: 25 Dec 2026, 14:06 · Not used yet",
+    ]);
+    // Each has the name that the boards and the API tokens page show, also for a screen reader on its button.
+    changeAiStore((s) => void s.ai.forEach((a, i) => (a.n = `Claude ${i + 1}`)));
+    mount();
+    await waitUntil(() => document.querySelectorAll(".code-row").length === 2, "both again");
+    expect([...document.querySelectorAll(".code-row button")].map((b) => document.getElementById(b.getAttribute("aria-describedby") ?? "")?.firstChild?.textContent).sort()).toEqual(["Claude 1", "Claude 2"]);
+    button("Choose boards").click();
+    pick(A, "read");
+    button("Connect").click();
+    await waitUntil(() => left.length > 0, "the way back");
+    expect(readAiStore().ai.map((a) => a.n).sort()).toEqual(["Claude", "Claude 1", "Claude 2"]);
+  });
+
+  it("a local program hears that an app of its name is on the list already, and is never offered that connection", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    minute(5);
+    const local = "http://localhost:1/cb";
+    await connected({ [A]: "read" }, local);
+    mount("http://localhost:2/cb", { clientName: "Claude" });
+    await shows(consentTwin("Claude", "25 Dec 2026, 14:05"));
+    expect(q(".code-row")).toBeNull();
+    pick(A, "read");
+    button("Connect").click();
+    await waitUntil(() => left.length > 0, "the way back");
+    // The second one counts too, when the first one has ended.
+    await disconnectAiApp(readAiStore().ai.find((a) => a.n === "Claude")?.c ?? "", server.client());
+    mount("http://localhost:3/cb", { clientName: "Claude" });
+    await shows(consentTwin("Claude 2", "25 Dec 2026, 14:05"));
+    // Nobody finished that sign-in, so the sentence says no more than what the API tokens page shows.
+    expect(text()).toContain("is on your list of connected apps already");
+    expect(text()).not.toContain("is connected already");
+    mount("http://localhost:3/cb", { clientName: "Codex" });
+    await shows("Choose boards");
+    expect(q(".consent-twin")).toBeNull();
+    // One whose disconnecting is not finished is no app to end once more.
+    server.fault = (r) => (r === "DELETE /ai-connection" ? { status: 500, code: "internal" } : undefined);
+    await disconnectAiApp(readAiStore().ai.find((a) => a.n === "Claude 2")?.c ?? "", server.client());
+    expect(listAiApps()).toMatchObject({ apps: [{ name: "Claude 2", ending: true }] });
+    mount("http://localhost:3/cb", { clientName: "Claude" });
+    await shows("Choose boards");
+    expect(q(".consent-twin")).toBeNull();
+  });
+
+  it("boards of the same name are told apart in the form and in an earlier connection", async () => {
+    await updateRoom(B, { name: "Alpha" });
+    await connected({ [A]: "read", [B]: "edit" });
+    mount();
+    await shows(CONSENT_AGAIN);
+    const marks = (sel: string): (string | null)[] => [...document.querySelectorAll(`${sel} .ai-row-mark`)].map((e) => e.textContent);
+    expect(marks(".consent-boards")).toEqual([expect.stringContaining(`id ${A}`), expect.stringContaining(`id ${B}`)]);
+    button("Choose boards").click();
+    expect(marks(".ai-form").sort()).toEqual([expect.stringContaining(`id ${A}`), expect.stringContaining(`id ${B}`)]);
   });
 });
 
@@ -653,7 +739,7 @@ describe("the same boards again", () => {
     expect(text()).toContain(CONSENT_OWN);
     expect(need(".consent-boards").textContent).toBe("Alpha Read and editBeta Read");
     expect(text()).toContain("Not used yet");
-    expect(button("Use these boards").getAttribute("aria-describedby")).toBe(need(".consent-boards").id);
+    expect(button("Use these boards").getAttribute("aria-describedby")).toBe(need(".token-row-main").id);
     expect(buttons()).toEqual(["Use these boards", "Choose boards", "Cancel"]);
     const consent = holdConsent();
     button("Use these boards").click();

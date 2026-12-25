@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addressName, askerOf, plainName } from "./ai-asker";
+import { addressName, askerOf, isOdd, plainName } from "./ai-asker";
 import type { Asker } from "./ai-asker";
 
 const CLAUDE = "https://claude.ai/api/mcp/auth_callback";
@@ -30,6 +30,22 @@ describe("askerOf", () => {
     "https://CLAUDE.ai/api/mcp/auth_callback",
   ])("does not know %s", (address) => {
     expect(askerOf(address)).toMatchObject({ isKnown: false, isLocal: false });
+  });
+
+  // The host alone would look like the real app (P3-FIX-10).
+  it("of an unknown address on a known website it shows the whole address, and calls the app unknown", () => {
+    for (const [address, name] of [
+      ["https://claude.ai/some/page?next=https://evil.example", "Unknown app on claude.ai"],
+      ["http://claude.ai/api/mcp/auth_callback", "Unknown app on claude.ai"],
+      ["https://claude.ai:8443/api/mcp/auth_callback", "Unknown app on claude.ai:8443"],
+      ["https://claude.ai./api/mcp/auth_callback", "Unknown app on claude.ai."],
+      ["https://chatgpt.com/connector/oauth/a?next=x", "Unknown app on chatgpt.com"],
+    ] as const) {
+      const asker = askerOf(address) as Asker;
+      expect(asker).toMatchObject({ at: address, isKnown: false });
+      expect([isOdd(asker), addressName(asker)]).toEqual([true, name]);
+    }
+    for (const address of [CLAUDE, "https://evil.example/cb", "http://127.0.0.1:5/", "com.example.app://x/cb"]) expect(isOdd(askerOf(address) as Asker)).toBe(false);
   });
 
   it("shows the host as the browser reads it, with the port and never shortened", () => {

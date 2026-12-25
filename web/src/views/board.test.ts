@@ -71,6 +71,12 @@ function roomMenuLabels(root: HTMLElement): string[] {
   return labels;
 }
 
+// tokenNameInput chooses a program on the API tokens page, which brings the form of a local token, and returns its field.
+function tokenNameInput(root: HTMLElement): HTMLInputElement {
+  (root.querySelector('.tokens-page input[value="code"]') as HTMLElement).click();
+  return root.querySelector(".token-name-input") as HTMLInputElement;
+}
+
 // tokensItemCurrent says how the Room menu marks "API tokens": "page" while the API tokens page is
 // on screen, else null.
 function tokensItemCurrent(root: HTMLElement): string | null {
@@ -2854,7 +2860,7 @@ describe("renderBoard: the API tokens page (P3-02)", () => {
     openTokens();
     expect(document.querySelector(".card-panel")).toBeNull();
     expect(slot.hidden).toBe(false);
-    expect(slot.querySelector(".tokens-page .tokens-title")?.textContent).toBe("API tokens");
+    expect(slot.querySelector(".tokens-page .tokens-title")?.textContent).toBe("Connect an AI app");
     expect((root.querySelector(".board") as HTMLElement).hidden).toBe(true);
     expect((root.querySelector(".board-header") as HTMLElement).hidden).toBe(false);
     expect(tokensItemCurrent(root)).toBe("page");
@@ -2893,7 +2899,7 @@ describe("renderBoard: the API tokens page (P3-02)", () => {
   it("the board keeps following the room while the page is open, and the page is not rebuilt", () => {
     const { root, openTokens, session } = mountBoard("edit");
     openTokens();
-    const input = root.querySelector(".token-name-input") as HTMLInputElement;
+    const input = tokenNameInput(root);
     input.value = "Agent A";
     (session.state.cards.card1 as { title: string }).title = "Renamed meanwhile";
     session.notify({ kind: "state" });
@@ -2930,7 +2936,7 @@ describe("renderBoard: the API tokens page (P3-02)", () => {
   it("the board's cleanup closes the page too", () => {
     const { root, openTokens, cleanup } = mountBoard("edit");
     openTokens();
-    const input = root.querySelector(".token-name-input") as HTMLInputElement;
+    const input = tokenNameInput(root);
     cleanup();
     expect(input.isConnected).toBe(false);
   });
@@ -2971,7 +2977,7 @@ describe("renderBoard: connecting an agent (P3-FIX-03)", () => {
 
   // createToken makes a token on the open page and waits until it is on screen.
   async function createToken(root: HTMLElement): Promise<string> {
-    (root.querySelector(".token-name-input") as HTMLInputElement).value = "Agent A";
+    tokenNameInput(root).value = "Agent A";
     (root.querySelector(".token-create") as HTMLElement).click();
     await waitUntil(() => root.querySelector(".token-once") !== null, "the shown-once panel");
     return (root.querySelector(".token-value") as HTMLInputElement).value;
@@ -3020,7 +3026,7 @@ describe("renderBoard: connecting an agent (P3-FIX-03)", () => {
     room.getClientRects = () => [new DOMRect(0, 0, 10, 10)] as unknown as DOMRectList;
     connect();
     expect(address.current()).toBe("tokens");
-    expect(root.querySelector(".tokens-page .tokens-title")?.textContent).toBe("API tokens");
+    expect(root.querySelector(".tokens-page .tokens-title")?.textContent).toBe("Connect an AI app");
     expect((root.querySelector(".filter-slot") as HTMLElement).hidden).toBe(true); // the filter row belongs to the board
     expect(tokensItemCurrent(root)).toBe("page");
     expect(api.listTokens).toHaveBeenCalledTimes(1);
@@ -3093,7 +3099,7 @@ describe("renderBoard: connecting an agent (P3-FIX-03)", () => {
   it("Escape on the page is Back to board", () => {
     const { root, connect, address } = mountBoard("edit");
     connect();
-    (root.querySelector(".token-name-input") as HTMLElement).dispatchEvent(
+    tokenNameInput(root).dispatchEvent(
       new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
     );
     expect(address.current()).toBe("board");

@@ -113,7 +113,20 @@ test.describe("An AI app signs in (P3-08c)", () => {
     await page.getByRole("button", { name: "Connect", exact: true }).click();
     await expect(page.getByRole("heading", { name: "The AI app" })).toBeVisible({ timeout: T });
     expect(got).toHaveLength(1);
+    // The app has the code, but it did not use it yet: nobody is signed in, and the page says so (P3-FIX-10).
+    const beside = await page.context().newPage();
+    await beside.goto(`${boardUrl}/tokens`);
+    const line = beside.locator(".ai-app-line");
+    const nobody = "claude.ai: Nobody is signed in now. If you just connected it, wait a minute. Otherwise start again in the AI app, or disconnect it here.";
+    const signedIn = "Signed in from claude.ai. To sign in again, start in the AI app.";
+    // back is the person who comes back to that tab: it says who is signed in now, without a reload.
+    const back = (): Promise<void> => expect(async () => {
+      await beside.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+      await expect(line).toHaveText(signedIn, { timeout: 1000 });
+    }).toPass({ timeout: T });
+    await expect(line).toHaveText(nobody, { timeout: T });
     const access = await finish(app, got[0] as URL);
+    await back();
     expect((await call(access, "tools/list")).text).toContain("list_boards");
     const boards = await call(access, "tools/call", { name: "list_boards", arguments: {} });
     expect(boards.text).toContain(alpha);
@@ -135,6 +148,7 @@ test.describe("An AI app signs in (P3-08c)", () => {
     const again = await newApp(CLAUDE, name);
     await page.goto(again.url);
     await expect(page.locator(".consent-boards")).toHaveText(`${alpha} Read`);
+    await expect(page.locator(".code-row .hint")).toHaveText(/^Connected: .+ · Last used: /);
     // A line stands between two connections, and nowhere else: a second one is put there for the look only.
     const lines = await page.locator(".code-row").evaluate((row) => {
       const copy = row.cloneNode(true) as HTMLElement;
@@ -160,7 +174,11 @@ test.describe("An AI app signs in (P3-08c)", () => {
     expect(errors.splice(0).every((e) => e.includes("ERR_FAILED")), "only the request that got no answer").toBe(true);
     await retry.press("Enter");
     await expect(page.getByRole("heading", { name: "The AI app" })).toBeVisible({ timeout: T });
+    // The page that was open all the time says that the sign-in before has ended, and then that the new one is there.
+    await expect(line).toHaveText(nobody, { timeout: T });
     const second = await finish(again, got[1] as URL);
+    await back();
+    await beside.close();
     expect((await call(second, "tools/list")).status).toBe(200);
     expect((await call(access, "tools/list")).status).toBe(401);
     const requests = sent.map((r) => r.url);
@@ -265,6 +283,34 @@ test.describe("An AI app signs in (P3-08c)", () => {
     await page.getByRole("button", { name: "Back to claude.ai.example" }).click();
     await expect(page.getByRole("heading", { name: "The AI app" })).toBeVisible();
     expect(got[0]?.searchParams.get("error")).toBe("access_denied");
+  });
+
+  test("what only looks the same is told apart: an unknown address on a known website, and boards of one name (P3-FIX-10)", async ({ page }) => {
+    const roomName = `Website ${mark()}`;
+    await createRoom(page, { roomName });
+    await waitForStoredChanges(page);
+    await createRoom(page, { roomName });
+    await waitForStoredChanges(page);
+    const got = await answers(page, "https://claude.ai/**");
+    const address = `https://claude.ai/some/${"long/".repeat(12)}page?next=x`;
+    const { url } = await newApp(address, "Claude");
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.goto(url);
+    await expect(page.locator(".consent-at")).toHaveText(address);
+    await expect(page.locator(".ai-warning").first()).toContainText("Kanished knows claude.ai, but not this address on it");
+    const ids = await page.evaluate(() => (JSON.parse(localStorage.getItem("kanished.rooms.v1") ?? "[]") as { roomId: string }[]).map((r) => r.roomId));
+    for (const id of ids) {
+      const select = page.locator(`.ai-row[data-room-id="${id}"] select`);
+      await expect(select).toHaveAccessibleName(new RegExp(`^${roomName} ?Opened .+, id ${id}$`));
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+    await page.locator(".ai-form select").first().selectOption("read");
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    const dialog = page.locator(".dialog");
+    await expect(dialog.locator("h2")).toHaveText(`Connect ${address}?`);
+    expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+    await dialog.locator(".dialog-cancel").click();
+    expect(got).toEqual([]);
   });
 
   test("a browser without boards, a link that does not work, and a request with a mistake", async ({ page }) => {

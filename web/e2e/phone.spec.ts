@@ -16,6 +16,7 @@ import {
   openAndJoin,
   openBoard,
   openRoomMenu,
+  openWay,
   openViewer,
   roomMenu,
   roomMenuLabels,
@@ -1063,7 +1064,7 @@ test.describe("API tokens page on a phone (P3-02)", () => {
   test("the page, the shown token and the header note fit at 360 px with 44 px targets", async ({ page }) => {
     await createRoom(page, { roomName: `Phone tokens ${mark()}` });
     await roomMenu(page, "tokens");
-    await expect(page.locator(".tokens-title")).toHaveText("API tokens");
+    await expect(page.locator(".tokens-title")).toHaveText("Connect an AI app");
     await expect(page.locator(".tokens-list-slot .state-empty")).toHaveText("No API tokens yet.");
 
     const fits = async (): Promise<void> => {
@@ -1083,15 +1084,21 @@ test.describe("API tokens page on a phone (P3-02)", () => {
       });
     await fits();
     expect(await small()).toEqual([]);
+    // Each answer to the question brings steps with long lines (P3-FIX-10).
+    for (const kind of ["web", "code", "codex", "other"]) {
+      await page.locator(`.ai-access input[value="${kind}"]`).check();
+      await page.locator(".ai-ways > details").evaluateAll((all) => all.forEach((d) => ((d as HTMLDetailsElement).open = true)));
+      await fits();
+      expect(await small(), kind).toEqual([]);
+    }
 
     // The token of an AI app: the long token and its setup lines wrap inside the screen.
     const name = `Phone web ${mark()}`;
     await connectAiApp(page, name, { "This board": "edit" });
-    await expect(page.locator(".token-snippet")).toHaveCount(2);
-    await page.locator(".token-snippet > summary").nth(1).click();
+    await expect(page.locator(".token-once .token-snippet")).toHaveCount(1);
     await fits();
     expect(await small()).toEqual([]);
-    for (const box of await page.locator(".token-snippet-text").all()) {
+    for (const box of await page.locator(".token-once .token-snippet-text").all()) {
       const b = await boxOf(box);
       expect(b.x).toBeGreaterThanOrEqual(0);
       expect(b.x + b.width).toBeLessThanOrEqual(360.5);
@@ -1118,14 +1125,13 @@ test.describe("API tokens page on a phone (P3-02)", () => {
     await page.keyboard.press("Escape");
     await expect(sheet).toHaveCount(0);
 
-    // Done hides the token; the list has the row; revoking it leaves the lasting note.
+    // Done hides the token; the app has its card; disconnecting it leaves the lasting note.
     await page.click(".token-done");
     await expect(page.locator(".token-once")).toHaveCount(0);
-    const row = page.locator(".token-row", { hasText: name });
-    await expect(row).toBeVisible();
+    await expect(page.locator(".ai-app .ai-row")).toBeVisible();
     await fits();
     expect(await small()).toEqual([]);
-    await row.locator(".token-revoke").click();
+    await page.locator(".ai-disconnect").click();
     await page.locator(".dialog .dialog-confirm").click();
     await expect(page.locator(".tokens-list-slot .state-empty")).toBeVisible();
     const note = page.locator(".board-header .badge-ai-used");
@@ -2067,18 +2073,18 @@ test.describe("connecting an AI agent on a phone (P3-FIX-03)", () => {
 
     await connect.tap();
     await expect(page).toHaveURL(/\/r\/[A-Za-z0-9_-]{22}\/tokens$/);
-    await expect(page.locator(".tokens-title")).toHaveText("API tokens");
-    await inside(page.locator(".tokens-recommended"));
+    await expect(page.locator(".tokens-title")).toHaveText("Connect an AI app");
+    await inside(page.locator(".ai-access fieldset"));
     await fits();
 
-    // A local token: two setup blocks, the second behind its title, each inside the screen.
+    // A local token for another program: its settings stand inside the screen.
+    await openWay(page, "Private", "other");
     await page.fill(".token-name-input", `Phone agent ${mark()}`);
     await page.locator(".token-create").tap();
     await expect(page.locator(".token-once-title")).toHaveText("Copy your token now");
     const token = await page.locator(".token-value").inputValue();
-    await expect(page.locator(".token-snippet")).toHaveCount(2);
-    await page.locator(".token-snippet > summary").nth(1).tap();
-    for (const box of await page.locator(".token-snippet-text").all()) await inside(box);
+    await expect(page.locator(".token-once .token-snippet")).toHaveCount(1);
+    for (const box of await page.locator(".token-once .token-snippet-text").all()) await inside(box);
     await fits();
     // The token's line of the JSON config wraps under its own start, not at the edge of the box.
     const line = await page.evaluate((value) => {

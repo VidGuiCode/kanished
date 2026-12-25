@@ -98,12 +98,14 @@ export interface AiAppBoard {
 export interface AiAppState {
   id: string;
   name: string;
+  connectedAt: number;
   // The server does not know this browser's secret of the connection. It was deleted, or another browser
   // replaced the secret and the app works on: this browser cannot tell. It can only be removed here
   // (disconnectAiApp).
   gone: boolean;
   lastUsedDay: string | null; // "YYYY-MM-DD"
   tokenUnseen: boolean; // a token was made, but the person left before it was shown
+  signedIn: boolean; // an app is signed in at the connection; one that got a token never is
   boards: AiAppBoard[];
 }
 
@@ -142,12 +144,30 @@ export function appsOn(roomId: string): string[] {
   return names;
 }
 
+// appTokens returns the ids of the tokens that the connected AI apps have on their boards, as far as this browser
+// knows.
+export function appTokens(): Set<string> {
+  const ids = new Set<string>();
+  void quietly(() => {
+    const { ai, known } = readAiStore();
+    for (const a of ai) if (a.off !== true) for (const b of known[a.c] ?? []) ids.add(b.t);
+  });
+  return ids;
+}
+
+// freeName is a name that no other app has: “Claude”, then “Claude 2”.
+export function freeName(name: string, taken: string[]): string {
+  let free = name;
+  for (let n = 2; name !== "" && taken.includes(free); n++) free = `${cut(name, MAX_MEMBER_NAME - 4)} ${n}`;
+  return free;
+}
+
 // readAiApp reads the boards of an AI app and asks every board what the app may do there. That is no
 // use of a board: its timer goes on. A board that cannot be checked does not fail the others.
 export async function readAiApp(id: string, api = new ApiClient()): Promise<{ ok: true; app: AiAppState } | AiFailure> {
   try {
     const entry = connection(id);
-    const base = { id, name: entry.n };
+    const base = { id, name: entry.n, connectedAt: entry.at };
     let opened: Opened;
     try {
       opened = await openConnection(api, id);
@@ -155,7 +175,7 @@ export async function readAiApp(id: string, api = new ApiClient()): Promise<{ ok
       if (codeOf(err) !== "ai_gone") throw err;
       connection(id); // it can be disconnected in the person's list by now: then it is no app any more
       const boards = (readAiStore().known[id] ?? []).map((b): AiAppBoard => boardOf(b, "unknown"));
-      return { ok: true, app: { ...base, gone: true, lastUsedDay: null, tokenUnseen: false, boards } };
+      return { ok: true, app: { ...base, gone: true, lastUsedDay: null, tokenUnseen: false, signedIn: false, boards } };
     }
     const { info, list } = opened;
     const steps = readAiStore().steps.filter((s) => s.c === id);
@@ -165,10 +185,17 @@ export async function readAiApp(id: string, api = new ApiClient()): Promise<{ ok
     // only when its token is surely closed. A tab that closed in between can have left it open.
     const removed = (b: AiBoard): boolean => steps.some((s) => s.do === "remove" && s.r === b.r && s.t === b.t);
     const boards = checked.filter(({ b, board }) => !(isOver(board) && removed(b))).map(({ board }) => board);
-    // A token that was revoked on its board: the app has that board no more (appsOn).
+    // A token that was revoked on its board: the app has that board no more (appsOn). One that another browser
+    // added belongs to the app here too (appTokens).
     const over = new Set(checked.filter(({ board }) => isOver(board)).map(({ b }) => b.t));
-    if (over.size > 0) await quietly(() => changeApps(({ known }) => void (known[id] = (known[id] ?? []).filter((b) => !over.has(b.t)))));
-    return { ok: true, app: { ...base, gone: false, lastUsedDay: info.lastUsedDay, tokenUnseen, boards } };
+    const mine = new Set((readAiStore().known[id] ?? []).map((b) => b.t));
+    const more = list.boards.filter(({ t }) => !over.has(t) && !mine.has(t));
+    if (over.size + more.length > 0) {
+      await quietly(() => changeApps(({ known }) => {
+        known[id] = [...(known[id] ?? []).filter((b) => !over.has(b.t)), ...more.map(({ r, t, n }) => ({ r, t, n }))];
+      }));
+    }
+    return { ok: true, app: { ...base, gone: false, lastUsedDay: info.lastUsedDay, signedIn: info.signedIn, tokenUnseen, boards } };
   } catch (err) {
     return failure(err);
   }

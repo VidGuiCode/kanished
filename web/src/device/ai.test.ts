@@ -14,10 +14,12 @@ import type { Fault, FakeRoom } from "../testutil/ai-server";
 import {
   aiTokenShown,
   appsOn,
+  appTokens,
   connectAiApp,
   disconnectAiApp,
   finishAiSteps,
   forgetAiLeft,
+  freeName,
   hasAiSteps,
   listAiApps,
   newAiAppToken,
@@ -1103,7 +1105,7 @@ describe("readAiApp", () => {
     expect(state).toEqual({
       ok: true,
       app: {
-        id, name: "Claude", gone: false, lastUsedDay: null, tokenUnseen: false,
+        id, name: "Claude", connectedAt: Date.now(), gone: false, lastUsedDay: null, tokenUnseen: false, signedIn: false,
         boards: [
           { ...row, roomId: A, name: "Alpha 2", status: "open", access: "edit" },
           { ...row, roomId: B, name: "Beta", status: "closed" },
@@ -1130,6 +1132,38 @@ describe("readAiApp", () => {
     expect(appsOn(B)).toEqual([]);
     localStorage.setItem("kanished.ai.v1", JSON.stringify({ v: 2 }));
     expect(appsOn(B)).toEqual([]); // nothing to say, and nothing breaks
+  });
+
+  it("knows whether an app is signed in, and which tokens belong to an app, also those that another browser added (P3-FIX-10)", async () => {
+    const { id } = await connect({ [A]: "edit" });
+    const tokenOf = (roomId: string): string => tokens(roomId)[0]?.tokenId ?? "";
+    expect(appTokens()).toEqual(new Set([tokenOf(A)]));
+    await setAiBoard(id, B, "read", server.client());
+    const both = new Set([tokenOf(A), tokenOf(B)]);
+    // As in a browser that got the app before the other one added the board.
+    const store = JSON.parse(localStorage.getItem("kanished.ai.v1") ?? "") as { known: Record<string, { r: string }[]> };
+    store.known[id] = (store.known[id] ?? []).filter((b) => b.r === A);
+    localStorage.setItem("kanished.ai.v1", JSON.stringify(store));
+    expect(appTokens()).toEqual(new Set([tokenOf(A)]));
+    for (const rec of server.records.values()) rec.signedIn = true;
+    expect(await readAiApp(id, server.client())).toMatchObject({ ok: true, app: { signedIn: true, connectedAt: Date.now() } });
+    expect(appTokens()).toEqual(both);
+    server.rooms.get(B)!.tokens = []; // revoked on its board
+    await readAiApp(id, server.client());
+    expect(appTokens()).toEqual(new Set([tokenOf(A)]));
+    await disconnectAiApp(id, server.client());
+    expect(appTokens()).toEqual(new Set());
+    localStorage.setItem("kanished.ai.v1", JSON.stringify({ v: 2 }));
+    expect(appTokens()).toEqual(new Set()); // nothing to say, and nothing breaks
+  });
+
+  it("freeName gives a second app of the same name another one, within 40 characters", () => {
+    expect(freeName("Claude", [])).toBe("Claude");
+    expect(freeName("Claude", ["Claude"])).toBe("Claude 2");
+    expect(freeName("Claude", ["Claude 2", "Claude", "Claude 3"])).toBe("Claude 4");
+    expect(freeName("", [""])).toBe("");
+    const long = "x".repeat(40);
+    expect(freeName(long, [long])).toBe(`${"x".repeat(36)} 2`);
   });
 
   it("a board that cannot be checked does not hide the others", async () => {

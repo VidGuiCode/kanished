@@ -31,6 +31,7 @@ export interface FakeRecord {
   mine: string;
   list: string;
   lastUsedDay: string | null;
+  signedIn: boolean; // a test says when the app has exchanged its code
 }
 
 // FakeList is the sealed list of a person's boards.
@@ -206,13 +207,13 @@ export class FakeServer {
       const proof = this.rooms.get(String(body.room))?.links.get(await hashSecret(fromB64u(String(body.roomSecret))));
       if (proof !== "owner") return error(403, "forbidden");
       const { connectionId, tokenHash, wrapped, mine, list } = body as unknown as FakeRecord;
-      this.records.set(auth, { connectionId, tokenHash, wrapped, mine, list, version: 1, lastUsedDay: null });
+      this.records.set(auth, { connectionId, tokenHash, wrapped, mine, list, version: 1, lastUsedDay: null, signedIn: false });
       return json(201, { version: 1 });
     }
     if (rec === undefined) return error(404, "not_found");
     if (request === "GET /ai-connection") {
-      const { connectionId, version, mine, list, lastUsedDay } = rec;
-      return json(200, { connectionId, version, mine, list, lastUsedDay });
+      const { connectionId, version, mine, list, lastUsedDay, signedIn } = rec;
+      return json(200, { connectionId, version, mine, list, lastUsedDay, signedIn });
     }
     if (request === "DELETE /ai-connection") {
       if (body.ifVersion !== undefined && body.ifVersion !== rec.version) return error(409, "conflict");
@@ -228,7 +229,8 @@ export class FakeServer {
       this.records.set(newAuthHash, { ...rec, mine, version: rec.version + 1 });
       return json(200, { version: rec.version + 1 });
     }
-    this.records.set(auth, { ...rec, ...body, version: rec.version + 1 });
+    const signedIn = rec.signedIn && request !== "POST /ai-connection/token";
+    this.records.set(auth, { ...rec, ...body, signedIn, version: rec.version + 1 });
     return json(200, { version: rec.version + 1 });
   }
 

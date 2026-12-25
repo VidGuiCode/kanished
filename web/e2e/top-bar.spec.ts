@@ -162,7 +162,7 @@ test.describe("the top bar and the Room menu (P2-FIX-39)", () => {
     // API tokens: the API tokens page at its own address; the item is marked as the page you are on.
     await pick(4);
     await expect(page).toHaveURL(/\/r\/[A-Za-z0-9_-]{22}\/tokens$/);
-    await expect(page.locator(".tokens-title")).toHaveText("API tokens");
+    await expect(page.locator(".tokens-title")).toHaveText("Connect an AI app");
     await openWithKeyboard(page);
     await expect(page.locator(".menu.room-menu .menu-tokens")).toHaveAttribute("aria-current", "page");
     await page.keyboard.press("Escape");

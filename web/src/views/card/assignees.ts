@@ -3,7 +3,7 @@
 // first, then the members in the People order. Read-only sessions see the list without controls.
 import { memberLabel } from "../../model/derived";
 import { T_CARD_ASSIGNED, T_CARD_UNASSIGNED } from "../../model/types";
-import { memberIdsSorted } from "../members";
+import { agentLabel, memberIdsSorted } from "../members";
 import { renderAvatar } from "../../ui/avatar";
 import { h, textButton } from "../../ui/dom";
 import type { CardSectionContext } from "./context";
@@ -28,7 +28,7 @@ export function renderAssigneesSection(ctx: CardSectionContext): HTMLElement {
       // offered (P2-FIX-36). One that is on the card already is taken off with its Remove button.
       const candidates = ["ai", ...memberIdsSorted(ctx.session).filter((id) => !ctx.session.isRevoked(id))];
       for (const id of candidates) {
-        const label = id === "ai" ? "Any agent (@ai)" : memberLabel(ctx.state, id);
+        const label = id === "ai" ? "Any agent (@ai)" : agentLabel(ctx.session, id);
         const check = picker.check(id, "assignee-check", ctx.card.assignees.includes(id), (on) => {
           void ctx.session.send(on ? T_CARD_ASSIGNED : T_CARD_UNASSIGNED, { cardId: ctx.cardId, memberId: id });
         });
@@ -42,7 +42,7 @@ export function renderAssigneesSection(ctx: CardSectionContext): HTMLElement {
   const list = h("ul", "assignee-list");
   for (const id of ctx.card.assignees) {
     // An agent whose token was revoked stays on the card until someone removes it, and says so.
-    const name = memberLabel(ctx.state, id, ctx.session.isRevoked);
+    const name = agentLabel(ctx.session, id);
     const row = h("li", "assignee-row");
     row.append(renderAvatar(memberLabel(ctx.state, id), id), h("span", "assignee-name", name));
     if (ctx.editable) {

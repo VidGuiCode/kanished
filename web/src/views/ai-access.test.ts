@@ -17,23 +17,24 @@ import { makeFakeSession, makeState, TEST_ROOM } from "../testutil/fakes";
 import { waitUntil } from "../testutil/wait";
 import { announceAlert } from "../ui/announce";
 import { closeAllDialogs } from "../ui/dialog";
+import { h } from "../ui/dom";
 import {
-  AI_CLAUDE,
   AI_DISCONNECT_HINT,
   AI_ELSEWHERE,
   AI_END_HERE,
   AI_END_THERE,
   AI_NAME_ERROR,
+  AI_NEW_MEMBER,
   AI_NONE,
   AI_NOT_ENDED,
+  AI_NOT_SIGNED_IN,
   AI_REMOVE,
-  AI_UNFINISHED,
   AI_UNSEEN,
-  AI_WORKS_WITH,
   renderAiAccess,
 } from "./ai-access";
 import type { AiAccessView } from "./ai-access";
 import { AI_MIX_WARNING, AI_OWNER_ONLY, AI_TRADE_OFF } from "./ai-boards";
+import { WAYS_OWNER_ONLY, WAYS_QUESTION } from "./ai-ways";
 import { LEAVE_CREATING_AI_MESSAGE, LEAVE_MESSAGE, renderTokensView } from "./tokens";
 
 const A = TEST_ROOM;
@@ -63,7 +64,7 @@ function mount(role: "owner" | "edit" = "owner"): void {
   const session = makeFakeSession(makeState(), role) as unknown as RoomSession;
   steps.length = 0;
   changed = codePages = 0;
-  view = renderAiAccess(session, { onStep: (on) => steps.push(on), onChanged: () => void changed++, onCode: () => void codePages++, api: server.client() });
+  view = renderAiAccess(session, { onStep: (on) => steps.push(on), onChanged: () => void changed++, onCode: () => void codePages++, local: h("div", "the-local-form"), api: server.client() });
   document.body.append(view.el);
 }
 
@@ -92,6 +93,13 @@ const markup = (): string => new XMLSerializer().serializeToString(document);
 const confirm = async (): Promise<void> => {
   await waitUntil(() => q(".dialog") !== null, "the question");
   need(".dialog .dialog-confirm").click();
+};
+
+// choose answers the question which AI app to connect; startForm goes the way with a token.
+const choose = (kind: string): void => need(`.ai-access input[value="${kind}"]`).click();
+const startForm = (): void => {
+  choose("code");
+  need(".ai-connect").click();
 };
 
 // connected connects Claude to A (edit) and B (read) and shows the page.
@@ -170,31 +178,32 @@ describe("what the sync of the person's list changes (P3-21)", () => {
 });
 
 describe("before anything is connected", () => {
-  it("says what the server can read and what works today, and offers one button", () => {
+  it("says what the server can read, then asks which AI app, and shows nothing else before the answer (P3-FIX-10)", () => {
     mount();
-    expect(need(".ai-title").textContent).toBe("Claude and other web apps");
+    expect(Array.from(need(".ai-access").children)[0]).toBe(need(".ai-trade-off"));
     expect(need(".ai-trade-off").textContent).toBe(AI_TRADE_OFF);
     expect(AI_TRADE_OFF).toContain("the server can read that board");
     expect(AI_TRADE_OFF).toContain("whoever runs the server could change that");
-    const claude = `${AI_CLAUDE[0]}${location.origin}/mcp${AI_CLAUDE[1]}`;
-    expect(texts(".ai-start-note")).toEqual([AI_WORKS_WITH, claude]);
-    expect(claude).toMatch(/^claude\.ai: do not use the button\. In claude\.ai open Settings, Connectors, Add custom connector/);
-    expect(claude).toContain("Your server must be reachable from the internet over https.");
+    expect(need(".ai-access legend").textContent).toBe(WAYS_QUESTION);
+    expect(document.querySelectorAll(".ai-access input:checked")).toHaveLength(0);
+    expect(texts(".ai-access button, .ai-access details")).toEqual([]);
+    expect(need(".ai-title").textContent).toBe("Connected apps");
     expect(AI_NONE).toContain("in this browser"); // another device can have one
     expect(need(".state-empty").textContent).toBe(AI_NONE);
-    expect(texts(".ai-access button")).toEqual(["Connect with a token"]);
     expect(server.requests).toEqual([]);
   });
 
-  it("someone who owns no board cannot connect, and reads why", async () => {
+  it("someone who owns no board reads why, and has only the way that the server cannot read (P3-REVIEW)", async () => {
     localStorage.clear();
     await addBoard(A, "edit");
     mount("edit");
-    expect(need<HTMLButtonElement>(".ai-connect").disabled).toBe(true);
-    expect(need(".ai-start-note").textContent).toBe(AI_OWNER_ONLY);
-    expect(need(".ai-connect").getAttribute("aria-describedby")).toBe(need(".ai-start-note").id);
-    // Nor in claude.ai, where the way ends with "You own no board here" (P3-REVIEW).
-    expect(texts(".ai-start-note")).toEqual([AI_OWNER_ONLY]);
+    expect(need(".ai-start-note").textContent).toBe(WAYS_OWNER_ONLY);
+    expect(q(".ai-access input[value=web]")).toBeNull();
+    expect(q(".ai-trade-off")).toBeNull(); // nothing here lets the server read
+    choose("code");
+    expect(q(".ai-connect")).toBeNull();
+    expect(need<HTMLDetailsElement>(".ai-ways details").open).toBe(true);
+    expect(need(".ai-ways").contains(q(".the-local-form"))).toBe(true);
   });
 
   it("a browser that cannot save says so, and Try again looks again", () => {
@@ -222,11 +231,11 @@ function hold(request: RegExp): { waits: () => boolean; go: () => void } {
 describe("connecting", () => {
   it("the form shows this board first, nothing chosen, and a board of somebody else disabled with the reason", () => {
     mount();
-    need(".ai-connect").click();
+    startForm();
     expect(steps).toEqual([true]);
     expect(need(".ai-home").hidden).toBe(true);
     expect(document.activeElement).toBe(need(".token-form-title"));
-    expect(need<HTMLInputElement>(".ai-name").value).toBe("Claude");
+    expect(need<HTMLInputElement>(".ai-name").value).toBe("Claude Code");
     expect(texts(".ai-row-name")).toEqual(["This board", "Beta", "Gamma"]);
     for (const id of [A, B, C]) expect(select(id).value).toBe("none");
     expect(Array.from(select(A).options).filter((x) => !x.hidden).map((x) => x.textContent)).toEqual(["No access", "Read", "Read and edit"]);
@@ -246,25 +255,16 @@ describe("connecting", () => {
     await addBoard(A, "edit");
     await addBoard(B);
     mount("edit");
-    need(".ai-connect").click();
+    startForm();
     expect(need<HTMLDetailsElement>(".ai-others").open).toBe(true);
     expect(select(A).disabled).toBe(true);
     need(".ai-submit").click();
     expect(document.activeElement).toBe(select(B));
   });
 
-  it("Connect is the main button only until an app is there", async () => {
-    mount();
-    expect(need(".ai-connect").classList.contains("secondary-button")).toBe(false);
-    view?.close();
-    document.body.replaceChildren();
-    await connected();
-    expect(need(".ai-connect").classList.contains("secondary-button")).toBe(true);
-  });
-
   it("without a board or a name it says what is missing and sends nothing", async () => {
     mount();
-    need(".ai-connect").click();
+    startForm();
     need(".ai-submit").click();
     await waitUntil(() => texts(".ai-form .field-error").includes("Choose at least one board."), "the message");
     expect(document.activeElement).toBe(select(A));
@@ -280,7 +280,7 @@ describe("connecting", () => {
 
   it("warns when a board it can edit stands beside another one", () => {
     mount();
-    need(".ai-connect").click();
+    startForm();
     pick(A, "read");
     pick(B, "read");
     expect(need(".ai-warning").hidden).toBe(true); // it can only read
@@ -294,7 +294,7 @@ describe("connecting", () => {
 
   it("shows the token once with the address and the steps; after Done it is nowhere", async () => {
     mount();
-    need(".ai-connect").click();
+    startForm();
     pick(A, "edit");
     pick(B, "read");
     need(".ai-submit").click();
@@ -308,8 +308,9 @@ describe("connecting", () => {
     expect(token).toMatch(/^kan_ai_[A-Za-z0-9_-]{43}$/);
     expect(document.activeElement).toBe(need(".token-once-title"));
     expect(need<HTMLInputElement>(".token-address").value).toBe(`${location.origin}/mcp`);
-    expect(texts(".token-snippet-title")).toEqual(["Claude Code", "Other apps"]);
-    expect(Array.from(document.querySelectorAll<HTMLDetailsElement>(".token-snippet")).map((d) => d.open)).toEqual([true, false]);
+    // Only the setup block of the program that was chosen.
+    expect(texts(".token-once .token-snippet-title")).toEqual(["Claude Code"]);
+    expect(need<HTMLDetailsElement>(".token-once .token-snippet").open).toBe(true);
     expect(need(".token-once").textContent).not.toContain("claude.ai"); // it signs in and needs no token
     expect(tokens(A).map((t) => [t.kind, t.rights])).toEqual([["web", "edit"]]);
     expect(tokens(B).map((t) => [t.kind, t.rights])).toEqual([["web", "read"]]);
@@ -325,15 +326,15 @@ describe("connecting", () => {
     expect(left).not.toContain(secret);
     // The app is there now, with what it may do.
     await waitUntil(() => q(".ai-row") !== null, "the boards of the app");
-    expect(texts(".ai-app-name")).toEqual(["Claude"]);
+    expect(texts(".ai-app-name")).toEqual(["Claude Code"]);
     expect([select(A).value, select(B).value, select(C).value]).toEqual(["edit", "read", "none"]);
-    expect(need(".ai-app-used").textContent).toBe("Not used yet");
+    expect(need(".ai-app-used").textContent).toMatch(/^Connected: \d+ \w+ \d+, \d\d:\d\d · Not used yet$/);
     expect(need(".ai-list-slot .hint").textContent).toBe(AI_DISCONNECT_HINT);
   });
 
   it("a failure keeps what was chosen, names the board it happened on, and leaves nothing open", async () => {
     mount();
-    need(".ai-connect").click();
+    startForm();
     pick(A, "read");
     pick(B, "read");
     breakOn(new RegExp(`^POST /rooms/${B}/tokens`), "token_limit_reached", 403);
@@ -353,7 +354,7 @@ describe("connecting", () => {
 
   it("names a board that may still be open, tries again, and can be told that it is done", async () => {
     mount();
-    need(".ai-connect").click();
+    startForm();
     pick(A, "read");
     // Everything after the token of the board fails, also taking it back.
     breakOn(/^(POST \/ai-connection|DELETE )/);
@@ -372,7 +373,7 @@ describe("connecting", () => {
 
   it("nothing of the form changes while the connection is made; after a failure everything is there again", async () => {
     mount();
-    need(".ai-connect").click();
+    startForm();
     pick(A, "edit");
     const last = hold(/^POST .ai-connection$/);
     breakOn(/^POST .ai-connection$/);
@@ -384,13 +385,13 @@ describe("connecting", () => {
     await waitUntil(() => need(".ai-submit").textContent === "Try again", "the failure");
     expect(controls.map((el) => el.matches(":disabled"))).toEqual([false, false, false]);
     expect(select(C).matches(":disabled")).toBe(true); // somebody else's board
-    expect([need<HTMLInputElement>(".ai-name").value, select(A).value]).toEqual(["Claude", "edit"]);
+    expect([need<HTMLInputElement>(".ai-name").value, select(A).value]).toEqual(["Claude Code", "edit"]);
   });
 
   // named makes the page name a board that is left and returns the hidden text for screen readers.
   async function named(): Promise<() => string> {
     mount();
-    need(".ai-connect").click();
+    startForm();
     pick(A, "read");
     breakOn(/^(POST .ai-connection|DELETE )/);
     need(".ai-submit").click();
@@ -415,7 +416,7 @@ describe("connecting", () => {
 
   it("“I did that” ends the notice", async () => {
     mount();
-    need(".ai-connect").click();
+    startForm();
     pick(A, "read");
     breakOn(/^(POST \/ai-connection|DELETE )/);
     need(".ai-submit").click();
@@ -427,7 +428,7 @@ describe("connecting", () => {
 
   it("after a lost connection the notice goes by itself, and nothing real is named beside the new token", async () => {
     mount();
-    need(".ai-connect").click();
+    startForm();
     pick(A, "read");
     server.fault = () => "down";
     need(".ai-submit").click();
@@ -450,7 +451,7 @@ describe("connecting", () => {
 
   it("names a board that is left also when the browser's storage got full on the way", async () => {
     mount();
-    need(".ai-connect").click();
+    startForm();
     pick(A, "read");
     breakOn(/^DELETE /);
     const set = Storage.prototype.setItem;
@@ -469,7 +470,7 @@ describe("connecting", () => {
   it("offers Try again only when trying again can help", async () => {
     for (let i = 0; i < 20; i++) await addBoard(b64u(crypto.getRandomValues(new Uint8Array(16))));
     mount();
-    need(".ai-connect").click();
+    startForm();
     const all = Array.from(document.querySelectorAll<HTMLSelectElement>(".ai-form select:not(:disabled)"));
     expect(all).toHaveLength(22);
     for (const s of all.slice(0, 21)) {
@@ -490,7 +491,7 @@ describe("connecting", () => {
 
   it("the token names its app", async () => {
     mount();
-    need(".ai-connect").click();
+    startForm();
     need<HTMLInputElement>(".ai-name").value = "Cursor";
     pick(A, "read");
     need(".ai-submit").click();
@@ -501,7 +502,7 @@ describe("connecting", () => {
 
   it("someone who leaves while the token is made reads on the next visit that nobody saw it", async () => {
     mount();
-    need(".ai-connect").click();
+    startForm();
     pick(A, "read");
     const last = hold(/^POST .ai-connection$/);
     need(".ai-submit").click();
@@ -512,16 +513,16 @@ describe("connecting", () => {
     mount(); // the request is still on its way
     last.go();
     await waitUntil(() => texts(".ai-app-line").includes(AI_UNSEEN), "the line");
-    expect(texts(".ai-app-name")).toEqual(["Claude"]);
+    expect(texts(".ai-app-name")).toEqual(["Claude Code"]);
   });
 
   it("Cancel and Escape close the form and give the focus back", () => {
     mount();
-    need(".ai-connect").click();
+    startForm();
     need(".ai-cancel").click();
     expect(q(".ai-form")).toBeNull();
     expect(document.activeElement).toBe(need(".ai-connect"));
-    need(".ai-connect").click();
+    startForm();
     const ev = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
     need(".ai-name").dispatchEvent(ev);
     expect(ev.defaultPrevented).toBe(true); // the page stays
@@ -549,10 +550,28 @@ describe("a connected app", () => {
     expect((await boardsInList(id)).sort()).toEqual([A, B, C].sort());
     expect(need(".ai-others-count").textContent).toBe("2 open");
     pick(B, "none");
-    await waitUntil(() => note(B) === "Saved", "the board removed");
+    await waitUntil(() => note(B) === AI_NEW_MEMBER, "the board removed");
     expect(tokens(B)).toEqual([]);
     expect(await boardsInList(id)).not.toContain(B);
     expect(changed).toBe(3);
+  });
+
+  it("a board set to No access, and back, says that the app is a new member there, and keeps saying it (P3-FIX-10)", async () => {
+    await connected();
+    const before = tokens(B)[0]?.tokenId;
+    pick(B, "none");
+    await waitUntil(() => note(B) === AI_NEW_MEMBER, "the note");
+    // It is read again meanwhile: the note stays, and the other boards have none.
+    view?.refresh();
+    const old = select(B);
+    await waitUntil(() => select(B) !== old, "the new rows");
+    expect([note(A), note(B), note(C)]).toEqual(["", AI_NEW_MEMBER, AI_OWNER_ONLY]);
+    pick(B, "read");
+    await waitUntil(() => note(B) === AI_NEW_MEMBER && tokens(B).length > 0, "the board open again");
+    expect(tokens(B)[0]?.tokenId).not.toBe(before);
+    await waitUntil(() => document.querySelector("[aria-live]")?.textContent === AI_NEW_MEMBER, "the words for a screen reader");
+    pick(B, "edit"); // said once
+    await waitUntil(() => note(B) === "Saved", "Saved");
   });
 
   it("walking through the list with the arrow keys sends only where it ends", async () => {
@@ -576,7 +595,7 @@ describe("a connected app", () => {
     await waitUntil(first.waits, "the change on its way");
     pick(A, "none");
     first.go();
-    await waitUntil(() => note(A) === "Saved", "Saved");
+    await waitUntil(() => note(A) === AI_NEW_MEMBER, "the board closed");
     expect(select(A).value).toBe("none");
     expect(tokens(A)).toEqual([]);
   });
@@ -593,7 +612,7 @@ describe("a connected app", () => {
     expect(select(A).value).toBe("read"); // it is open
     heal();
     row(A).querySelector<HTMLElement>(".retry-button")?.click();
-    await waitUntil(() => note(A) === "Saved", "Saved");
+    await waitUntil(() => note(A) === AI_NEW_MEMBER, "the board closed");
     expect(tokens(A)).toEqual([]);
   });
 
@@ -792,7 +811,7 @@ describe("a connected app", () => {
     expect(note(B)).toBe(AI_OWNER_ONLY);
     expect(Array.from(select(B).options).filter((x) => !x.disabled && !x.hidden).map((x) => x.value)).toEqual(["none", "read"]);
     pick(B, "none");
-    await waitUntil(() => note(B) === "Saved", "Saved");
+    await waitUntil(() => note(B) === AI_NEW_MEMBER, "the board closed");
     expect(tokens(B)).toEqual([]);
     expect(select(B).disabled).toBe(true);
   });
@@ -832,13 +851,13 @@ describe("a connected app", () => {
     if (second.ok) aiTokenShown(second.id);
     mount();
     await waitUntil(() => document.querySelectorAll(".ai-row").length > 0, "the boards");
+    choose("code");
     const [first, other] = Array.from(document.querySelectorAll<HTMLButtonElement>(".ai-new-token"));
     const request = hold(/ai-connection.token$/);
     first?.click();
     await confirm();
     await waitUntil(request.waits, "the request");
     expect([other?.disabled, need<HTMLButtonElement>(".ai-connect").disabled]).toEqual([true, true]);
-    expect(need(".ai-start-note").textContent).not.toBe(AI_OWNER_ONLY);
     // The other app can be disconnected meanwhile.
     expect(Array.from(document.querySelectorAll<HTMLButtonElement>(".ai-disconnect")).map((b) => b.disabled)).toEqual([true, false]);
     other?.click();
@@ -874,16 +893,103 @@ describe("a connected app", () => {
     await waitUntil(() => texts(".ai-app-line").includes(AI_UNSEEN), "the line");
   });
 
+  // signIn is the app that exchanges its code: the server alone sees it.
+  const signIn = (): void => {
+    for (const rec of server.records.values()) rec.signedIn = true;
+  };
+
+  it("a sign-in that the app never finished is not shown as signed in (P3-FIX-10)", async () => {
+    const result = await connectAiApp({ name: "Claude", address: "https://claude.ai/api/mcp/auth_callback", boards: [{ roomId: A, access: "read" }] }, server.client());
+    if (!result.ok) throw new Error(result.code);
+    await aiTokenShown(result.id); // the page sent the app its code, and the app did nothing with it
+    mount();
+    await waitUntil(() => texts(".ai-app-line").join() === `claude.ai: ${AI_NOT_SIGNED_IN}`, "the line");
+    expect(need(".ai-disconnect").hidden).toBe(false);
+  });
+
+  it("sees by itself that the app got its tokens after the page knew of it, without touching the rows (P3-FIX-10)", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const result = await connectAiApp({ name: "Claude", address: "https://claude.ai/api/mcp/auth_callback", boards: [{ roomId: A, access: "read" }] }, server.client());
+    if (!result.ok) throw new Error(result.code);
+    mount();
+    const line = (): string => texts(".ai-app-line").join();
+    await waitUntil(() => line() === `claude.ai: ${AI_NOT_SIGNED_IN}`, "the line");
+    need(".ai-app-line").textContent = ""; // the first look ends when it writes the line again
+    await vi.advanceTimersByTimeAsync(2500);
+    await waitUntil(() => line() === `claude.ai: ${AI_NOT_SIGNED_IN}`, "the first look");
+    select(A).focus();
+    const box = select(A);
+    signIn();
+    const said = "Signed in from claude.ai. To sign in again, start in the AI app.";
+    await vi.advanceTimersByTimeAsync(3000);
+    await waitUntil(() => line() === said, "the sign-in");
+    expect([select(A), document.activeElement]).toEqual([box, box]);
+    await waitUntil(() => need("[aria-atomic]").textContent === said, "the same aloud");
+    // Once somebody is signed in it asks no more.
+    const asked = server.requests.length;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(server.requests).toHaveLength(asked);
+  });
+
+  it("asks a few times and then stops, and once more when the person comes back to the page (P3-FIX-10)", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const result = await connectAiApp({ name: "Claude", address: "https://claude.ai/api/mcp/auth_callback", boards: [{ roomId: A, access: "read" }] }, server.client());
+    if (!result.ok) throw new Error(result.code);
+    mount();
+    const line = need.bind(null, ".ai-app-line");
+    const shown = (): boolean => line().textContent === `claude.ai: ${AI_NOT_SIGNED_IN}`;
+    await waitUntil(() => q(".ai-app-line") !== null && shown(), "the line");
+    const reads = (): number => server.requests.filter((r) => /^GET \/ai-connection$/.test(r)).length;
+    const first = reads();
+    // The last look comes after the minute that the code of a sign-in lives.
+    for (const [n, seconds] of [2, 3, 5, 10, 20, 22].entries()) {
+      // A look ends when it writes the line, not with its last request; until then the page begins no other one.
+      line().textContent = "";
+      await vi.advanceTimersByTimeAsync(seconds * 1000);
+      await waitUntil(shown, `look ${n + 1}`);
+      expect(reads()).toBe(first + n + 1);
+    }
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(reads()).toBe(first + 6);
+    signIn();
+    document.dispatchEvent(new Event("visibilitychange"));
+    await waitUntil(() => texts(".ai-app-line").join().startsWith("Signed in from claude.ai."), "the sign-in");
+  });
+
+  it("two connections of the same app stand with the time of connecting, and a second one is not offered the same name (P3-FIX-10)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 11, 25, 14, 5).getTime() });
+    const first = await connectAiApp({ name: "Claude Code", boards: [{ roomId: A, access: "read" }] }, server.client());
+    vi.setSystemTime(new Date(2026, 11, 25, 16, 30));
+    const second = await connectAiApp({ name: "Claude Code 2", boards: [{ roomId: A, access: "read" }] }, server.client());
+    if (!first.ok || !second.ok) throw new Error("not connected");
+    vi.useRealTimers();
+    mount();
+    await waitUntil(() => texts(".ai-app-used").every((t) => t.endsWith(" · Not used yet")) && document.querySelectorAll(".ai-app").length === 2, "both apps");
+    expect(texts(".ai-app-used").sort()).toEqual(["Connected: 25 Dec 2026, 14:05 · Not used yet", "Connected: 25 Dec 2026, 16:30 · Not used yet"]);
+    startForm();
+    expect(need<HTMLInputElement>(".ai-name").value).toBe("Claude Code 3");
+  });
+
+  it("an app that another member connected has its name already too", () => {
+    const state = makeState();
+    state.members.tok_abcdefghijk = { name: "Claude Code", kind: "agent" };
+    view = renderAiAccess(makeFakeSession(state, "owner") as unknown as RoomSession, { onStep: () => {}, onChanged: () => {}, local: h("div"), api: server.client() });
+    document.body.append(view.el);
+    startForm();
+    expect(need<HTMLInputElement>(".ai-name").value).toBe("Claude Code 2");
+  });
+
   it("an app that signed in says from where; only a new sign-in gives it a new token", async () => {
     const address = "https://claude.ai/api/mcp/auth_callback";
     const result = await connectAiApp({ name: "Claude", address, boards: [{ roomId: A, access: "read" }] }, server.client());
     if (!result.ok) throw new Error(result.code);
     mount();
     // One line says it: an app that did not finish has not signed in.
-    await waitUntil(() => texts(".ai-app-line").join() === `claude.ai: ${AI_UNFINISHED}`, "the line");
+    await waitUntil(() => texts(".ai-app-line").join() === `claude.ai: ${AI_NOT_SIGNED_IN}`, "the line");
     expect(need(".ai-new-token").hidden).toBe(true);
     expect(need(".ai-disconnect").hidden).toBe(false);
     aiTokenShown(result.id);
+    signIn();
     view?.refresh();
     await waitUntil(() => texts(".ai-app-line").join() === "Signed in from claude.ai. To sign in again, start in the AI app.", "the finished sign-in");
     expect(need(".ai-new-token").hidden).toBe(true);
@@ -894,6 +1000,7 @@ describe("a connected app", () => {
     const result = await connectAiApp({ name: "claude.ai:", address: "claude.ai:/cb", boards: [{ roomId: A, access: "read" }] }, server.client());
     if (!result.ok) throw new Error(result.code);
     await aiTokenShown(result.id);
+    signIn();
     mount();
     await waitUntil(() => texts(".ai-app-line").includes("Signed in from an app on this device (claude.ai:). To sign in again, start in the AI app."), "the line");
   });
@@ -902,6 +1009,7 @@ describe("a connected app", () => {
     const result = await connectAiApp({ name: "Odd", address: "https://xn--a/cb", boards: [{ roomId: A, access: "read" }] }, server.client());
     if (!result.ok) throw new Error(result.code);
     aiTokenShown(result.id);
+    signIn();
     mount();
     await waitUntil(() => texts(".ai-app-line").includes("Signed in from an app. To sign in again, start in the AI app."), "the line");
   });
@@ -972,6 +1080,21 @@ describe("a connected app", () => {
     heal();
     need(".ai-left-retry").click();
     await waitUntil(() => q(".ai-left") === null, "nothing left");
+  });
+
+  it("the notice names two boards of one name as two, and its Try again says why it failed also when time went by (P3-FIX-10)", async () => {
+    await updateRoom(B, { name: "Alpha", lastOpenedAt: Date.now() - 60_000 * 5 });
+    await connected();
+    breakOn(/^DELETE/, "rate_limited", 429);
+    need(".ai-disconnect").click();
+    await confirm();
+    await waitUntil(() => q(".ai-left") !== null, "the boards that are left");
+    const words = need(".ai-left p").textContent ?? "";
+    expect(words).toContain(`id ${A})`);
+    expect(words).toContain(`“Alpha” (Opened 5 min ago, id ${B})`);
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 120_000 });
+    need(".ai-left-retry").click();
+    await waitUntil(() => need(".ai-left-problem").textContent === AI_NOT_ENDED, "the outcome");
   });
 
   it("where this browser has no link that can end the access, it does not offer it and says which link is needed (P3-REVIEW)", async () => {
@@ -1126,8 +1249,9 @@ describe("a connected app", () => {
     expect(q(".ai-list-slot .hint")).toBeNull();
   });
 
-  it("a second app gets no name of its own accord", async () => {
-    await connected();
+  it("a program that Kanished does not know gets no name of its own accord", () => {
+    mount();
+    choose("other");
     need(".ai-connect").click();
     expect(need<HTMLInputElement>(".ai-name").value).toBe("");
   });
@@ -1155,7 +1279,7 @@ describe("on the API tokens page", () => {
     const onBack = vi.fn();
     const api = { listTokens: async () => [] } as unknown as ApiClient;
     const page = renderTokensView(root, session, api, onBack);
-    need(".ai-connect").click();
+    startForm();
     expect(need(".tokens-local").hidden).toBe(true);
     pick(A, "read");
     let go: () => void = () => {};
@@ -1197,26 +1321,40 @@ describe("on the API tokens page", () => {
     return { close, checkTokens: (session as unknown as { checkTokens: ReturnType<typeof vi.fn> }).checkTokens };
   }
 
-  it("both parts follow each other: a change above reloads the list, a revoke below reloads the app", async () => {
+  it("an app stands once on the page, above, and other tokens below; a change above reloads the list (P3-FIX-10)", async () => {
     await connected();
     view?.close();
     document.body.replaceChildren();
+    server.requests.length = 0;
     const page = await openPage();
-    await waitUntil(() => q(".ai-row") !== null && q(".token-row") !== null, "both parts");
-    expect(texts(".token-row-rights")).toEqual(["Read and edit"]);
+    await waitUntil(() => q(".ai-row") !== null, "the app");
+    expect(q(".token-row")).toBeNull();
+    expect(need(".tokens-list-slot").textContent).toBe("No other tokens.");
+    const lists = (): number => server.requests.filter((r) => r === `GET /rooms/${A}/tokens`).length;
+    const before = lists();
     pick(A, "read");
-    await waitUntil(() => texts(".token-row-rights")[0] === "Read only", "the list");
+    await waitUntil(() => lists() > before && note(A) === "Saved", "the list read again");
     expect(page.checkTokens).toHaveBeenCalled();
-    need(".token-revoke").click();
-    await confirm();
-    await waitUntil(() => select(A).value === "none", "No access");
     page.close();
     // The page is gone: another tab's change asks the server nothing any more.
-    const before = server.requests.length;
+    const after = server.requests.length;
     window.dispatchEvent(new StorageEvent("storage", { key: "kanished.ai.v1" }));
     window.dispatchEvent(new Event("online"));
     await new Promise((resolve) => setTimeout(resolve, 400));
-    expect(server.requests).toHaveLength(before);
+    expect(server.requests).toHaveLength(after);
+    vi.unstubAllGlobals();
+  });
+
+  it("a board that another browser added to the app is not listed twice either (P3-FIX-10)", async () => {
+    await connected();
+    view?.close();
+    document.body.replaceChildren();
+    const store = readAiStore();
+    for (const id of Object.keys(store.known)) store.known[id] = [];
+    localStorage.setItem("kanished.ai.v1", JSON.stringify(store));
+    const page = await openPage();
+    await waitUntil(() => q(".ai-row") !== null && q(".token-row") === null, "the app alone");
+    page.close();
     vi.unstubAllGlobals();
   });
 

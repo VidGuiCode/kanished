@@ -6,6 +6,7 @@ import { renderColumn } from "../column";
 import type { ColumnCtx } from "../column";
 import { makeCard, makeFakeSession, makeState } from "../../testutil/fakes";
 import { apply } from "../../model/reducer";
+import type { TokenInfo } from "../../api/client";
 import type { Envelope, Payload } from "../../model/types";
 import type { RoomSession } from "../../room/session";
 import { h } from "../../ui/dom";
@@ -290,5 +291,54 @@ describe("an agent whose API token was revoked (P2-FIX-36)", () => {
     remove.click();
     await Promise.resolve();
     expect(session.send).toHaveBeenCalledWith("card.unassigned", { cardId: CARD_ID, memberId: TOK });
+  });
+});
+
+describe("two agents of the same name (P3-FIX-10)", () => {
+  const OTHER = "tok_zzzzzzzzzzz";
+  // 25 December 2026, 14:05 and one minute later, in the time of this computer.
+  const at = new Date(2026, 11, 25, 14, 5).getTime();
+
+  const token = (kind: "local" | "web", createdAt: number): TokenInfo => ({ tokenId: "", kind, rights: "edit", nameBlob: "", createdAt, lastUsedAt: null });
+
+  function two(assignees: string[]): FakeSession & { revokedIds: Set<string> } {
+    const session = sessionWith(assignees) as FakeSession & { revokedIds: Set<string> };
+    session.state.members[OTHER] = { name: "Claude", kind: "agent" };
+    session.tokenOf.set(TOK, token("local", at)).set(OTHER, token("web", at + 60_000));
+    return session;
+  }
+  const offered = (root: HTMLElement): string[] => Array.from(root.querySelectorAll(".assignee-option span")).map((el) => el.textContent ?? "").slice(-2);
+
+  it("say in Assign and on the card what each is and since when", () => {
+    const root = mount(two([OTHER]));
+    (root.querySelector(".assignee-assign") as HTMLElement).click();
+    expect(offered(root).sort()).toEqual(["Claude (Local, since 25 Dec 2026, 14:05)", "Claude (Web app, since 25 Dec 2026, 14:06)"]);
+    expect(root.querySelector(".assignee-name")?.textContent).toBe("Claude (Web app, since 25 Dec 2026, 14:06)");
+    expect(root.querySelector(".assignee-remove")?.getAttribute("aria-label")).toBe("Unassign Claude (Web app, since 25 Dec 2026, 14:06)");
+  });
+
+  it("are never the same in the list: the kind tells two of one minute apart, and their id two of one kind", () => {
+    const session = two([]);
+    session.tokenOf.set(OTHER, token("web", at + 30_000));
+    const root = mount(session);
+    (root.querySelector(".assignee-assign") as HTMLElement).click();
+    expect(offered(root).sort()).toEqual(["Claude (Local, since 25 Dec 2026, 14:05)", "Claude (Web app, since 25 Dec 2026, 14:05)"]);
+    session.tokenOf.set(OTHER, token("local", at + 30_000));
+    session.notify();
+    const now = offered(root);
+    expect(new Set(now).size).toBe(2);
+    expect(now).toContain("Claude (Local, since 25 Dec 2026, 14:05, id zzzz)");
+  });
+
+  it("an agent whose name is its own, or whose namesake was revoked, has only its name", () => {
+    const session = two([]);
+    session.revokedIds.add(OTHER);
+    const root = mount(session);
+    (root.querySelector(".assignee-assign") as HTMLElement).click();
+    expect(offered(root)).toEqual(["Zoe", "Claude"]);
+    session.revokedIds.clear();
+    session.state.members[OTHER] = { name: "Codex", kind: "agent" };
+    session.notify({ kind: "state" });
+    expect(offered(root)).toEqual(["Claude", "Codex"]);
   });
 });

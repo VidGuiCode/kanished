@@ -3,6 +3,7 @@
 import { vi } from "vitest";
 import { initialState, limitsOf } from "../model/reducer";
 import type { BoardState, Card } from "../model/types";
+import type { TokenInfo } from "../api/client";
 import type { Change } from "../room/change";
 import type { RoomSession, SessionEvent } from "../room/session";
 import type { StreamStatus } from "../sync/stream";
@@ -119,6 +120,8 @@ export function makeFakeSession(state: BoardState, role: "owner" | "edit" | "vie
     revokedIds: new Set<string>(),
     isRevoked: (id: string): boolean => session.revokedIds.has(id),
     checkTokens: vi.fn(async () => {}),
+    // When the tokens of agents were created: a test puts member ids into it.
+    tokenOf: new Map<string, TokenInfo>(),
   };
   return session as unknown as RoomSession & {
     send: ReturnType<typeof vi.fn>;

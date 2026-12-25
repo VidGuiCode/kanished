@@ -9,7 +9,7 @@ import { getRoom, updateRoom } from "../device/rooms";
 import type { Link } from "../crypto/link";
 import { newId } from "../crypto/secrets";
 import { ApiClient, ApiError, permanentCode } from "../api/client";
-import type { RoomInfo, SnapshotBody } from "../api/client";
+import type { RoomInfo, SnapshotBody, TokenInfo } from "../api/client";
 import { messageFor } from "../api/messages";
 import { checkCanCreate } from "../model/limits";
 import type { BoardLimits } from "../model/limits";
@@ -175,6 +175,9 @@ export class RoomSession {
   // says that a token was revoked (PROTOCOL.md §9), so the session asks the server (checkTokens).
   // A revoked token never comes back: the set only grows. Memory only.
   readonly #revoked = new Set<string>();
+  // The token of each agent member, as this session first saw it in the same list: its kind and the time it was made
+  // tell two agents of one name apart.
+  readonly tokenOf = new Map<string, TokenInfo>();
   #tokenCheck: Promise<void> | null = null;
   private _status: StreamStatus = "online";
   #memberId: string | null = null;
@@ -503,7 +506,7 @@ export class RoomSession {
 
   // checkTokens asks the server for the room's active API tokens and marks every agent member
   // whose token is not among them as revoked. Subscribers get a "state" event when a mark was
-  // added, so every open view shows it. It runs when the stream starts, on a "room" message and
+  // added or a token got known, so every open view shows it. It runs when the stream starts, on a "room" message and
   // when a view that shows or offers agents opens (People, Assign, Activity, the tokens page).
   // No request is made in a room without agent members, and none with a view link: the server
   // gives the list to edit and owner links only, so a view link never shows the mark. A failed
@@ -521,11 +524,13 @@ export class RoomSession {
       .then(() => this.#api.listTokens(this.roomId))
       .then((tokens) => {
         if (log !== this.#restores) return; // the answer can be of before the restored backup
-        const active = new Set(tokens.map((t) => t.tokenId));
+        const active = new Map(tokens.map((t) => [t.tokenId, t]));
         let added = false;
         for (const id of agents) {
-          if (active.has(id.slice(TOKEN_MEMBER_PREFIX_LENGTH))) continue;
-          this.#revoked.add(id);
+          const token = active.get(id.slice(TOKEN_MEMBER_PREFIX_LENGTH));
+          if (token === undefined) this.#revoked.add(id);
+          else if (this.tokenOf.has(id)) continue;
+          else this.tokenOf.set(id, token);
           added = true;
         }
         if (added && !this.#stopped) this.#emit({ kind: "state" });

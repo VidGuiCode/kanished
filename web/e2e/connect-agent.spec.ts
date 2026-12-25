@@ -14,9 +14,11 @@ import {
   connectAiApp,
   createRoom,
   mark,
+  newAiToken,
   openAndJoin,
   openRoomMenu,
   openViewer,
+  openWay,
   roomMenu,
   roomMenuLabels,
   waitForStoredChanges,
@@ -33,7 +35,8 @@ async function recordToken(token: string): Promise<void> {
 }
 
 // createToken fills the form on the open tokens page and returns the token that is shown once.
-async function createToken(page: Page, name: string): Promise<string> {
+async function createToken(page: Page, name: string, kind?: "code" | "codex" | "other"): Promise<string> {
+  await openWay(page, "Private", kind);
   await page.fill(".token-name-input", name);
   await page.click(".token-create");
   await expect(page.locator(".token-once-title")).toHaveText("Copy your token now", { timeout: T });
@@ -99,22 +102,33 @@ test.describe("connecting an AI agent (P3-FIX-03)", () => {
 
     await menu.locator(".menu-tokens").click();
     await expect(page).toHaveURL(tokensUrl);
-    await expect(page.locator(".tokens-title")).toHaveText("API tokens");
+    await expect(page.locator(".tokens-title")).toHaveText("Connect an AI app");
     await expect(page.locator(".tokens-title")).toBeFocused();
     await expect(page.locator("main.board")).toBeHidden();
     await expect(page.locator(".filter-bar")).toBeHidden();
-    // One recommended way, named first, and where the program comes from. No download link yet.
-    await expect(page.locator(".tokens-recommended-title")).toHaveText("Recommended: Claude Code with the local bridge");
-    await expect(page.locator(".tokens-recommended p").first()).toHaveText(
-      "Create a local token below, then run the line it shows in a terminal. The room key stays on your computer.",
-    );
-    await expect(page.locator(".tokens-program")).toHaveText(
-      "The line needs the kanished program, which is built from Kanished's source code: see “The kanished program” in the README.",
-    );
-    await expect(page.locator(".tokens-page a")).toHaveCount(0);
-    const recommended = await boxOf(page.locator(".tokens-recommended"));
-    const form = await boxOf(page.locator(".token-form"));
-    expect(recommended.y + recommended.height).toBeLessThanOrEqual(form.y + 1);
+    // One question first, and only the steps of the answer: nobody has to know the ways before (P3-FIX-10).
+    const ask = page.locator(".ai-access fieldset");
+    await expect(ask.locator("legend")).toHaveText("Which AI app do you want to connect?");
+    await expect(ask.locator("label")).toHaveText(["claude.ai, ChatGPT or another web app", "Claude Code", "Codex", "Another program"]);
+    await expect(ask.locator("input:checked")).toHaveCount(0);
+    await expect(page.locator(".ai-access details")).toHaveCount(0);
+    const summaries = page.locator(".ai-ways > details > summary");
+    const text = page.locator(".ai-ways .token-snippet-text");
+    await page.getByRole("radio", { name: "claude.ai, ChatGPT or another web app" }).check();
+    await expect(summaries).toHaveText(["Sign in, without a token"]);
+    await expect(text).toHaveText(`${baseUrl()}/mcp`);
+    // With the keyboard the next answer is one arrow away, and its steps replace the ones before.
+    await page.keyboard.press("ArrowDown");
+    await expect(page.getByRole("radio", { name: "Claude Code" })).toBeFocused();
+    await expect(summaries).toHaveText(["Sign in, without a token", "Private: the server never reads the board", "With a token"]);
+    await expect(text).toHaveText(`claude mcp add --scope user --transport http kanished-web ${baseUrl()}/mcp\nclaude mcp login kanished-web`);
+    await expect(page.locator(".token-form")).toBeHidden();
+    await page.keyboard.press("ArrowDown");
+    await expect(text).toHaveText(`codex mcp add kanished-web --url ${baseUrl()}/mcp`);
+    await openWay(page, "Private");
+    await expect(page.locator(".ai-ways .hint")).toHaveText("Build it from Kanished's source code first: see “The kanished program” in the README.");
+    await expect(page.locator(".token-form")).toBeVisible();
+    await expect(page.locator(".tokens-page a")).toHaveCount(0); // no download link yet
 
     // The browser's Back button: the board, with the focus on the button that opened the page.
     await page.goBack();
@@ -128,7 +142,7 @@ test.describe("connecting an AI agent (P3-FIX-03)", () => {
     await expect(page).toHaveURL(tokensUrl);
     await expect(page.locator(".tokens-title")).toBeVisible();
     await page.reload();
-    await expect(page.locator(".tokens-title")).toHaveText("API tokens", { timeout: T });
+    await expect(page.locator(".tokens-title")).toHaveText("Connect an AI app", { timeout: T });
     await expect(page).toHaveURL(tokensUrl);
     await expect(page.locator(".tokens-list-slot .state-empty")).toHaveText("No API tokens yet.", { timeout: T });
 
@@ -172,7 +186,7 @@ test.describe("connecting an AI agent (P3-FIX-03)", () => {
     const withPage = (link: string): string => link.replace("#", "/tokens#");
     await member.goto(`${baseUrl()}/`);
     await member.goto(withPage(edit));
-    await expect(member.locator(".tokens-title")).toHaveText("API tokens", { timeout: T });
+    await expect(member.locator(".tokens-title")).toHaveText("Connect an AI app", { timeout: T });
     await expect(member).toHaveURL(tokensUrl);
     await member.click(".tokens-back");
     await expect(member).toHaveURL(boardUrl);
@@ -256,7 +270,7 @@ test.describe("connecting an AI agent (P3-FIX-03)", () => {
     await page.goForward();
     await expect(page).toHaveURL(tokensUrl);
     await expect(page.locator(".token-once")).toHaveCount(0);
-    await expect(page.locator(".token-form")).toBeVisible();
+    await expect(page.locator(".ai-access input:checked")).toHaveCount(0);
     await expect(page.locator(".token-row")).toHaveCount(1, { timeout: T });
     // Without a token on screen the page leaves at once.
     await page.click(".tokens-back");
@@ -275,6 +289,7 @@ test.describe("connecting an AI agent (P3-FIX-03)", () => {
       if (route.request().method() === "POST") await held;
       await route.continue();
     });
+    await openWay(page, "Private");
     await page.fill(".token-name-input", `Agent ${mark()}`);
     await page.click(".token-create");
     await expect(page.locator(".token-create")).toHaveText("Creating…");
@@ -291,7 +306,7 @@ test.describe("connecting an AI agent (P3-FIX-03)", () => {
     await expect(page.locator(".token-row")).toHaveCount(1, { timeout: T });
   });
 
-  test("a local token: Creating…, two setup blocks without Docker, a wrapped JSON line keeps its indent, and Revoke names the token once", async ({ page }) => {
+  test("a local token: Creating…, one setup block for the chosen program without Docker, a wrapped JSON line keeps its indent, and Revoke names the token once", async ({ page }) => {
     await createRoom(page, { roomName: `Local ${mark()}` });
     await roomMenu(page, "tokens");
     await expect(page.locator(".tokens-list-slot .state-empty")).toHaveText("No API tokens yet.", { timeout: T });
@@ -306,6 +321,7 @@ test.describe("connecting an AI agent (P3-FIX-03)", () => {
       await route.continue();
     });
     const name = `Agent ${mark()}`;
+    await openWay(page, "Private");
     await page.fill(".token-name-input", name);
     await page.click(".token-create");
     await expect(page.locator(".token-create")).toHaveText("Creating…");
@@ -317,27 +333,32 @@ test.describe("connecting an AI agent (P3-FIX-03)", () => {
     await recordToken(token);
     expect(token).toMatch(/^kan_local_[A-Za-z0-9_-]+$/);
 
-    // The recommended line first, then the JSON config. No Docker block before the image exists.
-    await expect(page.locator(".token-snippet-title")).toHaveText(["Claude Code (bridge)", "Other MCP clients (JSON config)"]);
-    await expect(page.locator(".token-snippet-text").first()).toHaveText(`claude mcp add kanished -e KANISHED_TOKEN="${token}" -- kanished mcp`);
-    await expect(page.locator(".token-snippet-note")).toHaveText([
-      "Needs the kanished program on this computer: see “The kanished program” in the README.",
+    // The line for the chosen program, for which folder it is, and what to do about a board that is connected there
+    // already (P3-FIX-10). No Docker block before the image exists.
+    const once = page.locator(".token-once");
+    await expect(once.locator(".token-snippet-title")).toHaveText(["Claude Code"]);
+    await expect(once.locator(".token-snippet-text")).toHaveText(`claude mcp add kanished -e KANISHED_TOKEN="${token}" -- kanished mcp`);
+    await expect(once.locator(".token-snippet-steps li")).toHaveText([
+      "Open a terminal in the folder where you use Claude Code. The line works only there.",
+      "Is a board connected there already, or an old token? First run: claude mcp remove kanished",
+      "Run the line below in a terminal.",
     ]);
+    await expect(page.getByRole("radio", { name: "Codex" })).toBeDisabled(); // until Done
     expect((await page.locator(".tokens-page").innerText()).toLowerCase()).not.toContain("docker");
-    await expect(page.locator(".token-snippet-steps")).toHaveCount(0);
 
-    // The JSON config stands behind its title: the text is the config, and the token's line wraps under its own start.
-    await page.locator(".token-snippet > summary").nth(1).click();
-    const json = await page.locator(".token-snippet-text").nth(1).evaluate((el) => el.textContent ?? "");
-    expect(JSON.parse(json)).toEqual({ mcpServers: { kanished: { command: "kanished", args: ["mcp"], env: { KANISHED_TOKEN: token } } } });
-    const line = await wrappedLine(page, token);
+    // Another program gets a JSON config: the text is the config, and the token's line wraps under its own start.
+    await page.click(".token-done");
+    const other = await createToken(page, `Other ${mark()}`, "other");
+    const json = await once.locator(".token-snippet-text").evaluate((el) => el.textContent ?? "");
+    expect(JSON.parse(json)).toEqual({ mcpServers: { kanished: { command: "kanished", args: ["mcp"], env: { KANISHED_TOKEN: other } } } });
+    const line = await wrappedLine(page, other);
     expect(line.indent).toBe("8");
     expect(line.rows.length).toBeGreaterThanOrEqual(2); // the token is longer than the box
     const first = line.rows[0] ?? 0;
     expect(first - line.box).toBeGreaterThan(30); // eight characters of the monospace font
     for (const left of line.rows) expect(Math.abs(left - first)).toBeLessThan(1.5);
     // The box does not scroll sideways.
-    const scrolls = await page.locator(".token-snippet-text").nth(1).evaluate((el) => el.scrollWidth - el.clientWidth);
+    const scrolls = await once.locator(".token-snippet-text").evaluate((el) => el.scrollWidth - el.clientWidth);
     expect(scrolls).toBeLessThanOrEqual(1);
 
     // Done needs no question; Revoke names the token once, in its title.
@@ -373,25 +394,34 @@ test.describe("connecting an AI agent (P3-FIX-03)", () => {
     await roomMenu(page, "tokens");
     const token = await connectAiApp(page, `Web ${mark()}`, { "This board": "read" });
 
-    await expect(page.locator(".token-snippet-title")).toHaveText(["Claude Code", "Other apps"]);
-    await page.locator(".token-snippet > summary").nth(1).click();
-    const json = JSON.stringify(
-      { mcpServers: { "kanished-web": { type: "http", url: `${baseUrl()}/mcp`, headers: { Authorization: `Bearer ${token}` } } } },
-      null,
-      2,
-    );
-    const line = `claude mcp add --scope user --transport http kanished-web ${baseUrl()}/mcp --header "Authorization: Bearer ${token}"`;
-    for (const [button, text] of [
-      ["Copy the address", `${baseUrl()}/mcp`],
-      ["Copy the token", token],
-      ["Copy the line for Claude Code", line],
-      ["Copy the settings for other apps", json],
-    ] as const) {
-      const copy = page.getByRole("button", { name: button });
-      await copy.click();
-      await expect(copy).toHaveText("Copied");
-      expect(await page.evaluate(() => (window as unknown as { copied: string[] }).copied.pop())).toBe(text);
-    }
+    // The block of the chosen program alone.
+    const blocks = page.locator(".token-once .token-snippet-title");
+    await expect(blocks).toHaveText(["Claude Code"]);
+    const json = (t: string): string =>
+      JSON.stringify({ mcpServers: { "kanished-web": { type: "http", url: `${baseUrl()}/mcp`, headers: { Authorization: `Bearer ${t}` } } } }, null, 2);
+    const line = (t: string): string => `claude mcp add --scope user --transport http kanished-web ${baseUrl()}/mcp --header "Authorization: Bearer ${t}"`;
+    const copies = async (all: [string, string][]): Promise<void> => {
+      for (const [button, text] of all) {
+        const copy = page.getByRole("button", { name: button, exact: true });
+        await copy.click();
+        await expect(copy).toHaveText("Copied");
+        expect(await page.evaluate(() => (window as unknown as { copied: string[] }).copied.pop())).toBe(text);
+      }
+    };
+    await copies([["Copy the address", `${baseUrl()}/mcp`], ["Copy the token", token], ["Copy the line for Claude Code", line(token)]]);
+
+    // A new token: the page does not know any more which program has the old one, so it shows all blocks.
+    await page.click(".token-done");
+    await page.locator(".ai-new-token").click();
+    await page.locator(".dialog .dialog-confirm").click();
+    const second = await newAiToken(page);
+    await expect(blocks).toHaveText(["Claude Code", "Codex", "Other apps"]);
+    for (const n of [1, 2]) await blocks.nth(n).click();
+    await copies([
+      ["Copy the line for Claude Code", line(second)],
+      ["Copy: Codex", `[mcp_servers.kanished-web]\nurl = "${baseUrl()}/mcp"\nhttp_headers = { Authorization = "Bearer ${second}" }`],
+      ["Copy the settings for other apps", json(second)],
+    ]);
     // claude.ai signs in by itself (oauth.spec.ts): nobody is told to give it a token.
     await expect(page.locator(".token-once")).not.toContainText("claude.ai");
 

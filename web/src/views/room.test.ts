@@ -816,7 +816,7 @@ describe("renderRoomView: the page inside the room (P3-FIX-03)", () => {
     const { root } = await open(`/r/${TEST_ROOM}/tokens`);
     expect(openMock).toHaveBeenCalledTimes(1);
     expect((openMock.mock.calls[0]?.[0] as { roomId: string }).roomId).toBe(TEST_ROOM);
-    expect(root.querySelector(".tokens-page .tokens-title")?.textContent).toBe("API tokens");
+    expect(root.querySelector(".tokens-page .tokens-title")?.textContent).toBe("Connect an AI app");
     expect((root.querySelector(".board") as HTMLElement).hidden).toBe(true);
     expect(location.pathname).toBe(`/r/${TEST_ROOM}/tokens`);
   });

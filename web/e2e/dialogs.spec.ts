@@ -5,7 +5,7 @@
 // right after it opened deletes nothing.
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { addCard, createRoom, joinRoom, linksOf, labelMenu, mark, roomMenu, waitForStoredChanges } from "./helpers";
+import { addCard, createRoom, joinRoom, linksOf, labelMenu, mark, openWay, roomMenu, waitForStoredChanges } from "./helpers";
 
 const T = 5000;
 
@@ -149,6 +149,7 @@ test.describe("dialogs take the focus and start safe (P2-FIX-32)", () => {
     // Revoke token.
     const token = `Token ${mark()}`;
     await roomMenu(page, "tokens");
+    await openWay(page, "Private");
     await page.fill(".token-name-input", token);
     await page.click(".token-create");
     await page.click(".token-done");

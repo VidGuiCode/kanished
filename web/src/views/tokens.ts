@@ -1,7 +1,8 @@
 // The API tokens page (P3-02, FR-TOKEN-01/02/05/06/07): a view inside the room, opened from the
-// board header by an edit or owner link. Its first part is "Claude and other web apps"
-// (views/ai-access.ts). Below it, the page creates a local token (name, rights), shows it once with
-// copy buttons and setup lines, lists the room's tokens and revokes them, also those of web AI apps.
+// board header by an edit or owner link. It begins with the question which AI app to connect, and the connected ones
+// follow (views/ai-access.ts). Its private way creates a local token (name, rights) and shows it once with a
+// copy button and the setup line. Below, the page lists the room's other tokens and revokes them: an AI app that
+// this browser manages stands once on the page, among the connected apps (P3-FIX-10).
 // Every new token also joins the board as an agent member.
 //
 // The token secret is made in this browser and only its hash is sent. The token string exists in
@@ -32,9 +33,12 @@ import { focusOr, nothingFocused } from "../ui/focus-keep";
 import { onEnter, onEscape } from "../ui/keys";
 import { inlineError, renderEmpty, renderError, renderLoading } from "../ui/states";
 import { formatDateTime } from "../ui/time";
-import { renderAiAccess } from "./ai-access";
-import { localSnippets } from "./snippets";
+import { appTokens } from "../device/ai";
+import { KIND_TEXT } from "./members";
 import { renderTokenOnce } from "./token-once";
+import { radioLabel } from "./ai-ways";
+import { renderAiAccess } from "./ai-access";
+import { localSnippet } from "./snippets";
 import type { TokenOnce } from "./token-once";
 
 export const MAX_TOKEN_NAME = 40; // code points: the name is also the token's member name (§4.3)
@@ -42,7 +46,6 @@ export const TOKEN_NAME_ERROR = "Give the token a name (up to 40 characters).";
 export const UNREADABLE_TOKEN_NAME = "(name could not be read)";
 export const MEMBER_NOT_ADDED = "The token works, but it could not be added as a member of the room.";
 
-const KIND_TEXT: Record<TokenInfo["kind"], string> = { local: "Local", web: "Web app" };
 const RIGHTS_TEXT: Record<TokenInfo["rights"], string> = { read: "Read only", edit: "Read and edit" };
 
 // Each view gets its own id prefix, so two of them never repeat an id.
@@ -149,10 +152,11 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
   let roomKey: Promise<CryptoKey> | null = null;
   const key = (): Promise<CryptoKey> => (roomKey ??= importKey(session.link.key));
 
-  const title = h("h2", { id: `${id}-title`, class: "tokens-title", tabindex: "-1" }, "API tokens");
+  const title = h("h2", { id: `${id}-title`, class: "tokens-title", tabindex: "-1" }, "Connect an AI app");
   const back = textButton("Back to board", "tokens-back secondary-button", () => leave());
   const memberSlot = h("div", "tokens-member-slot");
   const createSlot = h("div");
+  const bridge = h("div", "ai-home", memberSlot, createSlot);
   const listSlot = h("div", "tokens-list-slot");
   const lead = h(
     "p",
@@ -163,27 +167,13 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
   const local = h(
     "div",
     "tokens-local",
-    // One way first, so nobody has to choose before they know the choices (P3-FIX-03).
-    h(
-      "div",
-      "tokens-recommended",
-      h("h3", "tokens-recommended-title", "Recommended: Claude Code with the local bridge"),
-      h("p", {}, "Create a local token below, then run the line it shows in a terminal. The room key stays on your computer."),
-      h(
-        "p",
-        "hint tokens-program",
-        "The line needs the ",
-        h("code", {}, "kanished"),
-        " program, which is built from Kanished's source code: see “The kanished program” in the README.",
-      ),
-    ),
-    memberSlot,
-    createSlot,
     h("h3", "tokens-list-title", "Active tokens"),
     listSlot,
   );
   const ai = renderAiAccess(session, {
+    local: bridge,
     onCode,
+    onRead: () => drawList(),
     onStep: (active) => {
       local.hidden = active;
       lead.hidden = active;
@@ -213,13 +203,9 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
   const nameErr = fieldError(nameSlot, nameInput);
   const formErr = fieldError(formSlot);
 
-  const radio = (group: string, value: string, label: string, checked: boolean): { input: HTMLInputElement; label: HTMLElement } => {
-    const input = h("input", { type: "radio", name: `${id}-${group}`, value });
-    input.checked = checked;
-    return { input, label: h("label", "token-option", input, h("span", "token-option-name", label)) };
-  };
-  const rightsRead = radio("rights", "read", "Read only", false);
-  const rightsEdit = radio("rights", "edit", "Read and edit", true);
+  const right = (value: "read" | "edit"): HTMLInputElement => h("input", { type: "radio", name: `${id}-rights`, value });
+  const [rightsRead, rightsEdit] = [right("read"), right("edit")];
+  rightsEdit.checked = true;
   const create = textButton("Create token", "token-create", () => void submit());
   const form = h(
     "div",
@@ -232,8 +218,8 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
       "fieldset",
       "token-choice token-choice-rights",
       h("legend", "field-label", "Rights"),
-      rightsRead.label,
-      rightsEdit.label,
+      radioLabel(rightsRead, RIGHTS_TEXT.read),
+      radioLabel(rightsEdit, RIGHTS_TEXT.edit),
     ),
     formErr.el,
     create,
@@ -246,14 +232,16 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
     formErr.clear();
     const input: CreateTokenInput = {
       name: nameInput.value,
-      rights: rightsRead.input.checked ? "read" : "edit",
+      rights: rightsRead.checked ? "read" : "edit",
     };
     creating = true;
+    ai.lock(true);
     givenUp = false;
     create.disabled = true;
     create.textContent = "Creating…";
     const result = await createTokenFlow(session, api, input);
     creating = false;
+    ai.lock(result.ok); // until Done
     create.disabled = false;
     create.textContent = "Create token";
     if (closed) return;
@@ -272,7 +260,7 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
     // The form starts over for the next token: no name, and the default choice again.
     nameErr.clear();
     nameInput.value = "";
-    rightsEdit.input.checked = true;
+    rightsEdit.checked = true;
     showOnce(result.token, input.rights);
     if (!result.memberAdded) showMemberRetry(result.addMember);
     void loadList(false);
@@ -311,6 +299,7 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
     if (once === null) return;
     once.wipe();
     once = null;
+    ai.lock(false);
     createSlot.append(form);
   }
 
@@ -354,11 +343,10 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
     once = renderTokenOnce({
       token,
       lead: `It is shown only once. Anyone with this token can ${rights === "read" ? "read" : "read and change"} this board.`,
-      snippets: localSnippets(token),
+      snippets: [localSnippet(token, ai.kind())],
       onDone: () => {
         endOnce();
         focusOr(back, () => title); // a phone hides "Back to board": the arrow in the bar does it
-        announce("The token is hidden. It is not shown again.");
       },
     });
     form.remove();
@@ -368,6 +356,7 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
 
   // ---- The list --------------------------------------------------------------------------------
   let listRun = 0;
+  let rows: { info: TokenInfo; name: string }[] = [];
   let listShown = false; // rows or the empty line are on the page (a refresh keeps them meanwhile)
   // Revoke and its error line, by token id. A refresh makes the rows new but keeps these two: the question may be
   // open or the request on its way, and its failure has to show in the row that is on the page (P3-REVIEW).
@@ -383,11 +372,12 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
       clear(listSlot);
       listSlot.append(renderLoading("Loading the tokens…"));
     }
-    let rows: { info: TokenInfo; name: string }[];
     try {
       const tokens = await api.listTokens(session.roomId);
       const k = await key();
-      rows = await Promise.all(tokens.map(async (info) => ({ info, name: await tokenName(k, session.roomId, info.nameBlob) })));
+      const read = await Promise.all(tokens.map(async (info) => ({ info, name: await tokenName(k, session.roomId, info.nameBlob) })));
+      if (closed || run !== listRun) return;
+      rows = read;
     } catch (err) {
       if (closed || run !== listRun) return;
       listShown = false;
@@ -396,12 +386,19 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
       listSlot.append(renderError(err, () => void loadList(true), asked || pressed || inside));
       return;
     }
-    if (closed || run !== listRun) return;
     listShown = true;
-    ai.setListed(rows.some(({ info }) => info.kind === "web"));
+    drawList(pressed);
+  }
+
+  // drawList builds the rows. A token of an app that stands among the connected ones is left out.
+  function drawList(pressed = false): void {
+    if (closed || !listShown) return;
+    const above = appTokens();
+    const others = rows.filter(({ info }) => !above.has(info.tokenId));
+    ai.setListed(others.some(({ info }) => info.kind === "web"));
     const focused = listSlot.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null;
     listSlot.replaceChildren(
-      rows.length === 0 ? renderEmpty("No API tokens yet.") : h("ul", "token-list", ...rows.map((row) => tokenRow(row.info, row.name))),
+      others.length === 0 ? renderEmpty(above.size > 0 ? "No other tokens." : "No API tokens yet.") : h("ul", "token-list", ...others.map((row) => tokenRow(row.info, row.name))),
     );
     // A button that moved to its new row lost the focus. When it is gone, like Try again of the list, the heading has it.
     focused?.focus({ preventScroll: true });
@@ -409,16 +406,21 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
   }
 
   // revokeActions builds the Revoke button of a token and the line for its error.
+  // A web AI app is disconnected here as above, but from this board alone.
   function revokeActions(info: TokenInfo, name: string): HTMLElement[] {
-    const revoke = textButton("Revoke", "token-revoke danger-button compact-button", () => {
+    const isApp = info.kind === "web";
+    const word = isApp ? "Disconnect" : "Revoke";
+    const kind = isApp ? "AI app" : "token";
+    const what = name === UNREADABLE_TOKEN_NAME ? `this ${kind}` : `the ${kind} “${name}”`;
+    const revoke = textButton(word, "token-revoke danger-button compact-button", () => {
       void (async () => {
         let yes: boolean;
         try {
           // The question names the token once: in its title (P3-FIX-03).
           yes = await confirmDialog({
-            title: name === UNREADABLE_TOKEN_NAME ? "Revoke this token?" : `Revoke the token “${name}”?`,
-            message: info.kind === "web" ? "The AI app can't open this board any more." : "AI apps that use it stop working at once.",
-            confirmLabel: "Revoke",
+            title: `${word} ${what}?`,
+            message: isApp ? "The AI app can't open this board any more." : "AI apps that use it stop working at once.",
+            confirmLabel: word,
             danger: true,
           });
         } catch {
@@ -426,12 +428,12 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
         }
         if (yes && !closed) await doRevoke();
       })();
-    }, undefined, `Revoke the token “${name}”`);
+    }, undefined, `${word} ${what}`);
     const problem = h("span", "token-row-error");
     const doRevoke = async (): Promise<void> => {
       clear(problem);
       revoke.disabled = true;
-      revoke.textContent = "Revoking…";
+      revoke.textContent = isApp ? "Disconnecting…" : "Revoking…";
       try {
         await api.revokeToken(session.roomId, info.tokenId);
       } catch (err) {
@@ -439,7 +441,7 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
         // Already revoked from somewhere else: the list just has to catch up.
         if (!(err instanceof ApiError && err.status === 404 && err.code === "not_found")) {
           revoke.disabled = false;
-          revoke.textContent = "Revoke";
+          revoke.textContent = word;
           const message = errorText(err);
           const retry = textButton("Try again", "retry-button", () => void doRevoke());
           problem.append(inlineError(message), retry);
@@ -454,9 +456,9 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
       actions.delete(info.tokenId);
       // The row goes with the refresh; the heading takes the focus its button had.
       title.focus();
-      announce(`The token “${name}” was revoked.`);
+      announce(`The ${kind} “${name}” ${isApp ? "is disconnected" : "was revoked"}.`);
       void loadList(false);
-      if (info.kind === "web") ai.refresh();
+      if (isApp) ai.refresh();
     };
     return [revoke, problem];
   }

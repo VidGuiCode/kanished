@@ -8,7 +8,7 @@ import type { Page } from "@playwright/test";
 import { b64u } from "../src/crypto/b64u";
 import { parseAiToken } from "../src/crypto/ai";
 import { parseToken } from "../src/crypto/token";
-import { collectRequests, connectAiApp, createRoom, deliveryMs, joinRoom, linksOf, mark, roomMenu } from "./helpers";
+import { collectRequests, connectAiApp, createRoom, deliveryMs, joinRoom, linksOf, mark, openWay, roomMenu } from "./helpers";
 
 // recordToken adds the token string and its secret to the values the teardown looks for in the
 // server's files and log: neither may ever be there.
@@ -20,6 +20,7 @@ async function recordToken(token: string): Promise<void> {
 
 // createToken fills the form on the open tokens page and returns the token that is shown once.
 async function createToken(page: Page, name: string, o: { read?: boolean } = {}): Promise<string> {
+  await openWay(page, "Private");
   await page.fill(".token-name-input", name);
   if (o.read === true) await page.locator('.token-choice-rights input[value="read"]').check();
   await page.click(".token-create");
@@ -43,7 +44,7 @@ test.describe("API tokens page (P3-02)", () => {
     await expect(memberPage.locator(".connector-status")).toBeEmpty();
 
     await roomMenu(page, "tokens");
-    await expect(page.locator(".tokens-title")).toHaveText("API tokens");
+    await expect(page.locator(".tokens-title")).toHaveText("Connect an AI app");
     await expect(page.locator(".tokens-title")).toBeFocused();
     await expect(page.locator(".tokens-lead")).toHaveText(
       "Let AI apps read and change this board. Each one appears as a member of the room.",
@@ -95,14 +96,25 @@ test.describe("API tokens page (P3-02)", () => {
     await roomMenu(memberPage, "people");
     await expect(memberPage.locator(".members-panel .member-name", { hasText: name })).toBeVisible();
 
-    // Done hides it for good: not on the page, not in the storage, not after a reload.
-    await page.click(".token-done");
-    await expect(page.locator(".token-once")).toHaveCount(0);
-    await expect(page.locator(".tokens-local .token-form")).toBeVisible();
-    const row = page.locator(".token-row", { hasText: name });
+    // The other browser does not manage the app: there it stands under the tokens, and can be ended for this board.
+    await memberPage.click(".members-close");
+    await roomMenu(memberPage, "tokens");
+    const row = memberPage.locator(".token-row", { hasText: name });
     await expect(row.locator(".token-row-kind")).toHaveText("Web app");
     await expect(row.locator(".token-row-rights")).toHaveText("Read and edit");
     await expect(row.locator(".token-row-used")).toHaveText("Last used: Never");
+    await row.locator(".token-revoke").click();
+    const question = memberPage.locator(".dialog", { hasText: `Disconnect the AI app “${name}”?` });
+    await expect(question.locator(".dialog-body")).toContainText("The AI app can't open this board any more.");
+    await question.locator(".dialog-cancel").click();
+    await memberPage.click(".tokens-back");
+
+    // Done hides it for good: not on the page, not in the storage, not after a reload. Here the app stands once, among
+    // the connected ones (P3-FIX-10).
+    await page.click(".token-done");
+    await expect(page.locator(".token-once")).toHaveCount(0);
+    await expect(page.locator(".ai-app-name")).toHaveText(name);
+    await expect(page.locator(".tokens-list-slot .state-empty")).toHaveText("No other tokens.");
     const leftovers = async (): Promise<string> =>
       page.evaluate(() => {
         const fields = Array.from(document.querySelectorAll("input, textarea")).map((el) => (el as HTMLInputElement).value);
@@ -115,11 +127,10 @@ test.describe("API tokens page (P3-02)", () => {
     expect(await leftovers()).not.toContain(secret);
     await expect(page.locator(".board-header .badge-ai")).toContainText("AI connector active");
 
-    // Revoke: the confirm names the token; the row goes; every browser changes to the lasting note.
+    // Disconnect: the confirm names the app; its card goes; every browser changes to the lasting note.
     await roomMenu(page, "tokens");
-    await page.locator(".token-row", { hasText: name }).locator(".token-revoke").click();
-    const confirm = page.locator(".dialog", { hasText: `Revoke the token “${name}”?` });
-    await expect(confirm.locator(".dialog-body")).toContainText("The AI app can't open this board any more.");
+    await page.locator(".ai-disconnect").click();
+    const confirm = page.locator(".dialog", { hasText: `Disconnect “${name}”?` });
     const [revokeMs] = await deliveryMs(
       page,
       { method: "DELETE", path: /^\/api\/v1\/rooms\/[^/]+\/tokens\/[^/]+$/ },
@@ -207,11 +218,12 @@ test.describe("API tokens page (P3-02)", () => {
 
     // The join link may not open the board to an AI app; a local token works.
     await roomMenu(memberPage, "tokens");
-    await expect(memberPage.locator(".ai-connect")).toBeDisabled();
-    await expect(memberPage.locator(".ai-start-note").first()).toHaveText("Only the owner can allow this");
+    await expect(memberPage.locator(".ai-start-note")).toHaveText("Only the owner of this board can connect claude.ai, ChatGPT and other web apps.");
+    await expect(memberPage.locator('.ai-access input[value="web"]')).toHaveCount(0);
     const name = `Local ${mark()}`;
     const token = await createToken(memberPage, name, { read: true });
     expect(token).toMatch(/^kan_local_[A-Za-z0-9_-]+$/);
+    await expect(memberPage.locator(".ai-connect")).toHaveCount(0);
     await expect(memberPage.locator(".token-once-lead")).toHaveText("It is shown only once. Anyone with this token can read this board.");
     await expect(memberPage.locator(".token-snippet-text").first()).toHaveText(`claude mcp add kanished -e KANISHED_TOKEN="${token}" -- kanished mcp`);
     await memberPage.click(".token-done");

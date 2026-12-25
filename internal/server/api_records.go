@@ -455,6 +455,7 @@ type aiConnectionResponse struct {
 	Mine         string  `json:"mine"`
 	List         string  `json:"list"`
 	LastUsedDay  *string `json:"lastUsedDay"` // null = never
+	SignedIn     bool    `json:"signedIn"`    // an AI app is signed in (PROTOCOL.md §12)
 }
 
 // handleGetAIConnection answers GET /api/v1/ai-connection.
@@ -469,7 +470,7 @@ func (s *Server) handleGetAIConnection(w http.ResponseWriter, r *http.Request) {
 		s.writeRecordError(w, rt, err)
 		return
 	}
-	out := aiConnectionResponse{ConnectionID: rec.ConnectionID, Version: rec.Version, Mine: rec.Mine, List: rec.List}
+	out := aiConnectionResponse{ConnectionID: rec.ConnectionID, Version: rec.Version, Mine: rec.Mine, List: rec.List, SignedIn: rec.SignedIn}
 	if rec.LastUsedDay != "" {
 		out.LastUsedDay = &rec.LastUsedDay
 	}

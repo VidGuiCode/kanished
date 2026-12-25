@@ -111,42 +111,65 @@ Everything is in the data folder: `/data` in the container, the volume `kanished
 
 ### Connect an AI agent
 
-**Local token** (fully encrypted, via the bridge) — in the room, open **Room → API tokens** and create
-one:
+In the room, open **Room → API tokens** and answer which AI app you want to connect. The page then shows the steps for
+that app, with your address in them. There are three ways:
+
+| Way | For | Can the server read the board? |
+|---|---|---|
+| **Sign in, without a token** | claude.ai, ChatGPT, Claude Code, Codex and other apps that can sign in; several boards | while the app works |
+| **Private**, over the bridge | programs on your computer that start a command; one board | never |
+| **With a token** | programs that take an address and a token; several boards | while the app works |
+
+The first and the last are for the owner of a board. While an AI app works on a board, the server can read that board;
+it keeps no readable copy, but whoever runs the server could change that.
+
+**Sign in.** Use the browser that has your boards.
+
+- claude.ai: open **Settings → Connectors → Add custom connector** and enter `https://board.example.com/mcp`.
+- ChatGPT: open **Settings**, turn on **Developer mode**, create an app and enter the same address.
+- Claude Code, for all folders:
+  ```bash
+  claude mcp add --scope user --transport http kanished-web https://board.example.com/mcp
+  claude mcp login kanished-web
+  ```
+- Codex, for all folders. It starts the sign-in by itself; if no page opens, run `codex mcp login kanished-web`:
+  ```bash
+  codex mcp add kanished-web --url https://board.example.com/mcp
+  ```
+
+A page of Kanished opens. Check who asks, choose what the app may do on each board, and press **Connect**. For claude.ai
+and ChatGPT your server must be reachable from the internet over https; the connection then also works in their apps on
+your phone.
+
+**Private, over the bridge.** The [kanished program](#the-kanished-program) runs on your computer and opens the board
+there, so the server never sees its key. Create a local token on the page, then run its line:
 
 ```bash
-claude mcp add kanished -e KANISHED_TOKEN="kan_local_..." -- kanished mcp
+claude mcp add kanished -e KANISHED_TOKEN="kan_local_..." -- kanished mcp      # Claude Code: for this folder only
+codex mcp add kanished --env KANISHED_TOKEN="kan_local_..." -- kanished mcp    # Codex: for all folders
 ```
 
-(Use the equivalent `mcp add` command for your client.) `kanished mcp --token "kan_local_..."` works
-too, but other accounts on the same computer can read the arguments of a running program.
+Is a board connected this way already, or an old token? Claude Code refuses a second `kanished` in the same folder and
+keeps the old one, so run `claude mcp remove kanished` first. Codex puts the new one in place of the old one. To have two
+boards at the same time, give the second one another name. `kanished mcp --token "kan_local_..."` works too, but other
+accounts on the same computer can read the arguments of a running program.
 
 When the token was revoked or the server cannot be reached, the tools are still listed, and each of them
 answers with the reason.
 
-**AI connection with a token** (Claude Code and other apps, several boards with one token) — in the room, open **Room → API
-tokens → Connect with a token**, choose for each of your boards what the app may do, and give the app the
-address and the token that the page shows once:
+**With a token.** Press **Connect with a token**, choose for each of your boards what the app may do, and give the app
+the address and the token that the page shows once:
 
 ```
 URL:    https://board.example.com/mcp
 Header: Authorization: Bearer kan_ai_...
 ```
 
-For Claude Code the page has a line to copy. Boards and rights are changed on the same page later, on
-any of your boards, without touching the AI app. Disconnect the app there too: removing it in the app
-alone does not end its access. While an AI app works on a board, the server can read that board; it
-keeps no readable copy, but whoever runs the server could change that. Older tokens that begin with
+The page has the line for Claude Code and the settings for Codex and other apps to copy. Older tokens that begin with
 `kan_web_` do not work any more.
 
-**claude.ai** (and other web AI apps that sign in) needs no token. Use the browser that has your boards:
-
-1. In claude.ai open **Settings → Connectors → Add custom connector** and enter `https://board.example.com/mcp`.
-2. Connect it. A page of Kanished opens. Check that it names `claude.ai`, choose what it may do on each board, and
-   press **Connect**.
-
-Your server must be reachable from the internet over https. The connection then also works in the Claude app on your
-phone. To end it, disconnect the app under **Room → API tokens** of any of these boards.
+Boards and rights of a connected app are changed on the same page later, on any of your boards, without touching the
+app. Disconnect it there too: removing Kanished in the app alone does not end its access.
 
 ### The kanished program
 

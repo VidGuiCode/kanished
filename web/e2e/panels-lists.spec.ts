@@ -3,7 +3,7 @@
 // a line that does not break exist only in a browser with the real stylesheet.
 import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
-import { addCard, boxOf, card, createRoom, labelMenu, mark, roomMenu, waitForStoredChanges } from "./helpers";
+import { addCard, boxOf, card, createRoom, labelMenu, mark, openWay, roomMenu, waitForStoredChanges } from "./helpers";
 
 const T = 10_000;
 
@@ -35,6 +35,7 @@ test.describe("panels and lists (P2-FIX-36)", () => {
     await addCard(page, "To do", title);
 
     await roomMenu(page, "tokens");
+    await openWay(page, "Private");
     await page.fill(".token-name-input", agent);
     await page.click(".token-create");
     await page.click(".token-done");

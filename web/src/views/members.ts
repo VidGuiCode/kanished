@@ -3,6 +3,7 @@
 // and returns the focus to the opener. Live: member renames appear at once. The panel marks who is
 // online (FR-LINK-06, P2-FIX-39): a member who has the room open carries "Online", and a person
 // who looks at the room with a view link, who is no member, has a row of their own at the end.
+import type { TokenInfo } from "../api/client";
 import { updateRoom } from "../device/rooms";
 import { memberLabel } from "../model/derived";
 import { T_MEMBER_RENAMED } from "../model/types";
@@ -13,6 +14,7 @@ import { h, textButton } from "../ui/dom";
 import { promptDialog } from "../ui/dialog";
 import { renderDot, renderIcon } from "../ui/icon";
 import { renderSidePanel } from "../ui/side-panel";
+import { formatDateTime } from "../ui/time";
 import type { Presence } from "./online";
 
 const MAX_MEMBER_NAME = 40; // code points (PROTOCOL.md §4.3)
@@ -25,6 +27,24 @@ export function memberIdsSorted(session: RoomSession): string[] {
   const nameOf = (id: string): string => (state.members[id] as Member).name;
   const group = (id: string): number => (id === memberId ? 0 : session.isRevoked(id) ? 3 : (state.members[id] as Member).kind === "agent" ? 2 : 1);
   return Object.keys(state.members).sort((a, b) => group(a) - group(b) || (nameOf(a) < nameOf(b) ? -1 : nameOf(a) > nameOf(b) ? 1 : 0));
+}
+
+// KIND_TEXT is what the kind of a token is called.
+export const KIND_TEXT: Record<TokenInfo["kind"], string> = { local: "Local", web: "Web app" };
+
+// agentLabel is memberLabel for a list to choose from. Two agents of the same name also say what "Active tokens" says
+// about their tokens, the kind and since when, and the beginning of their id when even that is the same. The card
+// of an app says when the app was connected, which can be earlier.
+export function agentLabel(session: RoomSession, id: string): string {
+  const label = memberLabel(session.state, id, session.isRevoked);
+  const about = (member: string): string => {
+    const token = session.tokenOf.get(member);
+    return token === undefined ? "" : `${KIND_TEXT[token.kind]}, since ${formatDateTime(token.createdAt)}`;
+  };
+  const mine = about(id);
+  const twins = Object.keys(session.state.members).filter((other) => memberLabel(session.state, other, session.isRevoked) === label).map(about);
+  if (mine === "" || session.isRevoked(id) || twins.length < 2) return label;
+  return `${label} (${mine}${twins.indexOf(mine) === twins.lastIndexOf(mine) ? "" : `, id ${id.slice(4, 8)}`})`;
 }
 
 // renderMembersPanel opens the People side panel and returns its element. The caller keeps it in
@@ -63,7 +83,7 @@ export function renderMembersPanel(session: RoomSession, o: { onClose: () => voi
         const avatar = renderAvatar(m.name, id);
         if (online) avatar.classList.add("is-online");
         row.append(avatar);
-        row.append(words(id === session.memberId ? `${m.name} (you)` : memberLabel(session.state, id, session.isRevoked), online, m.kind === "agent" ? "Agent" : "Person"));
+        row.append(words(id === session.memberId ? `${m.name} (you)` : agentLabel(session, id), online, m.kind === "agent" ? "Agent" : "Person"));
         if (id === session.memberId && session.role !== "view") {
           const change = textButton(renderIcon("pencil"), "member-rename icon-button", () => void changeName(session, refresh, error), "members:rename", "Rename yourself");
           change.title = "Rename yourself";

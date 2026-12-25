@@ -51,4 +51,16 @@ describe("onEscape", () => {
     press(field, "Escape");
     expect(leave).toHaveBeenCalledTimes(1);
   });
+
+  it("does not take the key while it does not count, so what is around it answers", () => {
+    const box = document.createElement("div");
+    const leave = vi.fn();
+    let counts = false;
+    onEscape(box, leave, () => counts);
+    expect(press(box, "Escape").defaultPrevented).toBe(false);
+    expect(leave).not.toHaveBeenCalled();
+    counts = true;
+    expect(press(box, "Escape").defaultPrevented).toBe(true);
+    expect(leave).toHaveBeenCalledTimes(1);
+  });
 });

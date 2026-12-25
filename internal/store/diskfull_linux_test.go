@@ -324,7 +324,7 @@ func TestInstanceUpgradeOnFullDisk(t *testing.T) {
 		if v := fileVersion(t, in); v != 1 || !strings.Contains(log.String(), "could not be upgraded") {
 			t.Errorf("version %d, log %s", v, &log)
 		}
-		wantOldRecords(t, in, recs)
+		wantOldRecords(t, in, recs, false)
 		for _, rec := range recs[AIConnections] {
 			if _, err := in.UseAIConnection(ctx, rec.TokenHash, day0); err != nil {
 				t.Errorf("UseAIConnection: %v", err)
@@ -339,7 +339,11 @@ func TestInstanceUpgradeOnFullDisk(t *testing.T) {
 		if err := os.Remove(filler); err != nil {
 			t.Fatal(err)
 		}
-		addRecord(t, in, AIConnections, day0) // still version 1, and it takes changes again
+		hash, _ := addRecord(t, in, AIConnections, day0) // still version 1, and it takes changes again
+		next := randomRecord(t, AIConnections, 5500)
+		if _, err := in.ReplaceToken(ctx, hash, 1, next.TokenHash, next.Wrapped, next.Mine, next.List, day0); err != nil {
+			t.Errorf("ReplaceToken: %v", err)
+		}
 		if err := in.Close(); err != nil {
 			t.Fatal(err)
 		}
@@ -347,6 +351,6 @@ func TestInstanceUpgradeOnFullDisk(t *testing.T) {
 		if v := fileVersion(t, in); v != 2 {
 			t.Errorf("version %d after the next start", v)
 		}
-		wantOldRecords(t, in, recs)
+		wantOldRecords(t, in, recs, false)
 	})
 }

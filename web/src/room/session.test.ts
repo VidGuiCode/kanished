@@ -3009,6 +3009,18 @@ describe("P2-FIX-36 — agents whose API token was revoked", () => {
     expect(seen).toEqual(["state"]);
   });
 
+  it("knows the token of an agent, and tells it once (P3-FIX-10)", async () => {
+    const { s } = await roomWithAgents("edit", ["BBBBBBBBBBB", "CCCCCCCCCCC"]);
+    const seen: string[] = [];
+    s.subscribe((e) => seen.push(e.kind));
+    expect(s.tokenOf.get(ACTIVE)).toBeUndefined();
+    await s.checkTokens();
+    await s.checkTokens();
+    expect(s.tokenOf.get(ACTIVE)).toMatchObject({ kind: "local", createdAt: 1 });
+    expect(s.tokenOf.has(MEMBER)).toBe(false);
+    expect(seen).toEqual(["state"]);
+  });
+
   it("asks nothing once every agent is known to be revoked, and nothing in a room without agents", async () => {
     const { s, listTokens } = await roomWithAgents("owner", []);
     await s.checkTokens();

@@ -43,6 +43,7 @@ type Record struct {
 	List         string
 	Version      int64
 	LastUsedDay  string // YYYY-MM-DD (UTC) of the last call by the AI app, "" = never
+	SignedIn     bool   // an AI app signed in and has not lost that sign-in (signin.go); only Record sets it
 }
 
 // LogValue keeps the value out of every log line.
@@ -474,9 +475,13 @@ func (in *Instance) Record(ctx context.Context, kind RecordKind, authHash string
 			Scan(&rec.Version, &rec.List)
 	} else {
 		var lastUsed sql.NullInt64
+		signedIn := `signin_key IS NOT NULL`
+		if in.old {
+			signedIn = `0` // the file has no such column yet
+		}
 		err = in.db.QueryRowContext(ctx,
-			`SELECT connection_id, version, last_used_day, wrapped, mine, list FROM ai_connections WHERE auth_hash = ?`, authHash).
-			Scan(&rec.ConnectionID, &rec.Version, &lastUsed, &rec.Wrapped, &rec.Mine, &rec.List)
+			`SELECT connection_id, version, last_used_day, wrapped, mine, list, `+signedIn+` FROM ai_connections WHERE auth_hash = ?`, authHash).
+			Scan(&rec.ConnectionID, &rec.Version, &lastUsed, &rec.Wrapped, &rec.Mine, &rec.List, &rec.SignedIn)
 		rec.LastUsedDay = dayText(lastUsed)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
@@ -596,7 +601,7 @@ func (in *Instance) ReplaceList(ctx context.Context, kind RecordKind, authHash s
 }
 
 // ReplaceToken gives an AI connection a new call token with everything that is sealed for it. The
-// old token stops at once. A token hash in use, also the one it replaces → ErrRecordInUse.
+// old token stops at once, and a sign-in made with it (signin.go). A token hash in use, also the one it replaces → ErrRecordInUse.
 func (in *Instance) ReplaceToken(ctx context.Context, authHash string, ifVersion int64, tokenHash, wrapped, mine, list string, now int64) (int64, error) {
 	if !validHash(tokenHash) || wrapped == "" || mine == "" || list == "" {
 		return 0, ErrBadInput
@@ -605,7 +610,12 @@ func (in *Instance) ReplaceToken(ctx context.Context, authHash string, ifVersion
 		if err := checkUnused(ctx, tx, AIConnections, "token_hash", tokenHash); err != nil {
 			return err
 		}
-		return update(ctx, tx, AIConnections, authHash, `token_hash = ?, wrapped = ?, mine = ?, list = ?`,
+		// The tokens of a sign-in open nothing any more, so it is no sign-in.
+		set := `token_hash = ?, wrapped = ?, mine = ?, list = ?`
+		if !in.old {
+			set += `, signin_key = NULL, signin_step = NULL`
+		}
+		return update(ctx, tx, AIConnections, authHash, set,
 			tokenHash, wrapped, mine, list)
 	})
 }

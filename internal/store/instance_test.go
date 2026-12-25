@@ -901,9 +901,10 @@ func TestReplacedContentIsGone(t *testing.T) {
 			e.signIn = at
 			e.version-- // a sign-in is no change of the record
 		case op == 0 && e.kind == AIConnections:
-			old.add(e.rec.Wrapped, e.rec.Mine, e.rec.List)
+			old.add(e.rec.Wrapped, e.rec.Mine, e.rec.List, string(e.signIn.Key[:]))
 			_, err = in.ReplaceToken(ctx, e.hash, e.version, next.TokenHash, next.Wrapped, next.Mine, next.List, day0)
 			e.rec.TokenHash, e.rec.Wrapped, e.rec.Mine, e.rec.List = next.TokenHash, next.Wrapped, next.Mine, next.List
+			e.signIn = SignIn{}
 		case op == 1 && e.kind == AIConnections:
 			old.add(e.rec.Mine)
 			hash := randomHash(t)
@@ -937,7 +938,7 @@ func TestReplacedContentIsGone(t *testing.T) {
 	present := fragments{}
 	for _, e := range live {
 		want := stored(e.rec)
-		want.Version = e.version
+		want.Version, want.SignedIn = e.version, e.signIn != (SignIn{})
 		wantRecord(t, in, e.kind, e.hash, day0, want)
 		present.add(e.rec.List)
 		if e.signIn != (SignIn{}) {

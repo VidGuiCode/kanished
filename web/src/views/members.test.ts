@@ -5,6 +5,7 @@ import type { PresencePayload } from "../sync/presence";
 import { getRoom, saveRoom } from "../device/rooms";
 import type { DeviceRoom } from "../device/rooms";
 import { formatLink } from "../crypto/link";
+import type { TokenInfo } from "../api/client";
 import { makeFakeSession, makeState } from "../testutil/fakes";
 import { TEST_ROOM } from "../testutil/fakes";
 import type { RoomSession } from "../room/session";
@@ -239,6 +240,21 @@ describe("an agent whose API token was revoked (P2-FIX-36)", () => {
       "Zoe",
       "Claude (revoked)",
     ]);
+  });
+});
+
+describe("two agents of the same name (P3-FIX-10)", () => {
+  it("say what each is and since when, as soon as the session knows it", () => {
+    const session = sessionWith();
+    session.state.members.tok_zzzzzzzzzzz = { name: "Claude", kind: "agent" };
+    const { panel } = mount(session);
+    const names = (): (string | null)[] => Array.from(panel.querySelectorAll(".member-name")).map((el) => el.textContent).slice(3).sort();
+    expect(names()).toEqual(["Claude", "Claude"]);
+    const at = new Date(2026, 11, 25, 14, 5).getTime();
+    const token = (kind: "local" | "web", createdAt: number): TokenInfo => ({ tokenId: "", kind, rights: "edit", nameBlob: "", createdAt, lastUsedAt: null });
+    session.tokenOf.set(TOK, token("local", at)).set("tok_zzzzzzzzzzz", token("web", at + 60_000));
+    session.notify({ kind: "state" });
+    expect(names()).toEqual(["Claude (Local, since 25 Dec 2026, 14:05)", "Claude (Web app, since 25 Dec 2026, 14:06)"]);
   });
 });
 

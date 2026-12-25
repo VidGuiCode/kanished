@@ -74,7 +74,10 @@ LibreBoard (taken), OpenEmber (robotics framework), Kan.bn / Kanzo / AgentBoard 
 ## AI agents (MCP) — API tokens
 
 There are two ways to let an AI agent work on a board. Both are on the room's **API tokens** page, and
-each one can be ended there at any time.
+each one can be ended there at any time. The page first asks which AI app the person wants to connect, and shows only the
+steps for that one: signing in first, because it needs no token, then the private way over the bridge, then a token. No
+answer is chosen in advance, and the sentence that the server can read a board while an AI app works on it stands above all
+of them. The private way says in its title that the server never reads the board.
 
 **1. Local token — fully encrypted.** For one room (edit or owner link). A user clicks "Create API
 token", gives it a name (for example "Claude — backend tasks") and picks read or edit rights. The token
@@ -136,8 +139,10 @@ and sends nobody to such an address unasked. The person chooses the boards; noth
 same app asks again, one press gives it the boards it had. The page also says to go on only when the person started
 this in the AI app a moment ago: a link that somebody sent could connect that person's AI app to the boards.
 
-The part "Claude and other web apps" of the API tokens page does all this: the first connection, the
-boards and rights of each app, a new token, and the end. Only the owner of a board can open it to an app,
+The part "Connected apps" of the API tokens page keeps what is connected: the boards and rights of each app, when it
+was connected, a new token, and the end. An app stands only there, not a second time under "Active tokens".
+A board that is closed for an app and opened again gives the app a new token, so it comes back as a new member; the page
+says that its cards must be assigned again. Only the owner of a board can open it to an app,
 and no board is chosen in advance. The page warns when an app may edit one board and reach others,
 because text on one board can lead it to copy from another. The web connector
 token of one room (`kan_web_...`) is gone: no server accepts it.

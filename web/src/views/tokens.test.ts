@@ -11,6 +11,7 @@ import { makeFakeSession, makeState, TEST_ROOM } from "../testutil/fakes";
 import { waitUntil } from "../testutil/wait";
 import { closeAllDialogs } from "../ui/dialog";
 import { AI_TRADE_OFF } from "./ai-boards";
+import { PRIVATE_TEXT, PROGRAM_NOTE, WAY_PRIVATE } from "./ai-ways";
 import {
   createTokenFlow,
   LEAVE_CREATING_MESSAGE,
@@ -76,7 +77,13 @@ function mount(s: RoomSession, api: ApiClient, onBack: () => void = () => {}) {
   const root = document.createElement("div");
   document.body.append(root);
   const cleanup = renderTokensView(root, s, api, onBack);
+  choose("code");
   return { root, cleanup };
+}
+
+// choose answers the question which AI app to connect. The form of a local token stands under its answer.
+function choose(kind: string): void {
+  need(`.ai-access input[value="${kind}"]`).click();
 }
 
 // createInUi types a name, presses "Create token" and waits for the shown-once panel.
@@ -264,18 +271,16 @@ describe("renderTokensView: the page and the form", () => {
   it("shows the title, the lead, the form with its defaults and the empty list", async () => {
     const { api } = fakeApi();
     mount(session(), api);
-    expect(need(".tokens-title").textContent).toBe("API tokens");
+    expect(need(".tokens-title").textContent).toBe("Connect an AI app");
     expect(need(".tokens-lead").textContent).toBe(
       "Let AI apps read and change this board. Each one appears as a member of the room.",
     );
     expect(texts(".token-choice-rights .token-option")).toEqual(["Read only", "Read and edit"]);
     expect(need<HTMLInputElement>(`input[value="edit"]`).checked).toBe(true);
     expect(need(".token-create").textContent).toBe("Create token");
-    // Web AI apps have their own part above, with what the server can read (FR-TOKEN-05, P3-19); a
-    // token for one can not be made in the form any more.
+    // This browser knows no board of the person: a way through which the server can read one is not offered.
     expect(q(`input[value="web"]`)).toBeNull();
-    expect(need(".ai-access").compareDocumentPosition(need(".token-form")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(need(".ai-trade-off").textContent).toBe(AI_TRADE_OFF);
+    expect(need(".tokens-page").textContent).not.toContain(AI_TRADE_OFF);
     // Tokens have no burn right (OQ-10): the page has no checkbox at all.
     expect(q(`input[type="checkbox"]`)).toBeNull();
     await waitUntil(() => q(".tokens-list-slot .state-empty") !== null, "the empty list");
@@ -382,10 +387,10 @@ describe("renderTokensView: the token, shown once", () => {
     expect(document.activeElement).toBe(need(".token-once-title"));
     expect(need(".token-once-lead").textContent).toBe("It is shown only once. Anyone with this token can read and change this board.");
     expect(need<HTMLInputElement>(".token-value").readOnly).toBe(true);
-    expect(texts(".token-snippet-title")).toEqual(["Claude Code (bridge)", "Other MCP clients (JSON config)"]);
-    expect(Array.from(document.querySelectorAll<HTMLDetailsElement>(".token-snippet")).map((d) => d.open)).toEqual([true, false]);
+    // One block, for the program that was chosen, and the choice stays while the token is there (P3-FIX-10).
+    expect(texts(".token-once .token-snippet-title")).toEqual(["Claude Code"]);
+    expect(need<HTMLFieldSetElement>(".ai-access fieldset").disabled).toBe(true);
     expect(texts(".token-snippet-text")[0]).toBe(`claude mcp add kanished -e KANISHED_TOKEN="${token}" -- kanished mcp`);
-    expect(texts(".token-snippet-note")).toEqual(["Needs the kanished program on this computer: see “The kanished program” in the README."]);
     // The form is away while the token shows, and the one filled button is Done.
     expect(q(".token-form")).toBeNull();
     const filled = Array.from(document.querySelectorAll(".token-once button")).filter(
@@ -410,7 +415,7 @@ describe("renderTokensView: the token, shown once", () => {
     expect(document.body.textContent).not.toContain(secretPart);
     // Also the removed nodes hold nothing any more.
     expect(field.value).toBe("");
-    expect(pres.map((p) => p.textContent)).toEqual(["", ""]);
+    expect(pres.map((p) => p.textContent)).toEqual([""]);
     for (const el of Array.from(document.querySelectorAll("input"))) expect(el.value).not.toContain(secretPart);
     expect(need<HTMLInputElement>(".token-name-input").value).toBe("");
     expect(document.activeElement).toBe(need(".tokens-back"));
@@ -450,20 +455,27 @@ describe("renderTokensView: the token, shown once", () => {
     expect(copy.textContent).toBe("Copy");
   });
 
-  it("each setup block copies its own text", async () => {
+  it.each([
+    ["codex", "Copy: Codex", (t: string) => `codex mcp add kanished --env KANISHED_TOKEN="${t}" -- kanished mcp`],
+    ["other", "Copy: Settings of the program", (t: string) => JSON.stringify({ mcpServers: { kanished: { command: "kanished", args: ["mcp"], env: { KANISHED_TOKEN: t } } } }, null, 2)],
+  ] as const)("the setup block is the one of the program that was chosen, and copies its own text: %s", async (kind, label, text) => {
     const writeText = vi.fn<(text: string) => Promise<void>>(async () => {});
     setClipboard({ writeText });
     const { api } = fakeApi();
     mount(session(), api);
+    choose(kind);
     const token = await createInUi("Agent A");
-    const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>(".token-snippet .token-copy"));
-    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Copy: Claude Code (bridge)", "Copy: Other MCP clients (JSON config)"]);
-    buttons[1]?.click();
-    await waitUntil(() => buttons[1]?.textContent === "Copied", "Copied on the second block");
-    expect(JSON.parse(writeText.mock.calls[0]?.[0] ?? "")).toEqual({
-      mcpServers: { kanished: { command: "kanished", args: ["mcp"], env: { KANISHED_TOKEN: token } } },
-    });
-    expect(buttons[0]?.textContent).toBe("Copy");
+    const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>(".token-snippet .token-copy")).filter((b) => b.closest(".token-once") !== null).slice(1);
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual([label]);
+    buttons[0]?.click();
+    await waitUntil(() => buttons[0]?.textContent === "Copied", "Copied");
+    expect(writeText.mock.calls).toEqual([[text(token)]]);
+    expect(need(".token-once-field .token-copy").textContent).toBe("Copy");
+    // After Done another program can be chosen.
+    need(".token-done").click();
+    expect(need<HTMLFieldSetElement>(".ai-access fieldset").disabled).toBe(false);
+    choose("code");
+    expect(q(".token-form")).not.toBeNull();
   });
 
   it("without a clipboard the token is selected and the page says how to copy by hand", async () => {
@@ -478,7 +490,7 @@ describe("renderTokensView: the token, shown once", () => {
     expect(field.selectionStart).toBe(0);
     expect(field.selectionEnd).toBe(field.value.length);
     // A setup block selects its text the same way.
-    need(".token-snippet .token-copy").click();
+    need(".token-once .token-snippet .token-copy").click();
     expect(texts(".token-copy-note")[1]).toBe("Press Ctrl+C (or ⌘C) to copy.");
     expect(window.getSelection()?.toString()).toBe(texts(".token-snippet-text")[0]);
   });
@@ -546,7 +558,7 @@ describe("renderTokensView: the list", () => {
     expect(texts(".token-row-used")[0]).toBe("Last used: Never");
     expect(texts(".token-row-used")[1]).toMatch(/^Last used: .*2026/);
     expect(texts(".token-row-created")[0]).toMatch(/^Created: .*2026/);
-    expect(texts(".token-revoke")).toEqual(["Revoke", "Revoke"]);
+    expect(texts(".token-revoke")).toEqual(["Revoke", "Disconnect"]); // as for the connected apps (P3-FIX-10)
     expect(need(".token-revoke").getAttribute("aria-label")).toBe("Revoke the token “Agent A”");
     expect(need(".token-revoke").className).toContain("danger-button");
   });
@@ -825,22 +837,15 @@ describe("renderTokensView: the list", () => {
 });
 
 describe("renderTokensView: connecting an agent (P3-FIX-03)", () => {
-  it("names one recommended way first and says where the kanished program comes from, without a link", () => {
+  it("asks which program first, then says how its private way works and where the kanished program comes from, without a link", () => {
     const { api } = fakeApi();
     const { root } = mount(session(), api);
-    expect(need(".tokens-recommended-title").textContent).toBe("Recommended: Claude Code with the local bridge");
-    expect(need(".tokens-recommended p").textContent).toBe(
-      "Create a local token below, then run the line it shows in a terminal. The room key stays on your computer.",
-    );
-    expect(need(".tokens-program").textContent).toBe(
-      "The line needs the kanished program, which is built from Kanished's source code: see “The kanished program” in the README.",
-    );
-    expect(need(".tokens-program code").textContent).toBe("kanished");
-    // Before the form, after the lead.
+    expect(texts(".ai-ways summary")).toEqual([WAY_PRIVATE]);
+    expect(texts(".ai-ways .fold-body > p")).toEqual([PRIVATE_TEXT, PROGRAM_NOTE]);
     const order = (a: string, b: string): boolean =>
       (need(a).compareDocumentPosition(need(b)) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
-    expect(order(".tokens-lead", ".tokens-recommended")).toBe(true);
-    expect(order(".tokens-recommended", ".token-form")).toBe(true);
+    expect(order(".tokens-lead", ".ai-access fieldset")).toBe(true);
+    expect(order(".ai-access fieldset", ".token-form")).toBe(true);
     // No download exists yet (FR-MCP-08): nothing on the page is a link.
     expect(root.querySelector("a")).toBeNull();
   });
@@ -897,12 +902,13 @@ describe("renderTokensView: connecting an agent (P3-FIX-03)", () => {
   it("a wrapped JSON line can keep its indent: one element per line, with the number of its leading spaces", async () => {
     const { api } = fakeApi();
     mount(session(), api);
+    choose("other");
     const token = await createInUi("Agent A");
-    const pres = Array.from(document.querySelectorAll<HTMLElement>(".token-snippet-text"));
+    const pre = need(".token-snippet-text");
     const json = JSON.stringify({ mcpServers: { kanished: { command: "kanished", args: ["mcp"], env: { KANISHED_TOKEN: token } } } }, null, 2);
     // The text of the box is the text of the snippet, spaces and line breaks included.
-    expect(pres[1]?.textContent).toBe(json);
-    const lines = Array.from(pres[1]?.querySelectorAll<HTMLElement>(".token-snippet-line") ?? []);
+    expect(pre.textContent).toBe(json);
+    const lines = Array.from(pre.querySelectorAll<HTMLElement>(".token-snippet-line"));
     expect(lines.length).toBe(json.split("\n").length);
     const tokenLine = lines.find((l) => (l.textContent ?? "").includes(token));
     expect(tokenLine?.textContent).toBe(`        "KANISHED_TOKEN": "${token}"\n`); // 8 spaces: the fourth level of the JSON
@@ -915,7 +921,10 @@ describe("renderTokensView: connecting an agent (P3-FIX-03)", () => {
     expect(lines[lines.length - 1]?.textContent).toBe("}");
     expect(lines[1]?.style.getPropertyValue("--indent")).toBe("2");
     // A shell line is one line without an indent.
-    const shell = Array.from(pres[0]?.querySelectorAll<HTMLElement>(".token-snippet-line") ?? []);
+    need(".token-done").click();
+    choose("code");
+    await createInUi("Agent B");
+    const shell = Array.from(need(".token-snippet-text").querySelectorAll<HTMLElement>(".token-snippet-line"));
     expect(shell.length).toBe(1);
     expect(shell[0]?.classList.contains("is-indented")).toBe(false);
   });
@@ -928,6 +937,7 @@ describe("renderTokensView: connecting an agent (P3-FIX-03)", () => {
     expect(texts(".token-row-kind")).toEqual(["Web app"]);
     need(".token-revoke").click();
     await waitUntil(() => q(".dialog") !== null, "the confirm dialog");
+    expect(need(".dialog h2").textContent).toBe("Disconnect the AI app “Claude”?");
     expect(need(".dialog .dialog-body p").textContent).toBe("The AI app can't open this board any more.");
     tokens.length = 0;
     need(".dialog .dialog-confirm").click();
@@ -1035,7 +1045,7 @@ describe("renderTokensView: leaving while the token is on screen (P3-FIX-03)", (
     need(".dialog-confirm").click();
     await waitUntil(() => onBack.mock.calls.length === 1, "onBack");
     expect(field.value).toBe("");
-    expect(pres.map((p) => p.textContent)).toEqual(["", ""]);
+    expect(pres.map((p) => p.textContent)).toEqual([""]);
     expect(q(".token-once")).toBeNull();
     expect(q(".token-form")).not.toBeNull();
     expect(dialogs()).toBe(0);

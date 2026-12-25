@@ -166,10 +166,19 @@ export async function expectOnTop(loc: Locator, timeout = 5000): Promise<void> {
   await expect.poll(() => isOnTop(loc), { timeout }).toBe(true);
 }
 
+// openWay answers the question of the API tokens page, which AI app to connect, and opens one of the ways to do it
+// (P3-FIX-10). kind is the value of the answer.
+export async function openWay(page: Page, way: "Private" | "With a token", kind: "code" | "codex" | "other" = "code"): Promise<void> {
+  await page.locator(`.ai-access input[value="${kind}"]`).check();
+  const summary = page.locator(".ai-ways > details > summary", { hasText: way });
+  if (!(await summary.evaluate((el) => (el.parentElement as HTMLDetailsElement).open))) await summary.click();
+}
+
 // connectAiApp presses "Connect with a token" on the API tokens page and returns the token that
 // is shown once (P3-19). boards names the rows: "This board" or the name of another board. The token and
 // its secret are recorded for the teardown scan.
 export async function connectAiApp(page: Page, name: string, boards: Record<string, "read" | "edit">): Promise<string> {
+  await openWay(page, "With a token");
   await page.click(".ai-connect");
   await page.fill(".ai-name", name);
   if (Object.keys(boards).some((b) => b !== "This board")) await page.locator(".ai-others > summary").click();

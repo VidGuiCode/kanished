@@ -242,7 +242,7 @@ const addApp = (a: MyAi, ...rooms: string[]): void =>
 // known makes the server know the secret of an app.
 async function known(a: MyAi): Promise<void> {
   const connectionId = a.c;
-  server.records.set(await hashSecret(await aiAuth(fromB64u(a.x[1]))), { connectionId, version: 1, tokenHash: a.c, wrapped: "AAAA", mine: "AAAA", list: "AAAA", lastUsedDay: null });
+  server.records.set(await hashSecret(await aiAuth(fromB64u(a.x[1]))), { connectionId, version: 1, tokenHash: a.c, wrapped: "AAAA", mine: "AAAA", list: "AAAA", lastUsedDay: null, signedIn: false });
 }
 // appNames are the AI apps that stay in this browser while a code is in use.
 const appNames = (): string[] => codeState().onlyHere.apps.map((a) => a.name);

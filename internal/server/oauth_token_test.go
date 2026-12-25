@@ -634,6 +634,31 @@ func TestNewSignInStartsFresh(t *testing.T) {
 	app.wantEnded(t, "after the spent token came back", next)
 }
 
+// TestOwnerSeesSignIn: whoever manages a connection reads whether an app is signed in: not after a consent
+// whose code nobody exchanged, and not after the end of the sign-in (P3-FIX-10).
+func TestOwnerSeesSignIn(t *testing.T) {
+	s, _ := newRecordServer(t, io.Discard, nil)
+	app := newSignedInApp(t, s)
+	want := func(when string, signedIn bool) {
+		t.Helper()
+		var got aiConnectionResponse
+		rec := doReq(t, s, "GET", aiPath, nil, app.auth)
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != 200 || got.SignedIn != signedIn {
+			t.Errorf("%s: %d, signed in %v, %v", when, rec.Code, got.SignedIn, err)
+		}
+	}
+	want("before", false)
+	codeOf(t, consent(t, s, authQuery(app.clientID, claudeReturn).Encode(), "allow", app.token.String()))
+	want("a code that nobody exchanged", false)
+	p := app.signIn(t)
+	want("signed in", true)
+	second := wantPair(t, "refresh", app.refresh(p))
+	want("after a refresh", true)
+	app.newToken(t)
+	want("after a new token", false)
+	app.wantEnded(t, "after a new token", second)
+}
+
 // TestSignInEnds: whatever ends the token of a connection ends the sign-in too, and at once.
 func TestSignInEnds(t *testing.T) {
 	setup := func(t *testing.T) (*Server, *fakeClock, *signedInApp, tokenPair) {

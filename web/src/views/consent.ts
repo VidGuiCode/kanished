@@ -10,7 +10,7 @@
 import { ApiClient, ApiError } from "../api/client";
 import type { SignInRequest } from "../api/client";
 import { errorCode, messageFor } from "../api/messages";
-import { aiTokenShown, connectAiApp, disconnectAiApp, leftOpen, listAiApps, mayAllow, newAiAppToken, readAiApp } from "../device/ai";
+import { aiTokenShown, connectAiApp, disconnectAiApp, freeName, leftOpen, listAiApps, mayAllow, newAiAppToken, readAiApp } from "../device/ai";
 import type { AiAppState, AiFailure, AiLeft, AiResult } from "../device/ai";
 import { syncMyBoards } from "../device/my-boards";
 import { MAX_MEMBER_NAME } from "../model/types";
@@ -20,13 +20,17 @@ import { h, textButton } from "../ui/dom";
 import { fieldError } from "../ui/field-error";
 import { nothingFocused } from "../ui/focus-keep";
 import { renderLoading } from "../ui/states";
-import { addressName, askerOf, plainName } from "./ai-asker";
+import { formatDateTime } from "../ui/time";
+import { addressName, askerOf, isOdd, plainName } from "./ai-asker";
 import type { Asker } from "./ai-asker";
-import { AI_TRADE_OFF, aiRooms, boardNames, CONNECTING, connectForm, lastUsedText, RIGHTS } from "./ai-boards";
+import { AI_TRADE_OFF, aiRooms, boardNames, CONNECTING, connectForm, lastUsedText, RIGHTS, tellApart } from "./ai-boards";
 import { renderBrandLine, renderErrorPage } from "./error-page";
 
 export const CONSENT_OWN = "Go on only if you started this yourself in the AI app a moment ago. If somebody sent you a link to this page, cancel.";
 export const CONSENT_UNKNOWN = "Kanished does not know this address, and an app can give itself any name. Go on only if you trust the address.";
+// Kanished knows the website, but not this address on it. host is the website.
+export const consentOdd = (host: string): string =>
+  `Kanished knows ${host}, but not this address on it, and an app can give itself any name. Go on only if you trust the whole address.`;
 export const CONSENT_AGAIN =
   "Did you connect this app before and want to sign in again? Use the same boards. The earlier sign-in stops working. For a second account, choose boards instead.";
 export const CONSENT_NO_BOARDS =
@@ -34,6 +38,9 @@ export const CONSENT_NO_BOARDS =
 export const CONSENT_OPEN = "You can also open your boards here first. Then start again in the AI app.";
 export const CONSENT_NOT_OWNER = "Only the owner of a board can connect an AI app to it. You own none of the boards in this browser.";
 export const CONSENT_FULL = "Open one of your boards, then API tokens, to disconnect one.";
+// The address of a local program does not say which one it is, so its earlier connection is named and never offered.
+// True also for one whose sign-in was never finished.
+export const consentTwin = (name: string, when: string): string => `“${name}” is on your list of connected apps already, since ${when}. This adds one more. ${CONSENT_FULL}`;
 export const CONSENT_ENDED = "The earlier sign-in of this app has ended.";
 export const CONSENT_MAYBE_ENDED = "The earlier sign-in of this app may have ended.";
 export const CONSENT_NOT_ENDED = "The app may still have access. Open one of your boards, then API tokens, to end it.";
@@ -101,7 +108,7 @@ export function renderConsent(root: HTMLElement, o: ConsentOpts): void {
       name === "" ? null : h("p", "consent-name", "calls itself “", h("bdi", {}, name), "”"),
       asker.isLocal && asker.isKnown ? h("p", {}, "It is a program on this device.") : null,
     ),
-    asker.isKnown ? null : h("p", "ai-warning", CONSENT_UNKNOWN),
+    asker.isKnown ? null : h("p", "ai-warning", isOdd(asker) ? consentOdd(asker.short) : CONSENT_UNKNOWN),
     h("p", "ai-trade-off", AI_TRADE_OFF),
   ];
 
@@ -151,14 +158,19 @@ export function renderConsent(root: HTMLElement, o: ConsentOpts): void {
 
   // choose shows the boards. why: what kept the person from using the same ones as before.
   function choose(why = ""): void {
+    const found = listAiApps();
+    const apps = found.ok ? found.apps : [];
+    const plain = (asker.isKnown && name) || addressName(asker);
+    // The names that freeName gave count too.
+    const twin = asker.isLocal ? apps.find((a) => !a.ending && a.name.replace(/ \d+$/, "") === plain) : undefined;
     const form = connectForm({
       id: "consent",
       title: h("h3", { id: "consent-form", class: "token-form-title" }, "Choose boards"),
-      head: [why === "" ? null : h("p", "field-error", why)],
+      head: [why !== "" && h("p", "field-error", why), twin !== undefined && h("p", "consent-twin", consentTwin(twin.name, formatDateTime(twin.connectedAt)))],
       foot: [h("p", "ai-trade-off", CONSENT_OWN)],
       ask,
       // The name goes to all members of the boards: an app that Kanished does not know cannot choose it.
-      send: (boards) => signIn(true, () => connectAiApp({ name: (asker.isKnown && name) || addressName(asker), address, boards }, api)),
+      send: (boards) => signIn(true, () => connectAiApp({ name: freeName(plain, apps.map((a) => a.name)), address, boards }, api)),
       cancel: () => void cancel(),
     });
     show(...who(), form.el);
@@ -185,15 +197,19 @@ export function renderConsent(root: HTMLElement, o: ConsentOpts): void {
       error.show(failed.message);
       if (nothingFocused()) button.focus();
     };
-    const rows = apps.map(({ id, boards, lastUsedDay }) => {
-      const list = h("ul", { id: `consent-${id}`, class: "consent-boards" });
+    const rows = apps.map(({ id, name: called, boards, connectedAt, lastUsedDay }) => {
+      const list = h("ul", "consent-boards");
       for (const b of boards) {
-        if (b.status === "open" || b.status === "unknown") list.append(h("li", {}, h("strong", "token-row-name", b.name || "Unnamed board"), ` ${b.access === null ? "Not known" : RIGHTS[b.access]}`));
+        if (b.status !== "open" && b.status !== "unknown") continue;
+        const mark = tellApart(b, boards);
+        list.append(h("li", {}, h("strong", "token-row-name", b.name || "Unnamed board"), ` ${b.access === null ? "Not known" : RIGHTS[b.access]}`, mark !== "" && h("span", "ai-row-mark", mark)));
       }
       const button = textButton("Use these boards", "", () => void use(id, button));
-      button.setAttribute("aria-describedby", list.id);
       buttons.push(button);
-      return h("div", "code-row token-row", h("div", "token-row-main", list, h("p", "hint", lastUsedText(lastUsedDay))), button);
+      // The name is the one that the boards and the API tokens page show, so it tells two accounts apart.
+      const about = h("div", { id: `consent-${id}`, class: "token-row-main" }, h("span", "token-row-name", called || "AI app"), list, h("p", "hint", `Connected: ${formatDateTime(connectedAt)} · ${lastUsedText(lastUsedDay)}`));
+      button.setAttribute("aria-describedby", about.id);
+      return h("div", "code-row token-row", about, button);
     });
     show(...who(), h("p", {}, CONSENT_AGAIN), h("p", "ai-trade-off", CONSENT_OWN), h("div", "code-rows", ...rows), h("div", "ai-actions", buttons[1], stop));
   }
@@ -241,7 +257,7 @@ export function renderConsent(root: HTMLElement, o: ConsentOpts): void {
     await aiTokenShown(id);
     if (!page.isConnected) return null;
     // A page of a website replaces this one: closed before that, the app would never get its code.
-    end("Connected", asker.at === asker.short ? `Going back to ${asker.short}…` : "Go back to the AI app. You can close this page.", to);
+    end("Connected", !asker.short.endsWith(":") ? `Going back to ${asker.short}…` : "Go back to the AI app. You can close this page.", to);
     o.leave(to);
     return null;
   }

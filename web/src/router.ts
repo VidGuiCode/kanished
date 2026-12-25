@@ -3,12 +3,12 @@
 // URL, never a reload. The fragment of /my-boards is a personal code: it leaves the address before
 // anything else runs, and goes to the view as an argument and nowhere else.
 import { listen } from "./listen";
-import { canEncrypt, renderInsecurePage } from "./views/error-page";
-import { renderConsent } from "./views/consent";
-import { LINK_SEEN, renderMyBoards } from "./views/my-boards";
 import { holdRoom, leaveRoom, renderRoomView } from "./views/room";
+import { canEncrypt, renderInsecurePage } from "./views/error-page";
 import { renderNotFound } from "./views/not-found";
 import { renderStartView } from "./views/start";
+import { LINK_SEEN, renderMyBoards } from "./views/my-boards";
+import { renderConsent } from "./views/consent";
 
 // A room's address, with the page inside the room when there is one (/tokens, P3-FIX-03).
 const roomPathRe = /^\/r\/([A-Za-z0-9_-]{22})(?:\/tokens)?\/?$/;
