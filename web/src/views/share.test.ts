@@ -633,6 +633,8 @@ describe("openShareDialog reset link (P2-18)", () => {
       "These AI apps stay connected: Claude, Cursor. You can disconnect them on the API tokens page.",
     );
     expect(resetDialog().querySelector(".share-reset-tokens")?.textContent).toBe("1 API token was created with the old link: Agent A.");
+    // "Reset and revoke these" means the tokens, so their line is the last one (P3-FIX-13).
+    expect(resetDialog().querySelector(".share-reset-apps + .share-reset-tokens + .dialog-actions")).not.toBeNull();
     expect(text).not.toContain("Owner made");
     (resetDialog().querySelector(".dialog-confirm") as HTMLElement).click();
     await waitUntil(() => revokeStatus().textContent !== "", "the revoke status");

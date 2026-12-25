@@ -164,8 +164,10 @@ export function renderAiAccess(
   // openForm shows the form that connects an AI app.
   function openForm(): void {
     const apps = listAiApps();
-    // The members count too: another person can have connected the same app (People and Assign show the names).
-    const taken = [...(apps.ok ? apps.apps : []), ...Object.values(session.state.members)].map((x) => x.name);
+    // The members count too: another person can have connected the same app (People and Assign show the names). A
+    // revoked one does not, so the same app is found again by its name (P3-FIX-13).
+    const members = Object.entries(session.state.members).flatMap(([id, m]) => (session.isRevoked(id) ? [] : m));
+    const taken = [...(apps.ok ? apps.apps : []), ...members].map((x) => x.name);
     const kind = ways.kind();
     const heading = h("h4", { id: `${id}-form`, class: "token-form-title", tabindex: "-1" }, "Connect with a token");
     const name = h("input", { type: "text", id: `${id}-name`, class: "ai-name", autocomplete: "off" });

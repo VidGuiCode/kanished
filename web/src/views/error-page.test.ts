@@ -44,7 +44,7 @@ describe("renderErrorPage", () => {
     expect(onBack).not.toHaveBeenCalled();
   });
 
-  it("own actions stand between Try again and Back to start; the class names are added", () => {
+  it("own actions stand between Try again and Back to start; the class name is added", () => {
     const own = h("button", { type: "button", class: "own" }, "Remove from this device");
     const box = renderErrorPage({
       title: "T",
@@ -53,12 +53,11 @@ describe("renderErrorPage", () => {
       actions: [own],
       onBack: () => {},
       className: "link-replaced",
-      backClassName: "link-replaced-back",
     });
     expect(box.className).toBe("problem-page link-replaced");
     const buttons = Array.from(box.querySelectorAll(".problem-actions button"));
     expect(buttons.map((b) => b.textContent)).toEqual(["Try again", "Remove from this device", "Back to start"]);
-    expect(buttons[2]?.className).toBe("problem-back secondary-button link-replaced-back");
+    expect(buttons[2]?.className).toBe("problem-back secondary-button");
   });
 
   it("the first action takes the focus once the page is in the document", async () => {

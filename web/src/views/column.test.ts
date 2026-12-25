@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderColumn } from "./column";
 import type { ColumnCtx } from "./column";
-import { makeFakeSession, makeState, stubMediaQuery } from "../testutil/fakes";
+import { archiveCard } from "./archive-undo";
+import { makeCard, makeFakeSession, makeState, stubMediaQuery } from "../testutil/fakes";
 import { closeToast } from "../ui/toast";
 import { closeAllDialogs } from "../ui/dialog";
 
@@ -703,7 +704,31 @@ describe("board clarity on a tile and in a column (P2-FIX-34)", () => {
     (toast.querySelector(".toast-action") as HTMLElement).click();
     await flush();
     expect(document.querySelector(".toast")).toBeNull();
-    expect(session.send).toHaveBeenLastCalledWith("card.restored", { cardId: "card1" });
+    expect(session.send).toHaveBeenCalledWith("card.restored", { cardId: "card1" });
+  });
+
+  // cards is the column when Undo has restored the card, last as the reducer puts it.
+  it.each([
+    ["the first card to the top", "card1", ["card2", "card3", "card1"], null],
+    ["a card under the one it was under", "card2", ["card3", "card1", "new", "card2"], "card1"],
+    ["the last card to where it is already", "card3", ["card1", "card2", "card3"], undefined],
+    ["a card to the bottom when the one above it is gone", "card2", ["card3", "card2"], undefined],
+    ["a card that was alone", "card1", ["card1"], undefined, ["card1"]],
+    ["a first card whose column is gone", "card1", null, undefined],
+  ])("Undo brings %s (P3-FIX-13)", async (_, cardId, cards, after, before = ["card1", "card2", "card3"]) => {
+    const { session, ctx } = makeCtx();
+    const { state } = session;
+    for (const id of before) state.cards[id] = makeCard({ title: id });
+    state.columns[0]!.cards = before;
+    await archiveCard(ctx.session, cardId, ctx.save);
+    state.cards[cardId]!.archived = true;
+    if (cards === null) state.columns.shift();
+    else state.columns[0]!.cards = cards;
+    session.send.mockClear();
+    document.querySelector<HTMLElement>(".toast-action")?.click();
+    await flush();
+    const move = ["card.moved", { cardId, columnId: "colA", after }];
+    expect(session.send.mock.calls).toEqual([["card.restored", { cardId }], ...(after === undefined ? [] : [move])]);
   });
 
   it("a refused archive shows no toast, and a refused Undo says why", async () => {

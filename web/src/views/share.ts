@@ -109,8 +109,8 @@ export function aiAppsLine(names: string[]): string {
 
 // askReset opens the reset dialog. Without tokens of the old link it is the plain question (Reset /
 // Cancel). With tokens it names them and offers "Reset and revoke these" next to "Reset only". apps
-// are the AI apps that stay connected; they are named. The TOKENS_NOT_CHECKED line stands there when
-// the list could not be read. Escape and Cancel answer "cancel".
+// are the AI apps that stay connected; they are named first, because "these" means the tokens. The
+// TOKENS_NOT_CHECKED line stands there when the list could not be read. Escape and Cancel answer "cancel".
 function askReset(role: "edit" | "view", old: OldToken[], apps: string[], checkFailed: boolean): Promise<ResetChoice> {
   const some = old.length > 0;
   return askDialog<ResetChoice>({
@@ -118,8 +118,8 @@ function askReset(role: "edit" | "view", old: OldToken[], apps: string[], checkF
     title: `Reset the ${role === "edit" ? "join link" : "view link"}?`,
     content: [
       h("p", {}, RESET_CONFIRM),
-      some ? h("p", "share-reset-tokens", oldTokensLine(old.map((t) => t.name))) : null,
       apps.length > 0 ? h("p", "share-reset-apps", aiAppsLine(apps)) : null,
+      some ? h("p", "share-reset-tokens", oldTokensLine(old.map((t) => t.name))) : null,
       checkFailed ? h("p", "share-reset-unchecked", TOKENS_NOT_CHECKED) : null,
     ],
     answers: [

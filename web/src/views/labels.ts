@@ -22,6 +22,9 @@ import { renderSidePanel } from "../ui/side-panel";
 
 const DEFAULT_COLOR: LabelColor = "gray";
 
+// A half-typed label outlives the panel, like the drafts of a card: Back or Escape loses nothing.
+const drafts = new WeakMap<RoomSession, NewLabelDraft>();
+
 // cardsUsing counts the cards that carry the label (archived ones too — they still have it).
 function cardsUsing(session: RoomSession, labelId: string): number {
   return Object.values(session.state.cards).filter((c) => c.labels.includes(labelId)).length;
@@ -36,7 +39,8 @@ export function renderLabelManager(session: RoomSession, o: { onClose: () => voi
   // The new-label form's draft, kept across a re-render (P2-REVIEW): a remote change must not drop
   // a typed name or the colour picked. The name's error message is kept with it (P2-FIX-21): the
   // panel rebuilds on every session change, and the message must outlive that.
-  const draft: NewLabelDraft = { name: "", color: DEFAULT_COLOR, message: "" };
+  const draft: NewLabelDraft = { name: "", color: DEFAULT_COLOR, ...drafts.get(session), message: "" };
+  drafts.set(session, draft);
   // The label whose colour dots are open, or null. Kept across a re-render like the draft.
   let colourOpen: string | null = null;
   const sp = renderSidePanel({

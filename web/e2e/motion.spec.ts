@@ -3,7 +3,7 @@
 // the page records every element.animate() call and the checks read that list and the final state.
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { addCard, createRoom, roomMenu } from "./helpers";
+import { addCard, boxOf, card, createRoom, roomMenu, waitForStoredChanges } from "./helpers";
 
 type Played = { cls: string; from: string; opacity: string; inert: boolean };
 
@@ -50,6 +50,29 @@ async function moveTo(page: Page, title: string, column: string): Promise<void> 
 test.describe("motion on (P2-FIX-49)", () => {
   test.use({ contextOptions: { reducedMotion: "no-preference" } });
 
+  test("Undo in a column longer than the window: the card is back at its place and in sight (P3-FIX-13)", async ({ page }) => {
+    await createRoom(page);
+    await page.setViewportSize({ width: 1280, height: 480 });
+    for (let n = 1; n <= 8; n++) await addCard(page, "To do", `Long ${n}`);
+    await waitForStoredChanges(page);
+    const list = page.locator("section.column", { hasText: "To do" }).locator(".cards");
+    await list.evaluate((el) => (el.scrollTop = 0));
+    const second = list.locator(".card-item").nth(1);
+    await expect(second).toContainText("Long 2");
+    await second.locator(".card-actions").click();
+    await page.locator(".menu .menu-item", { hasText: "Archive" }).click();
+    await expect(second).toContainText("Long 3");
+    await page.locator(".toast-action").click();
+    await expect(second).toContainText("Long 2");
+    await expect(second.locator(".card-open")).toBeFocused();
+    await waitForStoredChanges(page);
+    await settled(page);
+    await expect(second).toContainText("Long 2");
+    await expect(second).toBeInViewport({ ratio: 1 });
+    // The list is longer than the window: its last card is out of sight.
+    await expect(list.locator(".card-item").last()).not.toBeInViewport();
+  });
+
   test("a card glides to its new column, the cards under it close the gap, and nothing is left over", async ({ page }) => {
     await record(page);
     await createRoom(page);
@@ -64,6 +87,39 @@ test.describe("motion on (P2-FIX-49)", () => {
     expect(cards.some((p) => /^translate\(-\d/.test(p.from))).toBe(true);
     expect(cards.some((p) => /^translate\(0px, \d/.test(p.from))).toBe(true);
     await settled(page);
+  });
+
+  test("a card that is dropped above another one does not move it: the gap is there already (P3-FIX-13)", async ({ page }) => {
+    await createRoom(page);
+    await addCard(page, "To do", "Above");
+    await addCard(page, "To do", "Below");
+    await addCard(page, "Doing", "Mover");
+    await page.keyboard.press("Escape");
+    await waitForStoredChanges(page);
+    await settled(page);
+    const from = await boxOf(card(page, "Mover"));
+    const below = await boxOf(card(page, "Below"));
+    await page.mouse.move(from.x + 40, from.y + 20);
+    await page.mouse.down();
+    await page.mouse.move(below.x + 40, below.y + 2, { steps: 8 });
+    await expect.poll(async () => (await boxOf(card(page, "Below"))).y).toBeGreaterThan(below.y + 20);
+    // Every frame from before the drop until all is still.
+    await page.evaluate(() => {
+      const tops: number[] = [];
+      Object.assign(window, { tops });
+      const frame = (): void => {
+        const el = Array.from(document.querySelectorAll("button.card-open")).find((b) => b.textContent?.includes("Below"));
+        if (el !== undefined) tops.push(el.getBoundingClientRect().top);
+        requestAnimationFrame(frame);
+      };
+      frame();
+    });
+    await page.mouse.up();
+    await expect(page.locator("section.column").first().locator(".card-title")).toHaveText(["Above", "Mover", "Below"]);
+    await waitForStoredChanges(page);
+    await settled(page);
+    const tops = await page.evaluate(() => (window as unknown as { tops: number[] }).tops);
+    expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(2);
   });
 
   test("a drawer that closes is gone for the page at once; its copy on the way out is dead", async ({ page }) => {

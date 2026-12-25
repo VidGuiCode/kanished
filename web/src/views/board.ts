@@ -18,13 +18,14 @@ import { columnIdOf, columnsOf } from "../ui/board-dom";
 import { clear, h, textButton } from "../ui/dom";
 import { captureFocus, focusKeySelector, focusOr, nothingFocused, rebuilding, restoreFocus } from "../ui/focus-keep";
 import { onEnter, onEscape } from "../ui/keys";
-import { askDialog, closeAllDialogs, promptDialog } from "../ui/dialog";
+import { askDialog, closeAllDialogs, confirmDialog, promptDialog } from "../ui/dialog";
 import { closeMenu, menuHead, moreButton } from "../ui/menu";
 import { closeToast, showToast } from "../ui/toast";
 import { raiseDrawer } from "../ui/drawer";
 import { closeAllPanels, topPanel } from "../ui/panels";
 import { afterPress } from "../ui/press";
-import { renderHold } from "../ui/render-hold";
+import { PRESS, renderHold } from "../ui/render-hold";
+import { say } from "../ui/form";
 import { inlineError, offlineBannerLines, renderOfflineBanner, renderSyncBanner, SYNC_BANNER_TEXT } from "../ui/states";
 import { renderRoomClosed } from "./room-closed";
 import { checkText } from "../ui/text";
@@ -545,7 +546,8 @@ export function renderBoard(
       tabsSlot.append(button);
     }
     tabs.setActive(active ?? session.state.columns[0]?.columnId ?? "");
-    if (stripAt !== null) tabs.el.scrollLeft = stripAt; // the strip stays where the person left it
+    // The strip stays where the person left it; a new column pushes the tab "+" on, which then stays in sight.
+    if (stripAt !== null && active !== ADD_PAGE) tabs.el.scrollLeft = stripAt;
     columnTabs = tabs;
     stopTabsWatch = tabs.watch(main);
     // The rebuild stopped the board on its way to a column: it goes there at once. A new slide would
@@ -561,8 +563,7 @@ export function renderBoard(
   // move a local preview (nothing sent), Space drops and Escape cancels. Focus stays on the card.
   let picked: { cardId: string; startPos: MovePosition; pos: MovePosition } | null = null;
 
-  const columnTitleOf = (columnId: string): string =>
-    columnOf(session.state, columnId)?.title ?? "";
+  const columnTitleOf = (columnId: string, state = session.state): string => columnOf(state, columnId)?.title ?? "";
 
   // placeText names a place on the board for a screen reader: “Doing”, position 2 of 5. The card that
   // moves counts.
@@ -789,6 +790,19 @@ export function renderBoard(
   }
 
   function setOffline(on: boolean): void {
+    // "You are offline" is not true any more: it goes from the panels, the dialogs, the header and the toast
+    // (P3-FIX-13).
+    if (offline && !on) {
+      const words = messageFor("offline");
+      announceAlert("");
+      closeToast(words);
+      if (saveLine.textContent === words) setStatus({ kind: "idle" });
+      for (const line of document.querySelectorAll<HTMLElement>(".panel-error, .dialog-error")) {
+        if (line.textContent !== words) continue;
+        say(line, "");
+        line.previousElementSibling?.removeAttribute("aria-invalid");
+      }
+    }
     offline = on;
     renderBanner();
     applyOffline();
@@ -849,7 +863,7 @@ export function renderBoard(
       cardId = back.kept;
       if (cardId !== null) kept.add(cardId);
       refused = refused.concat(back.left);
-      if (inForm && !dragActive) renderContent();
+      if (inForm) renderContent();
       if (back.left.length > 0) where = "above";
       else if (cardId !== null || inForm) where = "field";
     }
@@ -876,7 +890,7 @@ export function renderBoard(
       closeAllPanels();
       Array.from(msgSlot.querySelectorAll("textarea")).pop()?.focus();
     };
-    showToast({ text, alert: true, ms: 12_000, ...(show === null ? {} : { action: { label: "Show text", onSelect: show } }) });
+    showToast({ text, alert: true, ms: 12_000, action: show === null ? undefined : { label: "Show text", onSelect: show } });
   }
 
   // typedInForm is the text that is typed into a form of the board and not saved, "" for none. key
@@ -941,6 +955,24 @@ export function renderBoard(
     clear(msgSlot);
   }
 
+  // dismissRefusal is the × of the bar. The texts above the columns are nowhere else, so it asks first
+  // (P3-FIX-13). What comes meanwhile stays, with its message.
+  async function dismissRefusal(): Promise<void> {
+    const asked = refused.length;
+    if (asked > 0 && !(await confirmDialog({
+      title: "Delete the text above the columns?",
+      message: "This cannot be undone.",
+      confirmLabel: "Delete",
+      danger: true,
+    }))) return;
+    refused = refused.slice(asked);
+    if (refused.length > 0) renderRefusal();
+    else {
+      if (asked > 0) closeToast(refusalText()); // its "Show text" would show nothing
+      hideRefusal();
+    }
+  }
+
   // updateRefusal drops the cards and the form whose text was saved or discarded meanwhile, and the
   // bar with the last of them. It runs with every change of the board and when a card closes,
   // because "Discard" in a card changes nothing on the board. Texts above the columns keep the bar,
@@ -970,7 +1002,7 @@ export function renderBoard(
     for (const id of kept) {
       bar.append(textButton(`Open “${session.state.cards[id]?.title ?? ""}”`, "msg-open-card secondary-button compact-button", () => openCard(id), `refused:${id}`));
     }
-    const dismiss = textButton("×", "icon-button", hideRefusal, "refused:dismiss", "Dismiss");
+    const dismiss = textButton("×", "icon-button", () => void dismissRefusal(), "refused:dismiss", "Dismiss");
     bar.append(dismiss);
     msgSlot.append(bar);
     if (refused.length > 0) msgSlot.append(renderUnsavedTexts(refused));
@@ -1043,10 +1075,14 @@ export function renderBoard(
 
   // While an input method converts text in a field of the board, the field must stay as it is: the
   // rebuild waits for the end of the conversion.
-  const contentHold = renderHold(main, renderContent);
+  // So must a card, or any other control, that is pressed: a redraw would take the drag or the click away
+  // (P3-FIX-13). Nor is anything redrawn during a drag; the end of the drag does it.
+  const contentHold = renderHold(main, renderContent, { press: true });
+  let drawn = session.state; // the board as it is on the page
 
   function renderContent(): void {
-    if (contentHold.skip()) return;
+    if (dragActive || contentHold.skip()) return;
+    drawn = session.state;
     dropDeadForms();
     updateRefusal();
     // Remember the focused field (key, caret, scroll) and the scroll positions, restore them after
@@ -1204,7 +1240,8 @@ export function renderBoard(
     return out.concat(cardDrafts(session), unsavedDates());
   }
 
-  // The guard of every way out. A new token on screen asks its own question (P3-FIX-03); changes
+  // The guard of every way out, also of the page that takes the place of the board while it shows texts to
+  // copy (P3-FIX-13). A new token on screen asks its own question (P3-FIX-03); changes
   // without an answer and typed text ask one question. Changes that are only on their way get a
   // moment to arrive first, so that a quick step away right after a save asks nothing. A refusal is
   // an answer too: it gave the text back and took the change off the board, so it asks as well.
@@ -1328,9 +1365,7 @@ export function renderBoard(
       }
       renderStatus();
       filterBar.update(session.state);
-      // While a drag is active, re-rendering the board would remove the dragged element mid-drag;
-      // only the header updates, the board content re-renders when the drag ends.
-      if (!dragActive) renderContent();
+      renderContent();
     } else if (e.kind === "status") {
       setOffline(e.status === "offline");
     } else if (e.kind === "sync") {
@@ -1347,23 +1382,32 @@ export function renderBoard(
     } else if (e.kind === "fatal") {
       // Nothing can be saved in this room any more. What was typed and what was still waiting is
       // shown below the page, to be copied.
-      const texts = unsavedTexts(true).filter((t) => t.text !== "").concat(session.unsentChanges.flatMap((c) => changeTexts(session.state, c)));
-      closed = true;
-      stopUnload();
+      refused = unsavedTexts(true).filter((t) => t.text !== "").concat(session.unsentChanges.flatMap((c) => changeTexts(session.state, c)));
       // Nothing of the board may stay open over the error state (P2-FIX-05).
       closeAll();
       clear(root);
-      o.onClosed?.();
+      stopAddress();
+      // As long as texts are here, leaving asks as it does on the board (P3-FIX-13).
+      closed = refused.length === 0;
+      if (closed) o.onClosed?.();
       // The link was reset (P2-18), or the room is gone or cannot be read any more (P2-FIX-37).
       // "Try again" loads the page again and shows only where that can help.
       renderRoomClosed(root, {
         code: e.code,
         link: session.link,
         roomName: session.state.name,
-        navigate,
+        leave: guard.leave,
+        navigate: (path) => {
+          o.onClosed?.();
+          navigate(path);
+        },
         onRetry: () => window.location.reload(),
       });
-      if (texts.length > 0) root.append(renderUnsavedTexts(texts, "This text was not saved. Copy it before you leave this page."));
+      if (closed) return;
+      const rescued = renderUnsavedTexts(refused, "This text was not saved. Copy it before you leave this page.");
+      root.append(rescued);
+      // The person can be typing: Space and Enter do nothing in a text, but press the button that the page focuses.
+      queueMicrotask(() => rescued.querySelector("textarea")?.focus());
     }
   });
   // dropCard sends a drag-and-drop card move. Going over the target column's limit needs the
@@ -1371,10 +1415,10 @@ export function renderBoard(
   // stored positions.
   // The board stands still during a drag, so a column can have another name by now than the one the
   // person let the card go on.
-  let namesInDrag = new Map<string, string>();
+  let inDrag = drawn;
   const dropCard = (cardId: string, columnId: string, after: string | null): void => {
     void (async () => {
-      const title = namesInDrag.get(columnId) ?? columnTitleOf(columnId);
+      const title = columnTitleOf(columnId, inDrag);
       if (saysOtherColumn(session, columnId, title)) return;
       if (!(await confirmColumnLimit(session.state, columnId, cardId))) return;
       if (saysOtherColumn(session, columnId, title)) return;
@@ -1391,7 +1435,7 @@ export function renderBoard(
       onCardDrop: (cardId, columnId) => {
         const end = endOfColumn(session.state, cardId, columnId);
         if (end === null) {
-          saysOtherColumn(session, columnId, namesInDrag.get(columnId) ?? "");
+          saysOtherColumn(session, columnId, columnTitleOf(columnId, inDrag));
           return;
         }
         const from = positionOf(session.state, cardId);
@@ -1404,8 +1448,9 @@ export function renderBoard(
     },
     onDragStateChange: (on, at) => {
       dragActive = on;
-      if (on) namesInDrag = new Map(session.state.columns.map((c) => [c.columnId, c.title]));
+      inDrag = drawn;
       dropped = at;
+      contentHold.release(PRESS); // the drag holds the board now
       if (!on) renderContent();
     },
   });

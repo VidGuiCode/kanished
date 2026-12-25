@@ -212,6 +212,8 @@ export class RoomSession {
   #sendChain: Promise<unknown> = Promise.resolve();
   // applyChain runs every event apply in one serial chain (see enqueue).
   private applyChain: Promise<void> = Promise.resolve();
+  #arriving = 0; // the received events that wait in it
+  #untold = false; // the state changed and the subscribers do not know yet (tellState)
   #syncError: string | null = null;
   #rateLimitMessage: string | null = null;
   // outdated is set when the server's format version is newer than this page's: no snapshot is
@@ -717,13 +719,25 @@ export class RoomSession {
 
   // receive applies one envelope coming from the stream (or a catch-up page). Duplicates are
   // ignored; a gap triggers a catch-up first. Exported for tests; it joins the apply chain like the
-  // stream callback does.
+  // stream callback does. The last one that waits tells the state, whatever becomes of it.
   receive(env: Envelope): Promise<void> {
     const open = this.#opens;
+    this.#arriving++;
     return this.#enqueue(async () => {
-      // An event of an earlier connection can belong to a log that is gone; this one sends it again.
-      if (open === this.#opens) await this.#receiveNow(env);
+      this.#arriving--;
+      try {
+        // An event of an earlier connection can belong to a log that is gone; this one sends it again.
+        if (open === this.#opens) await this.#receiveNow(env);
+      } finally {
+        this.#tellState();
+      }
     });
+  }
+
+  // tellState tells the subscribers once about many events that came together: every "state" draws the whole
+  // board (P3-FIX-13).
+  #tellState(): void {
+    if (this.#untold && this.#arriving === 0) this.#emit({ kind: "state" });
   }
 
   // receiveNow is receive inside the apply chain: no other apply runs while it awaits its decrypt,
@@ -885,9 +899,11 @@ export class RoomSession {
   // ignored ones lost against a change that was stored first (its column was deleted, say): it is
   // reported as rejected, not as saved, unless the board is as it wanted anyway. sendAgain sends the
   // own events that are not among seen once more: their seqs belong to a log that is gone.
+  // What becomes of an own change is told at once, the changes of others when no more events wait.
   #settle(ignored: string[], seen: ReadonlyMap<string, number> = new Map(), sendAgain = false): void {
     let lost: PendingItem[] = [];
     let replaced: Change[] = [];
+    const pending = this.pendingCount;
     this.#queue.batch(() => {
       this.#renewOvertaken(ignored, seen, sendAgain);
       const items = this.#queue.items();
@@ -904,7 +920,10 @@ export class RoomSession {
       this.#confirmApplied();
     });
     this.#recompute();
-    this.#emit(lost.length > 0 ? { kind: "state", rollback: true } : { kind: "state" });
+    this.#untold = true;
+    if (lost.length > 0) this.#emit({ kind: "state", rollback: true });
+    else if (this.pendingCount < pending) this.#emit({ kind: "state" });
+    else this.#tellState();
     for (const item of lost) this.#reject(item, "not_applied", messageFor("not_applied"));
     for (const change of replaced) this.#emit({ kind: "replaced", change });
   }
@@ -1063,6 +1082,7 @@ export class RoomSession {
   // emit calls every listener synchronously in subscription order; a throwing listener is caught
   // and does not stop the others.
   #emit(e: SessionEvent): void {
+    if (e.kind === "state") this.#untold = false;
     for (const listener of this.#listeners) {
       try {
         listener(e);
@@ -1151,9 +1171,11 @@ export class RoomSession {
     this.#fatal(o.code);
   }
 
-  // fatal stops the live layer and reports a permanent failure (the board shows the error page).
+  // fatal stops the live layer and reports a permanent failure (the board shows the error page). A change that
+  // still waits to be told comes first: the page gives back what was typed on the board as the views know it.
   #fatal(code: string): void {
     if (this.#stopped) return;
+    if (this.#untold) this.#emit({ kind: "state" });
     this.#fatalCode = code;
     this.stop();
     this.#emit({ kind: "fatal", code });
@@ -1248,7 +1270,7 @@ export class RoomSession {
   async #doSend(type: string, data: Record<string, unknown>, replaced: Record<string, string>, eventId?: string): Promise<SendResult> {
     if (this.#stopped) return this.#refusedAsStopped();
     if (this.#info.role === "view") return this.#refuse("forbidden", "This link is view-only.");
-    if (this._status === "offline") return this.#refuse("offline", "You are offline. Changes are paused until the connection returns.");
+    if (this._status === "offline") return this.#refuse("offline");
     let by = this.#memberId;
     if (by === null) {
       // member.joined may be the first event of a fresh device: it carries its own member id.

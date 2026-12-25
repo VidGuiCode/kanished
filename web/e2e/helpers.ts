@@ -222,6 +222,17 @@ export function aiRow(within: Locator, board: string): Locator {
   return within.locator(".ai-row").filter({ has: within.page().locator(".ai-row-name", { hasText: board }) });
 }
 
+// withConnectorNote makes the page believe, from its next load on, that an AI app had access to the board and
+// lost it: the server takes only a few new AI connections a day from one address (P3-FIX-13).
+export async function withConnectorNote(page: Page): Promise<void> {
+  await page.route(/\/api\/v1\/rooms\/[^/]+$/, async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const response = await route.fetch();
+    const json = { ...((await response.json()) as object), webConnectorActive: false, webConnectorSince: Date.UTC(2026, 11, 25, 12) };
+    return route.fulfill({ response, json });
+  });
+}
+
 // The Room menu of the board header (P2-FIX-39): People, Labels, Archived, Activity, API tokens,
 // Rename room and Save owner key are its items; on a phone also Filters and Sort. The button that
 // opens it is "Room" on the desktop layout and the three-line button on a phone.
@@ -386,6 +397,19 @@ export async function boxOf(loc: Locator): Promise<{ x: number; y: number; width
   const box = await loc.boundingBox();
   if (box === null) throw new Error("element not visible");
   return box;
+}
+
+// ringOutside says by how many px the focus ring of a control reaches over the edge of the board, which cuts it
+// there (P3-FIX-13).
+export async function ringOutside(loc: Locator): Promise<number> {
+  return loc.evaluate((el) => {
+    const { outlineStyle, outlineOffset, outlineWidth } = getComputedStyle(el);
+    if (outlineStyle === "none") throw new Error("no focus ring");
+    const ring = parseFloat(outlineOffset) + parseFloat(outlineWidth);
+    const box = el.getBoundingClientRect();
+    const board = (el.closest("main.board") as Element).getBoundingClientRect();
+    return Math.max(board.left - box.left, box.right - board.right, board.top - box.top) + ring;
+  });
 }
 
 export type CollectedRequest = { url: string; method: string; postData: string | null; headers: Record<string, string> };

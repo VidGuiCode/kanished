@@ -970,13 +970,15 @@ describe("a connected app", () => {
     expect(need<HTMLInputElement>(".ai-name").value).toBe("Claude Code 3");
   });
 
-  it("an app that another member connected has its name already too", () => {
+  it.each([[false, "Claude Code 2"], [true, "Claude Code"]])("the app of another member has its name already too, but not when it was revoked (%s)", (revoked, name) => {
     const state = makeState();
     state.members.tok_abcdefghijk = { name: "Claude Code", kind: "agent" };
-    view = renderAiAccess(makeFakeSession(state, "owner") as unknown as RoomSession, { onStep: () => {}, onChanged: () => {}, local: h("div"), api: server.client() });
+    const session = makeFakeSession(state, "owner");
+    if (revoked) session.revokedIds.add("tok_abcdefghijk");
+    view = renderAiAccess(session as unknown as RoomSession, { onStep: () => {}, onChanged: () => {}, local: h("div"), api: server.client() });
     document.body.append(view.el);
     startForm();
-    expect(need<HTMLInputElement>(".ai-name").value).toBe("Claude Code 2");
+    expect(need<HTMLInputElement>(".ai-name").value).toBe(name);
   });
 
   it("an app that signed in says from where; only a new sign-in gives it a new token", async () => {

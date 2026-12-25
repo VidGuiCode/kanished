@@ -14,7 +14,7 @@ export interface RenderHold {
 }
 
 const IME = "ime";
-const PRESS = "press";
+export const PRESS = "press"; // a drag that begins takes over from the press
 
 // Events of the pressed control itself that a press in progress never sends: its press is over,
 // although the browser may have sent no "pointerup" (the open list of a select can take it).

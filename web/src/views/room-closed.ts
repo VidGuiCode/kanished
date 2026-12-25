@@ -20,6 +20,8 @@ export type RoomClosedOpts = {
   // then means that the owner reset the link; without it, only this device's record can tell.
   roomName?: string;
   navigate(path: string): void;
+  // leave asks before the page is left, when that loses something, and then runs go (LeaveGuard, views/board.ts).
+  leave?(go: () => void): void;
   onRetry(): void; // used only where a retry can help
 };
 
@@ -36,7 +38,8 @@ function sameSecret(record: DeviceRoom, link: Link): boolean {
 
 // renderRoomClosed appends the page to root.
 export function renderRoomClosed(root: HTMLElement, o: RoomClosedOpts): void {
-  const toStart = (): void => o.navigate("/");
+  const leave = o.leave ?? ((go) => go());
+  const toStart = (): void => leave(() => o.navigate("/"));
   if (o.code !== "unauthorized") {
     root.append(renderRoomProblem(o.code, { onRetry: o.onRetry, onBack: toStart }));
     return;
@@ -45,7 +48,7 @@ export function renderRoomClosed(root: HTMLElement, o: RoomClosedOpts): void {
   const record = getRoom(roomId);
   // offer is the page with the other link that this device remembers. keepFocus: the caller moves the focus.
   const offer = (keepFocus: boolean): HTMLElement => {
-    const open = textButton("Open the saved room", "problem-open-saved secondary-button", () => o.navigate(`/r/${roomId}`));
+    const open = textButton("Open the saved room", "problem-open-saved secondary-button", () => leave(() => o.navigate(`/r/${roomId}`)));
     return renderErrorPage({
       title: o.roomName === undefined ? "This link is not valid" : "This link was replaced",
       text: `${o.roomName === undefined ? "It does not open this room" : "The owner reset it, so it no longer opens the room"}, but this device remembers another link to it.`,
@@ -64,24 +67,23 @@ export function renderRoomClosed(root: HTMLElement, o: RoomClosedOpts): void {
     root.append(renderRoomProblem("unauthorized", { onBack: toStart }));
     return;
   }
-  // While the page was on screen this device can have got a link that works: then the board opens.
-  let removed = true;
   // Without another link in the person's list, the board leaves it on every device: that is asked first.
   const isHere = (): boolean => {
     const now = getRoom(roomId);
     return now === null || hasOtherLink(o.link) || onlyHere()(now);
   };
+  const remove = async (): Promise<void> => {
+    const now = getRoom(roomId);
+    if (now !== null && !isHere() && !(await askRemoveRoom(now, isHere))) return;
+    // While the page was on screen this device can have got a link that works: then the board opens.
+    o.navigate((await removeFailed(o.link)) ? "/" : `/r/${roomId}`);
+  };
   const box = renderLinkReplaced(root, {
     roomName: o.roomName ?? record?.name ?? "",
-    navigate: (path) => o.navigate(removed ? path : `/r/${roomId}`),
+    onBack: toStart,
     removeLabel: isHere() ? undefined : "Remove from my boards",
-    ask: () => {
-      const now = getRoom(roomId);
-      return now === null || isHere() ? null : askRemoveRoom(now, isHere);
-    },
-    remove: async () => {
-      removed = await removeFailed(o.link);
-    },
+    // The person agrees to leave before the room is removed: "Stay" changes nothing (P3-FIX-13).
+    onRemove: () => leave(() => void remove()),
   });
   if (o.roomName === undefined) return; // views/room.ts has looked in the list already
   void linkFromList(o.link).then((link) => {

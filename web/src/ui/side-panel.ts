@@ -10,6 +10,7 @@ import { announceAlert } from "./announce";
 import { clear, h, textButton } from "./dom";
 import { captureFocus, captureScroll, rebuilding, restoreFocus } from "./focus-keep";
 import { openDrawer } from "./drawer";
+import { say } from "./form";
 import { isTopPanel, layerAbove } from "./panels";
 import { renderHold } from "./render-hold";
 
@@ -101,10 +102,9 @@ export function renderSidePanel(o: SidePanelOpts): SidePanel {
   // role="alert" that comes back is read again. error() speaks a message once through the page's
   // alert region instead, like a field error (ui/field-error.ts).
   const errorLine = h("p", "panel-error");
-  errorLine.hidden = true;
+  say(errorLine, "");
   const error = (message: string): void => {
-    errorLine.textContent = message;
-    errorLine.hidden = message === "";
+    say(errorLine, message);
     if (message !== "") announceAlert(message);
   };
 

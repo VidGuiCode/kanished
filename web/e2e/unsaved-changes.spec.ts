@@ -124,7 +124,7 @@ test("a reload asks while a description is not saved, and asks nothing without o
   expect(asked).toEqual(["beforeunload"]);
 });
 
-test("a link reset while someone writes leaves the text on the page with a Copy button", async ({ page, browser }) => {
+test("a link reset while someone writes: the text stays, holds the focus, and every way out asks (P3-FIX-13)", async ({ page, browser }) => {
   const { owner } = await createRoom(page, { roomName: `Writer ${mark()}` });
   const title = `Card ${mark()}`;
   await addCard(page, "To do", title);
@@ -135,6 +135,8 @@ test("a link reset while someone writes leaves the text on the page with a Copy 
     const writer = await ctx.newPage();
     await writer.goto(edit);
     await joinRoom(writer, `Bob ${mark()}`);
+    await waitForStoredChanges(writer);
+    await fromStart(writer);
     const text = `Long text ${mark()}`;
     await typeDescription(writer, title, text);
 
@@ -145,6 +147,39 @@ test("a link reset while someone writes leaves the text on the page with a Copy 
     await expect(writer.locator(".link-replaced")).toBeVisible({ timeout: T });
     await expect(writer.locator(".unsaved-text-value")).toHaveValue(text);
     await expect(writer.locator(".unsaved-text-copy")).toBeVisible();
+    // Who writes goes on writing: that presses no button.
+    await expect(writer.locator(".unsaved-text-value")).toBeFocused();
+    await writer.keyboard.press("Space");
+    await writer.keyboard.press("Enter");
+    await expect(writer.locator(".unsaved-text-value")).toHaveValue(text);
+
+    const asked: string[] = [];
+    writer.on("dialog", (d) => {
+      asked.push(d.type());
+      void d.dismiss();
+    });
+    await onLayer(writer, 0);
+    await writer.reload({ timeout: 2000 }).catch(() => undefined); // kept by the question
+    await expect.poll(() => asked).toEqual(["beforeunload"]);
+    for (const leave of [() => back(writer, 0), () => writer.locator(".problem-back").click()]) {
+      await leave();
+      await expect(question(writer)).toContainText("You typed text that is not saved.");
+      await question(writer).getByRole("button", { name: "Stay" }).click();
+      await expect(writer.locator(".unsaved-text-value")).toHaveValue(text);
+    }
+    // "Stay" keeps the room too: it is removed only after the person agreed to leave.
+    const kept = (): Promise<number> => writer.evaluate(() => (JSON.parse(localStorage.getItem("kanished.rooms.v1") ?? "[]") as unknown[]).length);
+    await writer.locator(".link-replaced-remove").click();
+    await question(writer).getByRole("button", { name: "Stay" }).click();
+    await expect(question(writer)).toHaveCount(0);
+    expect(await kept()).toBe(1);
+    await writer.locator(".link-replaced-remove").click();
+    await question(writer).getByRole("button", { name: "Leave" }).click();
+    await expect(writer.locator("#room-name")).toBeVisible({ timeout: T });
+    expect(await kept()).toBe(0);
+    await writer.reload(); // nothing asks here any more
+    await expect(writer.locator("#room-name")).toBeVisible({ timeout: T });
+    expect(asked).toHaveLength(1);
   } finally {
     await ctx.close();
   }
@@ -269,6 +304,8 @@ test("a column that someone deletes takes its open forms along: typed text is sh
     await expect(page.locator(".msg-bar")).toContainText("The column was deleted.");
     await expect(page.locator(".unsaved-text-value")).toHaveValue(text);
     await page.locator(".msg-bar [aria-label='Dismiss']").click();
+    await page.locator(".dialog").getByRole("button", { name: "Delete" }).click();
+    await expect(page.locator(".msg-bar")).toHaveCount(0);
 
     await page.locator(".column-title", { hasText: "Done" }).click();
     await expect(page.locator(".column-rename")).toBeVisible();

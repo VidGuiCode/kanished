@@ -110,6 +110,8 @@ test("of two descriptions saved at the same moment, the one that was replaced is
 
   // A reload reads the same changes again, and says nothing.
   await bo.locator(".msg-bar [aria-label='Dismiss']").click();
+  await bo.locator(".dialog").getByRole("button", { name: "Delete" }).click();
+  await expect(bo.locator(".msg-bar")).toHaveCount(0);
   await onLayer(bo, 0);
   await bo.reload();
   await openBoard(bo);
@@ -182,7 +184,7 @@ test("a board that another tab removes says that this browser does not keep it a
   await list.goto(`${baseUrl()}/`);
   await list.locator(".device-rooms-remove").first().click();
   // The most important sentence comes first, and the key can be saved from here.
-  await expect(list.locator(".dialog p").first()).toHaveText("You have not saved the owner key. Without it you can no longer manage this room.");
+  await expect(list.locator(".dialog p").first()).toHaveText("You have not saved the owner key. Without it and without a link you lose this room.");
   await list.locator(".dialog").getByRole("button", { name: "Save owner key" }).click();
   await expect(list.locator(".dialog h2")).toHaveText("Owner key");
   await list.keyboard.press("Escape");

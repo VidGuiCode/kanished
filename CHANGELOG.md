@@ -242,7 +242,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The join page is one calm column that says what Kanished is, your last name in this browser is filled in there and on the start page, and a board that opens slowly says so in the middle of the window (P3-FIX-11).
 
 ### Fixed
-- The Back button of the browser closes what is on top: a card, a panel, Share, a menu or a question, one after the other, as Escape does. Typed text stays. Until now it left the board. From a board that you just created it goes to the start page, and no longer out of Kanished (P3-FIX-12)
+- When a link is reset while somebody writes, the page "This link was replaced" puts the cursor into the text to copy and no longer on "Back to start", where the next space or Enter lost it. As long as such a text is there, "Back to start", "Remove from this device", the Back button and closing the tab ask first (P3-FIX-13)
+- "You are offline" goes away in an open card, in Labels and the other panels, in "Rename room", in the top bar and in a message at the bottom when the connection is back, and a screen reader no longer finds it there either (P3-FIX-13)
+- The × of the red bar asks before it deletes the texts that stand above the columns, and takes the message "Show text" with it (P3-FIX-13)
+- A large board no longer stands still while an AI app adds many cards at once: changes that arrive together are drawn once (P3-FIX-13)
+- A press on a card becomes a drag also when somebody else changes the board in that moment. The change shows when the finger or the button is up (P3-FIX-13)
+- On a phone the tab "+" stays in sight after a column was added, and a half-typed label is there again when you open Labels again (P3-FIX-13)
+- "Undo" after "Card archived" puts the card back where it was, and no longer at the bottom of the column (P3-FIX-13)
+- The name that is proposed for a new AI app no longer gets a number because of an app whose access was revoked (P3-FIX-13)
+- The question before a link is reset names the API tokens last, right above "Reset and revoke these", so "these" no longer seems to mean the AI apps that stay (P3-FIX-13)
+- The question before a board is removed says what really happens without the owner key: without a link too, the board is lost for you (P3-FIX-13)
+- When a card is dropped, the card below it stays where it is. Until now it jumped up and slid down again (P3-FIX-13).
+- Escape while a column is dragged no longer leaves a frame round the whole board (P3-FIX-13).
+- On a phone the names of the column tabs can be read while a dragged card is over them (P3-FIX-13).
+- The note "AI connector was used since …" stands in short lines inside the top bar. It no longer makes a second row in a window 1024 px wide or on a wide phone on its side (844 px or more) while few people are in the room, and with large text it no longer makes the page wider than the phone (P3-FIX-13).
+- The Room menu is wide enough for "2 agents connected" (P3-FIX-13).
+- The green dot of a person who is online is no longer half hidden by the next person (P3-FIX-13).
+- A long label name is shown whole in the open card, in its list of labels, in Labels and in the filters. On the cards of the board it stays short (P3-FIX-13).
+- "Manage labels" no longer touches the labels under it, and Archived is as wide as the other panels (P3-FIX-13).
+- A phone on its side shows the dot for an owner key that is not saved, and a tap on it opens the owner key (P3-FIX-13).
+- The focus ring is no longer cut at the edge of the board: at "Column title" and, on a phone, at a card, at "+ Add card" and at "Add" for a new column (P3-FIX-13).
+- The Back button of the browser closes what is on top: a card, a panel, Share, a menu or a question, one after the other, as Escape does. What you typed into a card or a new card stays. Until now it left the board. From a board that you just created it goes to the start page, and no longer out of Kanished (P3-FIX-12)
 - Long words and links wrap everywhere in an open card, and a long room name wraps in the list on a tablet. Very large text no longer cuts the heading of the start page (P3-FIX-11).
 - The first cards of all columns stand on one line, and the title "Done" is no longer cut by its own mark (P3-FIX-11).
 - When somebody deletes a comment or a checklist item that you are editing, your text is given back above the columns with a Copy button, and a message says so. Until now it was gone without a word. For a deleted card the one message now names the card (P3-FIX-09)

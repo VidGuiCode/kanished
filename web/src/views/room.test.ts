@@ -1086,7 +1086,10 @@ describe("a room with a personal code in this browser", () => {
   it.each([["the board", true], ["the name prompt", false]])("a link that is reset over %s: the page offers the one of the list that works", async (_, joined) => {
     const root = await closedPage(joined, joined ? "typed" : "");
     await flush();
-    expect(document.activeElement).toBe(root.querySelector(".link-replaced-back")); // not the button that removes
+    // Not the button that removes; and with a text to copy that one (views/board.ts, P3-FIX-13).
+    const back = root.querySelector<HTMLElement>(".problem-back");
+    expect(document.activeElement).toBe(joined ? root.querySelector(".unsaved-text-value") : back);
+    back?.focus();
     const focus = vi.spyOn(HTMLElement.prototype, "focus");
     await waitUntil(() => offered(root) !== null, "the offer");
     expect(root.querySelector(".link-replaced")).toBeNull();
@@ -1100,6 +1103,11 @@ describe("a room with a personal code in this browser", () => {
 
     openMock.mockResolvedValueOnce(makeFakeSession(makeState(), "view"));
     offered(root)?.click();
+    if (joined) {
+      expect(document.querySelector(".dialog p")?.textContent).toBe("You typed text that is not saved. It is lost when you leave.");
+      document.querySelector<HTMLElement>(".dialog-confirm")?.click();
+      await flush();
+    }
     expect(location.pathname).toBe(`/r/${TEST_ROOM}`);
     openRoom(root, TEST_ROOM, ""); // what the router does then
     await waitUntil(() => root.querySelector(".board") !== null, "the board");

@@ -120,13 +120,14 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
     }
     ghost?.remove();
     ghost = null;
-    placeholder?.remove();
-    placeholder = null;
     source?.el.classList.remove("dragging");
     source = null;
     targetColumnId = null;
     stopFollowing();
+    // The board remembers the places of the cards with the gap still open: it is where the card goes (P3-FIX-13).
     if (active) setActive(false, dropped);
+    placeholder?.remove();
+    placeholder = null;
   };
 
   // setTargetTab marks the column tab the card would drop on (P2-FIX-19); null clears the mark.
@@ -178,6 +179,8 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
     pendingY = y;
     finishBoardMotion(); // the drag measures the cards where they belong
     paged = snapsColumns(board); // before drag-active turns snapping off
+    // A press on a column header gives the focus to the board, and Escape would draw its ring (P3-FIX-13).
+    board.blur();
     dwellUntil = 0;
     setActive(true);
     source = src;

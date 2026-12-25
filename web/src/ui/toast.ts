@@ -22,11 +22,12 @@ export type ToastOpts = {
 
 const DEFAULT_MS = 6000;
 
-let current: { close: () => void; hasAction: boolean } | null = null;
+let current: { close: () => void; text: string; hasAction: boolean } | null = null;
 
-// closeToast removes the toast that shows, if any. A view that is replaced calls it.
-export function closeToast(): void {
-  current?.close();
+// closeToast removes the toast that shows, if any. A view that is replaced calls it. With text only the toast
+// that says it goes.
+export function closeToast(text = current?.text): void {
+  if (current?.text === text) current?.close();
 }
 
 // closeNote removes it unless it has a button: a dialog that opens must not take the way back to a text.
@@ -41,6 +42,7 @@ export function showToast(opts: ToastOpts): () => void {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let closed = false;
   const entry = {
+    text: opts.text,
     hasAction: opts.action !== undefined,
     close: (): void => {
       if (closed) return;

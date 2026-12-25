@@ -100,6 +100,11 @@ describe("showToast", () => {
     close();
     expect(document.querySelector(".toast")).toBeNull();
     showToast({ text: "Two" });
+    closeToast("One"); // only a toast that says this
+    expect(document.querySelector(".toast")?.textContent).toBe("Two");
+    closeToast("Two");
+    expect(document.querySelector(".toast")).toBeNull();
+    showToast({ text: "Three" });
     closeToast();
     closeToast();
     expect(document.querySelector(".toast")).toBeNull();

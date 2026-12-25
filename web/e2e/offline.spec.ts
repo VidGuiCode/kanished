@@ -5,10 +5,10 @@ import { cp, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import type { Browser, BrowserContext, Page } from "@playwright/test";
+import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
 import { b64u } from "../src/crypto/b64u";
 import { parseLink } from "../src/crypto/link";
-import { addCard, baseUrl, card, createRoom, linksOf, mark, openAndJoin, restartServer, waitForStoredChanges } from "./helpers";
+import { addCard, baseUrl, card, createRoom, linksOf, mark, openAndJoin, openBoard, restartServer, roomMenu, waitForStoredChanges } from "./helpers";
 
 const OFFLINE_TEXT = "Offline — reconnecting…";
 
@@ -81,6 +81,58 @@ test.describe("offline and catch-up (P2-20)", () => {
       await ctx.setOffline(false);
       await ctx.close();
     }
+  });
+
+  test("“You are offline” goes when the connection is back, also in a card, a panel, a dialog, the header and a toast (P3-FIX-13)", async ({ page, context }) => {
+    const REFUSED = "You are offline. Changes are paused until the connection returns.";
+    await createRoom(page, { roomName: `Refused ${mark()}` });
+    await openBoard(page);
+    const title = `Card ${mark()}`;
+    await addCard(page, "To do", title);
+    await waitForStoredChanges(page);
+    // saves does something while the browser is offline, and lets the connection come back.
+    const saves = async (line: Locator, act: () => Promise<void>, spoken = REFUSED): Promise<void> => {
+      await context.setOffline(true);
+      await expect(page.locator("#app .banner-offline-title")).toHaveText(OFFLINE_TEXT, { timeout: 5000 });
+      await act();
+      await expect(line).toHaveText(REFUSED);
+      await expect(page.locator(".alert-region")).toHaveText(spoken);
+      await context.setOffline(false);
+      await expect(page.locator("#app .banner-offline")).toHaveCount(0, { timeout: 10_000 });
+      await expect(line.filter({ hasText: REFUSED })).toHaveCount(0);
+      await expect(page.locator(".alert-region")).toHaveText("");
+    };
+
+    await card(page, title).click();
+    await page.locator(".card-panel-add-desc").click();
+    await page.locator(".card-panel-desc-input").fill("Typed while offline");
+    await saves(page.locator(".card-panel .state-error"), () => page.locator(".card-panel-save").click());
+    await expect(page.locator(".card-panel-desc-input")).toHaveValue("Typed while offline");
+    await page.locator(".card-panel-save").click();
+    await waitForStoredChanges(page);
+    await page.keyboard.press("Escape");
+
+    await roomMenu(page, "labels");
+    await page.locator(".labels-panel .label-name-input").fill("Urgent");
+    await saves(page.locator(".labels-panel .panel-error"), () => page.locator(".labels-panel .label-name-input").press("Enter"));
+    await page.keyboard.press("Escape");
+
+    await roomMenu(page, "rename");
+    await page.locator("#rename-input").fill("Another name");
+    await saves(page.locator(".dialog-error"), () => page.locator("#rename-input").press("Enter"), ""); // the line itself is an alert
+    await page.locator("#rename-input").press("Enter");
+    await expect(page.locator(".board-name")).toHaveText("Another name");
+    await waitForStoredChanges(page);
+
+    // The menu of a card and the toast with Undo were there before the connection went.
+    const archive = (): Promise<void> => page.locator(".menu .menu-item", { hasText: "Archive" }).click();
+    await page.locator(".card-actions").click();
+    await saves(page.locator(".save-line"), archive, ""); // this line speaks by itself
+    await page.locator(".card-actions").click();
+    await archive();
+    await waitForStoredChanges(page);
+    await saves(page.locator(".toast"), () => page.locator(".toast-action").click());
+    await expect(page.locator(".toast")).toHaveCount(0);
   });
 
   test("a POST that fails at the network layer is retried with the same id and stored once", async ({ page, browser }) => {

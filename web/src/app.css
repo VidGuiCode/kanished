@@ -1661,11 +1661,9 @@ form input {
 .add-column-button {
   flex: none;
   width: 100%;
-}
-
-.add-column-button {
   --b-height: 2.75rem;
   border-radius: var(--radius-lg);
+  outline-offset: -2px;
 }
 
 .column > .add-card {
@@ -1696,6 +1694,12 @@ form input {
 .add-column {
   flex: 0 0 11.5rem;
   width: 11.5rem;
+}
+
+/* It ends where the board cuts what stands out: the form leaves room for the ring of the focus, and
+   the ring of the button is drawn inside (P3-FIX-13). */
+.add-column-form {
+  padding: 4px;
 }
 
 /* Menu (P1-10, P2-FIX-38): it floats over the board and lies on the page itself (ui/menu.ts). It
@@ -1742,7 +1746,7 @@ form input {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  min-width: min(6rem, 55%); /* with very large text the state beside it wraps first */
+  min-width: min(6rem, 45vw); /* with very large text the state beside it wraps first */
   overflow-wrap: anywhere;
 }
 
@@ -1769,8 +1773,8 @@ form input {
 
 /* The frame of every drawer (P2-FIX-28, P2-FIX-38): the card panel and every side panel
    (ui/side-panel.ts: People, Labels, Archived, Activity and any panel to come). A drawer is a
-   sheet that floats 12 px inside the window. A panel's own rule only sets its
-   width. This rule stands before the phone block, where every drawer takes the whole screen. */
+   sheet that floats 12 px inside the window. This rule stands before the phone block, where every
+   drawer takes the whole screen. */
 .side-panel,
 .card-panel {
   position: fixed;
@@ -2051,6 +2055,11 @@ button.card-panel-column {
     width: calc(100vw - 1rem);
   }
 
+  /* So does a card here. */
+  .card {
+    outline-offset: -2px;
+  }
+
   /* The column switcher: a tab per column, horizontally scrollable (P2-19b). It is the second
      row of the header's bar (P2-FIX-39), which stays at the top of the screen while the cards
      scroll under it. The strip is a well and the tab of the open column is a paper tile in
@@ -2208,7 +2217,6 @@ button.card-panel-column {
 
   .filter-chip .label-chip {
     vertical-align: middle;
-    max-width: 100%; /* as much of the name as fits: a finger has no tooltip for a cut one */
   }
 
   /* The card panel as a full-screen sheet with a sticky top bar (P2-19b). A sheet that covers
@@ -2354,8 +2362,11 @@ button.card-panel-column {
   overflow-anchor: none;
 }
 
+/* What is dragged is pale in its old place, and over a column tab, where it lets the names of the
+   tabs be seen (P3-FIX-13). */
 .card.dragging,
-.column-header.dragging {
+.column-header.dragging,
+:has(.drop-target) > .drag-ghost {
   opacity: 0.4;
 }
 
@@ -2400,9 +2411,9 @@ button.card-panel-column {
   padding-top: var(--space-4);
 }
 
-/* The button that opens a section's picker keeps a small distance from the list above it. */
+/* This button keeps a small distance from the list above it and from the labels under it. */
 .label-manage {
-  margin-top: calc(var(--space) / 2);
+  margin-block: calc(var(--space) / 2);
 }
 
 .checklist-progress {
@@ -2829,10 +2840,6 @@ button.card-panel-column {
 }
 
 /* The Archived panel and the card panel's archive bits (P2-13). */
-.archived-panel {
-  width: 22rem;
-}
-
 .archived-list {
   list-style: none;
   padding: 0;
@@ -3005,7 +3012,6 @@ button.card-panel-column {
 }
 
 .members-panel {
-  width: 24rem;
   --ring: var(--glass-solid);
 }
 
@@ -3094,19 +3100,24 @@ button.card-panel-column {
    tokens in theme.css; the name is always shown — colour is never the only signal. */
 .label-chip {
   display: inline-block;
-  height: 1.375rem;
+  border-radius: 0.6875rem; /* half a line: round on one line, and off the words on more */
   padding: 0 8px;
-  border-radius: var(--radius-pill);
   box-shadow: inset 0 1px 0 var(--hl-1), inset 0 0 0 1px color-mix(in srgb, currentColor 18%, transparent);
   font-size: var(--text-xs);
   font-weight: 600;
   line-height: 1.375rem;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  background: var(--label-gray-bg);
+  color: var(--label-gray-fg);
+}
+
+/* A name is shown whole, on two lines if it must; only a tile keeps it short (P3-FIX-13). */
+.card .label-chip {
   max-width: 16ch;
   overflow: hidden;
   text-overflow: ellipsis;
-  background: var(--label-gray-bg);
-  color: var(--label-gray-fg);
+  white-space: nowrap;
 }
 
 .label-chip[data-color="red"] { background: var(--label-red-bg); color: var(--label-red-fg); }
@@ -3131,10 +3142,6 @@ button.card-panel-column {
   flex-wrap: wrap;
 }
 
-.labels-panel {
-  width: 24rem;
-}
-
 /* One label per line on every screen (P2-FIX-54): chip and count at the left, the button of the
    row's menu at the right. The open colour dots take the next line. */
 .label-row {
@@ -3146,7 +3153,7 @@ button.card-panel-column {
 
 .label-row .label-chip {
   flex: none;
-  max-width: calc(100% - 9rem);
+  max-width: max(7rem, 100% - 9rem); /* with very large text the count goes to the next line */
 }
 
 /* The count has a whole number of pixels as its line height, so its middle is exactly the middle
@@ -3481,10 +3488,6 @@ button.card-panel-column {
   margin: 0;
 }
 
-.activity-panel {
-  width: 24rem;
-}
-
 /* A card's name in a line is text first: it has the ink of the line and turns green under the
    pointer. */
 .activity-card {
@@ -3498,11 +3501,11 @@ button.card-panel-column {
 }
 
 /* Inside, every side panel is one column of parts (P2-FIX-28); the frame is the drawer rule
-   above the phone block and a panel's own rule above only sets its desktop width. On a phone
-   every side panel takes the whole screen (P2-FIX-27): a strip of the board beside it is too
-   narrow to use and only looks like a mistake. Both blocks sit after the width rules, so the
-   phone width wins without a heavier selector. */
+   above the phone block, and all have one width (P3-FIX-13). On a phone every side panel takes the
+   whole screen (P2-FIX-27): a strip of the board beside it is too narrow to use and only looks like
+   a mistake. */
 .side-panel {
+  width: 24rem;
   display: grid;
   gap: var(--space);
   align-content: start;
@@ -3635,6 +3638,20 @@ button.card-panel-column {
 .badge-ai-used {
   background: color-mix(in srgb, var(--text) 8%, transparent);
   color: var(--muted);
+  white-space: normal;
+}
+
+/* The note stays for good, so it stands in short lines inside the bar and makes no second row (P3-FIX-13). */
+@media (min-width: 641px) {
+  .badge-ai-used {
+    max-width: max(7rem, 12vw);
+    line-height: 1.1;
+    text-wrap: balance;
+  }
+
+  :has(.badge-ai-used) .board-name {
+    flex: 1 1 6rem;
+  }
 }
 
 /* The API tokens page (P3-02): a view inside the room, below the board header. One calm column:
@@ -4494,7 +4511,6 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
 }
 
 .board-header:has(.board-usage:not(:empty)) {
-  flex-wrap: wrap;
   row-gap: 0.125rem;
 }
 
@@ -4686,7 +4702,7 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
 
 /* The avatar stack (FR-LINK-06): who is in the room, the people who are online first and with a
    green dot. The avatars are 30 px and overlap by 4 px; a ring in the bar's colour keeps them
-   apart. The first one lies on top. */
+   apart. The green dots lie over all of them. */
 .people-stack {
   position: relative;
   flex: none;
@@ -4707,8 +4723,6 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
 }
 
 .avatar-stack .avatar {
-  position: relative;
-  z-index: 1;
   width: 1.875rem;
   height: 1.875rem;
   outline: 2px solid var(--ring, var(--bg-raised));
@@ -4720,11 +4734,6 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
 
 .avatar-stack .avatar + .avatar {
   margin-left: -4px;
-  z-index: 0;
-}
-
-.avatar-stack .avatar.is-online {
-  z-index: 2;
 }
 
 .avatar.people-stack-more {
@@ -4749,6 +4758,11 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
   border-radius: 50%;
   background: var(--accent);
   box-shadow: 0 0 0 2px var(--ring, var(--bg-raised));
+}
+
+/* Only here: in the People panel a dot would lie over the head that stays in view. */
+.avatar-stack ::after {
+  z-index: 1;
 }
 
 /* The names of who is online: a small solid box under the stack, shown while the pointer is on
@@ -4833,9 +4847,10 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
 }
 
 /* The Room menu (ui/menu.ts with a head, icons and meta texts): 272 px wide under the Room
-   button. Each row is 36 px: icon, word, and a count or a state at the right end. */
+   button, or wider when a state needs it. Each row is 36 px: icon, word, and a count or a state at
+   the right end. */
 .room-menu {
-  width: 17rem;
+  min-width: 17rem;
   --ring: var(--glass-solid);
 }
 
@@ -5489,8 +5504,21 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
     margin-bottom: 0.375rem;
   }
 
-  /* The reminder about the owner key is in the Room menu too. */
-  .key-chip {
+  /* The reminder about the owner key is the dot alone, as on a phone held upright (P3-FIX-13). The
+     name of the room gives it the place, so the bar gets no second row. */
+  .board-name {
+    flex: 1 1 6rem;
+  }
+
+  .board-header .key-chip-open {
+    gap: 2rem; /* the words lie outside the button */
+    width: 44px;
+    padding: 0 18px;
+    margin: 0 -9px; /* 44 px for a finger, and a round chip */
+    overflow: hidden;
+  }
+
+  .key-chip-dismiss {
     display: none;
   }
 

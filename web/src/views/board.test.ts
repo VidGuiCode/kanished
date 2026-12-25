@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import type { ApiClient } from "../api/client";
+import { messageFor } from "../api/messages";
 import { renderBoard as render } from "./board";
 import type { LeaveGuard } from "./board";
 import { clearDraft, draftCards, getDraft, giveUpDrafts, setDraft } from "./card/drafts";
@@ -9,7 +10,7 @@ import { rebuilding } from "../ui/focus-keep";
 import { closeMenu } from "../ui/menu";
 import { closeAllPanels } from "../ui/panels";
 import { makeCard, makeFakeSession, makeState, stubMediaQuery, TEST_ROOM } from "../testutil/fakes";
-import { showToast } from "../ui/toast";
+import { closeToast, showToast } from "../ui/toast";
 import { formatLink } from "../crypto/link";
 import { b64u } from "../crypto/b64u";
 import type { MyBoards } from "../crypto/my-boards";
@@ -88,6 +89,14 @@ function tokensItemCurrent(root: HTMLElement): string | null {
 
 async function flush(): Promise<void> {
   for (let i = 0; i < 30; i++) await Promise.resolve();
+}
+
+// dismissBar presses the × of the red bar over the columns, and says Yes when it asks for the texts there.
+async function dismissBar(root: HTMLElement): Promise<void> {
+  root.querySelector<HTMLElement>(".msg-bar [aria-label='Dismiss']")?.click();
+  await flush();
+  document.querySelector<HTMLElement>(".dialog-confirm")?.click();
+  await flush();
 }
 
 describe("renderBoard", () => {
@@ -426,15 +435,71 @@ describe("renderBoard live status (P2-02)", () => {
     expect(root.querySelector(".msg-bar")).toBeNull();
   });
 
-  it("refused text without a field is shown above the columns until it is dismissed", () => {
+  it("refused text without a field is shown above the columns; × asks before it goes (P3-FIX-13)", async () => {
     const root = document.createElement("div");
+    document.body.append(root);
     const session = makeFakeSession(makeState());
     renderBoard(root, session);
-    session.notify({ kind: "rejected", message: "No.", change: { type: "comment.added", data: { cardId: "gone", commentId: "n", text: "Typed comment" } } });
+    onTestFinished(closeAllDialogs);
+    const refuse = (text: string) => {
+      session.notify({ kind: "rejected", message: "No.", change: { type: "comment.added", data: { cardId: "gone", commentId: "n", text } } });
+    };
+    const texts = () => Array.from(root.querySelectorAll<HTMLTextAreaElement>(".unsaved-text-value")).map((t) => t.value);
+    const press = async (selector: string) => {
+      document.querySelector<HTMLElement>(selector)?.click();
+      await flush();
+    };
+    refuse("Typed comment");
     session.notify();
-    expect(root.querySelector<HTMLTextAreaElement>(".unsaved-text-value")?.value).toBe("Typed comment");
-    root.querySelector<HTMLButtonElement>(".msg-bar [aria-label='Dismiss']")?.click();
-    expect(root.querySelector(".unsaved-texts")).toBeNull();
+
+    await press(".msg-bar [aria-label='Dismiss']");
+    expect(document.querySelector(".dialog")?.textContent).toContain("Delete the text above the columns?");
+    await press(".dialog-cancel");
+    expect(texts()).toEqual(["Typed comment"]);
+
+    // A text that comes while the question is open was not asked about: it stays alone.
+    await press(".msg-bar [aria-label='Dismiss']");
+    refuse("Another one");
+    await press(".dialog-confirm");
+    expect(texts()).toEqual(["Another one"]);
+    expect(root.querySelector(".msg-bar")).not.toBeNull();
+
+    // A refusal without a text does not keep it.
+    await press(".msg-bar [aria-label='Dismiss']");
+    session.notify({ kind: "rejected", message: "No.", change: { type: "card.moved", data: { cardId: "card1", columnId: "colA", after: null } } });
+    await press(".dialog-confirm");
+    expect(root.querySelector(".msg-bar, .unsaved-texts")).toBeNull();
+  });
+
+  it("the × of the bar takes the toast with “Show text” along, and no other one (P3-FIX-13)", async () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState());
+    renderBoard(root, session);
+    onTestFinished(() => {
+      closeAllPanels();
+      closeToast();
+    });
+    const toast = () => document.querySelector(".toast-action")?.textContent;
+    const refuse = (change: Change) => {
+      roomMenu(root, "menu-labels"); // over a panel the refusal is a toast too
+      session.notify({ kind: "rejected", message: "No.", change });
+      closeAllPanels();
+    };
+    const comment: Change = { type: "comment.added", data: { cardId: "gone", commentId: "n", text: "Typed comment" } };
+    refuse(comment);
+    expect(toast()).toBe("Show text");
+    await dismissBar(root);
+    expect(root.querySelector(".msg-bar")).toBeNull();
+    expect(toast()).toBeUndefined();
+
+    for (const change of [comment, { type: "card.moved", data: { cardId: "card1", columnId: "colA", after: null } }]) {
+      refuse(change);
+      showToast({ text: "Card archived", action: { label: "Undo", onSelect: () => {} } });
+      await dismissBar(root);
+      expect(root.querySelector(".msg-bar")).toBeNull();
+      expect(toast()).toBe("Undo");
+    }
   });
 
   it("over an open card the refusal is said in a toast, and the comment is back in its field", () => {
@@ -872,6 +937,27 @@ describe("renderBoard read-only view role (P2-05)", () => {
     sessionStorage.clear();
   });
 
+  it.each(["pointerup", "pointercancel"])("a card that is pressed stays until the press ends with %s (P3-FIX-13)", async (end) => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState());
+    renderBoard(root, session);
+    const card = root.querySelector('[data-card-id="card1"]') as HTMLElement;
+    card.dispatchEvent(pe("pointerdown", 10, 120));
+    session.state.columns[0]!.title = "Theirs";
+    session.notify();
+    session.notify({ kind: "status", status: "online" });
+    expect(card.isConnected).toBe(true);
+    const title = () => root.querySelector(".column-title")?.textContent;
+    expect(title()).toBe("To do");
+    card.dispatchEvent(pe(end, 10, 120));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(title()).toBe("Theirs");
+    expect(card.isConnected).toBe(false);
+  });
+
   it("view: dragging a card does not start a drag", async () => {
     // Fake clock: the drag's frame callbacks run when the test advances it, not after a real wait.
     vi.useFakeTimers();
@@ -1060,6 +1146,7 @@ describe("renderBoard filter and sort (P2-14)", () => {
     await vi.advanceTimersByTimeAsync(30); // a frame of the fake clock (P2-FIX-26)
     board.dispatchEvent(pe("pointermove", 500, 120));
     board.dispatchEvent(pe("pointerup", 500, 120));
+    await vi.advanceTimersByTimeAsync(1); // the press is over after its click
     expect(document.querySelector(".dragging")).toBeNull(); // sorted: no drag
 
     select.value = "manual";
@@ -1690,7 +1777,7 @@ describe("what was typed for a card or a column that changes meanwhile (P2-FIX-5
     await flush();
     expect(document.querySelector(".dialog p")?.textContent).toBe("The text that your change replaced is still above the columns. It is lost when you leave.");
     closeAllDialogs();
-    root.querySelector<HTMLElement>(".msg-bar [aria-label='Dismiss']")?.click();
+    await dismissBar(root);
     expect(guard().needed()).toBe(false);
   });
 
@@ -1749,7 +1836,7 @@ describe("the forms of a column that someone deletes", () => {
     expect(root.querySelector(".msg-bar")).toBeNull();
   });
 
-  it("typed text is shown above the columns, and Dismiss ends the question", () => {
+  it("typed text is shown above the columns, and Dismiss ends the question", async () => {
     const { root, guard, remove, texts } = mount();
     root.querySelector<HTMLElement>(".column-title")?.click();
     const name = root.querySelector(".column-rename") as HTMLInputElement;
@@ -1763,7 +1850,7 @@ describe("the forms of a column that someone deletes", () => {
     expect(texts().sort()).toEqual(["A better name", "My card"]);
     expect(root.querySelector(".msg-bar")?.textContent).toContain("The column was deleted. Your text is above the columns, ready to copy.");
     expect(guard.needed()).toBe(true);
-    root.querySelector<HTMLElement>(".msg-bar [aria-label='Dismiss']")?.click();
+    await dismissBar(root);
     expect(guard.needed()).toBe(false);
   });
 
@@ -1793,7 +1880,7 @@ describe("the forms of a column that someone deletes", () => {
     answer({ ok: false, code: "ignored", message: "This change is not possible right now." });
     await flush();
     expect(texts()).toEqual(["A better name"]);
-    root.querySelector<HTMLElement>(".msg-bar [aria-label='Dismiss']")?.click();
+    await dismissBar(root);
     expect(guard.needed()).toBe(false);
   });
 });
@@ -1972,8 +2059,11 @@ describe("leaving a room with something unsaved", () => {
     expect(go).not.toHaveBeenCalled();
   });
 
-  it("a room that closes shows what was typed and what was not sent, and holds the tab no longer", () => {
-    const { root, session } = mount();
+  const unloadAsks = (): boolean => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+
+  it("a room that closes shows what was typed and what was not sent, and leaving asks (P3-FIX-13)", async () => {
+    const { root, session, guard } = mount();
+    history.replaceState(null, "", `/r/${TEST_ROOM}`);
     const cardId = Object.keys(session.state.cards)[0] ?? "";
     setDraft(session, cardId, "description", "Typed description");
     (session as unknown as { unsentChanges: unknown }).unsentChanges = [
@@ -1986,15 +2076,31 @@ describe("leaving a room with something unsaved", () => {
       "Typed description",
       "Waiting comment",
     ]);
-    const ev = new Event("beforeunload", { cancelable: true });
-    window.dispatchEvent(ev);
-    expect(ev.defaultPrevented).toBe(false);
+    // Who is typing presses Space or Enter in the text, not on the button.
+    await flush();
+    expect(document.activeElement).toBe(root.querySelector(".unsaved-text-value"));
+    expect([unloadAsks(), guard.needed()]).toEqual([true, true]);
+
+    const back = root.querySelector<HTMLElement>(".problem-back");
+    back?.click();
+    await flush();
+    expect(dialog()?.textContent).toContain("You typed text that is not saved. It is lost when you leave.");
+    await answer(".dialog-cancel");
+    expect(location.pathname).toBe(`/r/${TEST_ROOM}`);
+    expect(root.querySelectorAll(".unsaved-text-value")).toHaveLength(2);
+    back?.click();
+    await flush();
+    await answer(".dialog-confirm");
+    expect(location.pathname).toBe("/");
   });
 
-  it("a room that closes with nothing unsaved shows its page alone", () => {
+  it("a room that closes with nothing unsaved shows its page alone", async () => {
     const { root, session } = mount();
     session.notify({ kind: "fatal", code: "unauthorized" });
     expect(root.querySelector(".unsaved-texts")).toBeNull();
+    await flush();
+    expect(document.activeElement).toBe(root.querySelector(".problem-back"));
+    expect(unloadAsks()).toBe(false);
   });
 });
 
@@ -2802,6 +2908,51 @@ describe("the board speaks each message once (P2-FIX-28)", () => {
     expect(politeText()).toBe("");
     session.notify({ kind: "status", status: "offline" });
     expect(politeText()).toBe("Offline — reconnecting…");
+  });
+
+  it("“You are offline” goes everywhere when the connection is back; another message stays (P3-FIX-13)", async () => {
+    const { root, session } = mount("owner");
+    onTestFinished(closeAllPanels);
+    onTestFinished(closeAllDialogs);
+    const said = () => ["panel-error", "dialog-error"].map((c) => document.querySelector(`.${c}`)?.textContent);
+    // The Labels panel, whose line is filled by hand here, and the Rename dialog over it.
+    roomMenu(root, "menu-labels");
+    const answers = async (code: "offline" | "ignored") => {
+      session.send.mockResolvedValueOnce({ ok: false, code, message: messageFor(code) });
+      document.querySelector<HTMLElement>(".dialog-confirm")?.click();
+      await flush();
+      const line = document.querySelector<HTMLElement>(".panel-error");
+      if (line !== null) line.textContent = messageFor(code);
+      expect(said()).toEqual([messageFor(code), messageFor(code)]);
+      session.notify({ kind: "status", status: "offline" });
+      session.notify({ kind: "status", status: "online" });
+    };
+    roomMenu(root, "menu-rename");
+    const field = document.querySelector<HTMLInputElement>("#rename-input")!;
+    field.value = "Another name";
+    await answers("offline");
+    expect(said()).toEqual(["", ""]);
+    expect(alertText()).toBe("");
+    expect([field.value, field.getAttribute("aria-invalid")]).toEqual(["Another name", null]);
+    await answers("ignored");
+    expect(said()).toEqual([messageFor("ignored"), messageFor("ignored")]);
+  });
+
+  it("“You are offline” goes from the header and the toast too; another message stays (P3-FIX-13)", async () => {
+    const { root, session } = mount("owner");
+    onTestFinished(() => closeToast());
+    const said = () => [root.querySelector(".save-line")?.textContent, document.querySelector(".toast-text")?.textContent];
+    for (const [code, after] of [["offline", ["", undefined]], ["forbidden", [messageFor("forbidden"), messageFor("forbidden")]]] as const) {
+      root.querySelector<HTMLElement>(".card-actions")?.click();
+      session.notify({ kind: "status", status: "offline" }); // the open menu still works
+      session.send.mockResolvedValueOnce({ ok: false, code, message: messageFor(code) });
+      Array.from(document.querySelectorAll<HTMLElement>(".menu-item")).find((b) => b.textContent === "Archive")?.click();
+      await flush();
+      showToast({ text: messageFor(code), alert: true });
+      expect(said()).toEqual([messageFor(code), messageFor(code)]);
+      session.notify({ kind: "status", status: "online" });
+      expect(said()).toEqual(after);
+    }
   });
 
   it("the connection that is back is spoken also when another banner follows", () => {

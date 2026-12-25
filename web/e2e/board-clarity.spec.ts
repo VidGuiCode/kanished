@@ -94,6 +94,8 @@ test.describe("board clarity (P2-FIX-34)", () => {
     await toast.locator(".toast-action").click();
     await expect(toast).toHaveCount(0);
     await expect(item).toBeVisible();
+    // It stands above the other card again (P3-FIX-13), here and for everyone.
+    await expect(column(page, "To do").locator(".card-open").first()).toContainText(title);
     // Undo brings the focus back to the card, and the card is no longer in Archived.
     await expect(item.locator(".card-open")).toBeFocused();
     await waitForStoredChanges(page);

@@ -138,7 +138,7 @@ describe("renderDeviceRooms", () => {
     expect(dialog?.textContent).toContain("Remove from this device?");
     expect(dialog?.textContent).toContain("You will need the link to open “Alpha” again. The room itself is not deleted.");
     // Owner without a saved key gets the extra sentence.
-    expect(dialog?.textContent).toContain("You have not saved the owner key. Without it you can no longer manage this room.");
+    expect(dialog?.textContent).toContain("You have not saved the owner key. Without it and without a link you lose this room.");
     (document.querySelector(".dialog-cancel") as HTMLElement).click();
     await flush();
     expect(listRooms()).toHaveLength(1);

@@ -503,6 +503,20 @@ describe("openCardPanel", () => {
     expect(document.querySelector(".card-panel-edit-title")).not.toBeNull();
   });
 
+  it("“You are offline” goes when the connection is back; another message stays (P3-FIX-13)", async () => {
+    const { session, returnFocus } = setup();
+    openCardPanel(session, "card1", { returnFocus });
+    const line = (): string | undefined => document.querySelector(".card-panel .state-error")?.textContent ?? undefined;
+    for (const [code, after] of [["offline", undefined], ["ignored", messageFor("ignored")]] as const) {
+      refuseNext(session, code);
+      document.querySelector<HTMLElement>(".card-panel-archive")?.click();
+      await flush();
+      expect(line()).toBe(messageFor(code));
+      session.notify({ kind: "status", status: "online" });
+      expect(line()).toBe(after);
+    }
+  });
+
   it("keeps the focus on the panel's own control while a remote change arrives", async () => {
     const { session, returnFocus } = setup();
     openCardPanel(session, "card1", { returnFocus });

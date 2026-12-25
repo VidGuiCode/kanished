@@ -56,14 +56,14 @@ describe("askRemoveRoom (P3-21)", () => {
     expect(text(".dialog h2")).toBe("Remove from all your devices?");
     // What cannot be undone comes first.
     expect(paragraphs()).toEqual([
-      "You have not saved the owner key on its own. Without it you can no longer manage this board.",
+      "You have not saved the owner key on its own. Without it and without a link you lose this board.",
       "This takes “Unnamed board” out of your list on every device. You will need the link to open it again. The board itself is not deleted.",
     ]);
     press(".dialog-confirm");
     expect(await everywhere).toBe(true);
     void askRemoveRoom(room({ ownerKeySaved: false }), () => true);
     expect(paragraphs()).toEqual([
-      "You have not saved the owner key. Without it you can no longer manage this room.",
+      "You have not saved the owner key. Without it and without a link you lose this room.",
       "You will need the link to open “Küche” again. The room itself is not deleted.",
     ]);
   });

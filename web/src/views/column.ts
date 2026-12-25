@@ -10,7 +10,7 @@ import { renderLabelChip } from "../ui/label-chip";
 import { addDays, formatDueDate } from "../model/dates";
 import { paperOf } from "../model/paper";
 import { blockers } from "../model/dependencies";
-import { MAX_CARD_TITLE, MAX_COLUMN_TITLE, T_CARD_ARCHIVED, T_CARD_CREATED, T_COLUMN_DELETED, T_COLUMN_MOVED, T_COLUMN_RENAMED, T_COLUMN_UPDATED } from "../model/types";
+import { MAX_CARD_TITLE, MAX_COLUMN_TITLE, T_CARD_CREATED, T_COLUMN_DELETED, T_COLUMN_MOVED, T_COLUMN_RENAMED, T_COLUMN_UPDATED } from "../model/types";
 import { newId } from "../crypto/secrets";
 import type { Role } from "../api/client";
 import { canEdit } from "../room/session";
@@ -31,7 +31,7 @@ import { isPhoneLayout } from "../ui/media";
 import { announce } from "../ui/announce";
 import { showToast } from "../ui/toast";
 import { confirmColumnLimit, promptColumnLimit, saysOtherColumn } from "./column-limit";
-import { offerArchiveUndo } from "./archive-undo";
+import { archiveCard } from "./archive-undo";
 import { askOverwrite, followStored, inEditorNote, renderChangedNote, wouldOverwrite } from "./card/overwrite";
 import type { TextEdit } from "./card/overwrite";
 
@@ -508,13 +508,7 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
           {
             label: "Archive",
             icon: phone ? "archive" : undefined,
-            onSelect: () => {
-              // The card leaves the board at once, so a line says what happened and offers the
-              // way back (P2-FIX-34).
-              void ctx.save(T_CARD_ARCHIVED, { cardId }, newId(16)).then((ok) => {
-                if (ok) offerArchiveUndo(ctx.session, cardId);
-              });
-            },
+            onSelect: () => void archiveCard(ctx.session, cardId, ctx.save),
           },
         ];
         openMenu(

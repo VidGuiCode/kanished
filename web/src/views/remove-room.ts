@@ -37,7 +37,7 @@ export async function askRemoveRoom(r: DeviceRoom, isHere: () => boolean): Promi
     title,
     content: [
       unsaved
-        ? h("p", "dialog-warning", `You have not saved the owner key${here ? "" : " on its own"}. Without it you can no longer manage this ${what}.`)
+        ? h("p", "dialog-warning", `You have not saved the owner key${here ? "" : " on its own"}. Without it and without a link you lose this ${what}.`)
         : null,
       h("p", {}, message),
     ],

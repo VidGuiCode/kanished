@@ -122,10 +122,10 @@ function renderRow(
 // card's own column, or the first column when it no longer exists — the reducer's rule.
 // report gets "" after a restore that was accepted and the refusal message otherwise; a question
 // that was answered with Cancel reports nothing. Undo after an archive uses it too (P2-FIX-34).
-export async function restoreCard(session: RoomSession, cardId: string, report: (message: string) => void): Promise<void> {
+export async function restoreCard(session: RoomSession, cardId: string, report: (message: string) => void | Promise<void>): Promise<void> {
   const card = session.state.cards[cardId];
   if (card === undefined || !card.archived) return;
   if (!(await confirmRestore(session, card.columnId))) return;
   const res = await session.send(T_CARD_RESTORED, { cardId });
-  report(res.ok ? "" : res.message);
+  await report(res.ok ? "" : res.message);
 }

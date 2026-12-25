@@ -135,7 +135,7 @@ failing item becomes a `P2-FIX-NN` line in PROGRESS.md above the OWNER box (docs
 - [ ] 1. **A** creates a room "Milestone 2" with the name "Ana" → the board opens at once with To do,
       Doing, Done; no key card; the address bar shows no `#…`. Reload → the same board.
 - [ ] 2. **A** sees the chip "Key not saved" beside the room name (on a phone: a dot on the menu
-      button, and "Save owner key — Not saved" in the menu) → click it → "Download room-key.json"
+      button, on its side a dot beside the name, and "Save owner key — Not saved" in the menu) → click it → "Download room-key.json"
       → the chip is gone, also after a reload. The file holds one owner link and your domain.
 - [ ] 3. **A** opens Share → a join link and a view link, each with Copy and a QR code. Send the join
       link to **B** by scanning its QR code with the phone.

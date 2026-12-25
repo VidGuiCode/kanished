@@ -18,9 +18,8 @@ export type ErrorPageOpts = {
   actions?: HTMLElement[];
   // onBack is "Back to start". Only a page that stands in for the whole app leaves it out.
   onBack?: () => void;
-  // className is added to the box; backClassName to "Back to start".
+  // className is added to the box.
   className?: string;
-  backClassName?: string;
   // keepFocus leaves the focus where it is: for a page that takes the place of another one by itself.
   keepFocus?: boolean;
 };
@@ -40,20 +39,14 @@ export function renderErrorPage(o: ErrorPageOpts): HTMLElement {
     h("p", {}, o.text),
   );
   const actions = h("div", "problem-actions");
-  if (o.onRetry !== undefined) {
-    const { onRetry } = o;
-    actions.append(textButton("Try again", "problem-retry secondary-button", () => onRetry()));
-  }
+  if (o.onRetry !== undefined) actions.append(textButton("Try again", "problem-retry secondary-button", o.onRetry));
   for (const action of o.actions ?? []) actions.append(action);
   if (o.onBack !== undefined) {
-    const { onBack, backClassName } = o;
-    actions.append(textButton("Back to start", `problem-back secondary-button${backClassName === undefined ? "" : ` ${backClassName}`}`, () => onBack()));
+    actions.append(textButton("Back to start", "problem-back secondary-button", o.onBack));
   }
   if (actions.childElementCount > 0) box.append(actions);
   const first = actions.querySelector<HTMLElement>("button:not(.link-replaced-remove)");
-  queueMicrotask(() => {
-    if (o.keepFocus !== true && first !== null && first.isConnected) first.focus();
-  });
+  if (o.keepFocus !== true) queueMicrotask(() => first?.focus());
   return box;
 }
 

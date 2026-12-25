@@ -3,7 +3,7 @@
 // stays where it is.
 import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
-import { addCard, boxOf, card, createRoom, openAndJoin, roomMenu, waitForStoredChanges } from "./helpers";
+import { addCard, boxOf, card, createRoom, onLayer, openAndJoin, openRoomMenu, openWay, ringOutside, roomMenu, waitForStoredChanges, withConnectorNote } from "./helpers";
 
 const LONG = "w".repeat(150);
 
@@ -264,13 +264,24 @@ test("somebody who joins sees at once who is online", async ({ page, browser }) 
       Object.assign(window, { [name]: (run: () => void, ms?: number) => (ms === 20_000 ? 0 : real(run, ms)) });
     }
   });
-  const { edit } = await createRoom(page, { displayName: "Ana" });
+  const { edit } = await createRoom(page, { roomName: "Village fair 2027", displayName: "Ana" });
   await waitForStoredChanges(page);
   const context = await browser.newContext();
   try {
     const guest = await context.newPage();
     await openAndJoin(guest, edit, "Bo");
     await expect(guest.locator(".people-stack-button")).toHaveAttribute("aria-label", "People: 2 members, 2 online: Bo (you), Ana", { timeout: 20_000 });
+    // The next round does not lie on the dot of the first one: the dot looks the same without it (P3-FIX-13).
+    const rounds = guest.locator(".avatar-stack .avatar");
+    const first = await boxOf(rounds.first());
+    const dot = { x: Math.round(first.x + first.width - 5), y: Math.round(first.y + first.height - 5), width: 5, height: 5 };
+    const seen = await guest.screenshot({ clip: dot });
+    await rounds.nth(1).evaluate((el) => (el.style.visibility = "hidden"));
+    expect(seen.equals(await guest.screenshot({ clip: dot }))).toBe(true);
+    // Where the bar has two rows anyway, the name of the room is whole (P3-FIX-13).
+    await expect(page.locator(".avatar-stack .avatar")).toHaveCount(2, { timeout: 20_000 });
+    await page.setViewportSize({ width: 705, height: 800 });
+    expect(await page.locator(".board-name").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
   } finally {
     await context.close();
   }
@@ -312,4 +323,95 @@ test("a room that opens slowly says so in the middle of the window", async ({ pa
   expect(Math.abs((middle[0] ?? 0) - 640)).toBeLessThan(2);
   expect(middle[1]).toBeGreaterThan(200);
   expect(await page.evaluate(() => document.documentElement.scrollHeight - innerHeight)).toBeLessThanOrEqual(0);
+});
+
+test("a long label name is whole in the card and in its list, and short on the tile", async ({ page }) => {
+  const name = "Very important for the fire brigade, too";
+  await createRoom(page);
+  await addCard(page, "To do", "Labelled");
+  await roomMenu(page, "archived");
+  const width = (await boxOf(page.locator(".archived-panel"))).width;
+  await page.locator(".archived-close").click();
+  await roomMenu(page, "labels");
+  expect((await boxOf(page.locator(".labels-panel"))).width).toBe(width);
+  await page.locator(".label-name-input").fill(name);
+  await page.locator(".label-create").click();
+  await expect(page.locator(".label-row", { hasText: name })).toHaveCount(1);
+  await page.locator(".labels-close").click();
+  await card(page, "Labelled").click();
+  const panel = page.locator(".card-panel");
+  await panel.getByRole("button", { name: "Edit labels" }).click();
+  await panel.locator(".label-option input").check();
+  await expect(panel.locator(".label-chips .label-chip")).toHaveCount(1);
+  await waitForStoredChanges(page);
+  const cut = (root: Locator): Promise<boolean[]> => root.locator(".label-chip").evaluateAll((els) => els.map((el) => el.scrollWidth > el.clientWidth));
+  expect(await cut(panel)).toEqual([false, false]);
+  expect(await cut(page.locator("section.column"))).toEqual([true]);
+  const button = await boxOf(panel.locator(".label-manage"));
+  expect((await boxOf(panel.locator(".label-chips"))).y - button.y - button.height).toBeGreaterThanOrEqual(4);
+});
+
+test("the note about an AI app stands inside the top bar, and the Room menu shows how many agents there are", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await createRoom(page, { roomName: "Village fair 2027", displayName: "Ana" });
+  await roomMenu(page, "tokens");
+  for (const name of ["Codex", "Claude Code"]) {
+    await openWay(page, "Private");
+    await page.locator(".token-name-input").fill(name);
+    await page.locator(".token-create").click();
+    await page.locator(".token-done").click();
+  }
+  await page.locator(".tokens-back").click();
+  await waitForStoredChanges(page);
+  const menu = await openRoomMenu(page);
+  const state = menu.locator(".menu-tokens .menu-meta");
+  await expect(state).toHaveText("2 agents connected");
+  const right = await state.evaluate((el) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    return range.getBoundingClientRect().right;
+  });
+  const box = await boxOf(menu);
+  expect(right).toBeLessThanOrEqual(box.x + box.width - 12);
+  await page.keyboard.press("Escape");
+
+  await withConnectorNote(page);
+  await onLayer(page, 0);
+  await page.reload();
+  await expect(page.locator(".badge-ai-used")).toContainText("AI connector was used since 25 Dec 2026");
+  await expect(page.locator(".key-chip")).toBeVisible();
+  // One row: every part has its middle on one line.
+  const middles = await page.locator(".all-rooms-button, .role-badge, .key-chip, .badge-ai-used, .share-button, .room-menu-button").evaluateAll((els) =>
+    els.map((el) => {
+      const b = el.getBoundingClientRect();
+      return b.top + b.height / 2;
+    }),
+  );
+  expect(middles.length).toBe(6);
+  expect(Math.max(...middles) - Math.min(...middles)).toBeLessThan(3);
+  // A narrow window has two rows, not three.
+  await page.setViewportSize({ width: 780, height: 800 });
+  expect((await boxOf(page.locator(".board-header"))).height).toBeLessThan(100);
+});
+
+test("Escape while a column is dragged leaves no frame round the board, and the ring of “Column title” is whole", async ({ page }) => {
+  await createRoom(page);
+  const title = await boxOf(column(page, "To do").locator(".column-title"));
+  await page.mouse.move(title.x + 10, title.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(title.x + 200, title.y + 10, { steps: 5 });
+  await expect(page.locator(".drag-ghost")).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".drag-ghost")).toHaveCount(0);
+  await page.mouse.up();
+  await expect(page.locator("main.board:focus-visible")).toHaveCount(0);
+
+  await page.locator(".add-column-button").click();
+  await expect(page.locator(".add-column-input")).toBeFocused();
+  expect(await ringOutside(page.locator(".add-column-input"))).toBeLessThanOrEqual(0);
+  // The ring of "Add" stands beside the filled button, not on its colour.
+  await page.keyboard.press("Tab");
+  const add = page.locator(".add-column-submit:focus-visible");
+  await expect(add).toHaveCount(1);
+  expect(await add.evaluate((el) => parseFloat(getComputedStyle(el).outlineOffset))).toBeGreaterThan(0);
 });

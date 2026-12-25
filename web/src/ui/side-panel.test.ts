@@ -332,10 +332,10 @@ describe("renderSidePanel", () => {
     // back is read again (P2-FIX-27).
     expect(line().getAttribute("role")).toBeNull();
     expect(line().getAttribute("aria-live")).toBeNull();
-    expect(line().hidden).toBe(true);
+    expect(line().style.display).toBe("none");
 
     sp.error("You are offline. Your change is saved and will be sent when you are back online.");
-    expect(line().hidden).toBe(false);
+    expect(line().style.display).toBe("");
     expect(line().textContent).toContain("You are offline.");
     // It sits above the body, not inside it.
     expect(line().nextElementSibling?.className).toBe("body");
@@ -344,7 +344,7 @@ describe("renderSidePanel", () => {
     expect(sp.panel.querySelector(".panel-error")?.textContent).toContain("You are offline.");
 
     sp.error("");
-    expect(line().hidden).toBe(true);
+    expect(line().style.display).toBe("none");
     expect(line().textContent).toBe("");
   });
 

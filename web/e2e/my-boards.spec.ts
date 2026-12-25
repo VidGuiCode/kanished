@@ -248,6 +248,14 @@ test.describe("the personal code (P3-21)", () => {
 
     await press(SAVE);
     const code = await shownCode(page);
+    // On a phone on its side the start page says in words that the code is not saved, and only a board shows the dot
+    // alone (P3-FIX-13).
+    const turned = await device(browser, { ...PHONE, viewport: { width: 844, height: 390 }, storageState: await page.context().storageState() });
+    await start(turned);
+    const news = turned.locator(".device-rooms-head .key-chip-open");
+    await expect(news).toHaveText("Not saved", { timeout: T });
+    expect(await news.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+    await turned.context().close();
     await Promise.all([page.waitForEvent("download").then((d) => expect(d.suggestedFilename()).toMatch(/^kanished-code-\d{4}-\d\d-\d\d\.txt$/)), press("Download file")]);
     await press("Done");
     await expect(button(page, "Your code")).toBeFocused(); // it took the place of the button that opened the dialog

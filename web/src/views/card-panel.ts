@@ -10,7 +10,7 @@ import { listen } from "../listen";
 import { columnOf } from "../model/records";
 import { messageFor } from "../api/messages";
 import { renderMarkdown } from "../markdown/render";
-import { MAX_CARD_TITLE, MAX_DESCRIPTION, T_CARD_ARCHIVED, T_CARD_DELETED, T_CARD_RESTORED, T_CARD_UPDATED } from "../model/types";
+import { MAX_CARD_TITLE, MAX_DESCRIPTION, T_CARD_DELETED, T_CARD_RESTORED, T_CARD_UPDATED } from "../model/types";
 import { newId } from "../crypto/secrets";
 import { canEdit } from "../room/session";
 import type { RoomSession } from "../room/session";
@@ -46,7 +46,7 @@ import { isMenuOpenFor, openMenu } from "../ui/menu";
 import { columnChoices } from "./quick-move";
 import { openMoveDialog } from "./move-dialog";
 import { confirmRestore } from "./column-limit";
-import { offerArchiveUndo } from "./archive-undo";
+import { archiveCard } from "./archive-undo";
 
 export type CardPanelOpts = {
   // returnFocus is the element that takes the focus when the panel closes, or a function that
@@ -407,20 +407,11 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
         "Archive",
       );
       archive.addEventListener("click", () => {
-        const columnId = card.columnId;
-        void save(T_CARD_ARCHIVED, { cardId }).then((ok) => {
-          if (!ok) return; // the refusal message stays in the panel
+        // The message of a refusal stays in the panel.
+        void archiveCard(session, cardId, save, () => {
           close();
           // The board re-rendered without this tile: the column's first tile, or its add form.
-          const col = Array.from(document.querySelectorAll("section.column")).find(
-            (c) => c.getAttribute("data-column-id") === columnId,
-          );
-          const tile = col?.querySelector(".card");
-          const add = col?.querySelector(".add-card");
-          const target = tile instanceof HTMLElement ? tile : add instanceof HTMLElement ? add : null;
-          target?.focus();
-          // The card left the board: say so and offer the way back (P2-FIX-34).
-          offerArchiveUndo(session, cardId);
+          document.querySelector<HTMLElement>(`section.column[data-column-id="${card.columnId}"] :is(.card, .add-card)`)?.focus();
         });
       });
       footer.append(archive);
@@ -463,7 +454,8 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
   const hold = renderHold(panel, () => render(), { press: true });
   const unsub = session.subscribe((e) => {
     // "status" too: the panel hides its edit controls offline and shows them again on reconnect,
-    // without waiting for the next room change (P2-FIX-04a).
+    // without waiting for the next room change (P2-FIX-04a). "You are offline" is over then (P3-FIX-13).
+    if (e.kind === "status" && sendErrorCode === "offline") sendErrorCode = null;
     if (e.kind === "state" || e.kind === "rejected" || e.kind === "status") render();
   });
   current = { panel, unsub, close, opts };

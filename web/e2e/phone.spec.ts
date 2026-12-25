@@ -21,9 +21,11 @@ import {
   openRoomMenu,
   openWay,
   openViewer,
+  ringOutside,
   roomMenu,
   roomMenuLabels,
   waitForStoredChanges,
+  withConnectorNote,
 } from "./helpers";
 
 // styleOf reads a computed style property of the first element that matches the selector.
@@ -489,6 +491,14 @@ test.describe("phone long-press drag (P2-FIX-19)", () => {
     const onTab = { x: tabBox.x + tabBox.width / 2, y: tabBox.y + tabBox.height / 2 };
     await longPressTo(page, cdp, tabCard, onTab);
     await expect(doingTab).toHaveClass(/drop-target/);
+    // The card lies over the tabs: their names are to be seen through it, and only there (P3-FIX-13).
+    const seeThrough = (): Promise<number> => page.locator(".drag-ghost").evaluate((el) => Number(getComputedStyle(el).opacity));
+    expect(await seeThrough()).toBeLessThan(0.5);
+    await touch(cdp, "touchMove", { x: onTab.x, y: onTab.y + 200 });
+    await expect(doingTab).not.toHaveClass(/drop-target/);
+    expect(await seeThrough()).toBeGreaterThan(0.9);
+    await touch(cdp, "touchMove", onTab);
+    await expect(doingTab).toHaveClass(/drop-target/);
     await touch(cdp, "touchEnd", onTab);
     await expect(column("Doing").locator(".card", { hasText: viaTab })).toHaveCount(1);
     await expect(page.locator(".card-panel")).toHaveCount(0); // the drop opened no card sheet
@@ -505,6 +515,57 @@ test.describe("phone long-press drag (P2-FIX-19)", () => {
     await expect(page.locator(".card-panel")).toBeVisible();
   });
 
+  test("a press on a card becomes a drag, also when somebody else changes the board in that moment (P3-FIX-13)", async ({ page, browser }) => {
+    // What the server sends waits until the finger is down.
+    await page.addInitScript(() => {
+      const w = window as unknown as { gate?: Promise<void> };
+      const real = window.fetch;
+      window.fetch = async (...args) => {
+        const res = await real(...args);
+        const url = args[0] instanceof Request ? args[0].url : String(args[0]);
+        if (!url.includes("/stream") || res.body === null) return res;
+        const body = res.body.pipeThrough(new TransformStream({
+          transform: async (chunk, out) => {
+            await w.gate;
+            out.enqueue(chunk);
+          },
+        }));
+        return new Response(body, { status: res.status, headers: res.headers });
+      };
+    });
+    const { owner } = await createRoom(page);
+    await addCard(page, "To do", "Mover");
+    await waitForStoredChanges(page);
+    const other = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce" });
+    const second = await other.newPage();
+    await openAndJoin(second, owner, `Bo ${mark()}`);
+    await waitForStoredChanges(second);
+    await expect(page.locator(".people-stack-button")).toHaveAttribute("aria-label", /2 members/);
+    await page.evaluate(() => {
+      const w = window as unknown as { gate?: Promise<void>; open?: () => void };
+      w.gate = new Promise((resolve) => (w.open = resolve));
+    });
+    await addCard(second, "To do", "Hers");
+    await roomMenu(second, "rename");
+    await second.fill("#rename-input", "Second");
+    await second.click(".dialog-confirm");
+    await waitForStoredChanges(second);
+
+    const cdp = await page.context().newCDPSession(page);
+    const mover = page.locator("section.column .card", { hasText: "Mover" });
+    const box = await boxOf(mover);
+    const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    await touch(cdp, "touchStart", at);
+    await page.evaluate(() => (window as unknown as { open: () => void }).open());
+    await expect(page.locator(".board-name")).toContainText("Second"); // the header does not wait
+    await expect(mover).toHaveClass(/dragging/);
+    await expect(page.locator(".card", { hasText: "Hers" })).toHaveCount(0);
+    await touch(cdp, "touchEnd", at);
+    await expect(page.locator(".card", { hasText: "Hers" })).toHaveCount(1);
+    await other.close();
+  });
+
+  // Nothing is drawn from the press on (the test above), so Bo can join in any moment.
   test("a card dropped on the tab of a column that someone deleted meanwhile stays, and the page says why (P2-FIX-58)", async ({ page, browser }) => {
     const { owner } = await createRoom(page);
     await addCard(page, "To do", "Mover");
@@ -1721,6 +1782,7 @@ test.describe("a card on a phone (P2-FIX-50)", () => {
             return [b.left, b.top, b.width].map((n) => n.toFixed(1)).join(" ");
           }),
         );
+      await expect(page.locator(".column-title").first()).toBeVisible(); // the board is drawn for the new size
       const before = await places();
       if (width >= 844) await expect(page.locator(".filter-sort-select")).toBeInViewport({ ratio: 0.99 });
       for (const [text, status] of [["printer", "Showing 1 of 1 cards"], ["xyz", "No cards match"]] as const) {
@@ -1761,6 +1823,73 @@ test.describe("a card on a phone (P2-FIX-50)", () => {
     await page.setViewportSize({ width: 360, height: 740 });
     await openViewer(page, view);
     await apart(".role-badge.role-view");
+  });
+
+  test("the note about an AI app wraps with large text, and a phone on its side has one row with the dot of the owner key (P3-FIX-13)", async ({ page }) => {
+    await createRoom(page, { roomName: "Village fair 2027", displayName: "Ana" });
+    await roomMenu(page, "labels");
+    await page.locator(".label-name-input").fill("Fire brigade");
+    await page.locator(".label-create").tap();
+    await expect(page.locator(".label-row .label-chip")).toHaveText("Fire brigade");
+    await page.locator(".labels-close").tap();
+    await addCard(page, "To do", "A card");
+    await page.locator(".add-card-cancel").tap();
+    await waitForStoredChanges(page);
+    await page.locator(".card-open").focus();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Shift+Tab");
+    await expect(page.locator(".card-open:focus-visible")).toHaveCount(1);
+    expect(await ringOutside(page.locator(".card-open"))).toBeLessThanOrEqual(0);
+    await page.locator(".add-card").first().focus();
+    expect(await ringOutside(page.locator(".add-card:focus-visible"))).toBeLessThanOrEqual(0);
+    // The form for a new column: the ring is whole at the field and at the first button.
+    await page.locator(".column-tab").last().tap();
+    await page.locator(".add-column-button").tap();
+    await expect(page.locator(".add-column-input")).toBeFocused();
+    expect(await ringOutside(page.locator(".add-column-input"))).toBeLessThanOrEqual(0);
+    await page.keyboard.press("Tab");
+    await expect(page.locator(".add-column-submit:focus-visible")).toHaveCount(1);
+    expect(await ringOutside(page.locator(".add-column-submit"))).toBeLessThanOrEqual(0);
+    await page.locator(".add-column-cancel").tap();
+
+    // On its side, with a second person: one row, and on a small phone two, not three. A row is 44 px high.
+    await page.locator(".avatar-stack").evaluate((el) => el.append((el.firstElementChild as Element).cloneNode(true)));
+    for (const [width, most] of [[740, 60], [655, 100]] as const) {
+      await page.setViewportSize({ width, height: 375 });
+      expect((await boxOf(page.locator(".board-header"))).height, String(width)).toBeLessThan(most);
+    }
+    await page.setViewportSize({ width: 360, height: 740 });
+
+    await withConnectorNote(page);
+    await onLayer(page, 0);
+    await page.reload();
+    const note = page.locator(".badge-ai-used");
+    await expect(note).toBeVisible();
+    await page.setViewportSize({ width: 844, height: 390 });
+    const chip = page.locator(".key-chip");
+    await expect(chip.locator(".dot-ember")).toBeVisible();
+    await expect(chip).toBeInViewport({ ratio: 0.99 });
+    expect((await boxOf(page.locator(".key-chip-open"))).width).toBeGreaterThanOrEqual(44);
+    expect((await boxOf(page.locator(".board-header"))).height).toBeLessThan(60); // the buttons are 44 px high
+    await page.locator(".key-chip-open").tap();
+    await expect(page.locator(".dialog")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await onLayer(page, 0);
+
+    await page.setViewportSize({ width: 360, height: 740 });
+    const cdp = await page.context().newCDPSession(page);
+    for (const standard of [24, 32]) {
+      await cdp.send("Page.setFontSizes", { fontSizes: { standard } });
+      const inside = async (): Promise<number> => {
+        const box = await boxOf(note);
+        return box.x + box.width;
+      };
+      await expect.poll(inside, String(standard)).toBeLessThanOrEqual(352);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth), String(standard)).toBeLessThanOrEqual(360);
+    }
+    // A label's name keeps its line in Labels too, and is not one letter under the other.
+    await roomMenu(page, "labels");
+    expect((await boxOf(page.locator(".label-row .label-chip"))).height).toBeLessThan(60); // a line is 44 px high
   });
 
   test("deleting a column leaves the focus on the menu of the tab row", async ({ page }) => {
@@ -2560,4 +2689,7 @@ test("the page behind the last column has its own tab, “+”, and a new column
   await page.locator(".add-column-input").fill("Review");
   await page.locator(".add-column-submit").tap();
   await expect(page.locator(".column-tab", { hasText: "Review" })).toHaveCount(1);
+  // The new tab pushes "+" on. It is still the marked one, so it stays in sight (P3-FIX-13).
+  await expect(add).toHaveAttribute("aria-current", "true");
+  await expect(add).toBeInViewport({ ratio: 1 });
 });

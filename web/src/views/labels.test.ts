@@ -234,6 +234,27 @@ describe("renderLabelManager", () => {
     expect(panel.querySelector<HTMLInputElement>('input[value="blue"]')?.checked).toBe(true);
   });
 
+  it("a half-typed label is there again when the panel is opened again, and not after Create (P3-FIX-13)", async () => {
+    const s = sessionWith();
+    const field = (p: HTMLElement) => p.querySelector<HTMLInputElement>(".label-name-input")!;
+    let panel = mount(s);
+    field(panel).value = "Bug";
+    field(panel).dispatchEvent(new Event("input", { bubbles: true }));
+    panel.querySelector<HTMLInputElement>('input[value="blue"]')!.click();
+    panel.remove();
+
+    panel = mount(s);
+    expect(field(panel).value).toBe("Bug");
+    expect(panel.querySelector<HTMLInputElement>('input[value="blue"]')?.checked).toBe(true);
+    expect(field(mount(sessionWith())).value).toBe(""); // another room has its own
+
+    panel.querySelector<HTMLElement>(".label-create")!.click();
+    await vi.waitFor(() => expect(field(panel).value).toBe(""));
+    expect(s.send.mock.calls[0]?.[1]).toMatchObject({ name: "Bug", color: "blue" });
+    panel.remove();
+    expect(field(mount(s)).value).toBe("");
+  });
+
   it("a refused create shows the panel's error line and keeps the draft (P2-REVIEW)", async () => {
     const s = sessionWith();
     const panel = mount(s);

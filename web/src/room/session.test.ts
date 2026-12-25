@@ -1840,6 +1840,49 @@ describe("RoomSession live updates (P2-02)", () => {
     expect(s.state).toBe(before);
   });
 
+  // told opens a room with one card and notes the title of that card with every "state".
+  async function told() {
+    const fake = fakeApi("edit");
+    const { s, key } = await openRoomWithCard(newKey(), fake);
+    const titles: (string | undefined)[] = [];
+    s.subscribe((e) => {
+      if (e.kind === "state") titles.push(s.state.cards[CARD]?.title);
+    });
+    const rename = (seq: number): Promise<Envelope> => remoteEnv(key, seq, payload("card.updated", MEMBER, { cardId: CARD, title: `T${seq}` }));
+    return { fake, s, titles, rename };
+  }
+
+  it("many events at once are told once, also when the last one is a duplicate or fails (P3-FIX-13)", async () => {
+    const { fake, s, titles, rename } = await told();
+    const envs = await Promise.all([3, 4, 5, 6, 7, 8].map(rename));
+    await Promise.all(envs.slice(0, 3).map((env) => s.receive(env)));
+    expect(titles).toEqual(["T5"]);
+    // 5 is there already.
+    await Promise.all([envs[3]!, envs[2]!].map((env) => s.receive(env)));
+    expect(titles).toEqual(["T5", "T6"]);
+    // 9 has a gap before it, and the server cannot be asked for 8.
+    fake.mocks.getEvents.mockRejectedValueOnce(new ApiError(0, "network", "x"));
+    const results = await Promise.allSettled([envs[4]!, await rename(9)].map((env) => s.receive(env)));
+    expect(results.map((r) => r.status)).toEqual(["fulfilled", "rejected"]);
+    expect(titles).toEqual(["T5", "T6", "T7"]);
+    await s.receive(envs[4]!); // a duplicate alone tells nothing
+    expect(titles).toHaveLength(3);
+    s.stop();
+  });
+
+  it("an own change that arrives among many events is told at once", async () => {
+    const { fake, s, titles, rename } = await told();
+    fake.events.push(await rename(3));
+    await s.send("comment.added", { cardId: CARD, commentId: "KKKKKKKKKKK", text: "mine" }); // stored as 4
+    const counts: number[] = [];
+    s.subscribe(() => counts.push(s.pendingCount));
+    titles.length = 0;
+    await Promise.all([...fake.events.slice(2), await rename(5), await rename(6)].map((env) => s.receive(env)));
+    expect(titles).toEqual(["T3", "T6"]);
+    expect(counts).toEqual([0, 0]); // it does not wait as "Saving…"
+    s.stop();
+  });
+
   it("gap (seq lastSeq+3) triggers catchUp with after=lastSeq-1 and applies all in order", async () => {
     const keyBytes = newKey();
     const fake = fakeApi("edit");
@@ -2484,6 +2527,28 @@ describe("RoomSession serial apply and sync recovery (P2-FIX-03a)", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("a room that ends among many events tells first what came (P3-FIX-13)", async () => {
+    const keyBytes = newKey();
+    const fake = fakeApi("edit");
+    const { s, streams } = await openWithStream(keyBytes, fake);
+    const key = await importKey(keyBytes);
+    await s.start();
+    const order: string[] = [];
+    s.subscribe((e) => {
+      if (e.kind === "state" || e.kind === "fatal") order.push(e.kind);
+    });
+    const at = s.lastSeq;
+    // The second one has a gap before it, so it is still on its way when the link stops working.
+    const [next, later] = await Promise.all([1, 3].map((n) => remoteEnv(key, at + n, payload("room.renamed", MEMBER, { name: `r${n}` }))));
+    fake.mocks.getEvents.mockReturnValueOnce(new Promise(() => {}));
+    streams[0]!.onEvent(next!);
+    streams[0]!.onEvent(later!);
+    await waitUntil(() => s.lastSeq === at + 1, "the first event");
+    expect(order).toEqual([]);
+    streams[0]!.onFatal("unauthorized");
+    expect(order).toEqual(["state", "fatal"]);
   });
 
   it("401 during a catch-up is fatal and schedules no retry", async () => {

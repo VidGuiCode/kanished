@@ -1197,7 +1197,13 @@ describe("the page that says that a link was replaced", () => {
     await reset(B, "edit");
     await on(tablet, async () => {
       expect(await failed(B, old[B] ?? "")).toBeNull();
-      page(B, old[B] ?? "").click();
+      const remove = page(B, old[B] ?? "");
+      remove.click();
+      await waitUntil(() => document.querySelector(".dialog-cancel") !== null, "the question");
+      (document.querySelector(".dialog-cancel") as HTMLElement).click();
+      await must(sync());
+      expect([here(), opened]).toEqual([[A, B], ["/", "/"]]); // a no removes nothing
+      remove.click();
       await yes();
       await must(sync());
       expect([here(), opened]).toEqual([[A], ["/", "/", "/"]]);
