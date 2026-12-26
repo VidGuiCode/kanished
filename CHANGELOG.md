@@ -258,6 +258,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The join page is one calm column that says what Kanished is, your last name in this browser is filled in there and on the start page, and a board that opens slowly says so in the middle of the window (P3-FIX-11).
 
 ### Fixed
+- After a change of what an AI app may do, "Saved" stays for its two seconds, also when the list is read again at that moment (P5-FIX-02)
 - The bridge in the Docker image (`docker run … kanished mcp`) reaches a server on https: the image now has the list of certificate authorities (P5-04)
 - The move to a fresh room never deletes a new room in which somebody works already. When the old room or the new one is burned by somebody else meanwhile, it never ends without the newest changes: the page finishes the copy or makes another one, also after a lost connection (P4-09c).
 - “Cancel” and “Done” of the forms for a new card and a new column give the keyboard focus back to the button that opened them (P2-FIX-04b).

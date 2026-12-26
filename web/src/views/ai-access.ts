@@ -283,6 +283,7 @@ export function renderAiAccess(
     let runs = 0;
     let reading = false;
     let saving = 0; // rows that are being saved
+    let resting = 0; // rows that say "Saved": it has its time before the rows are made new
     let stale = false; // the app was to be read again meanwhile
     let unsure = false; // the answer to a change got lost
     let loadError = ""; // why the boards are not there
@@ -333,7 +334,8 @@ export function renderAiAccess(
         callEnd("Try again", `Try again: disconnect ${name}`);
         return;
       }
-      void load();
+      if (resting > 0) stale = true;
+      else void load();
     }
 
     async function load(): Promise<void> {
@@ -487,15 +489,19 @@ export function renderAiAccess(
       if (done) {
         row.note(done);
         announce(done);
-        if (done === "Saved") after(SAVED_MS, () => {
-          if (!busy.has(roomId) && row.el.querySelector(".ai-row-note")?.textContent === done) row.note("");
-        });
+        if (done === "Saved") {
+          resting++;
+          after(SAVED_MS, () => {
+            resting--;
+            if (!busy.has(roomId) && row.el.querySelector(".ai-row-note")?.textContent === done) row.note("");
+            if (stale) show(now);
+          });
+        }
       }
       o.onChanged();
       if (lost) show(now);
-      // Reading takes the notes of the rows away. "Saved" stays for its time, and after a failure the
-      // message and its Try again stay.
-      else if (stale && done) after(SAVED_MS, () => (stale ? show(now) : undefined));
+      // Reading takes the notes of the rows away. After a failure the message and its Try again stay.
+      else if (stale && done && done !== "Saved") after(SAVED_MS, () => (stale ? show(now) : undefined));
     }
 
     // act runs one of the two buttons after its question.

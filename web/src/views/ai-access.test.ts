@@ -556,6 +556,23 @@ describe("a connected app", () => {
     expect(changed).toBe(3);
   });
 
+  it("\"Saved\" stays for its time when the app is read again right after a change (P5-FIX-02)", async () => {
+    await connected();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    pick(A, "read");
+    await waitUntil(() => note(A) === "Saved", "Saved");
+    const old = select(A);
+    view?.refresh();
+    await vi.advanceTimersByTimeAsync(1900);
+    const from = performance.now();
+    await waitUntil(() => performance.now() - from > 200, "time in which the app could be read");
+    expect([note(A), select(A) === old]).toEqual(["Saved", true]);
+    await vi.advanceTimersByTimeAsync(100);
+    vi.useRealTimers();
+    await waitUntil(() => select(A) !== old, "the new rows");
+    expect([note(A), select(A).value]).toEqual(["", "read"]);
+  });
+
   it("a board set to No access, and back, says that the app is a new member there, and keeps saying it (P3-FIX-10)", async () => {
     await connected();
     const before = tokens(B)[0]?.tokenId;
