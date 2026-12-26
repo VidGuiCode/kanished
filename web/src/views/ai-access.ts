@@ -264,9 +264,8 @@ export function renderAiAccess(
     }, undefined, `New token for ${name}`);
     const end = textButton("Disconnect", "ai-disconnect danger-button compact-button", () => {
       const remove = gone; // what the question says counts, also when the app is read again meanwhile
-      const question = remove
-        ? { title: `Remove “${name}”?`, message: AI_REMOVE, confirmLabel: "Remove", danger: true }
-        : { title: `Disconnect “${name}”?`, message: "It loses access to all boards at once.", confirmLabel: "Disconnect", danger: true };
+      const word = remove ? "Remove" : "Disconnect";
+      const question = { title: `${word} “${name}”?`, message: remove ? AI_REMOVE : "It loses access to all boards at once.", confirmLabel: word, danger: true };
       void act(end, remove ? "Removing…" : "Disconnecting…", now.ending ? null : question, async () => {
         const result = await disconnectAiApp(appId, api, remove);
         if (closed) return;

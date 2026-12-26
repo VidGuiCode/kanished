@@ -133,7 +133,7 @@ export function renderDeviceRooms(
     const hasBoards = rooms.some((r) => r.host === location.origin);
     const isHere = onlyHere(s);
     const [above = [], below = []] = codeParts(s, hasBoards);
-    const shown = showsAll || rooms.length <= FEW ? rooms : rooms.slice(0, FEW);
+    const shown = showsAll ? rooms : rooms.slice(0, FEW);
     const parts = [
       isMine ? h("div", "device-rooms-head", heading, toCode("Your code", "code:save"), codeNews(s)) : heading,
       h("div", "code-above", ...above),
@@ -173,8 +173,7 @@ export function renderDeviceRooms(
     );
     const alone = here && isMine ? h("span", "role-badge device-rooms-alone", "Not in your list") : null;
     const label = `Remove ${name} from ${here ? "this device" : "my boards"}`;
-    const remove = textButton("Remove", "device-rooms-remove", () => void onRemove(r), `remove:${r.roomId}`);
-    remove.setAttribute("aria-label", label);
+    const remove = textButton("Remove", "device-rooms-remove", () => void onRemove(r), `remove:${r.roomId}`, label);
     return h("li", { class: "device-rooms-item", "data-room-id": r.roomId }, open, badge, opened, alone, remove);
   }
 

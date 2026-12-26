@@ -79,7 +79,7 @@ type probe struct {
 	mu      sync.Mutex
 	open    map[string]*change // by event id
 	samples []Sample
-	why     string        // the first thing that went wrong
+	why     string        // why changes can be missing
 	done    chan struct{} // gets a value when open becomes empty
 }
 
@@ -166,8 +166,20 @@ func (p *probe) failed(why string) {
 	}
 }
 
-// publish changes the title of a card once in publishEvery, from start until end.
+// refused counts one error for a change that the server did not take or did not answer as it should, also when
+// the streams showed it: the person who made it sees that it was not saved. No stream is waited for any more.
+func (p *probe) refused(id string, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.samples = append(p.samples, Sample{Err: true, Why: err.Error(), Room: p.index})
+	delete(p.open, id)
+}
+
+// publish changes the title of a card once in publishEvery, from start until end, and returns when all changes
+// are answered. A slow answer does not hold up the next change.
 func (p *probe) publish(ctx context.Context, start, end time.Time) {
+	var sending sync.WaitGroup
+	defer sending.Wait()
 	for n := 0; ; n++ {
 		at := start.Add(time.Duration(n) * publishEvery)
 		if !at.Before(end) || !sleepUntil(ctx, at) {
@@ -176,20 +188,22 @@ func (p *probe) publish(ctx context.Context, start, end time.Time) {
 		title := fmt.Sprintf("Changed %d times", n+1)
 		blob, err := sealEvent(p.room, events.TypeCardUpdated, memberID, events.CardUpdated{CardID: p.room.CardIDs[n%len(p.room.CardIDs)], Title: &title})
 		if err != nil {
-			p.failed(err.Error())
+			p.refused("", err)
 			return
 		}
 		id, err := crypto.NewID(16)
 		if err != nil {
-			p.failed(err.Error())
+			p.refused("", err)
 			return
 		}
 		p.mu.Lock()
 		p.open[id] = &change{sent: time.Now(), left: p.subscribers}
 		p.mu.Unlock()
-		if err := p.api.call(ctx, "store a change", http.MethodPost, roomsPath+"/"+p.room.ID+"/events", p.room.Edit, object{"id": id, "blob": blob}, nil); err != nil {
-			p.failed(err.Error())
-		}
+		sending.Go(func() {
+			if err := p.api.call(ctx, "store a change", http.MethodPost, roomsPath+"/"+p.room.ID+"/events", p.room.Edit, object{"id": id, "blob": blob}, nil); err != nil {
+				p.refused(id, err)
+			}
+		})
 	}
 }
 

@@ -149,5 +149,5 @@ func (l Link) String() string {
 	return l.Host + "/r/" + l.RoomID + "#k=" + B64U(l.Key[:]) + "&t=" + B64U(l.Secret)
 }
 
-// LogValue keeps the value out of every log line (AGENTS.md hard rule 10).
+// LogValue keeps the value out of every log line.
 func (l Link) LogValue() slog.Value { return slog.StringValue("[redacted]") }

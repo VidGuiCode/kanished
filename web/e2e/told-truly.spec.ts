@@ -203,7 +203,16 @@ test("a board that another tab removes says that this browser does not keep it a
 test("an open Share dialog follows a reset on another device, and never copies the dead link", async ({ page, browser }) => {
   const { owner } = await createRoom(page, { roomName: `Two owners ${mark()}` });
   await waitForStoredChanges(page);
-  const other = await second(browser, { permissions: ["clipboard-read", "clipboard-write"] });
+  // Only Chromium asks for a permission, and only there a page can read the clipboard without a question. So a
+  // field in a tab of its own takes it with the keys.
+  const other = await second(browser, browser.browserType().name() === "chromium" ? { permissions: ["clipboard-write"] } : {});
+  const field = (await other.context().newPage()).locator("textarea");
+  await field.page().setContent("<textarea></textarea>");
+  const pasted = async (): Promise<string> => {
+    await field.fill("");
+    await field.press("ControlOrMeta+v");
+    return field.inputValue();
+  };
   await openAndJoin(other, owner, `Second ${mark()}`);
   const row = (p: Page) => p.locator('.share-row[data-role="view"]');
   const link = (p: Page): Promise<string> => row(p).locator(".share-link").inputValue();
@@ -234,7 +243,7 @@ test("an open Share dialog follows a reset on another device, and never copies t
   await expect(row(other).locator(".share-copy")).toBeFocused();
   await other.keyboard.press("Enter");
   await expect(row(other).locator(".share-copy")).toHaveText("Copied");
-  expect(await other.evaluate(() => navigator.clipboard.readText())).toBe(first);
+  await expect.poll(pasted).toBe(first);
 
   // Without the message: the press on Copy asks. What the clipboard gets is the new link.
   await other.locator(".share-close").click();
@@ -248,7 +257,7 @@ test("an open Share dialog follows a reset on another device, and never copies t
   await row(other).locator(".share-copy").click();
   await expect(row(other).locator(".share-copy")).toHaveText("Copied");
   await expect(row(other).locator(".share-link")).toHaveValue(secondLink);
-  expect(await other.evaluate(() => navigator.clipboard.readText())).toBe(secondLink);
+  await expect.poll(pasted).toBe(secondLink);
 
   // Nothing answers: the last known link goes out with the line that it could not be checked.
   await other.route(/\/api\/v1\/rooms\/[^/]+$/, (route) => route.abort());

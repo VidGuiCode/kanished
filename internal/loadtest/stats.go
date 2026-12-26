@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/VidGuiCode/kanished/internal/mcp"
 )
 
 // Sample is one measured call or delivery. Why says what went wrong when Err is set; it never holds a
@@ -157,6 +159,10 @@ func (r Result) Markdown() string {
 	}
 	fmt.Fprintf(&b, "\n%d rooms of %d cards, %g calls/s offered for %s after %s of warm-up, %d SSE samples\n",
 		r.Config.Rooms, r.Config.Cards, r.Config.Rate, r.Config.Duration, r.Config.Warmup, r.SSE.Count)
+	if r.Agent.Snapshot == SnapshotNotDue {
+		fmt.Fprintf(&b, "\nNot checked: that the server writes a snapshot. It needs at least 2 rooms with %d events in each, about %d cards.\n",
+			mcp.SnapshotEvery, mcp.SnapshotEvery/2)
+	}
 	for _, p := range []struct{ name, why string }{{"room without a snapshot", cmp.Or(r.Agent.Boards.Why, r.Agent.Change.Why)}, {"/mcp", r.MCP.Why}, {"bridge", r.Bridge.Why}, {"SSE", r.SSE.Why}} {
 		if p.why != "" {
 			fmt.Fprintf(&b, "\nFirst error (%s): %s\n", p.name, strings.Join(strings.Fields(p.why), " "))

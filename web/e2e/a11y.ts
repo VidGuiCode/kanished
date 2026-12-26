@@ -67,6 +67,8 @@ async function undecided(page: Page, incomplete: Result[]): Promise<NodeResult[]
 export async function check(page: Page, what: string): Promise<void> {
   // Not innerWidth: a phone zooms out until a page that is too wide fits, and innerWidth grows with it.
   expect.soft(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), `${what} is wider than the window`).toBeLessThanOrEqual(0);
+  // axe makes the Firefox of Playwright crash, at some pages every second time. Chromium and WebKit do its checks.
+  if (page.context().browser()?.browserType().name() === "firefox") return;
   await clearView(page, true);
   for (const colorScheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });

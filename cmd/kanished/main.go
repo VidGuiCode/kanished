@@ -65,7 +65,7 @@ func usage(w io.Writer) {
 commands:
   serve        start the HTTP server (KANISHED_ADDR, default :8080)
   mcp          run the MCP bridge on stdin/stdout (KANISHED_TOKEN or --token)
-  healthcheck  GET /healthz on the local server; exit 0 when healthy, 1 otherwise
+  healthcheck  GET /healthz on the local server; exit 0 when it answers, 1 otherwise
   version      print the version
   licenses     print the licences of Kanished and of the parts of others in it
 `)
@@ -92,7 +92,7 @@ func serve(args []string, stderr io.Writer) int {
 // server until ctx ends. It returns the exit code.
 func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) int {
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
-		log.Error("cannot create data directory", "error", err)
+		log.Error("cannot create data directory", "error", fmt.Errorf("KANISHED_DATA_DIR: %w", err))
 		return 1
 	}
 	log.Info("starting", "version", version, "config", cfg.LogValue())
@@ -151,8 +151,10 @@ func healthURL(addr string) string {
 	return u.String()
 }
 
-// healthcheck GETs /healthz on the local server (address from KANISHED_ADDR) and returns 0 on a 200
-// response, 1 otherwise. Used as the Docker HEALTHCHECK (the image has no curl).
+// healthcheck GETs /healthz on the local server (address from KANISHED_ADDR) and returns 0 when the server
+// answers 200 or 503, 1 otherwise. Used as the Docker HEALTHCHECK (the image has no curl). 503 means that the data
+// folder cannot be written, for example on a full disk: boards can still be read, exported and burned then, and a
+// proxy such as Traefik sends nobody to a container that is not healthy.
 func healthcheck(addr string, stderr io.Writer) int {
 	target := healthURL(addr)
 	// An empty transport: HTTP_PROXY is not for a request to this machine's own server.
@@ -169,5 +171,8 @@ func healthcheck(addr string, stderr io.Writer) int {
 		return 0
 	}
 	fmt.Fprintf(stderr, "kanished healthcheck: %s returned %d\n", target, resp.StatusCode)
+	if resp.StatusCode == http.StatusServiceUnavailable {
+		return 0
+	}
 	return 1
 }

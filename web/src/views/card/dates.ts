@@ -254,6 +254,7 @@ function dateInput(ctx: CardSectionContext, label: string, field: DateField, tod
   // field was a key, so a "change" comes from typing and not from the calendar.
   let typing = false;
   let byKey = false;
+  let saving = false; // a typed date, in the task of the blur or the key that saves it
   const hold = field + ctx.cardId; // a late release is not for the panel of another card
   unsaved.set(field, () => {
     const value = input.value;
@@ -265,6 +266,8 @@ function dateInput(ctx: CardSectionContext, label: string, field: DateField, tod
   // then starts again at the top of the page.
   const finishTyping = (): void => {
     typing = false;
+    saving = true;
+    setTimeout(() => (saving = false), 0);
     void commit().finally(() => setTimeout(() => {
       if (!typing) releasePanel(hold);
     }, 0));
@@ -289,10 +292,11 @@ function dateInput(ctx: CardSectionContext, label: string, field: DateField, tod
   input.addEventListener("pointerdown", () => {
     byKey = false; // the calendar opens with a press
   });
+  input.addEventListener("input", syncClear);
   input.addEventListener("change", () => {
-    if (typing && byKey) syncClear();
-    else if (typing) finishTyping();
-    else void commit();
+    if (typing) {
+      if (!byKey) finishTyping();
+    } else if (!saving && !asking) void commit(); // Safari sends one more, after the blur that saved the date
   });
   input.addEventListener("blur", (ev) => {
     if (!typing || isRebuilding()) return;

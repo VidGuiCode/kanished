@@ -154,10 +154,14 @@ export function renderBoard(
     boardHeader.refresh();
     renderBanner();
   };
+  // keepFocus gives the focus to the menu button when what had it is gone.
+  const keepFocus = (): void => {
+    if (nothingFocused()) boardHeader.menuButton().focus();
+  };
   // What opened the dialog, the chip or the banner, goes when the key or the code is saved.
-  const openKey = (): void => openKeyOf(session, markOwnerKeySaved, () => (nothingFocused() ? boardHeader.menuButton().focus() : undefined));
+  const openKey = (): void => openKeyOf(session, markOwnerKeySaved, keepFocus);
   // The question can take the banner away whose button opened it.
-  const keep = session.role === "owner" ? () => openKeepDialog(session, () => (nothingFocused() ? boardHeader.menuButton().focus() : undefined)) : undefined;
+  const keep = session.role === "owner" ? () => openKeepDialog(session, keepFocus) : undefined;
   const timer = renderRoomTimer(session, keep);
   const boardHeader = renderBoardHeader(session, {
     timer: timer.label,
@@ -921,12 +925,10 @@ export function renderBoard(
       if (!session.state.cards[id] || draftFields(session, id, "").length === 0) kept.delete(id);
     }
     if (kept.size === before && !formDone) return;
-    const inField = kept.size > 0 || keptForm !== null;
-    if (!inField && refused.length === 0) {
-      hideRefusal();
-      return;
+    if (kept.size === 0 && keptForm === null) {
+      if (refused.length === 0) return hideRefusal();
+      if (place === "field") place = "above";
     }
-    if (!inField && place === "field") place = "above";
     renderRefusal();
   }
 
@@ -1066,7 +1068,7 @@ export function renderBoard(
     playBoard(main, before, dropped);
     dropped = null;
     closeStaleColumnMenu(session.state.columns);
-    if (menuWasOpen && nothingFocused()) boardHeader.menuButton().focus(); // its column is gone
+    if (menuWasOpen) keepFocus(); // its column is gone
   }
 
   // The line that says the cards are sorted, with the way back to manual order (P2-FIX-53). It is
@@ -1359,7 +1361,7 @@ export function renderBoard(
     const had = !nothingFocused();
     closeMenu();
     renderContent();
-    if (had && nothingFocused()) boardHeader.menuButton().focus();
+    if (had) keepFocus();
   }));
 
   // The address can name the tokens page before the board is there (a reload on that page, or the

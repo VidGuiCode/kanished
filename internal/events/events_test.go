@@ -1130,8 +1130,7 @@ func TestApplyPlaintext(t *testing.T) {
 	}
 }
 
-// TestValidateUnknownTypeNoText: the unknown-type error carries no decrypted text (AGENTS.md rule
-// 10).
+// TestValidateUnknownTypeNoText: the unknown-type error carries no decrypted text.
 func TestValidateUnknownTypeNoText(t *testing.T) {
 	err := Validate(Payload{
 		V: 1, Type: "secret-text-1234", By: "memberAna01", At: 1, Data: json.RawMessage(`{}`),

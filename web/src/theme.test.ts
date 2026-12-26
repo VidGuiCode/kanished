@@ -230,6 +230,14 @@ function rawColourIn(value: string): string | null {
   return null;
 }
 
+// Older versions of Safari know only the name with the prefix: a drag over the names of the columns selects them.
+it("every user-select stands beside the same rule with the prefix", () => {
+  for (const [file, css] of stylesheets) {
+    const values = (name: string): string[] => [...css.matchAll(new RegExp(`^ *${name}: *([a-z]+);`, "gm"))].map((m) => m[1] ?? "");
+    expect(values("-webkit-user-select"), file).toEqual(values("user-select"));
+  }
+});
+
 describe("theme.css", () => {
   it("defines every colour token as 6-digit hex in the light and the dark block", () => {
     expect(light.size).toBeGreaterThan(20);

@@ -220,8 +220,7 @@ async function openAndRender(
     });
   };
   if (!secondLink) {
-    clear(content);
-    content.append(renderLoading("Opening the room…"));
+    content.replaceChildren(renderLoading("Opening the room…"));
   }
   let session: RoomSession;
   try {

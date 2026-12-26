@@ -7,7 +7,7 @@
 // A sync that fails takes nothing away: the rooms stay, and the changes wait for the next one.
 //
 // The functions here that change what is stored and return no promise are called only inside inStorage.
-import { ApiClient, ApiError, permanentCode } from "../api/client";
+import { ApiClient, ApiError, isNotFound, permanentCode } from "../api/client";
 import type { Role } from "../api/client";
 import { importKey } from "../crypto/aead";
 import { aiAuth } from "../crypto/ai";
@@ -192,7 +192,7 @@ export async function keysOf(api: ApiClient, code: string): Promise<{ client: Ap
 // isGone reports whether the server itself said that it has no list for a code: it never had one, or the
 // code was replaced, deleted or not used for a year. A page of a proxy says nothing about that.
 export function isGone(err: unknown): boolean {
-  return err instanceof ApiError && ((err.status === 404 && err.code === "not_found") || (err.status === 410 && err.code === "gone"));
+  return isNotFound(err) || (err instanceof ApiError && err.status === 410 && err.code === "gone");
 }
 
 // findList reads the list of the code in use, or of the new one when that took its place already and only

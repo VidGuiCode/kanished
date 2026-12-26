@@ -120,6 +120,32 @@ test.describe("the card drawer (P2-FIX-40)", () => {
     expect(comment.y + comment.height).toBeLessThanOrEqual((await boxOf(footer)).y + 0.5);
   });
 
+  test("Tab and Shift+Tab leave no control behind the bar at the top or the row at the lower edge", async ({ page }) => {
+    const panel = await openCard(page, ["one", "two", "three", "four", "five", "six"]);
+    for (const [key, from] of [["Tab", ".card-panel-close"], ["Shift+Tab", ".card-panel-delete"]] as const) {
+      await panel.locator(from).focus();
+      const covered: string[] = [];
+      for (let steps = 1; ; steps++) {
+        await page.keyboard.press(key);
+        // Two frames: Safari scrolls one frame after the focus.
+        const at = await page.evaluate(async () => {
+          await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+          const el = document.activeElement as HTMLElement;
+          const box = el.getBoundingClientRect();
+          const bar = document.querySelector(".card-panel-top")!.getBoundingClientRect();
+          const row = document.querySelector(".card-panel-footer")!.getBoundingClientRect();
+          const free = el.closest(".card-panel-top, .card-panel-footer") !== null || (box.top >= bar.bottom - 0.5 && box.bottom <= row.top + 0.5);
+          return { name: el.getAttribute("data-focus-key") ?? el.className, free, end: el.closest(".card-panel-top, .card-panel-footer") !== null };
+        });
+        if (!at.free) covered.push(at.name);
+        // The buttons of the bar and of the row stand at both ends: the way between them is over at the next one.
+        if (at.end && steps > 15) break;
+        expect(steps).toBeLessThan(80);
+      }
+      expect(covered, key).toEqual([]);
+    }
+  });
+
   test("a checklist item is its tick box, its text and one button; the menu is a solid surface over the drawer and works with the mouse", async ({ page }) => {
     const panel = await openCard(page, ["one", "two", "three"]);
     const rows = panel.locator(".checklist-item");

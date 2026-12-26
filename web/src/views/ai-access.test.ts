@@ -265,7 +265,11 @@ describe("connecting", () => {
   it("without a board or a name it says what is missing and sends nothing", async () => {
     mount();
     startForm();
+    // The focus alone does not bring the message into view in Safari.
+    const reveal = vi.fn();
+    select(A).scrollIntoView = reveal;
     need(".ai-submit").click();
+    expect(reveal).toHaveBeenCalledTimes(1);
     await waitUntil(() => texts(".ai-form .field-error").includes("Choose at least one board."), "the message");
     expect(document.activeElement).toBe(select(A));
     pick(A, "read");

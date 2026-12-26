@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### Added
 - The licence texts of Go, SQLite and all other parts of the program: in the image, next to the programs on the releases page, and with `kanished licenses` (P5-FIX-01)
+- Restoring a backup can no longer lose data: the README's commands unpack the backup first, keep the data from before until you delete it, and Kanished does not start on a half restored folder. A backup has the time in its name, gets that name only when it is complete, and fails when there is nothing to save (P5-04)
+- **If you installed Kanished with `git clone` and `docker compose up -d --build`:** the files in `deploy/` use another volume and start empty. The README says under "From an older installation" how to move your boards (P5-04)
 - Operator guide in the README and tested reverse-proxy examples for Caddy, Traefik and nginx (P5-04)
 - Security model and vulnerability reporting policy: what the server and its operator can and cannot see, the limits, the hardening results and the dependencies with their licences (P5-02b)
 - Release workflow: multi-arch image on ghcr.io, `kanished` binaries for Windows, macOS and Linux with checksums, release notes from the changelog (P5-05)
@@ -177,10 +179,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Clearer answers of the MCP tools: who can change a read-only token, what helps when a column is full, that a changed card or a blocker is archived, and what it means when `get_board` names no date, assignee or blocker for a card (P3-FIX-07).
 - The web app is about 5 KB smaller to load and works as before: rules that stood in several places have one, and code and styles that nothing needed are gone (P3-FIX-08)
 - Before you connect an AI app the page also says that whoever runs the server could change what it keeps (P3-FIX-06)
-- The README names the two settings a server behind a reverse proxy needs, an example for nginx, and how to back up, restore and update a server (P3-REVIEW)
-- `/healthz` writes its test file at most once a second, however often it is asked (P3-REVIEW)
-- Removing a board says when an AI app can still open it (P3-REVIEW)
-- `get_board` on `/mcp` says that its date is in UTC (P3-REVIEW)
+- The README names the two settings a server behind a reverse proxy needs, an example for nginx, and how to back up, restore and update a server
+- `/healthz` writes its test file at most once a second, however often it is asked
+- Removing a board says when an AI app can still open it
+- `get_board` on `/mcp` says that its date is in UTC
 - A new token of a board shows its setup texts behind their titles, the first one open, as the token of an AI app already did (P3-08c).
 - A token for a web AI app no longer opens a room by itself: every room request with one is refused. It stops 90 days after its last use (P3-17).
 - The card: its column is a button at the top that moves the card, and that bar stays in view while the title
@@ -218,14 +220,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On a phone the arrow in the top bar leads from the API tokens page back to the board, and the second back button
   is gone (P2-FIX-53)
 - The setup lines for a local token pass it in KANISHED_TOKEN instead of the program's arguments; --token
-  still works (pre-v1 audit)
-- The web app is sent compressed and is not downloaded again while it is unchanged (pre-v1 audit)
+  still works
+- The web app is sent compressed and is not downloaded again while it is unchanged
 - Docker-compose.yml sets GOMEMLIMIT and limits the container's logs to 30 MB; the README explains
-  KANISHED_TRUSTED_PROXIES. Operators with their own compose file should copy these settings (pre-v1 audit)
+  KANISHED_TRUSTED_PROXIES. Operators with their own compose file should copy these settings
 - Rooms with thousands of cards open much faster, because the board is no longer copied for every event
-  (pre-v1 audit)
-- Without HTTPS (or localhost) the app explains what is needed instead of showing a form that fails (pre-v1
-  audit)
+- Without HTTPS (or localhost) the app explains what is needed instead of showing a form that fails
 - Reduced the local Docker image below 20 MB while keeping the server and MCP bridge in one static binary (P2-FIX-46).
 - Cards keep a randomly chosen decoration across redraws. Completed notes get a gold seal and a local move into Done gives a short burst unless reduced motion is enabled (P2-FIX-45).
 - Guard repeated submissions, resume interrupted room creation, show rejected writes and avoid tight retries or repeated full rate-limit scans (P2-FIX-45).
@@ -266,6 +266,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Kanished does not start with a `KANISHED_RATE_LIMIT_LINK` or `KANISHED_RATE_LIMIT_ADDRESS` of fewer than 5 requests, which a new board needs. With fewer than 3 it could never be opened, and it used up one of the rooms (P5-FIX-03)
 - Kanished does not start with a `KANISHED_MAX_COLUMNS_PER_BOARD` below 3, the number of columns of a new board (P5-FIX-03)
 - The message of a full room names its exact size limit, such as 128 KB or 1.5 MB, instead of whole megabytes (P5-FIX-03)
+- On a full disk Docker goes on calling the server healthy, so Traefik no longer answers 404 for every board: people can read, export and burn their boards (P5-04)
+- A wrong `KANISHED_ADDR` or `KANISHED_DATA_DIR` is named in the message that the server ends with (P5-04)
+- In Firefox and Safari, boards that were opened at the same moment in several tabs could be lost with their keys, and so could a name, the personal code or an AI app that changed in two tabs at once
+- A press on a button does its work also when a typed date still has to be asked about: the question waits until the button is let go
+- In Safari a typed date is sent once and asked about once, and "Clear" shows while the date is typed
+- In Safari a page keeps its place when a menu closes over it, a text box of a card that takes the focus is not half under the row at the lower edge, a drag on an iPhone keeps the page still, and the message "Choose at least one board." is in view
+- With the keyboard, a card and a side panel no longer jump when the focus comes to a button of their own bar. Nothing that has the focus is hidden behind a bar on a very narrow phone, on a tablet with very large text or in a side panel
+- The browser tests can also run in Firefox and in WebKit, the engine of Safari
 - After a change of what an AI app may do, "Saved" stays for its two seconds, also when the list is read again at that moment (P5-FIX-02)
 - The cards of a board that is offline are easier to read, the people in the Assign list have larger rows, and a long card name in "Blocked by" no longer squeezes the words beside it on a phone (P5-06)
 - With the keyboard, the bar at the top no longer covers the control that has the focus on the API tokens page, on the board and in an open card (P5-06)
@@ -329,33 +337,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An AI app whose access to a board was closed and opened again hears from `next_task` about the open cards of its earlier self and can offer to take them over. Without a task the answer says which agent it looked for and that cards of people are not included (P3-FIX-07).
 - `kanished mcp` starts also when its token was revoked, the server cannot be reached or its certificate is not trusted, and every tool answers with the reason. Until now AI programs showed only "Connection closed". A server that was away is tried again at the next call (P3-FIX-07).
 - A text with Windows line ends, which an AI client can store, no longer comes back as unsaved text when its editor is closed with nothing changed (P3-FIX-08)
-- Resetting a link on a full disk says that the server's storage is full, instead of "internal server error". The old link stays valid (P3-REVIEW)
-- A server that is killed while it creates a room no longer leaves a file that counts against `KANISHED_MAX_ROOMS` (P3-REVIEW)
-- Many AI calls that wait for a board no longer keep other people out: at most 32 may wait, 16 per AI connection. An AI app that sends more at once is told to try again (P3-REVIEW)
-- AI calls with large texts no longer delay or block people's changes (P3-REVIEW)
-- A server that starts with a wrong clock no longer makes browsers forget personal codes and AI connections (P3-REVIEW)
-- Somebody with only the view link of a board can no longer stop its members from saving a personal code (P3-REVIEW)
-- An AI tool no longer reports success when the board could not be read after its change; it says that the change is not confirmed (P3-REVIEW)
-- `archive_card` with `restore` respects the column limit (P3-REVIEW)
-- Titles, names and link addresses can no longer start a new line in the output of the AI tools (P3-REVIEW)
-- In errors and answers of the AI tools a name can no longer look like two names or carry a false id (P3-REVIEW)
-- A label name with a line break from an AI agent no longer creates a second label that looks the same, and the AI tools find a column or a member whose name holds a line break by the name they show (P3-REVIEW)
-- When an AI app does not find a board, the answer says that a renamed board can be listed under its older name (P3-REVIEW)
-- Opening several links at the same moment in different tabs could lose a board, and its key with it (P3-REVIEW)
-- A sync and a change to an AI app in two tabs at the same moment could undo one of the two (P3-REVIEW)
-- Coming back to a tab shortly after a sync did not sync until up to 5 minutes later (P3-REVIEW)
-- A personal code that was not saved yet was deleted when the server did not have its list any more. It stays now, and the start page shows it (P3-REVIEW)
-- One board with too many new lists stopped a first personal code, although other boards could have made it (P3-REVIEW)
-- Copying the boards from a code takes better links, counts what really changed and reminds you to save owner keys (P3-REVIEW)
-- After a sync brought a join link, the board asked for your name again although you had joined on another device (P3-REVIEW)
-- When revoking a token failed while the list was being read again, the API tokens page did not show it (P3-REVIEW)
-- An unknown AI app with a long address could hide its real domain from the members of a board (P3-REVIEW)
-- The long address of an AI app made the API tokens page wider than a phone (P3-REVIEW)
-- The API tokens page lost the keyboard focus after a failed Revoke and when its list was read again (P3-REVIEW)
-- "Skip to board" was offered on the API tokens page, where it did nothing (P3-REVIEW)
-- A screen reader says what the QR codes of the links are (P3-REVIEW)
-- People who own no board no longer read how to add Kanished in claude.ai (P3-REVIEW)
-- "End access" was offered where this browser could not end it (P3-REVIEW)
+- Resetting a link on a full disk says that the server's storage is full, instead of "internal server error". The old link stays valid
+- A server that is killed while it creates a room no longer leaves a file that counts against `KANISHED_MAX_ROOMS`
+- Many AI calls that wait for a board no longer keep other people out: at most 32 may wait, 16 per AI connection. An AI app that sends more at once is told to try again
+- AI calls with large texts no longer delay or block people's changes
+- A server that starts with a wrong clock no longer makes browsers forget personal codes and AI connections
+- Somebody with only the view link of a board can no longer stop its members from saving a personal code
+- An AI tool no longer reports success when the board could not be read after its change; it says that the change is not confirmed
+- `archive_card` with `restore` respects the column limit
+- Titles, names and link addresses can no longer start a new line in the output of the AI tools
+- In errors and answers of the AI tools a name can no longer look like two names or carry a false id
+- A label name with a line break from an AI agent no longer creates a second label that looks the same, and the AI tools find a column or a member whose name holds a line break by the name they show
+- When an AI app does not find a board, the answer says that a renamed board can be listed under its older name
+- Opening several links at the same moment in different tabs could lose a board, and its key with it
+- A sync and a change to an AI app in two tabs at the same moment could undo one of the two
+- Coming back to a tab shortly after a sync did not sync until up to 5 minutes later
+- A personal code that was not saved yet was deleted when the server did not have its list any more. It stays now, and the start page shows it
+- One board with too many new lists stopped a first personal code, although other boards could have made it
+- Copying the boards from a code takes better links, counts what really changed and reminds you to save owner keys
+- After a sync brought a join link, the board asked for your name again although you had joined on another device
+- When revoking a token failed while the list was being read again, the API tokens page did not show it
+- An unknown AI app with a long address could hide its real domain from the members of a board
+- The long address of an AI app made the API tokens page wider than a phone
+- The API tokens page lost the keyboard focus after a failed Revoke and when its list was read again
+- "Skip to board" was offered on the API tokens page, where it did nothing
+- A screen reader says what the QR codes of the links are
+- People who own no board no longer read how to add Kanished in claude.ai
+- "End access" was offered where this browser could not end it
 - An AI app that works on several boards asks for the id when the name of a board was changed to something that looks alike, or when a board is called "(no name)". An AI connection used around midnight could end one day early (P3-FIX-05)
 - A long card title covered half of the screen on a phone while the card scrolled (P2-FIX-50)
 - A phone that was turned with a card open kept the wrong layout and could leave the page without scrolling
@@ -413,97 +421,92 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An open menu closes when the window changes between the phone and the desktop layout; after that, and after
   closing a side panel, the focus is on the menu button that is in view (P2-FIX-53)
 - An open page also notices a restored backup when others have added as many changes since as were lost.
-  Before, it kept the old board and could store it as the room's snapshot for everybody (pre-v1 audit)
+  Before, it kept the old board and could store it as the room's snapshot for everybody
 - When a link reset is refused after Share was closed, the next opening of Share says so and offers Try again,
-  which also revokes the chosen API tokens (pre-v1 audit)
+  which also revokes the chosen API tokens
 - When several people's browsers saved a large board's snapshot at the same moment, the server could refuse
-  all of them. Now at least one is always stored (pre-v1 audit)
+  all of them. Now at least one is always stored
 - While many slow uploads of large boards kept coming, each new one could end one that was almost done, so
-  hardly any was stored. Now the one that still needs the longest ends (pre-v1 audit)
+  hardly any was stored. Now the one that still needs the longest ends
 - One address with many unfinished uploads could make the server refuse slow uploads of other people. Now only
-  its own uploads end, as long as the server has memory left (pre-v1 audit)
+  its own uploads end, as long as the server has memory left
 - On a server with more than 50 rooms in use, a change could rarely fail with an internal error when its room
-  had just been closed in the background (pre-v1 audit)
+  had just been closed in the background
 - When the answer to a link reset got lost, Share keeps what was chosen. Reset link again, closing and
   reopening Share, or a reset of the other link now finish a stored reset and revoke the chosen API tokens,
-  and a reset that was not stored is not shown as done (pre-v1 audit)
+  and a reset that was not stored is not shown as done
 - API tokens that could not be revoked after a link reset are revoked when Share is opened again on the same
-  page (pre-v1 audit)
+  page
 - In Share, Try again and Reload wait while Reset link asks its question, so an earlier answer can no longer
-  replace a newer one and leave API tokens working that were chosen to be revoked (pre-v1 audit)
+  replace a newer one and leave API tokens working that were chosen to be revoked
 - Share shows the last known links after a quarter of a second when the server does not answer, says that it
-  is still checking them, and replaces them when a late answer names newer ones (pre-v1 audit)
+  is still checking them, and replaces them when a late answer names newer ones
 - The MCP bridge notices a restored backup also when its board ended exactly at a snapshot, or when the backup
   is restored while the bridge loads the board for the first time, so it no longer mixes two boards or stores
-  the mix as a snapshot (pre-v1 audit)
+  the mix as a snapshot
 - Set_labels and create_card accept a label name as get_card shows it, also close to 40 characters, and store
-  a new name with a comma without the backslash (pre-v1 audit)
+  a new name with a comma without the backslash
 - A text the server refused is no longer lost when its editor (card title, description, comment, checklist
-  item) was opened again while the change was waiting; the open editor shows it (pre-v1 audit)
+  item) was opened again while the change was waiting; the open editor shows it
 - A refused text that is saved again no longer replaces, without a question, what someone else saved in the
-  same field while it was waiting (pre-v1 audit)
+  same field while it was waiting
 - When someone deletes a column, text typed into its name or its new-card form is shown above the columns with
-  a Copy button, and leaving the room no longer asks about text that is not on the page (pre-v1 audit)
-- The question "Leave this room?" no longer saves a half-typed card title or column name for everyone (pre-v1
-  audit)
+  a Copy button, and leaving the room no longer asks about text that is not on the page
+- The question "Leave this room?" no longer saves a half-typed card title or column name for everyone
 - A date that is typed but not saved yet asks before a reload or a step back, like any other typed text
-  (pre-v1 audit)
 - The message "Your text is back in its field" goes away once that text was discarded; when another refused
-  text is still listed above the columns, the message says that instead (pre-v1 audit)
+  text is still listed above the columns, the message says that instead
 - After the server was restored from an older backup, a change that is missing from the backup and was still
   being saved is sent again instead of showing "Saving…" for ever or being taken for saved. Changes made after
-  it keep their place, so an older title does not come back over its correction (pre-v1 audit)
+  it keep their place, so an older title does not come back over its correction
 - An open card keeps following changes by others when the browser does not report the end of a mouse press,
-  for example after the list of a select was opened (pre-v1 audit)
+  for example after the list of a select was opened
 - The MCP bridge loads the board again when the server compacted events it had not seen, or was restored from
   a backup, also when the restored board has grown since, and never stores a snapshot over missing history
-  (pre-v1 audit)
 - The MCP bridge uses the snapshot behind an unreadable one and answers with an error instead of an empty
-  board when history is missing (pre-v1 audit)
-- One unreadable event no longer stops the bridge from writing snapshots (pre-v1 audit)
+  board when history is missing
+- One unreadable event no longer stops the bridge from writing snapshots
 - A change whose answer is late or cut off is sent again with the same id, so it is not stored twice; when the
-  outcome is unknown the tool says so (pre-v1 audit)
-- The bridge does not follow redirects and says that the token's server address has changed (pre-v1 audit)
-- Rooms with many large events open in the bridge (pre-v1 audit)
+  outcome is unknown the tool says so
+- The bridge does not follow redirects and says that the token's server address has changed
+- Rooms with many large events open in the bridge
 - Agent tools report success only when the change took effect, and an error inside one tool no longer ends the
-  session (pre-v1 audit)
-- A description that is too large for one change is refused before the card is created (pre-v1 audit)
+  session
+- A description that is too large for one change is refused before the card is created
 - The card limit message for agents says that archived cards count and that a person must delete cards for
-  good (pre-v1 audit)
-- Set_labels and create_card pick the label with exactly the given name (pre-v1 audit)
+  good
+- Set_labels and create_card pick the label with exactly the given name
 - Titles, names and checklist items stay on one line in the text an agent reads, and marks that separate its
-  facts are escaped; a text sent back as shown is stored without the escapes (pre-v1 audit)
-- Kanished no longer repeats misplaced arguments, which could hold a token, on stderr (pre-v1 audit)
-- Kanished healthcheck works when KANISHED_ADDR names one address other than 127.0.0.1 (pre-v1 audit)
+  facts are escaped; a text sent back as shown is stored without the escapes
+- Kanished no longer repeats misplaced arguments, which could hold a token, on stderr
+- Kanished healthcheck works when KANISHED_ADDR names one address other than 127.0.0.1
 - A room with many large events, stalled connections or many large uploads can no longer push the server over
-  its 128 MB. Pages, uploads, open streams, connections and open room files have fixed limits (pre-v1 audit)
+  its 128 MB. Pages, uploads, open streams, connections and open room files have fixed limits
 - Slow or unfinished uploads and silent connections no longer keep other people from opening or changing their
   boards. A late upload ends when others need its memory, and a full server closes the connection it has
-  waited for longest (pre-v1 audit)
+  waited for longest
 - Resetting a link or revoking a token now also ends a live connection that is just opening or still loading
-  older changes (pre-v1 audit)
+  older changes
 - A reconnect no longer leaves the board offline for up to 25 seconds in browsers that wait for the first
-  byte, such as Firefox (pre-v1 audit)
-- A HEAD request to the live stream no longer stays open (pre-v1 audit)
+  byte, such as Firefox
+- A HEAD request to the live stream no longer stays open
 - IPv4-mapped addresses in KANISHED_TRUSTED_PROXIES now work; the warning about an untrusted proxy repeats
-  every hour and explains the effect (pre-v1 audit)
+  every hour and explains the effect
 - Creating and revoking API tokens again and again can no longer grow a room or the server past its storage
-  limits. A revoked token's encrypted name is deleted from the server (pre-v1 audit)
+  limits. A revoked token's encrypted name is deleted from the server
 - When the answer to a link reset got lost, 'Try again' now works and still revokes the API tokens you chose.
-  After a reset on another device, Reload revokes them too (pre-v1 audit)
+  After a reset on another device, Reload revokes them too
 - With a small KANISHED_MAX_ROOM_SIZE (about 4 MB or less) a room is no longer full after a few dozen changes
-  (pre-v1 audit)
 - Boards that were not open stay readable when the server's disk is full; changes answer 'storage full'
-  instead of an internal error (pre-v1 audit)
+  instead of an internal error
 - A data directory whose name contains #, ? or % works. If you already used such a name, your first room is in
   a file beside the data directory (the part of the path before the character); move it to rooms/<roomId>.db
-  (pre-v1 audit)
-- Sending the same snapshot again no longer makes the server look full for a few seconds (pre-v1 audit)
-- The room info shows the new expiry on the visit that resets the timer (pre-v1 audit)
+- Sending the same snapshot again no longer makes the server look full for a few seconds
+- The room info shows the new expiry on the visit that resets the timer
 - A long run of spaces in a card text, a name, a Markdown heading or a list item no longer freezes or slows
-  the page (pre-v1 audit)
+  the page
 - The browser and AI agents now read unusual event texts the same way (duplicate keys, a byte order mark,
-  broken UTF-8, lone surrogates, very deep nesting), so their boards no longer differ (pre-v1 audit)
+  broken UTF-8, lone surrogates, very deep nesting), so their boards no longer differ
 - Text you typed into a card that someone else deletes, or that a restored backup does not have, is shown above
   the columns, so you can copy it (P2-FIX-58)
 - On a phone the row of column names stays where you scrolled it when the board changes, and it shows the name
@@ -516,49 +519,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Half an emoji, as some keyboards and clipboards leave it, is replaced before a change is shown and sent, so
   you see at once the text that everybody else reads (P2-FIX-55)
 - A snapshot with a time outside the range of a browser date is refused, and a card, its history or the
-  activity list no longer fails to open because of such a time (pre-v1 audit)
+  activity list no longer fails to open because of such a time
 - A change the server refuses (for example because the room is full) gives its text back to its field, and the
-  message also shows over an open card (pre-v1 audit)
+  message also shows over an open card
 - A change that could not be applied because someone else changed the board first is no longer shown as
-  "Saved"; its text is given back (pre-v1 audit)
+  "Saved"; its text is given back
 - Leaving a room with "Rooms" or the browser's Back button asks first while changes are not saved yet, typed
   text is still in its field, or the server refuses the last change; closing or reloading the tab asks for
-  typed text too (pre-v1 audit)
-- When a link is reset while someone is writing, the unsaved text stays on the page with a Copy button (pre-v1
-  audit)
+  typed text too
+- When a link is reset while someone is writing, the unsaved text stays on the page with a Copy button
 - Opening an old or wrong link no longer removes or hides a different link to the same room that this device
-  remembers; a member who gets the view link after a reset keeps the room after a reload (pre-v1 audit)
+  remembers; a member who gets the view link after a reset keeps the room after a reload
 - A link that is reset while the name prompt is open shows its page instead of a board that saves nothing
-  (pre-v1 audit)
-- An error page from a proxy no longer closes the board or drops a change; the app retries (pre-v1 audit)
-- Waiting changes are sent as soon as the connection is back (pre-v1 audit)
-- Large rooms load on slow connections (pre-v1 audit)
+- An error page from a proxy no longer closes the board or drops a change; the app retries
+- Waiting changes are sent as soon as the connection is back
+- Large rooms load on slow connections
 - A board that is too large for a snapshot, or for a proxy's body limit, is no longer uploaded again with
-  every change, by the web app or the MCP bridge, and the board says so (pre-v1 audit)
-- Rooms can be created and opened at IPv6 addresses and at host names with an underscore (pre-v1 audit)
-- Room links to which a messenger added a query open normally (pre-v1 audit)
+  every change, by the web app or the MCP bridge, and the board says so
+- Rooms can be created and opened at IPv6 addresses and at host names with an underscore
+- Room links to which a messenger added a query open normally
 - Dragging a card follows the pointer after the board or a column scrolls, a quick drop lands where the
-  pointer is, and releasing outside the board ends the drag (pre-v1 audit)
+  pointer is, and releasing outside the board ends the drag
 - A date typed or changed with the keyboard is saved once, when you leave the field (also with Tab) or press
-  Enter, and a half-typed date is refused with a message (pre-v1 audit)
+  Enter, and a half-typed date is refused with a message
 - Text typed with an input method (for example Japanese or Chinese) is no longer interrupted by changes of
-  other people, and Enter during a conversion does not submit (pre-v1 audit)
+  other people, and Enter during a conversion does not submit
 - When the browser refuses the clipboard, the owner link is shown and selected so you can copy it by hand
-  (pre-v1 audit)
-- Someone with a view link is always shown as a viewer in the online list (pre-v1 audit)
-- A change that is too large to store is refused at once and your text stays in the editor (pre-v1 audit)
+- Someone with a view link is always shown as a viewer in the online list
+- A change that is too large to store is refused at once and your text stays in the editor
 - Leaving a card title or column name you did not edit no longer brings back the old name after someone else
-  renamed it (pre-v1 audit)
+  renamed it
 - When someone changes a title, description, comment, checklist item or column name while you edit it, the app
-  shows the new text and asks before yours replaces it (pre-v1 audit)
+  shows the new text and asks before yours replaces it
 - Share always shows the current links after a reset, also on another device of the owner, and a reset from a
-  page that missed an earlier one resets the current link instead of failing (pre-v1 audit)
+  page that missed an earlier one resets the current link instead of failing
 - After the operator restores an older backup, open tabs load the board again instead of missing new changes
-  (pre-v1 audit)
 - The message about a refused change stays until you dismiss it, or, when no typed text depends on it, until a
-  newer change is saved (pre-v1 audit)
+  newer change is saved
 - The labels list, the row that shows the owner key on a phone and the last line of a card fit on the screen
-  with a wide system font (pre-v1 audit)
+  with a wide system font
 - The first click or keyboard activation after dragging a card or column now works even if the browser skipped the drop click (P2-FIX-47).
 - The web unit tests no longer fail on a busy machine: they wait for the result they check or drive the code's timers with a fake clock instead of waiting a fixed time, the room session tests seal and decrypt hundreds of identical events once, and the browser tests wait until a layer or layout check holds instead of reading it once (P2-FIX-26)
 - Phone: the column tabs bar no longer shows through or takes taps from the card sheet, the side panels or dialogs (P2-FIX-18)
@@ -600,23 +599,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gitignore rule and missing from the commit; the rule now excludes them and the files are
   committed (P1-02)
 - Config: size values that overflow `int64` (e.g. `21474836480GB`) are now rejected with an error
-  naming the variable instead of wrapping to a wrong value (P0-REVIEW)
+  naming the variable instead of wrapping to a wrong value
 - CI: `go test -race` runs on the same package list as `scripts/check.sh`, so it no longer picks
-  up Go packages inside `web/node_modules` after `npm ci` (P0-REVIEW)
+  up Go packages inside `web/node_modules` after `npm ci`
 - Logging: error and Stringer attributes now pass through the redaction helper too (only string
   attributes were redacted before), and a recovered panic is logged as a fixed text plus its type,
   never the panic value; the request-log `ResponseWriter` wrapper now implements `Unwrap()` and
-  `Flush()` so SSE can work through it (P1-REVIEW)
+  `Flush()` so SSE can work through it
 - Store: room activity inside the one-minute write throttle is now kept in memory and reported by
-  `GET /rooms/{id}` instead of being dropped (P1-REVIEW)
+  `GET /rooms/{id}` instead of being dropped
 - Web: `validDate` accepts years 0000–9999 like Go's `time.Parse` (browser/bridge parity); the
   event-vector runner also checks `expectedDerived` (overdue/blocked) like the Go runner; a
   decryptable snapshot with corrupt events now shows "Some data could not be read" instead of the
   key-mismatch page; `createRoom` validates the 64-hex hash shape before sending; plain-words texts
   exist for `no_member` and `invalid_event`; ESLint `no-console` now covers all of `web/src`
-  (P1-REVIEW)
 - Static assets are served `Cache-Control: no-cache` because their filenames are not
-  content-hashed, so a redeploy cannot leave browsers on a stale bundle (P1-REVIEW)
+  content-hashed, so a redeploy cannot leave browsers on a stale bundle
 - End-to-end tests wait for the server to confirm a change before they reload, and their live checks
   use a window a busy machine can meet, so the board, keyboard, drag, Share, security, start-page and
   checklist specs no longer fail on a slow machine (P2-FIX-14)
@@ -645,15 +643,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A path with `..` gets a plain 404 instead of a redirect, an API address with the wrong method a 405 that names the right ones, and a malformed API token id a 404 (P5-02a)
 - Answers of `/mcp` and refused requests under `/.well-known/` are never stored by a cache (P5-02a)
 - The log says, at most once an hour, when pages get no live updates because too many are open, and names `KANISHED_TRUSTED_PROXIES` when it is the limit of one address (P5-02a)
-- A link to the sign-in page can no longer send the browser to a program on your device without a press (P3-REVIEW)
-- An app on your device can no longer look like claude.ai, or take over the boards of another app with the same address (P3-REVIEW)
+- A link to the sign-in page can no longer send the browser to a program on your device without a press
+- An app on your device can no longer look like claude.ai, or take over the boards of another app with the same address
 - The request log no longer contains the secrets of a room link whose # arrived escaped. Logged paths are cut
-  to 200 characters and unknown request methods are logged as "other" (pre-v1 audit)
+  to 200 characters and unknown request methods are logged as "other"
 - A change whose request was still on its way when its link was reset or its API token was revoked is now
-  refused. Before, it could still be saved, and a removed member could create a new API token that way (pre-v1
-  audit)
+  refused. Before, it could still be saved, and a removed member could create a new API token that way
 - 'Reset and revoke these' in Share also revokes API tokens the old link created while the question was open.
-  After 'Reset' or 'Reset only', Share names such tokens and offers to revoke them (pre-v1 audit)
+  After 'Reset' or 'Reset only', Share names such tokens and offers to revoke them
 - Exclude duplicate room key downloads, SQLite side files, local properties and secret files from Git and Docker builds (P3-FIX-04).
 - A change that claims to come from an API token counts only when that token sent it (P3-13)
 - Kanished is built with Go 1.27.5 (was 1.27.4): it fixes four known flaws of the Go standard library in `net/http`, its HTTP/2 code and `encoding/json` (GO-2026-7052, GO-2026-7051, GO-2026-7049, GO-2026-7038). The Docker image builds with `golang:1.27.5-alpine3.24` (P2-FIX-41)

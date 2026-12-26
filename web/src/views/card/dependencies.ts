@@ -77,10 +77,9 @@ function renderBlockerRow(ctx: CardSectionContext, card: Card, b: { cardId: stri
     !b.active && h("span", "dep-inactive", `(${card.archived ? "archived" : "done"} — no longer blocks)`),
   );
   if (ctx.editable) {
-    const remove = textButton("Remove", "dep-remove remove-button", () => {
+    li.append(textButton("Remove", "dep-remove remove-button", () => {
       void changes.send(ctx, T_DEPENDENCY_REMOVED, { blockedBy: b.cardId });
-    }, `deps:remove:${b.cardId}`, `Remove blocker ${card.title}`);
-    li.append(remove);
+    }, `deps:remove:${b.cardId}`, `Remove blocker ${card.title}`));
   }
   return li;
 }

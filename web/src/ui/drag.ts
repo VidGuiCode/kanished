@@ -88,7 +88,7 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
   let alignX = 0; // the viewport x where a column in view starts (paged boards)
   let dwellUntil = 0;
   let swallowClick = false;
-  let stopFollowing: (() => void)[] = [];
+  let stopFollowing = (): void => undefined;
 
   const setActive = (on: boolean, dropped: DroppedCard | null = null) => {
     active = on;
@@ -108,7 +108,7 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
     ghost = null;
     source?.el.classList.remove("dragging");
     source = null;
-    for (const stop of stopFollowing) stop();
+    stopFollowing();
     // The board remembers the places of the cards with the gap still open: it is where the card goes (P3-FIX-13).
     if (active) setActive(false, dropped);
     placeholder?.remove();
@@ -188,12 +188,8 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
     alignX = columns.map((c) => c.left).sort((a, b) => Math.abs(a - left) - Math.abs(b - left))[0] ?? left;
     if (src.cardId) aimAt(src.columnId);
     navigator.vibrate?.(10);
-    stopFollowing = [
-      // While dragging on touch, stop the page from scrolling.
-      listen(document, "touchmove", (ev) => ev.preventDefault(), { passive: false }),
-      // Capture: a scroll event of a list or of the board does not bubble.
-      listen(document, "scroll", follow, true),
-    ];
+    // Capture: a scroll event of a list or of the board does not bubble.
+    stopFollowing = listen(document, "scroll", follow, true);
   };
 
   const moveGhost = () => {
@@ -397,6 +393,9 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
     listen(window, "pointerup", onPointerUp),
     listen(window, "pointercancel", onPointerCancel),
     listen(document, "keydown", onKeyDown, true),
+    // While dragging on touch, stop the page from scrolling. Always there: Safari on a phone does not let a listener
+    // stop the scroll that was added after the finger went down.
+    listen(board, "touchmove", (ev) => active && ev.preventDefault(), { passive: false }),
     listen(board, "click", onClickCapture, true),
   ];
   return () => {

@@ -66,9 +66,41 @@ func testComposeFile(t *testing.T, name string) {
 func TestServerStopsBeforeItsFiles(t *testing.T) {
 	readme := readRepoFile(t, "README.md")
 	stops := strings.Count(readme, "docker compose stop ")
-	safe := strings.Count(readme, "\ncd ~/kanished\ndocker compose stop kanished &&\ndocker run ")
+	safe := len(regexp.MustCompile(`\ncd ~/kanished\n(if )?docker compose stop kanished &&\ndocker run `).FindAllString(readme, -1))
 	if stops < 3 || safe != stops {
 		t.Errorf("README.md: %d of %d commands go to ~/kanished, stop the server and only then use its files; want all, at least 3", safe, stops)
+	}
+}
+
+// TestReadmeCommands: no line in a bash block of the README has a comment. The shell of a Mac does not know comments
+// in what people paste, and gives the # and the words behind it to the command.
+func TestReadmeCommands(t *testing.T) {
+	comment := regexp.MustCompile(`(?m)(?:^|\s)#.*$`)
+	blocks := regexp.MustCompile("(?ms)^ *```bash\n(.*?)^ *```$").FindAllStringSubmatch(readRepoFile(t, "README.md"), -1)
+	if len(blocks) < 15 {
+		t.Fatalf("README.md: found only %d bash blocks", len(blocks))
+	}
+	for _, block := range blocks {
+		for _, found := range comment.FindAllString(block[1], -1) {
+			t.Errorf("README.md: a command has the comment %q; put it into the text", strings.TrimSpace(found))
+		}
+	}
+}
+
+// TestReleaseGuard: each job of the release workflow that publishes something asks right before it whether the tag
+// still points to the commit that it checked out, and has the history for that. A job can be run again on its own.
+func TestReleaseGuard(t *testing.T) {
+	workflow := readRepoFile(t, ".github/workflows/release.yml")
+	for job, publish := range map[string]string{"image": "          push: true\n", "release": "          gh release create "} {
+		_, steps, _ := strings.Cut(workflow, "\n  "+job+":\n")
+		steps, _, found := strings.Cut(steps, publish)
+		if !found || strings.Contains(steps, "\n  latest:\n") {
+			t.Fatalf("release.yml: the job %s has no %q", job, strings.TrimSpace(publish))
+		}
+		history := strings.Index(steps, "fetch-depth: 0")
+		if guard := strings.LastIndex(steps, `bash scripts/release-guard.sh "$GITHUB_REF_NAME"`); history < 0 || guard < history {
+			t.Errorf("release.yml: the job %s publishes without scripts/release-guard.sh and the whole history before it", job)
+		}
 	}
 }
 

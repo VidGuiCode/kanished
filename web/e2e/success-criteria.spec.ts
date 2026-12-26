@@ -75,7 +75,7 @@ async function notePress(page: Page): Promise<void> {
   });
 }
 
-test("C5: ten changes of a title reach a member and a viewer within 1 s each", async ({ page, browser }) => {
+test("C5: nine of ten changes of a title reach a member and a viewer within 1 s of the key press", async ({ page, browser }) => {
   test.setTimeout(60_000);
   const { edit, view } = await createRoom(page, { roomName: `Criteria ${mark()}`, displayName: `Ana ${mark()}` });
   await addCard(page, "To do", `Title 0 ${mark()}`);
@@ -93,6 +93,7 @@ test("C5: ten changes of a title reach a member and a viewer within 1 s each", a
 
     const accepted: number[] = []; // from the answer of the server (deliveryMs)
     const pressed: number[] = []; // from the key press of the person who changes it, the longer way
+    const slower: number[] = []; // of each change, the receiver that showed it later, from the key press
     for (let i = 1; i <= 10; i++) {
       const title = `Title ${i} ${mark()}`;
       await waitForStoredChanges(page);
@@ -104,17 +105,20 @@ test("C5: ten changes of a title reach a member and a viewer within 1 s each", a
       for (const p of [member, viewer]) {
         pressed.push((await p.evaluate(() => (window as unknown as { __kanShown: Promise<number> }).__kanShown)) - from);
       }
+      slower.push(Math.max(...pressed.slice(-2)));
     }
     // Largest first: of 20 values the second is the 95th percentile, and the tenth is the larger one of the middle two.
     const down = (values: number[]): number[] => values.map(Math.ceil).sort((a, b) => b - a);
-    const [press, answer] = [down(pressed), down(accepted)];
-    console.log(`C5 from the key press until it shows: max ${press[0]} ms, p95 ${press[1]} ms, median ${press[9]} ms; ` +
+    const [press, answer, changes] = [down(pressed), down(accepted), down(slower)];
+    console.log(`C5 from the key press until it shows: max ${press[0]} ms, p95 ${press[1]} ms, median ${press[9]} ms, ` +
+      `slowest change but one ${changes[1]} ms; ` +
       `from the server's answer: max ${answer[0]} ms, p95 ${answer[1]} ms (20 values)`);
     expect(press).toHaveLength(20);
     expect(answer).toHaveLength(20);
-    // The promise is about the key press. A busy PC makes a single one slow, so the middle is judged there, and every
-    // value from the answer on.
-    expect(press[9]).toBeLessThan(1000);
+    expect(changes).toHaveLength(10);
+    // The promise is about the key press. Only this includes the time before the server publishes a change. A busy PC
+    // can make a single change slow, so one of the ten may be; from the answer on, every value counts.
+    expect(changes[1]).toBeLessThan(1000);
     expect(answer[0]).toBeLessThan(1000);
   } finally {
     await memberCtx.close();

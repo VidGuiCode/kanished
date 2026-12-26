@@ -38,9 +38,9 @@ const OLD_STAYS = "The new code will not work. Your old code stays.";
 // onlyHereText says how much of this browser is not in the list of the code in use, "" when nothing is. Other
 // devices can have it all the same: it can come from the list of another code.
 export function onlyHereText({ boards, apps }: OnlyHere): string {
-  const parts = [boards.length > 0 ? countWords(boards.length, "board") : "", apps.length > 0 ? countWords(apps.length, "AI app") : ""];
+  const parts = [boards.length > 0 && countWords(boards.length, "board"), apps.length > 0 && countWords(apps.length, "AI app")];
   const all = boards.length + apps.length;
-  return all === 0 ? "" : `${parts.filter((p) => p !== "").join(" and ")} here ${all === 1 ? "is" : "are"} not in your list.`;
+  return all === 0 ? "" : `${parts.filter(Boolean).join(" and ")} here ${all === 1 ? "is" : "are"} not in your list.`;
 }
 
 // whyGone says what became of the list that a dialog is about, when this browser does not use it any more.

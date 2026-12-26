@@ -5,7 +5,7 @@ import { createErrorText, errorCode } from "../api/messages";
 import { codePoints, trimName } from "../model/validate";
 import { navigate } from "../router";
 import { RoomCreator } from "../room/create";
-import { clear, h, textButton } from "../ui/dom";
+import { h, textButton } from "../ui/dom";
 import { renderBrandMark } from "../ui/brand";
 import { say, submitForm, textField } from "../ui/form";
 import { hasTouchKeyboard, isPhoneLayout, onLayoutChange } from "../ui/media";
@@ -19,8 +19,7 @@ const MAX_DISPLAY_NAME = 40;
 
 // renderStartView renders the start page with the create-room form into root.
 export function renderStartView(root: HTMLElement): void {
-  clear(root);
-  root.append(
+  root.replaceChildren(
     h("div", "start-brand", renderBrandMark(32), h("h1", {}, "Kanished")),
     h(
       "p",

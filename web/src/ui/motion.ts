@@ -43,10 +43,9 @@ let running: Running[] = [];
 function play(el: Element, frames: Keyframe[], ms: number, easing: string, began = performance.now()): Animation {
   const animation = el.animate(frames, { duration: ms, easing });
   running.push({ animation, el, frames, ms, easing, began });
-  const forget = (): void => {
+  listen(animation, "finish cancel", () => {
     running = running.filter((r) => r.animation !== animation);
-  };
-  listen(animation, "finish cancel", forget);
+  });
   return animation;
 }
 
@@ -69,8 +68,7 @@ type Under = Running & { flies: boolean };
 
 // takeRunning ends the animations of the old elements and returns them by the name of their part.
 function takeRunning(): Map<string, Under> {
-  const old = new Map<string, Under>();
-  for (const r of running) old.set(nameOf(r.el), { ...r, flies: r.el.matches(".in-flight") });
+  const old = new Map(running.map((r) => [nameOf(r.el), { ...r, flies: r.el.matches(".in-flight") }]));
   finishBoardMotion();
   return old;
 }
@@ -99,9 +97,8 @@ function spotOf(el: Element, moving: readonly Element[]): Spot {
   const home = { left: box.left, top: box.top };
   for (const m of moving) {
     if (!running.some((r) => r.el === m)) continue;
-    const t = /^matrix\((.+)\)$/.exec(getComputedStyle(m).transform)?.[1]?.split(",").map(Number);
-    if (!t || t.length !== 6) continue;
-    const [scale, , , , x, y] = t as [number, number, number, number, number, number];
+    // Without a transform there is no matrix, and nothing to take off.
+    const [scale = 1, , , , x = 0, y = 0] = /^matrix\((.+)\)$/.exec(getComputedStyle(m).transform)?.[1]?.split(",").map(Number) ?? [];
     home.left -= x + ((box.width / scale) * (1 - scale)) / 2;
     home.top -= y + ((box.height / scale) * (1 - scale)) / 2;
   }
@@ -185,18 +182,18 @@ export function playBoard(board: HTMLElement, from: BoardSnapshot | null, droppe
         moves.push(() => enter(item));
         continue;
       }
-      const under = dropped?.cardId === id ? undefined : old.get(`card:${id}`);
-      if (dropped?.cardId !== id && seen.columnId === columnId && near(seen.home, spot)) {
+      const isDropped = dropped?.cardId === id;
+      const under = isDropped ? undefined : old.get(`card:${id}`);
+      if (!isDropped && seen.columnId === columnId && near(seen.home, spot)) {
         if (under !== undefined) moves.push(() => goOn(item, under, scrolls));
         continue;
       }
       const x = seen.left - spot.left - columnX;
       const y = seen.top - spot.top;
       if (Math.abs(x) <= 1 && Math.abs(y) <= 1) continue;
-      const crossed = seen.columnId !== columnId || dropped?.cardId === id || under?.flies === true;
-      if (!crossed) {
+      if (seen.columnId === columnId && !isDropped && !under?.flies) {
         moves.push(() => glide(item, 0, y));
-      } else if (phone && dropped?.cardId !== id && !under?.flies) {
+      } else if (phone && !isDropped && !under?.flies) {
         moves.push(() => enter(item)); // it comes from another page
       } else if (scrolls) {
         // A list that scrolls clips what is outside it, so the card comes in from the side it
@@ -238,13 +235,10 @@ function fly(item: Element, frames: Keyframe[], began?: number): Animation {
 }
 
 function glideFrames(x: number, y: number, fade = false): Keyframe[] {
-  const start: Keyframe = { transform: `translate(${String(x)}px, ${String(y)}px)` };
-  const end: Keyframe = { transform: "none" };
-  if (fade) {
-    start.opacity = 0;
-    end.opacity = 1;
-  }
-  return [start, end];
+  return [
+    { transform: `translate(${String(x)}px, ${String(y)}px)`, ...(fade && { opacity: 0 }) },
+    { transform: "none", ...(fade && { opacity: 1 }) },
+  ];
 }
 
 function glide(el: HTMLElement, x: number, y: number, fade = false): Animation {
@@ -298,8 +292,7 @@ export function leave(el: HTMLElement, exit: Exit): void {
   const from: Keyframe = { opacity: getComputedStyle(copy).opacity };
   if (pulled) from.transform = pulled;
   const animation = copy.animate([from, EXIT_FRAMES[exit]], { duration: LEAVE_MS, easing: EASE_IN, fill: "forwards" });
-  const gone = (): void => copy.remove();
-  listen(animation, "finish cancel", gone);
+  listen(animation, "finish cancel", () => copy.remove());
 }
 
 // celebrate shows the one short burst when a card reaches Done. It lies over the page, takes no

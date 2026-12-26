@@ -50,7 +50,7 @@ export default tseslint.config(
   },
   {
     // Playwright e2e files (P1-13): Node globals, outside src/ so tsc/vitest ignore them.
-    files: ["e2e/**/*.ts", "playwright.config.ts"],
+    files: ["e2e/**/*.ts", "playwright.config.ts", "playwright.browsers.config.ts"],
     languageOptions: {
       globals: {
         console: "readonly",

@@ -38,6 +38,8 @@ function sync(): void {
   path = location.pathname;
   at = mark();
   if (waiting) return;
+  // Not in stepped: Safari scrolls the page right after popstate, and asks this only then.
+  if (at === 0) history.scrollRestoration = "auto";
   if (at > open.length) {
     stepTo(open.length);
   } else if (at < open.length && pressed && !location.hash && path !== "/oauth/authorize") {
@@ -58,7 +60,6 @@ function stepped(ev: Event): void {
   const next = waiting;
   waiting = null;
   at = mark();
-  if (at === 0) history.scrollRestoration = "auto";
   if (location.pathname === path && !location.hash && from + at > 0) {
     ev.stopImmediatePropagation();
     // The person pressed Back: the one on top goes first. A question that a close asks stays.
@@ -97,7 +98,10 @@ export function addLayer(close: () => void): () => void {
 // changes the address goes through it, so that a new page takes the place of the layers' entries.
 export function onPage(then: () => void): void {
   if (!waiting) {
-    if (mark() === 0) return then();
+    if (mark() === 0) {
+      history.scrollRestoration = "auto";
+      return then();
+    }
     stepTo(0);
   }
   waiting?.push(() => onPage(then));

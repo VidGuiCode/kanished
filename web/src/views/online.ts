@@ -144,7 +144,7 @@ export function renderAvatarStack(session: RoomSession, presence: Presence, o: {
   // Escape puts the names away while the focus stays on the button; they come back with the next
   // focus or the next pointer.
   button.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape" && !el.classList.contains("is-dismissed")) el.classList.add("is-dismissed");
+    if (ev.key === "Escape") el.classList.add("is-dismissed");
   });
   const undismiss = (): void => el.classList.remove("is-dismissed");
   button.addEventListener("blur", undismiss);
@@ -164,7 +164,7 @@ export function renderAvatarStack(session: RoomSession, presence: Presence, o: {
       ? `People: ${members}. You are offline.`
       : online.length === 0
         ? `People: ${members}, no one online`
-        : `People: ${members}, ${String(online.length)} online: ${names.join(", ")}`;
+        : `People: ${members}, ${online.length} online: ${names.join(", ")}`;
     // One key for everything the stack shows: a render that changes nothing writes nothing, so a
     // screen reader on the button hears a change once.
     const key = JSON.stringify([label, online.map((p) => p.memberId), others, offline]);

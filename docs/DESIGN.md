@@ -88,7 +88,7 @@ on the agent's machine and decrypts locally. The server never sees the key.
 ```bash
 claude mcp add kanished -e KANISHED_TOKEN="kan_local_..." -- kanished mcp
 # or, without installing the binary:
-claude mcp add kanished -e KANISHED_TOKEN="kan_local_..." -- docker run -i --rm -e KANISHED_TOKEN ghcr.io/<you>/kanished mcp
+claude mcp add kanished -e KANISHED_TOKEN="kan_local_..." -- docker run -i --rm -e KANISHED_TOKEN ghcr.io/vidguicode/kanished mcp
 ```
 
 The token goes into the environment, not into the arguments: every account on a computer can read the
@@ -180,6 +180,10 @@ header has no room for it. The owner changes the time with **Keep this room…**
   replaced a new one or sign it in again, and enter an old personal code once more to replace it or to delete
   its list. The timers are those of the backup too: a room whose time is over by now is deleted about an hour
   after the server starts, unless somebody opens it before. So keep the backup until you looked at the boards.
+- **A restore that fails** (a damaged file, a full disk, a crash) leaves the old data or the restored data, never a mixture:
+  the server does not start while a restore is half done, and the same commands, run again, first put the old data
+  back. After a complete restore it stays in the folder `restore` of the volume until the operator deletes it
+  ([README](../README.md#restore-a-backup)).
 
 ## Burn & export
 
@@ -201,8 +205,8 @@ All of it is in the Room menu: **Export…** for every role, **Move to a fresh r
   that it can be burned again if it comes back.
 - **Timer expiry:** the server deletes the room file. It cannot export (it has no key), so whoever wants to keep
   something exports it before that; the warning banner reminds of it.
-- **What a burn deletes:** the server's copy of the room. Backups that the operator made and
-  exports that members saved are not affected; a person who still has a link of the room and
+- **What a burn deletes:** the server's copy of the room. Backups that the operator made, the old
+  data that a restore put aside and exports that members saved are not affected; a person who still has a link of the room and
   such a copy can read it.
 
 ## Limits & anti-spam

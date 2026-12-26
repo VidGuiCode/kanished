@@ -5,7 +5,7 @@
 //
 // The drafts live in memory only, on the room's session object: they are never written to
 // localStorage, sessionStorage, a cookie or the server, and they are gone when the room is left or
-// the page reloads. A draft is decrypted content a person typed (AGENTS.md rule 10).
+// the page reloads. A draft is decrypted content a person typed.
 import { h, textButton } from "../../ui/dom";
 
 // Draft is one unsaved text with the stored text its editor started from, so an editor that opens

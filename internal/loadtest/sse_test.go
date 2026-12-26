@@ -81,6 +81,8 @@ func TestProbeWaitsForTheLast(t *testing.T) {
 // fakeServer is a server that shows every change after 30 ms, or never answers a request for a stream.
 type fakeServer struct {
 	silent bool
+	refuse bool                                // answers 500 and stores nothing
+	answer func(n int) (status int, err error) // to the change n, from 1, after it was shown; nil: 201
 	start  time.Time
 	mu     sync.Mutex
 	sent   []time.Duration // when each change came
@@ -104,14 +106,31 @@ func (f *fakeServer) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err := json.NewDecoder(r.Body).Decode(&change); err != nil {
 		return nil, err
 	}
+	if f.refuse {
+		return &http.Response{StatusCode: 500, Body: http.NoBody}, nil
+	}
+	n := f.show(change.ID)
+	status, err := 201, error(nil)
+	if f.answer != nil { // outside the lock: it can take time
+		status, err = f.answer(n)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &http.Response{StatusCode: status, Body: http.NoBody}, nil
+}
+
+// show sends a change to all streams and returns its number.
+func (f *fakeServer) show(id string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.sent = append(f.sent, time.Since(f.start))
+	n := len(f.sent)
 	time.Sleep(30 * time.Millisecond)
 	for _, w := range f.open {
-		fmt.Fprintf(w, "event: event\ndata: {\"id\":%q}\n\n", change.ID)
+		fmt.Fprintf(w, "event: event\ndata: {\"id\":%q}\n\n", id)
 	}
-	return &http.Response{StatusCode: 201, Body: http.NoBody}, nil
+	return n
 }
 
 // TestRunSSE runs on a fake clock: the changes begin after the warm-up, one in a second.
@@ -127,6 +146,66 @@ func TestRunSSE(t *testing.T) {
 			t.Errorf("changes at %s", got)
 		}
 		if s := Summarize(samples, cfg.Duration); s.Count != 6 || s.Errors != 0 || s.P50 != 30*time.Millisecond || s.Max != 30*time.Millisecond {
+			t.Errorf("samples: %+v", s)
+		}
+	})
+}
+
+// TestRunSSEAnswer: a change is an error when its answer is one, whether the streams show it or not, and only once.
+func TestRunSSEAnswer(t *testing.T) {
+	second := func(status int, err error) func(int) (int, error) {
+		return func(n int) (int, error) {
+			if n == 2 {
+				time.Sleep(time.Millisecond) // both streams have counted it by then
+				return status, err
+			}
+			return 201, nil
+		}
+	}
+	for name, tc := range map[string]struct {
+		server        *fakeServer
+		count, errors int
+		why           string
+	}{
+		"shown, then status 500": {&fakeServer{answer: second(500, nil)}, 6, 1, "store a change: status 500 (no code)"},
+		"shown, no answer":       {&fakeServer{answer: second(0, io.ErrUnexpectedEOF)}, 6, 1, "unexpected EOF"},
+		"not stored":             {&fakeServer{refuse: true}, 0, 3, "store a change: status 500 (no code)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cfg := Config{URL: "http://x", Subscribers: 2, Duration: 3 * time.Second, HTTP: &http.Client{Transport: tc.server}}
+				samples, err := RunSSE(t.Context(), cfg, []Room{{ID: "AAAAAAAAAAAAAAAAAAAAAA", CardIDs: []string{"AAAAAAAAAAA"}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				r := good()
+				if r.SSE = Summarize(samples, cfg.Duration); r.SSE.Count != tc.count || r.SSE.Errors != tc.errors || !strings.Contains(r.SSE.Why, tc.why) {
+					t.Errorf("samples: %+v", r.SSE)
+				}
+				if r.Pass() {
+					t.Error("the result passes")
+				}
+			})
+		})
+	}
+}
+
+// TestRunSSESlowAnswer: the changes go out once a second, also when each answer takes three.
+func TestRunSSESlowAnswer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &fakeServer{start: time.Now(), answer: func(int) (int, error) {
+			time.Sleep(3 * time.Second)
+			return 201, nil
+		}}
+		cfg := Config{URL: "http://x", Subscribers: 1, Duration: 4 * time.Second, HTTP: &http.Client{Transport: f}}
+		samples, err := RunSSE(t.Context(), cfg, []Room{{ID: "AAAAAAAAAAAAAAAAAAAAAA", CardIDs: []string{"AAAAAAAAAAA"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprint(f.sent); got != "[0s 1s 2s 3s]" {
+			t.Errorf("changes at %s", got)
+		}
+		if s := Summarize(samples, cfg.Duration); s.Count != 4 || s.Errors != 0 || s.Max != 30*time.Millisecond {
 			t.Errorf("samples: %+v", s)
 		}
 	})

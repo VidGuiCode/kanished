@@ -16,7 +16,7 @@
 // can manage them (§9.3). One whose secret does not work here may have a newer one there.
 //
 // No operation throws. Room keys, secrets and board names never get into an error or a URL.
-import { ApiClient, ApiError } from "../api/client";
+import { ApiClient, isNotFound } from "../api/client";
 import type { AiConnectionInfo } from "../api/client";
 import { rateLimitText } from "../api/messages";
 import { importKey, seal } from "../crypto/aead";
@@ -688,7 +688,7 @@ async function inRecord<T>(answer: Promise<T>): Promise<T> {
   try {
     return await answer;
   } catch (err) {
-    throw err instanceof ApiError && err.status === 404 && err.code === "not_found" ? new DeviceError("ai_gone") : err;
+    throw isNotFound(err) ? new DeviceError("ai_gone") : err;
   }
 }
 

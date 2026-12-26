@@ -65,9 +65,8 @@ export function closeDialogsOf(panel: HTMLElement): void {
 // focus was taken away from it); otherwise, and when that control is gone, on the dialog's first
 // useful control.
 function focusInto(entry: OpenDialog, back: boolean): void {
-  const last = back && entry.last?.isConnected && entry.dialog.contains(entry.last) ? entry.last : null;
-  const target = last ?? entry.initial() ?? tabStops(entry.dialog)[0] ?? null;
-  target?.focus();
+  const last = back && entry.dialog.contains(entry.last) ? entry.last : null;
+  (last ?? entry.initial() ?? tabStops(entry.dialog)[0])?.focus();
 }
 
 // onFocusIn keeps the focus in the dialog on top. A focus that lands anywhere else was moved by
@@ -108,7 +107,7 @@ function watch(): void {
 }
 
 // openDialog builds the overlay, moves focus in and keeps it there (the rule at the top of this
-// file). It returns the backdrop and a close() function that removes the overlay and restores
+// file). It returns a close() function that removes the overlay and restores
 // focus. Exported for the multi-action dialogs of Phase 2 (Share, Owner key), which build their
 // own body and buttons. initialFocus is the dialog's first useful control. A short message of before goes: on
 // a phone it would lie over the buttons of the dialog.
@@ -117,10 +116,7 @@ export function openDialog(
   body: HTMLElement,
   initialFocus: InitialFocus,
   onEscape: () => void,
-): {
-  backdrop: HTMLElement;
-  close: () => void;
-} {
+): { close: () => void } {
   closeNote();
   const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   // The board rebuilds its buttons on every change, so the key finds the rebuilt opener when the
@@ -142,7 +138,7 @@ export function openDialog(
     },
     initial: () => {
       const el = typeof initialFocus === "function" ? initialFocus() : initialFocus;
-      return el?.isConnected && dialog.contains(el) ? el : null;
+      return dialog.contains(el) ? el : null;
     },
     last: null,
     owner: topPanel(),
@@ -170,7 +166,7 @@ export function openDialog(
   watch();
   observer.observe(dialog, { childList: true, subtree: true });
   focusInto(entry, false);
-  return { backdrop: overlay, close };
+  return { close };
 }
 
 // Answer is one button of a question: its text, its classes and what the question resolves with.

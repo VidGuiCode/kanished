@@ -2,7 +2,7 @@
 // it has no field left. A change the server refused leaves the board again (PROTOCOL.md §7); the
 // text in it goes back into the field it came from, or, when that field is gone or in use, is
 // shown with a Copy button. Memory only, like the drafts of a card (views/card/drafts.ts).
-import { columnOf } from "../model/records";
+import { columnOf, getOwn } from "../model/records";
 import {
   T_CARD_CREATED,
   T_CARD_UPDATED,
@@ -39,7 +39,7 @@ export type BoardForms = { open(key: string, text: string, base: string): boolea
 type Place = UnsavedText & { key: string; cardId?: string; field?: string; form?: string; stored?: string };
 
 function cardOf(state: BoardState, cardId: string): Card | undefined {
-  return Object.hasOwn(state.cards, cardId) ? state.cards[cardId] : undefined;
+  return getOwn(state.cards, cardId);
 }
 
 // places lists the texts of a change. A change without typed text (a move, a date) has none.

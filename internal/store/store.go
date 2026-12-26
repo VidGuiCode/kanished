@@ -45,6 +45,8 @@ var (
 	ErrBadInput = errors.New("invalid input")
 	// ErrRoomFull means a new event would exceed the room size limit.
 	ErrRoomFull = errors.New("room full")
+	// ErrUnfinishedRestore is returned by Open while the data folder can be half old and half restored.
+	ErrUnfinishedRestore = errors.New("a restore did not finish: run the restore commands of the README again")
 	// ErrClosed is returned by every method after Close.
 	ErrClosed = errors.New("store closed")
 )
@@ -146,12 +148,19 @@ type roomDB struct {
 	memAct    atomic.Int64 // newest activity time seen while open; written to disk at most once a minute
 }
 
+// unfinishedRestore is the folder in the data folder in which the restore commands of the README put the old
+// data, until the restored data is complete. Nothing else in the folder "restore" matters to the server.
+const unfinishedRestore = "restore/unfinished"
+
 // Open creates the rooms directory, removes unfinished rooms and starts the janitor (every minute, closes
-// rooms idle for 5 minutes with no operation in progress).
+// rooms idle for 5 minutes with no operation in progress). It changes nothing in a folder with an unfinished restore.
 func Open(dataDir string, log *slog.Logger) (*Store, error) {
 	abs, err := filepath.Abs(dataDir)
 	if err != nil {
 		return nil, fmt.Errorf("resolve data dir: %w", err)
+	}
+	if _, err := os.Lstat(filepath.Join(abs, unfinishedRestore)); err == nil {
+		return nil, ErrUnfinishedRestore
 	}
 	if err := os.MkdirAll(filepath.Join(abs, "rooms"), 0o700); err != nil {
 		return nil, fmt.Errorf("create rooms dir: %w", err)

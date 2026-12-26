@@ -5,12 +5,14 @@
 // stays in view covers it, also in small windows and with very large text (P5-06).
 import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
-import { addCard, baseUrl, card, createRoom, createToken, mark, openWay, roomMenu, roomMenuButton, waitForStoredChanges, withConnectorNote } from "./helpers";
+import { addCard, baseUrl, card, createRoom, createToken, largeText, mark, movedByFocus, openWay, roomMenu, twoFrames, waitForStoredChanges, withConnectorNote } from "./helpers";
 
 // focusSeen says what a person sees of the control that has the focus: its "ring", or what is wrong. A control that is
-// covered shows at none of the points measured. No control of the page has the focus: "nothing".
-const focusSeen = (page: Page): Promise<string> =>
-  page.evaluate(() => {
+// covered shows at none of the points measured. No control of the page has the focus: "nothing". It looks after two frames:
+// Safari scrolls one frame after the focus.
+const focusSeen = async (page: Page): Promise<string> => {
+  await twoFrames(page);
+  return page.evaluate(() => {
     const el = document.querySelector<HTMLElement>(":focus-visible");
     if (el === null) return "nothing";
     const { outlineStyle, outlineWidth } = getComputedStyle(el);
@@ -20,12 +22,23 @@ const focusSeen = (page: Page): Promise<string> =>
     const problem = outlineStyle === "none" || parseFloat(outlineWidth) < 2 ? "no ring" : parts.some((x) => parts.some((y) => shows(x, y))) ? "" : "covered";
     return problem ? `${problem}: ${el.outerHTML.slice(0, 200)}` : "ring";
   });
+};
+
+// step presses Tab or Shift+Tab. In a window without an address bar, as the tests have it, Firefox comes back into the
+// page at the cursor and not at its start or end, so the cursor goes there when the focus has left the page.
+async function step(page: Page, key: string): Promise<void> {
+  await page.keyboard.press(key);
+  if (page.context().browser()?.browserType().name() !== "firefox") return;
+  await page.evaluate((isBack) => {
+    if (document.activeElement === document.body) getSelection()?.collapse(document.body, isBack ? document.body.childNodes.length : 0);
+  }, key === "Shift+Tab");
+}
 
 // tabTo presses Tab until the control has the focus, and looks after every press whether a person sees where the focus is.
 async function tabTo(page: Page, control: Locator): Promise<void> {
   await expect(control).toBeVisible();
   for (let i = 0; i < 80; i++) {
-    await page.keyboard.press("Tab");
+    await step(page, "Tab");
     // From the last control the focus leaves the page, and the next Tab brings it back.
     expect(await focusSeen(page)).toMatch(/^(ring|nothing)$/);
     if (await control.evaluate((el) => el === document.activeElement)) return;
@@ -40,7 +53,7 @@ async function walk(page: Page): Promise<string[]> {
     await page.evaluate(() => document.querySelector("[data-walked]")?.removeAttribute("data-walked"));
     for (let i = 0; ; i++) {
       expect(i, "one round").toBeLessThan(150);
-      await page.keyboard.press(key);
+      await step(page, key);
       const seen = await focusSeen(page);
       if (seen !== "ring" && seen !== "nothing") hidden.add(`${key}, ${seen}`);
       // The round ends where it began.
@@ -194,20 +207,21 @@ test.describe("keyboard moves (P2-16)", () => {
   });
 
   // Back through a page is where a bar at the top covers what comes next. 640 x 400 is a window of 1280 x 800 with the page at 200 %.
-  for (const [what, viewport, standard] of [
+  for (const [what, viewport, size] of [
     ["a phone", { width: 360, height: 740 }, 16],
+    ["a narrow phone", { width: 320, height: 640 }, 16],
     ["a phone with text at 200 %", { width: 360, height: 740 }, 32],
     ["a tablet", { width: 768, height: 1024 }, 16],
+    ["a tablet with text at 200 %", { width: 768, height: 1024 }, 32],
     ["a page at 200 %", { width: 640, height: 400 }, 16],
     ["a desktop with text at 200 %", { width: 1280, height: 800 }, 32],
   ] as const) {
     test(`no bar covers what has the focus on the board, in a card and on the API tokens page: ${what} (P5-06)`, async ({ page }) => {
       test.setTimeout(120_000);
       await page.setViewportSize(viewport);
-      const cdp = await page.context().newCDPSession(page);
-      await cdp.send("Page.setFontSizes", { fontSizes: { standard } });
       await withConnectorNote(page); // the bar is at its highest
       await createRoom(page);
+      if (size !== 16) await largeText(page, size);
       for (let i = 0; i < 8; i++) await addCard(page, "To do", `Card ${i} ${mark()}`);
       await page.locator(".add-card-cancel").click();
       await waitForStoredChanges(page);
@@ -221,11 +235,14 @@ test.describe("keyboard moves (P2-16)", () => {
         await expect(page.locator(".checklist-item")).toHaveCount(i + 1);
       }
       expect(await walk(page), "card").toEqual([]);
-      // The controls of the bar are in view already: the card does not move when they take the focus.
-      const panel = page.locator(".card-panel");
-      await panel.evaluate((el) => (el.scrollTop = 150));
-      await panel.locator(".card-panel-close").focus();
-      expect(await panel.evaluate((el) => el.scrollTop)).toBe(150);
+      // The controls of the bar and of the row at the lower edge are in view already: the card does not move when they
+      // take the focus. With very large text on a phone the row is the end of the card.
+      expect(await movedByFocus(page, ".card-panel", 150, page.locator(".card-panel-close")), "Close").toBeLessThan(1);
+      const row = page.locator(".card-panel-footer");
+      const stays = await row.evaluate((el) => getComputedStyle(el).position === "sticky");
+      expect(stays).toBe(viewport.width / size > 15);
+      if (stays) for (const button of await row.locator("button").all()) expect(await movedByFocus(page, ".card-panel", 150, button), "the row").toBeLessThan(1);
+      else expect(await page.locator(".card-panel").evaluate((el) => parseFloat(getComputedStyle(el).scrollPaddingBottom)) / size, "no room for two lines").toBeLessThan(6);
       await page.locator(".card-panel-close").click();
 
       await roomMenu(page, "tokens");
@@ -234,9 +251,9 @@ test.describe("keyboard moves (P2-16)", () => {
       await page.click(".token-done");
       await expect(page.locator(".token-row")).toHaveCount(1);
       expect(await walk(page), "API tokens").toEqual([]);
-      await page.evaluate(() => scrollTo(0, 120));
-      await page.locator(roomMenuButton(page)).focus();
-      expect(await page.evaluate(() => scrollY)).toBe(120);
+      const bar = await page.locator(".board-header").locator("a, button").filter({ visible: true }).all();
+      expect(bar.length).toBeGreaterThan(2);
+      for (const control of bar) expect(await movedByFocus(page, "html", 120, control), await control.evaluate((el) => el.className)).toBeLessThan(1);
     });
   }
 });

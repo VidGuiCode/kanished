@@ -430,7 +430,7 @@ export function isShared(list: MyBoards, room: DeviceRoom, works: Works): boolea
 export function ownDoubts(s: CodeStore, rooms: readonly DeviceRoom[], list: MyBoards): { roomId: string; secret: string; inList: string }[] {
   return rooms.flatMap((room) => {
     const { roomId, role } = room;
-    const isNew = [list, s.todo].every((l) => boardOf(l, roomId)?.l[role] === undefined);
+    const isNew = !boardOf(list, roomId)?.l[role] && !boardOf(s.todo, roomId)?.l[role];
     const from = s.only.includes(roomId) ? list : isRemoved(list, roomId) ? s.list : isNew ? list : null;
     if (!from || room.host !== location.origin || compareForCode(from, room) !== "ask") return [];
     return [{ roomId, secret: linkValues(room).secret, inList: linkInUse(boardOf(from, roomId))?.secret ?? "" }];

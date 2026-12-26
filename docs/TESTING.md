@@ -23,6 +23,15 @@ owner tests behaviour only and does not review code. Commands:
 | Manual task tests | owner | local Docker or `go run` | steps in each task file and report |
 | Milestone test | owner | VPS behind the reverse proxy (from Phase 1), Docker image built from `main` | the checklist in §5 |
 
+**Firefox and Safari.** `npm run e2e` runs in Chromium only. Before each release, and after a change that depends on the
+browser (dates, focus, scrolling, touch, the clipboard), run the same tests in the two others: once
+`cd web && npx playwright install firefox webkit` (on Linux also `sudo npx playwright install-deps firefox webkit`), then
+`npm run build && npm run e2e:browsers`. It runs Firefox, then WebKit, the engine of Safari, then
+`phone.spec.ts` in WebKit as an iPhone (`web/playwright.browsers.config.ts`), stops after the first of the three that has
+a failure, and takes about an hour. One alone: `npx playwright test -c playwright.browsers.config.ts --project=webkit`. It is not
+part of `verify.sh` or CI. WebKit on Linux or Windows is not Safari on an Apple device: the finger is one that the test makes
+up, so a drag with a real finger and the keyboard on the screen stay with the owner's phone.
+
 ### Must-have unit tests (by area)
 
 - Config: defaults, every format, every invalid value.
@@ -486,14 +495,25 @@ OWNER box (docs/TESTING.md §4).
 
 ### Phase 5 — v1.0 "Release"
 
-Results of the measurements: [§6](#6-v10-results). `bash scripts/measure.sh` (Docker) prints the size, the start, the memory
-and the full disk of item 3 and criterion 7.
+Results of the measurements: [§6](#6-v10-results).
 
 Run after P5-REVIEW. The image must come from ghcr.io for items 1–3: approve the release push of
 a release candidate first (for example tag `v1.0.0-rc.1`, which publishes
 `ghcr.io/vidguicode/kanished:1.0.0-rc.1` without moving `latest`), or, if you prefer not to
 publish before the test, build on the VPS from `main` and set `KANISHED_IMAGE` to that local image
-— then note it next to item 1. Each item: do the action, compare with the expected result. Tick
+— then note it next to item 1.
+
+For a release candidate:
+
+- it needs a CHANGELOG section of its own, `## [1.0.0-rc.1] - YYYY-MM-DD`, or the workflow stops, and `main` has to be pushed
+  before the tag ([CONVENTIONS.md §Releases](CONVENTIONS.md#releases));
+- after the workflow has run the first time, make the ghcr.io package public: GitHub → Packages → kanished → Package
+  settings → Change visibility;
+- the README starts `latest`, which does not exist before the first full release. So in item 1, right before
+  `docker compose up -d`, run `echo 'KANISHED_IMAGE=ghcr.io/vidguicode/kanished:1.0.0-rc.1' >> .env`;
+- in item 8 use `VERSION=1.0.0-rc.1` in the download command.
+
+Each item: do the action, compare with the expected result. Tick
 only if it fully matches. A failing item becomes a `P5-FIX-NN` line in PROGRESS.md above the
 OWNER box.
 
@@ -506,8 +526,9 @@ OWNER box.
       `docker stats --no-stream` after 1 minute idle → under 30 MB memory.
 - [ ] 4. Send the join link to a person who has never seen Kanished; time from opening the link to
       their first card edit. → Under 30 seconds, no signup.
-- [ ] 5. Desktop browser, phone browser and a third device on one board: change a card on one. →
-      The others show it within a second.
+- [ ] 5. Chrome or Edge on the desktop, Firefox on the desktop and Safari on an iPhone, all on one board: open the join
+      link, add a card, move it, reload. → The others show each change within a second, and the board is the same after
+      the reload.
 - [ ] 6. Use only the keyboard (Tab, Enter, Space, arrows, Escape) to create a room, add and move a
       card, open and close it. → Everything works; you can always see where the focus is.
 - [ ] 7. Switch the phone and the desktop to dark mode. → Every screen is readable; nothing needs
@@ -520,10 +541,16 @@ OWNER box.
 - [ ] 10. Burn a room with the owner link. → All its links and tokens say the room no longer
       exists; open tabs switch to that page.
 - [ ] 11. On the VPS, search the data volume for a card title you just typed in a room that is
-      not open to a web AI app: `docker run --rm -v kanished-data:/data busybox grep -r "<title>" /data`
-      (volume name from `docker volume ls`). → No match.
+      not open to a web AI app:
+      `docker run --rm -v kanished-data:/data:ro busybox:1.38.0 sh -c 'ls /data/rooms; grep -r "<title>" /data || echo "no match"'`
+      → First the file of your room, `<the part of its address between /r/ and #>.db`, then `no match`. Is the file of the room
+      not there? Then this is the wrong volume, and "no match" says nothing: `docker volume ls` shows the others.
+- [ ] 11a. On a PC with Docker run `bash scripts/measure.sh` and the load test in the container of
+      [§6.1](#61-load-test). → Every check of `measure.sh` passes, or misses only the image size with the reason of §6.2 (2a).
+      Give both tables and the times of items 1, 3 and 4 to be written into §6.
 - [ ] 12. Open docs/TESTING.md §6 on GitHub. → Every PRD success criterion has a measured value
-      and ✓; any ✗ has a reason you accept.
+      and ✓; any ✗ has a reason you accept. No row says "not checked" any more; row 2a needs your answer to OQ-52 and row 3
+      the one to OQ-50.
 - [ ] 13. Open the GitHub release page of the tested version. → Six `kanished` binaries (Windows,
       macOS, Linux × amd64/arm64), `SHA256SUMS`, `LICENSE`, `THIRD-PARTY-NOTICES`, and notes that
       match the CHANGELOG section; no attribution text anywhere.
@@ -535,11 +562,16 @@ OWNER box.
       enabled in the repository settings.
 - [ ] 16. Read the README as a stranger. → Deploy, configuration, backups, updating, public
       instance note and AI agent setup are all there and match what you did in items 1–9.
-- [ ] 17. In `docker-compose.yml` set `KANISHED_METRICS_ADDR: ":9090"` and add
-      `"127.0.0.1:9090:9090"` to `ports`; then `curl -s 127.0.0.1:9090/metrics` on the
+- [ ] 16a. On the VPS run the block of README "Backups", change a card, then run the block of "Restore a backup" with a wrong
+      name, and after that with the right one. → `saved kanished-….tgz`; with the wrong name `NOT restored`, and `docker compose
+      start kanished` brings the board back with your change; with the right one `restored`, and the board is as it was at
+      the backup. Then delete the data from before, as the README says.
+- [ ] 17. In `docker-compose.yml`, in the service `kanished`, set `KANISHED_METRICS_ADDR: ":9090"` and add
+      `ports: ["127.0.0.1:9090:9090"]`. The Caddy example has no `ports` there yet; this address answers only on the
+      server itself. Run `docker compose up -d`, then `curl -s 127.0.0.1:9090/metrics` on the
       VPS. → Room count and request counters; no room ids, tokens or IP addresses. From another
       machine port 9090 does not answer, and `https://<your host>/metrics` is 404. Without the
-      setting nothing answers on 9090.
+      setting nothing answers on 9090. Undo both changes at the end.
 
 ---
 
@@ -559,11 +591,14 @@ measures:
   `get_board`, 20 % `get_card`, 10 % `move_card`, round-robin over the rooms. A call that finds 64 calls open
   is late and is not sent.
 - **SSE delivery**, at the same time: in five of the rooms one change per second and four open streams. The time
-  runs from sending the change until a stream shows it.
+  runs from sending the change until a stream shows it. A change whose answer is an error or gets lost counts as an
+  error, also when the streams showed it.
 - **Bridge**, after that: one `kanished mcp` for each room with four callers, each as fast as the answers come.
 
 Only errors, late calls, the snapshot and the delivery are judged. The exit code is 0 when all of them pass, 1 when one
-does not and 2 when the test could not run; when only the bridge could not, the table of the rest is still there. The speed of `/mcp` and
+does not and 2 when the test could not run; when only the bridge could not, the table of the rest is still there. A small
+run, with one room or with fewer than about 250 cards in each, cannot check the snapshot: a line under the table says so, and
+the exit code does not count it. The speed of `/mcp` and
 of the bridge has no fixed target yet: it is set by the owner (OQ-50). Nothing of a room is kept in memory between
 two calls (FR-TOKEN-04), so every call reads, decrypts and checks the whole board again.
 
@@ -658,7 +693,7 @@ results on the VPS come with the v1.0 milestone (§5).
 | 2c | Container start | < 1 s | `scripts/measure.sh` (median of 5) | 129 ms (127 to 164) until the first `/healthz`, without the work of Docker | not checked in Docker |
 | 3 | MCP throughput / p95 | the owner's (OQ-50) | `kanished-load`, 1 processor / 1 GB, §6.1 | 60/s offered: p95 15.8 to 170.3 ms, 1 error in 14,400 calls; at most 65/s | not checked: waits for the owner's target (OQ-50) |
 | 4 | No plaintext on disk | no match | C4, the search after every browser run, `TestNoPlaintextOnDisk`, `TestNoPlaintextAndNoSecrets` | no match | ✓ |
-| 5 | Change visible to others | < 1 s | C5 + `kanished-load` (SSE) | C5 (3 runs): at most 30 ms from the key press, 12 ms from the server's answer; under the load of §6.1 at most 356 ms | ✓ |
+| 5 | Change visible to others | < 1 s | C5 + `kanished-load` (SSE) | C5 (3 runs): at most 30 ms from the key press, 12 ms from the server's answer; under the load of §6.1 at most 118 ms in its four runs, and at most 839 ms in all runs of that day | ✓ |
 | 6 | Burn / expiry → room not found | file gone, 404 | C6 + `TestSweepOnce`, `TestRunSweeps`, `TestDeleteRoomThenEveryEndpoint404` | 3 files before, 0 after; three links and a token: `404 room_not_found`, after a burn and after 31 days without use | ✓ |
 | 7 | No crash on bad input, full disk, limits | clear errors | a data folder of 2 MB + fuzz, limit and full-disk tests | `507 storage_full` after 23 changes, all 23 still readable, no panic; 111 Go tests pass | ✓; in a container: not checked |
 | 8 | Deploy in < 10 min | < 10 min | README "Deploy on a VPS", `scripts/test-proxies.sh` | — | not checked: needs Docker, a server and a person |
@@ -679,16 +714,17 @@ about 15.6 MB. `measure.sh` prints both numbers.
 **2b, the memory.** The server itself needs 7 to 9 MiB. The rest is the program file, which the system can drop at any time.
 Docker counts it for the container that reads it first, about 14 MiB, and that is the normal case after a reboot. For the
 higher number the file was taken out of memory before the start, and in most runs the health check of the image ran too:
-21.0 to 24.1 MiB in eight starts, with one room or after three page loads. `measure.sh` cannot show it: it has read the file
-before, so it always gives the lower number, and says so under its table. `docker stats` on a server can show either.
+21.0 to 24.1 MiB in eight starts, with one room or after three page loads. `measure.sh` cannot read it from Docker: it has
+read the file before, so Docker shows the lower number. It adds the size of all files of the image to that number, prints
+both, and judges the sum, which is a little more than the real one. `docker stats` on a server can show either.
 
 **4, the search.** C4 puts one random word into the name of a room, a person, a card, a description and a comment, and
 searches every file of the data folder while the server runs. After every browser run `web/e2e/global-teardown.ts` searches
 the data folder and the server's log for the word of all the other tests, and for all keys and secrets.
 
 **5, the time.** Ten changes, two receivers. The criterion is about the time from the key press; other work on the machine can
-make a single one slow, so the test fails when the median is 1 s or more. From the moment the server has answered the
-person who made the change, every one of the 20 values has to be below 1 s.
+make a single change slow, so the test allows this for one of the ten and fails when a second one needs 1 s or more to reach
+both. From the moment the server has answered the person who made the change, every one of the 20 values has to be below 1 s.
 
 **6, the expiry.** With the real program: the last use of a room was set back by 31 days in its file. The two waits of the
 server were shortened for this from 1 hour and 10 minutes to seconds: a server deletes nothing for its age in its first

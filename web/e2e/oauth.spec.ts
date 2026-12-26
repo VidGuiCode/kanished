@@ -24,7 +24,7 @@ async function answers(page: Page, pattern: string): Promise<URL[]> {
   const got: URL[] = [];
   await page.context().route(pattern, (route) => {
     got.push(new URL(route.request().url()));
-    return route.fulfill({ contentType: "text/html", body: "<h1>The AI app</h1>" });
+    return route.fulfill({ contentType: "text/html", body: "<!DOCTYPE html><h1>The AI app</h1>" });
   });
   return got;
 }
@@ -67,7 +67,9 @@ test.describe("An AI app signs in (P3-08c)", () => {
     test.setTimeout(60_000);
     const sent = collectRequests(page);
     const errors: string[] = [];
-    page.on("console", (m) => (m.type() === "error" || m.type() === "warning" ? errors.push(m.text()) : undefined));
+    // Two notes that WebKit writes about any such page are no fault of it.
+    const note = /is not cross-origin isolated because|has active WebKit quirks/;
+    page.on("console", (m) => ((m.type() === "error" || m.type() === "warning") && !note.test(m.text()) ? errors.push(m.text()) : undefined));
     const alpha = `Alpha ${mark()}`;
     const beta = `Beta ${mark()}`;
     await createRoom(page, { roomName: alpha });
@@ -164,12 +166,14 @@ test.describe("An AI app signs in (P3-08c)", () => {
     for (const back of got) expect(requests.filter((u) => u.startsWith(baseUrl())).join("\n")).not.toContain(back.searchParams.get("code"));
     expect(errors).toEqual([]);
 
-    // Clean up: the app has no access when the test ends.
-    await page.goto(boardUrl);
-    await roomMenu(page, "tokens");
-    await page.locator(".ai-disconnect").click();
-    await page.locator(".dialog .dialog-confirm").click();
-    await expect(page.locator(".ai-app")).toHaveCount(0, { timeout: T });
+    // Clean up: the app has no access when the test ends. In a new tab, because Playwright stops with an error of its
+    // own when WebKit goes on from the page of the app here.
+    const last = await page.context().newPage();
+    await last.goto(boardUrl);
+    await roomMenu(last, "tokens");
+    await last.locator(".ai-disconnect").click();
+    await last.locator(".dialog .dialog-confirm").click();
+    await expect(last.locator(".ai-app")).toHaveCount(0, { timeout: T });
     expect((await call(second, "tools/list")).status).toBe(401);
   });
 

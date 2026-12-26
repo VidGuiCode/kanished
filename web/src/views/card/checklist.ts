@@ -180,8 +180,8 @@ function renderItem(ctx: CardSectionContext, item: ChecklistItem, index: number,
         more,
         [
           { label: "Edit", icon: "pencil", className: "checklist-menu-edit", onSelect: () => editor.open(ctx, item.itemId) },
-          { label: "Move up", icon: "up", className: "checklist-menu-up", disabled: index === 0, onSelect: () => move(-1) },
-          { label: "Move down", icon: "down", className: "checklist-menu-down", disabled: index === items.length - 1, onSelect: () => move(1) },
+          { label: "Move up", icon: "up", disabled: index === 0, onSelect: () => move(-1) },
+          { label: "Move down", icon: "down", disabled: index === items.length - 1, onSelect: () => move(1) },
           { label: "Delete", icon: "trash", className: "checklist-menu-delete", danger: true, separator: true, onSelect: remove },
         ],
         // The menu lies on the drawer's glass: it is a solid surface, not glass on glass.

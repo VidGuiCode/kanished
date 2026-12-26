@@ -21,7 +21,7 @@ async function viewLinks(browser: Browser): Promise<string[]> {
 }
 
 test("links that are opened at the same moment in several tabs: no board is lost", async ({ browser }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(180_000); // Firefox needs 1 to 2 minutes for it
   const links = await viewLinks(browser);
   for (let round = 1; round <= ROUNDS; round++) {
     const ctx = await browser.newContext(); // a browser that knows no board

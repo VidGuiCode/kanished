@@ -280,11 +280,11 @@ export function renderBoardHeader(
     const now = filters.sort();
     openMenu(
       phoneButton,
-      (Object.keys(SORT_LABELS) as CardSort[]).map((value) => ({
-        label: SORT_LABELS[value],
+      Object.entries(SORT_LABELS).map(([value, label]) => ({
+        label,
         checked: value === now,
         radio: true,
-        onSelect: () => filters.setSort(value),
+        onSelect: () => filters.setSort(value as CardSort),
       })),
       {
         label: "Sort cards",
@@ -315,8 +315,7 @@ export function renderBoardHeader(
     const help = ownerKey?.unkept() ? NOT_KEPT : OWNER_KEY_HELP;
     chipHelp.textContent = `. ${help}`;
     chipOpen.title = help;
-    chip.hidden = !remind;
-    phoneDot.hidden = !remind;
+    chip.hidden = phoneDot.hidden = !remind;
     // The dot alone says nothing to a screen reader: the button's name says it in words.
     phoneButton.setAttribute("aria-label", remind ? "Menu. Owner key not saved." : "Menu");
     renderBack();

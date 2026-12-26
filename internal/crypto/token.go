@@ -114,5 +114,5 @@ func (t Token) String() string {
 	return "kan_" + t.Kind + "_" + B64U(b)
 }
 
-// LogValue keeps the value out of every log line (AGENTS.md hard rule 10).
+// LogValue keeps the value out of every log line.
 func (t Token) LogValue() slog.Value { return slog.StringValue("[redacted]") }

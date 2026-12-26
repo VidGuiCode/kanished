@@ -137,8 +137,9 @@ delete the room.
 - **A personal code is as strong as all your links together.** Whoever has it can open every board in the list, and
   nobody can restore a lost one. A new code stops the old one, but not the links that somebody already took from the
   list. In that case make the new code first, then move the boards to fresh rooms.
-- **The browser remembers** links, keys, the personal code and the names of the boards without encryption, so that you
-  get back in. It does not store the cards. Whoever can use your browser profile can open your boards.
+- **The browser remembers** links, keys, the personal code, the secrets of your AI connections (not the tokens that the AI apps
+  got), your name on each board and the names of the boards without encryption, so that you get back in. It does not store
+  the cards. Whoever can use your browser profile can open your boards.
 
 ## Editors are trusted
 
@@ -179,8 +180,8 @@ that an agent does so**.
   stay for as long as their own timers let them. So keep the owner link of a board that matters in a second place too.
 - When a file cannot be deleted, the room is gone for everybody at once, and the server tries again every minute. If that
   never works, the room is there again after the next start.
-- **Not deleted:** your backups, which still hold the encrypted room; exports and copies that people made; and the room id
-  in the logs. The file is deleted, not overwritten, so its encrypted data can stay on the disk for a while.
+- **Not deleted:** your backups and the data that a restore put aside, which still hold the encrypted room; exports and copies
+  that people made; and the room id in the logs. The file is deleted, not overwritten, so its encrypted data can stay on the disk for a while.
 - **Deleting a card** takes it off the board. The encrypted changes about it stay in the room's file until the server
   clears old changes: after some 2,000 further changes, and after a week at the earliest. Until then whoever has a link
   of the room could still read them.
@@ -257,7 +258,7 @@ Checked on 2026-12-26. The tests are in `internal/server` unless a file is named
 | H17 | AI apps that register | At most 5 return addresses with 2 000 characters together, https or an app on the person's own device. The server stores nothing | `TestOAuthRegisterCaps`, `TestRegisterRateLimited`, `TestRegisterStoresNothing` |
 | H18 | Methods | 405 for a method that an address does not take. No answer allows other websites to read it (CORS) | `TestMethodNotAllowed`, `TestMCPMethods`, `TestOAuthOtherAddresses`, `TestStreamHead` |
 | H19 | Connections to the outside | The server makes none. Only the bridge, the load test and the health check of the container connect to a server | `scripts/check.sh` "rules" |
-| H20 | Container | Nothing in the image but the program, the list of certificate authorities and an empty data folder: no shell. No root, read-only, no extra rights. Checked in the files, not in a running container | `TestDeploymentFiles` in `internal/config` |
+| H20 | Container | Nothing in the image but the program, the licence texts, the list of certificate authorities and an empty data folder: no shell. No root, read-only, no extra rights. Checked in the files, not in a running container | `TestDeploymentFiles` in `internal/config` |
 | H21 | Dependencies | All licences in the program fit MIT, and the web app has no dependencies: [list](#dependencies) | govulncheck in `scripts/check.sh` |
 | H22 | Random numbers | Only from the system's secure source, in Go and in the browser. The load test is the one exception | `scripts/check.sh` "rules" |
 | H23 | Text that becomes code | The web app never builds a page from text (`innerHTML` and the like) | `scripts/check.sh` "rules", ESLint |

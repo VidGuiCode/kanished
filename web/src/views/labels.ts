@@ -13,7 +13,7 @@ import { confirmDialog, promptDialog } from "../ui/dialog";
 import { h, textButton } from "../ui/dom";
 import { onEnter } from "../ui/keys";
 import { fieldError } from "../ui/field-error";
-import { byFocusKey } from "../ui/focus-keep";
+import { byFocusKey, nothingFocused } from "../ui/focus-keep";
 import { renderLabelChip } from "../ui/label-chip";
 import { hasTouchKeyboard } from "../ui/media";
 import { capital, countWords } from "../ui/text";
@@ -89,7 +89,7 @@ export function renderLabelManager(session: RoomSession, o: { onClose: () => voi
               void session.send(T_LABEL_DELETED, { labelId: l.labelId }).then((res) => {
                 error(res.ok ? "" : res.message);
                 // The row took its button, and with it the focus, away.
-                if (sp.panel.isConnected && document.activeElement === document.body) sp.panel.querySelector<HTMLElement>(".labels-close")?.focus();
+                if (nothingFocused()) sp.panel.querySelector<HTMLElement>(".labels-close")?.focus();
               });
             });
           };
@@ -160,14 +160,14 @@ function colourDots(o: {
       name: o.group,
       value: c,
       "data-focus-key": `${o.focusKey}:${c}`,
+      "aria-label": capital(c),
+      title: capital(c),
     });
     radio.checked = c === o.current;
     radio.addEventListener("change", () => {
       chosen.textContent = capital(c);
       o.onPick(c);
     });
-    radio.setAttribute("aria-label", capital(c));
-    radio.setAttribute("title", capital(c));
     // The label is the target (44 px on a touch screen), the dot in it is what one sees.
     radios.append(h("label", "label-swatch", radio, h("span", `label-dot swatch-${c}`)));
   }

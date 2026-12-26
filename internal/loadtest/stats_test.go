@@ -78,8 +78,13 @@ func TestResultPass(t *testing.T) {
 	}
 	r := good()
 	r.Bridge, r.Config.Program, r.Agent = Summary{}, "", AgentRoom{Snapshot: SnapshotNotDue}
-	if !r.Pass() || strings.Contains(r.Markdown(), "bridge") || strings.Contains(r.Markdown(), "snapshot") {
+	if !r.Pass() || strings.Contains(r.Markdown(), "bridge") || strings.Contains(r.Markdown(), "| snapshot") || strings.Contains(r.Markdown(), "| room without") {
 		t.Errorf("without a bridge and a room for the snapshot:\n%s", r.Markdown())
+	}
+	// What is not judged is said.
+	const notChecked = "\nNot checked: that the server writes a snapshot. It needs at least 2 rooms with 500 events in each, about 250 cards.\n"
+	if small, full := r.Markdown(), good().Markdown(); !strings.Contains(small, notChecked) || strings.Contains(full, "Not checked") {
+		t.Errorf("the line about the snapshot:\n%s\n%s", small, full)
 	}
 }
 

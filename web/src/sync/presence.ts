@@ -28,16 +28,14 @@ const isPayload = shape<PresencePayload>({ v: oneOf(1), memberId: validShortId, 
 // decodePresence opens a presence blob and checks its shape. Any decrypt, parse or shape error
 // yields null — the caller ignores the message (presence is best effort).
 export async function decodePresence(key: CryptoKey, roomId: string, blob: string): Promise<PresencePayload | null> {
-  let raw: unknown;
   try {
-    const bytes = await open(key, roomId, "presence", blob);
-    raw = JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+    const raw: unknown = JSON.parse(new TextDecoder().decode(await open(key, roomId, "presence", blob)));
+    if (!isPayload(raw)) return null;
+    const name = trimAscii(raw.name);
+    return codePoints(name) > MAX_NAME ? null : { v: 1, memberId: raw.memberId, name, at: raw.at };
   } catch {
     return null;
   }
-  if (!isPayload(raw)) return null;
-  const name = trimAscii(raw.name);
-  return codePoints(name) > MAX_NAME ? null : { v: 1, memberId: raw.memberId, name, at: raw.at };
 }
 
 export interface OnlineEntry {
@@ -73,7 +71,7 @@ export class OnlineList {
     const existing = this.#entries.get(p.memberId);
     if (existing?.self) return false;
     this.#entries.set(p.memberId, { memberId: p.memberId, name: p.name, lastSeen: now, self: false });
-    return existing === undefined;
+    return !existing;
   }
 
   // setSelf always lists this device, whatever its last message was.
@@ -149,27 +147,17 @@ export class PresenceSender {
     this.#answer = undefined;
   }
 
+  // onVisibility is what both timers do too. A tab that opened in the background sent its first post only.
   readonly #onVisibility = (): void => {
     if (this.#doc.visibilityState === "visible") this.#sendNow();
     else this.#clear();
   };
 
-  // sendIfVisible is what both timers do. A tab that opened in the background sent its first post only.
-  readonly #sendIfVisible = (): void => {
-    if (this.#doc.visibilityState === "visible") this.#sendNow();
-  };
-
   #sendNow(): void {
     this.#clear();
-    this.#timer = setTimeout(this.#sendIfVisible, this.#o.intervalMs ?? DEFAULT_INTERVAL_MS);
+    this.#timer = setTimeout(this.#onVisibility, this.#o.intervalMs ?? DEFAULT_INTERVAL_MS);
     this.#last = Date.now();
-    void (async () => {
-      try {
-        await this.#o.post(await this.#o.build());
-      } catch {
-        // best effort: the next tick tries again
-      }
-    })();
+    this.#o.build().then(this.#o.post).catch(() => undefined); // best effort: the next tick tries again
   }
 
   // postNow sends one blob at once, outside the interval: the member id or name just became known,
@@ -183,6 +171,6 @@ export class PresenceSender {
   answer(people: number): void {
     if (!this.#started || this.#answer !== undefined) return;
     const wait = Math.max(this.#last + people * SHARE_MS - Date.now(), 250 + cryptoRandom() * 150 * people);
-    this.#answer = setTimeout(this.#sendIfVisible, wait);
+    this.#answer = setTimeout(this.#onVisibility, wait);
   }
 }

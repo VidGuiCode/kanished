@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Per-task verification (AGENTS.md §8): the full quality checks in scripts/check.sh. On success it records a hash of the exact
+# Per-task verification: the full quality checks in scripts/check.sh. On success it records a hash of the exact
 # files it built (every non-ignored file in the working tree, committed or not) in the repository's
 # shared git dir, so the pre-merge hook (scripts/pre-merge.sh) can skip building the same code again.
 # Extra arguments are appended to VERIFY_CMD.

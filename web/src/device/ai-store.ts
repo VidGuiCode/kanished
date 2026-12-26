@@ -58,7 +58,7 @@ export function readAiStore(): AiStore {
   const x = tryJson(orThrow("browser_storage", () => localStorage.getItem(KEY)) ?? "");
   if (!isObject(x)) return { v: 1, ai: [], known: {}, steps: [] };
   if (x.v !== 1 || !isKnown(x.known) || !areSteps(x.steps)) throw new DeviceError("list_newer");
-  return { ...x, v: 1, ai: orThrow("list_newer", () => checkMyBoards({ ...EMPTY, ai: x.ai })).ai, known: x.known, steps: x.steps };
+  return { ...x, ai: orThrow("list_newer", () => checkMyBoards({ ...EMPTY, ai: x.ai })).ai } as AiStore;
 }
 
 const token = { r: validRoomId, t: validShortId, n: isStr };

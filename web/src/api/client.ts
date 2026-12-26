@@ -142,6 +142,9 @@ export type ApiClientOpts = {
   timeoutMs?: number;
 };
 
+// isNotFound says that the server itself does not know what the request was about. A page of a proxy does not say it.
+export const isNotFound = (err: unknown): boolean => err instanceof ApiError && err.status === 404 && err.code === "not_found";
+
 // isUnclear says that the answer to a request does not tell whether the server did it.
 export const isUnclear = (err: unknown): boolean =>
   !(err instanceof ApiError) || err.status === 0 || ["bad_response", "internal"].includes(err.code);

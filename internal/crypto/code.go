@@ -106,5 +106,5 @@ func (c Code) Auth() ([]byte, error) { return derive32(c[:], codeSalt, codeInfoA
 // ListKey derives the key of the person's list of boards.
 func (c Code) ListKey() (Key, error) { return deriveKey(c[:], codeSalt, codeInfoKey) }
 
-// LogValue keeps the value out of every log line (AGENTS.md hard rule 10).
+// LogValue keeps the value out of every log line.
 func (c Code) LogValue() slog.Value { return slog.StringValue("[redacted]") }

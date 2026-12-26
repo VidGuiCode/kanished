@@ -34,7 +34,7 @@ type Board struct {
 	Name    string
 }
 
-// LogValue keeps the value out of every log line (AGENTS.md hard rule 10).
+// LogValue keeps the value out of every log line.
 func (b Board) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 // List is the list of an AI connection, in the order it was written.
@@ -42,7 +42,7 @@ type List struct {
 	Boards []Board
 }
 
-// LogValue keeps the value out of every log line (AGENTS.md hard rule 10).
+// LogValue keeps the value out of every log line.
 func (l List) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 // Wipe zeroes every key and secret of the list. A call does it when it is done with the list.

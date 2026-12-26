@@ -87,5 +87,5 @@ func validShortID(s string) bool {
 	return true
 }
 
-// LogValue keeps the value out of every log line (AGENTS.md hard rule 10).
+// LogValue keeps the value out of every log line.
 func (k Key) LogValue() slog.Value { return slog.StringValue("[redacted]") }

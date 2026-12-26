@@ -58,7 +58,7 @@ func (t AIToken) Hash() string { return HashSecret(t[:]) }
 // WrapKey derives W, the key that opens the wrapped list key.
 func (t AIToken) WrapKey() (Key, error) { return deriveKey(t[:], aiSalt, aiInfoWrap) }
 
-// LogValue keeps the value out of every log line (AGENTS.md hard rule 10).
+// LogValue keeps the value out of every log line.
 func (t AIToken) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 // ManageSecret is the manage secret X of an AI connection (PROTOCOL.md §9.2). Only browsers hold it.
@@ -70,7 +70,7 @@ func (x ManageSecret) Auth() ([]byte, error) { return derive32(x[:], aiSalt, aiI
 // OwnerKey derives M, the key that opens the owner's copy of the list key.
 func (x ManageSecret) OwnerKey() (Key, error) { return deriveKey(x[:], aiSalt, aiInfoOwner) }
 
-// LogValue keeps the value out of every log line (AGENTS.md hard rule 10).
+// LogValue keeps the value out of every log line.
 func (x ManageSecret) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 // ValidConnectionID reports whether s is the id of an AI connection: 16 bytes in base64url, the

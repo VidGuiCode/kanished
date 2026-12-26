@@ -18,7 +18,7 @@ import (
 const maxSnapshotText = 8 * 1024 * 1024
 
 // errSnapshot is the error of a refused snapshot. The reason is a fixed text: it never holds a
-// value of the snapshot (AGENTS.md rule 10).
+// value of the snapshot, which is decrypted content.
 func errSnapshot(reason string) error {
 	return fmt.Errorf("state: %s", reason)
 }

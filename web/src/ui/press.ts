@@ -16,7 +16,11 @@ listen<PointerEvent>(
   },
   true,
 );
-listen(window, "pointerup pointercancel contextmenu blur", over, true);
+listen(window, "pointerup pointercancel contextmenu keydown", over, true); // a key: a release the page did not hear of
+listen(window, "blur", over); // of the window itself: in the capture phase every field that loses the focus counts
+
+// isPressed reports whether a button or a finger is down.
+export const isPressed = (): boolean => down;
 
 // The page does not hear of every release (the open list of a select can take it).
 const LONGEST_MS = 2000;

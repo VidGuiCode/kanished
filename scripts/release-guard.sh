@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Stops a release that must not happen. The release workflow runs it first, and again right before it pushes the image:
+# Stops a release that must not happen. The release workflow runs it first, right before it pushes the image and
+# right before it makes the GitHub release:
 #   - the commit that is checked out must be on main of origin (needs the full history),
 #   - the tag on origin must still point to this commit,
 #   - the version must not have a published release: what people downloaded never changes.

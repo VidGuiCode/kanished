@@ -1515,6 +1515,99 @@ describe("a typed date is saved once, when the person is done with it", () => {
   });
 });
 
+// Safari brings only the line of the cursor into view, and the field stays half under the row at the lower edge.
+describe("a text box that takes the focus is whole in view", () => {
+  const proto = HTMLElement.prototype as unknown as { scrollIntoViewIfNeeded?: () => void };
+  afterEach(() => {
+    (document.querySelector(".card-panel-close") as HTMLElement | null)?.click();
+    delete proto.scrollIntoViewIfNeeded;
+    document.body.replaceChildren();
+  });
+
+  it("with the keyboard, but not under a press, and a rebuild gives the panel its place back after it", () => {
+    const { session, returnFocus } = setup();
+    openCardPanel(session, "card1", { returnFocus });
+    const panel = document.querySelector(".card-panel") as HTMLElement;
+    const shown: string[] = [];
+    proto.scrollIntoViewIfNeeded = function (this: HTMLElement) {
+      shown.push(this.className);
+      panel.scrollTop = 500;
+    };
+    const comment = (): HTMLElement => panel.querySelector(".comment-add-input") as HTMLElement;
+    const close = panel.querySelector(".card-panel-close") as HTMLElement;
+    comment().focus();
+    expect([shown, panel.scrollTop]).toEqual([["comment-add-input"], 500]);
+    close.focus();
+    comment().dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+    comment().focus();
+    comment().dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0 }));
+    expect(shown).toHaveLength(1);
+
+    close.focus();
+    comment().focus();
+    expect(shown).toHaveLength(2);
+    panel.scrollTop = 30;
+    session.notify();
+    expect(document.activeElement).toBe(comment());
+    expect(panel.scrollTop).toBe(30);
+  });
+
+  // The browser sends focusin again to the field that has the focus when the person comes back to the window.
+  it("not again when the window gets the focus back, also after a rebuild meanwhile", () => {
+    const { session, returnFocus } = setup();
+    openCardPanel(session, "card1", { returnFocus });
+    const scroll = vi.fn();
+    proto.scrollIntoViewIfNeeded = scroll;
+    const comment = (): HTMLElement => document.querySelector(".comment-add-input") as HTMLElement;
+    comment().focus();
+    expect(scroll).toHaveBeenCalledTimes(1);
+    comment().dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    session.notify();
+    comment().dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    expect(scroll).toHaveBeenCalledTimes(1);
+  });
+
+  it("not when the connection comes back and the box gets the focus again", () => {
+    const { session, returnFocus } = setup();
+    openCardPanel(session, "card1", { returnFocus });
+    const scroll = vi.fn();
+    proto.scrollIntoViewIfNeeded = scroll;
+    const comment = (): HTMLElement => document.querySelector(".comment-add-input") as HTMLElement;
+    comment().focus();
+    for (const status of ["offline", "online"] as const) {
+      (session as unknown as { status: string }).status = status;
+      session.notify({ kind: "status", status });
+      expect(document.activeElement === comment()).toBe(status === "online");
+    }
+    expect(scroll).toHaveBeenCalledTimes(1);
+  });
+
+  // A finger that taps has gone up by the time of the focus: a button that moves then gets no click.
+  it("not for a button or a tick; an editor that opens is shown, also where the button did not have the focus", async () => {
+    const { session, returnFocus } = setup();
+    openCardPanel(session, "card1", { returnFocus });
+    const panel = document.querySelector(".card-panel") as HTMLElement;
+    const shown: string[] = [];
+    proto.scrollIntoViewIfNeeded = function (this: HTMLElement) {
+      shown.push(this.className);
+    };
+    for (const el of panel.querySelectorAll<HTMLElement>("button, input")) el.focus();
+    expect(shown).toEqual([]);
+    (document.activeElement as HTMLElement).blur();
+    (panel.querySelector(".card-panel-edit-desc, .card-panel-add-desc") as HTMLElement).click();
+    await Promise.resolve();
+    expect(shown).toEqual(["card-panel-desc-input"]);
+  });
+
+  it("works in a browser that does not know the call", () => {
+    const { session, returnFocus } = setup();
+    openCardPanel(session, "card1", { returnFocus });
+    const comment = document.querySelector(".comment-add-input") as HTMLElement;
+    comment.focus();
+    expect(document.activeElement).toBe(comment);
+  });
+});
+
 describe("the panel waits for a conversion and for a press", () => {
   afterEach(() => {
     vi.useRealTimers();

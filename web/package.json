@@ -11,7 +11,8 @@
     "build": "node build.mjs",
     "order": "node order.mjs",
     "check": "npm run typecheck && npm run lint && npm run test && npm run build",
-    "e2e": "playwright test"
+    "e2e": "playwright test",
+    "e2e:browsers": "playwright test -c playwright.browsers.config.ts --project=firefox && playwright test -c playwright.browsers.config.ts --project=webkit && playwright test -c playwright.browsers.config.ts --project=iphone"
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.1",

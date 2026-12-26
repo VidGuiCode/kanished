@@ -24,6 +24,7 @@ import type { IconName } from "../ui/icon";
 import { isTopPanel } from "../ui/panels";
 import { byFocusKey, captureFocus, captureScroll, isRebuilding, nothingFocused, rebuilding, refocus, restoreFocus } from "../ui/focus-keep";
 import { onEnter, onEscape } from "../ui/keys";
+import { isPressed } from "../ui/press";
 import { renderHold } from "../ui/render-hold";
 import { renderOfflineBanner } from "../ui/states";
 import { checkText } from "../ui/text";
@@ -401,11 +402,13 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
     }
 
     // Give the panel its scroll position and the field being edited its focus, caret and scroll
-    // back (P2-FIX-04a).
+    // back (P2-FIX-04a). In this order: Safari moves the card when the position comes after the focus.
     scrollBack();
-    restoreFocus(panel, snap);
-    // An editor that just closed hands the focus to the button that opened it (P2-FIX-31).
-    applyPendingFocus(panel);
+    rebuilding(() => {
+      restoreFocus(panel, snap);
+      // An editor that just closed hands the focus to the button that opened it (P2-FIX-31).
+      applyPendingFocus(panel);
+    });
     // The control that had the focus is gone: the focus stays in the panel.
     if (snap && nothingFocused()) {
       closeBtn.focus({ preventScroll: true });
@@ -413,6 +416,17 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
     }
   };
 
+  // For the focus in a text box Safari brings only the line of the cursor into view, and the rest of the box
+  // stays under the row at the lower edge. A press and a rebuild keep the place. Only a text box: a tap gives the
+  // focus after the finger went up, and a button that moves then gets no click. Not for the box that has the focus
+  // already: the browser sends the event again when the person comes back to the window.
+  let focused: string | undefined;
+  panel.addEventListener("focusin", (ev) => {
+    const el = ev.target as HTMLElement & { scrollIntoViewIfNeeded?: () => void };
+    const key = el.dataset.focusKey;
+    if (key !== focused && !isPressed() && !isRebuilding() && el.localName === "textarea") el.scrollIntoViewIfNeeded?.();
+    focused = key;
+  });
   const hold = renderHold(panel, () => render(), { press: true });
   const unsub = session.subscribe((e) => {
     // "status" too: the panel hides its edit controls offline and shows them again on reconnect,

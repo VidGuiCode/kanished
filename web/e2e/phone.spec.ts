@@ -1,7 +1,7 @@
 // phone.spec.ts (P2-03, phone project only): at 360 px the start page with the device list and the
 // freshly created board fit without horizontal page scroll, the board scrolls horizontally, and
 // the card panel covers the viewport. The last block checks the dark theme at this size (P2-19a).
-import type { CDPSession, Locator, Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
 import { newId } from "../src/crypto/secrets";
 import {
@@ -15,7 +15,9 @@ import {
   expectOneSidePanelPerPair,
   expectOnTop,
   labelMenu,
+  largeText,
   mark,
+  movedByFocus,
   onLayer,
   openAndJoin,
   openBoard,
@@ -412,29 +414,47 @@ test.describe("phone touch layout (P2-19b)", () => {
   });
 });
 
-// Touch drag through the Chrome DevTools Protocol (P2-FIX-19): Input.dispatchTouchEvent goes through
-// the browser's real touch pipeline, so the page sees touch events and pointer events with
-// pointerType "touch", the 300 ms long press and the non-passive touchmove listener included.
+// A finger. In Chromium it goes through the DevTools protocol (P2-FIX-19) and the browser's real touch pipeline, so
+// the page sees touch events and pointer events with pointerType "touch", the 300 ms long press and the non-passive
+// touchmove listener included. WebKit has no such way: the page gets the pointer events that it would send. They
+// scroll nothing, so there these tests say nothing about a scroll that comes in the way.
 type Point = { x: number; y: number };
+type Touch = "pointerdown" | "pointermove" | "pointerup";
+type Finger = (type: Touch, p: Point) => Promise<void>;
 
-async function touch(cdp: CDPSession, type: "touchStart" | "touchMove" | "touchEnd", p: Point): Promise<void> {
-  await cdp.send("Input.dispatchTouchEvent", {
-    type,
-    touchPoints: type === "touchEnd" ? [] : [{ x: Math.round(p.x), y: Math.round(p.y), id: 1 }],
-  });
+async function finger(page: Page): Promise<Finger> {
+  if (page.context().browser()?.browserType().name() === "chromium") {
+    const cdp = await page.context().newCDPSession(page);
+    const names = { pointerdown: "touchStart", pointermove: "touchMove", pointerup: "touchEnd" } as const;
+    return async (type, p) => {
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: names[type],
+        touchPoints: type === "pointerup" ? [] : [{ x: Math.round(p.x), y: Math.round(p.y), id: 1 }],
+      });
+    };
+  }
+  return (type, p) =>
+    page.evaluate(([name, { x, y }]) => {
+      const w = window as unknown as { touched?: Element | null };
+      if (name === "pointerdown" || !w.touched?.isConnected) w.touched = document.elementFromPoint(x, y);
+      w.touched?.dispatchEvent(new PointerEvent(name, {
+        bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y,
+        pointerId: 7, pointerType: "touch", isPrimary: true, button: name === "pointermove" ? -1 : 0, buttons: name === "pointerup" ? 0 : 1,
+      }));
+    }, [type, p] as const);
 }
 
 // longPressTo presses the centre of `from` for 500 ms (the drag starts after 300 ms), then moves the
 // finger to `to` in small steps, like a finger does. The finger stays down.
-async function longPressTo(page: Page, cdp: CDPSession, from: Locator, to: Point): Promise<void> {
+async function longPressTo(page: Page, touch: Finger, from: Locator, to: Point): Promise<void> {
   const box = await boxOf(from);
   const start = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-  await touch(cdp, "touchStart", start);
+  await touch("pointerdown", start);
   await page.waitForTimeout(500);
   await expect(from).toHaveClass(/dragging/);
   const steps = 12;
   for (let i = 1; i <= steps; i++) {
-    await touch(cdp, "touchMove", {
+    await touch("pointermove", {
       x: start.x + ((to.x - start.x) * i) / steps,
       y: start.y + ((to.y - start.y) * i) / steps,
     });
@@ -463,18 +483,18 @@ test.describe("phone long-press drag (P2-FIX-19)", () => {
       page.locator("section.column", { has: page.locator(".column-title", { hasText: title }) });
     const snapType = (): Promise<string> => board.evaluate((b) => getComputedStyle(b).scrollSnapType);
     expect(await snapType()).toContain("mandatory");
-    const cdp = await page.context().newCDPSession(page);
+    const touch = await finger(page);
 
     // 1. Hold the card near the right edge without moving: the board scrolls (snapping is off while
     //    the drag runs) one column to Doing and waits there; the card drops into Doing.
     const edgeCard = column("To do").locator(".card", { hasText: edge });
     const cardBox = await boxOf(edgeCard);
     const hold = { x: 340, y: cardBox.y + cardBox.height / 2 }; // inside the board's right 40 px
-    await longPressTo(page, cdp, edgeCard, hold);
+    await longPressTo(page, touch, edgeCard, hold);
     expect(await snapType()).toBe("none");
     await expect.poll(() => columnTitleAt(page, hold), { timeout: 5000 }).toBe("Doing");
     expect(await board.evaluate((b) => b.scrollLeft)).toBeGreaterThan(0);
-    await touch(cdp, "touchEnd", hold);
+    await touch("pointerup", hold);
     await expect(column("Doing").locator(".card", { hasText: edge })).toHaveCount(1);
     await expect(column("To do").locator(".card", { hasText: edge })).toHaveCount(0);
     expect(await snapType()).toContain("mandatory"); // snapping is back after the drop
@@ -495,17 +515,17 @@ test.describe("phone long-press drag (P2-FIX-19)", () => {
     const doingTab = page.locator(".column-tab", { hasText: "Doing" });
     const tabBox = await boxOf(doingTab);
     const onTab = { x: tabBox.x + tabBox.width / 2, y: tabBox.y + tabBox.height / 2 };
-    await longPressTo(page, cdp, tabCard, onTab);
+    await longPressTo(page, touch, tabCard, onTab);
     await expect(doingTab).toHaveClass(/drop-target/);
     // The card lies over the tabs: their names are to be seen through it, and only there (P3-FIX-13).
     const seeThrough = (): Promise<number> => page.locator(".drag-ghost").evaluate((el) => Number(getComputedStyle(el).opacity));
     expect(await seeThrough()).toBeLessThan(0.5);
-    await touch(cdp, "touchMove", { x: onTab.x, y: onTab.y + 200 });
+    await touch("pointermove", { x: onTab.x, y: onTab.y + 200 });
     await expect(doingTab).not.toHaveClass(/drop-target/);
     expect(await seeThrough()).toBeGreaterThan(0.9);
-    await touch(cdp, "touchMove", onTab);
+    await touch("pointermove", onTab);
     await expect(doingTab).toHaveClass(/drop-target/);
-    await touch(cdp, "touchEnd", onTab);
+    await touch("pointerup", onTab);
     await expect(column("Doing").locator(".card", { hasText: viaTab })).toHaveCount(1);
     await expect(page.locator(".card-panel")).toHaveCount(0); // the drop opened no card sheet
 
@@ -557,16 +577,16 @@ test.describe("phone long-press drag (P2-FIX-19)", () => {
     await second.click(".dialog-confirm");
     await waitForStoredChanges(second);
 
-    const cdp = await page.context().newCDPSession(page);
+    const touch = await finger(page);
     const mover = page.locator("section.column .card", { hasText: "Mover" });
     const box = await boxOf(mover);
     const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-    await touch(cdp, "touchStart", at);
+    await touch("pointerdown", at);
     await page.evaluate(() => (window as unknown as { open: () => void }).open());
     await expect(page.locator(".board-name")).toContainText("Second"); // the header does not wait
     await expect(mover).toHaveClass(/dragging/);
     await expect(page.locator(".card", { hasText: "Hers" })).toHaveCount(0);
-    await touch(cdp, "touchEnd", at);
+    await touch("pointerup", at);
     await expect(page.locator(".card", { hasText: "Hers" })).toHaveCount(1);
     await other.close();
   });
@@ -581,8 +601,8 @@ test.describe("phone long-press drag (P2-FIX-19)", () => {
     await openAndJoin(second, owner, `Bo ${mark()}`);
     const tab = await boxOf(page.locator(".column-tab", { hasText: "Doing" }));
     const onTab = { x: tab.x + tab.width / 2, y: tab.y + tab.height / 2 };
-    const cdp = await page.context().newCDPSession(page);
-    await longPressTo(page, cdp, page.locator("section.column .card", { hasText: "Mover" }), onTab);
+    const touch = await finger(page);
+    await longPressTo(page, touch, page.locator("section.column .card", { hasText: "Mover" }), onTab);
     await second.locator("section.column").nth(1).locator(".column-menu").click();
     await second.locator(".menu-item", { hasText: "Delete" }).click();
     await expect(second.locator("section.column")).toHaveCount(2);
@@ -591,7 +611,7 @@ test.describe("phone long-press drag (P2-FIX-19)", () => {
     await second.fill("#rename-input", "Second");
     await second.click(".dialog-confirm");
     await expect(page.locator(".board-name")).toContainText("Second");
-    await touch(cdp, "touchEnd", onTab);
+    await touch("pointerup", onTab);
     await expect(page.locator(".toast")).toContainText("That column was deleted.");
     await expect(page.locator("section.column").first().locator(".card", { hasText: "Mover" })).toHaveCount(1);
     await other.close();
@@ -930,7 +950,15 @@ test.describe("the same rules everywhere (P2-FIX-28)", () => {
     }, root);
   }
 
-  test("every side panel, the card sheet and the filter sheet are as wide as the screen", async ({ page }) => {
+  test("every side panel, the card sheet and the filter sheet are as wide as the screen; what takes the focus in a panel stops under its head", async ({ page }) => {
+    // clear reports whether a scroll to an element leaves it below the head of the panel, which stays in view. While
+    // Close has the focus, as in a panel that has just opened, there is no such place.
+    const clear = (panel: string): Promise<boolean> =>
+      page.locator(panel).evaluate((el) => {
+        const head = el.querySelector(".card-panel-top") ?? el.firstElementChild!;
+        (document.activeElement as HTMLElement).blur();
+        return parseFloat(getComputedStyle(el).scrollPaddingTop) >= head.getBoundingClientRect().height;
+      });
     await createRoom(page);
     const panels = [
       { item: "people", panel: ".members-panel", close: ".members-close" },
@@ -943,6 +971,7 @@ test.describe("the same rules everywhere (P2-FIX-28)", () => {
       // Each one is built by the shared frame, so it carries the frame's class.
       await expect(page.locator(`aside.side-panel${p.panel}`), p.item).toBeVisible();
       await expect.poll(() => edges(page, p.panel), p.item).toEqual([0, 360]);
+      expect(await clear(p.panel), p.item).toBe(true);
       await page.click(p.close);
       await expect(page.locator(p.panel)).toHaveCount(0);
     }
@@ -970,6 +999,7 @@ test.describe("the same rules everywhere (P2-FIX-28)", () => {
     await page.locator(".card-open", { hasText: title }).click();
     await expect(page.locator(".card-panel")).toBeVisible();
     await expect.poll(() => edges(page, ".card-panel")).toEqual([0, 360]);
+    expect(await clear(".card-panel")).toBe(true);
     await page.click(".card-panel-close");
     await expect(page.locator(".card-panel")).toHaveCount(0);
 
@@ -1562,14 +1592,14 @@ test.describe("phone card sheet and fields fit (P2-FIX-33)", () => {
 
 test.describe("a card on a phone (P2-FIX-50)", () => {
   // pull moves a finger down from the middle of the sheet's top bar.
-  const pull = async (page: Page, cdp: CDPSession, bar: string, by: number): Promise<void> => {
+  const pull = async (page: Page, touch: Finger, bar: string, by: number): Promise<void> => {
     const b = await boxOf(page.locator(bar));
     const x = b.x + b.width / 2;
     const y = b.y + b.height / 2;
-    await touch(cdp, "touchStart", { x, y });
-    for (let i = 1; i <= 5; i++) await touch(cdp, "touchMove", { x, y: y + (by * i) / 5 });
+    await touch("pointerdown", { x, y });
+    for (let i = 1; i <= 5; i++) await touch("pointermove", { x, y: y + (by * i) / 5 });
     await page.waitForTimeout(150); // the finger rests: a pull, not a flick
-    await touch(cdp, "touchEnd", { x, y: y + by });
+    await touch("pointerup", { x, y: y + by });
   };
 
   test("the top bar moves the card to another column and pulls the sheet down; so does the head of a panel", async ({ page }) => {
@@ -1583,17 +1613,17 @@ test.describe("a card on a phone (P2-FIX-50)", () => {
     await expect(panel.locator(".card-panel-column")).toHaveText("In Doing");
     await expect(page.locator(".toast")).toContainText("Moved to Doing");
 
-    const cdp = await page.context().newCDPSession(page);
+    const touch = await finger(page);
     // A short pull puts the sheet back, a long one closes it.
-    await pull(page, cdp, ".card-panel-top", 60);
+    await pull(page, touch, ".card-panel-top", 60);
     await expect(panel).toBeVisible();
     await expect.poll(async () => (await boxOf(panel)).y).toBe(0);
-    await pull(page, cdp, ".card-panel-top", 300);
+    await pull(page, touch, ".card-panel-top", 300);
     await expect(panel).toHaveCount(0);
 
     await roomMenu(page, "archived");
     await expect(page.locator(".archived-panel")).toBeVisible();
-    await pull(page, cdp, ".archived-head", 300);
+    await pull(page, touch, ".archived-head", 300);
     await expect(page.locator(".archived-panel")).toHaveCount(0);
     await waitForStoredChanges(page);
   });
@@ -1615,6 +1645,41 @@ test.describe("a card on a phone (P2-FIX-50)", () => {
     await waitForStoredChanges(page);
   });
 
+  test("a tap reaches a tick and the Comment button that are half under the row of actions", async ({ page }) => {
+    await createRoom(page);
+    await addCard(page, "To do", `Tap ${mark()}`);
+    await page.locator(".card-open").first().click();
+    const panel = page.locator(".card-panel");
+    for (let i = 1; i <= 6; i++) {
+      await panel.locator(".checklist-add-input").fill(`Item ${i}`);
+      await panel.locator(".checklist-add-input").press("Enter");
+      await expect(panel.locator(".checklist-toggle")).toHaveCount(i);
+    }
+    await waitForStoredChanges(page);
+    const scrolled = (): Promise<number> => panel.evaluate((el) => el.scrollTop);
+    // tapHalf scrolls until 16 px of the control stand above the row, and taps on them.
+    const tapHalf = async (control: Locator): Promise<number> => {
+      const row = await boxOf(panel.locator(".card-panel-footer"));
+      const by = (await boxOf(control)).y + 16 - row.y;
+      await panel.evaluate((el, d) => (el.scrollTop += d), by);
+      const before = await scrolled();
+      const box = await boxOf(control);
+      expect(Math.abs(box.y + 16 - row.y)).toBeLessThan(1.5);
+      await page.touchscreen.tap(box.x + box.width / 2, box.y + 8);
+      return before;
+    };
+    await panel.locator(".card-panel-close").focus();
+    const before = await tapHalf(panel.locator(".checklist-toggle").nth(3));
+    await expect(panel.locator(".checklist-toggle").nth(3)).toBeChecked();
+    await waitForStoredChanges(page);
+    expect(Math.abs((await scrolled()) - before)).toBeLessThan(1.5);
+    await panel.locator(".comment-add-input").fill("Typed on a phone");
+    await panel.locator(".card-panel-close").focus(); // the row of actions is there again
+    await tapHalf(panel.getByRole("button", { name: "Comment", exact: true }));
+    await expect(panel.locator(".comment-text")).toContainText("Typed on a phone");
+    await waitForStoredChanges(page);
+  });
+
   test("a quick move keeps the focus in view, and Show brings the card into view at the end of a long list", async ({ page }) => {
     await createRoom(page);
     for (let i = 1; i <= 9; i++) await addCard(page, "Doing", `Doing ${String(i)}`);
@@ -1625,8 +1690,8 @@ test.describe("a card on a phone (P2-FIX-50)", () => {
     await addCard(page, "To do", title);
     await page.locator(".card-item", { hasText: title }).locator(".card-actions").click();
     // The grip above the rows pulls the sheet down.
-    const cdp = await page.context().newCDPSession(page);
-    await pull(page, cdp, ".menu-grip", 200);
+    const touch = await finger(page);
+    await pull(page, touch, ".menu-grip", 200);
     await expect(page.locator(".menu")).toHaveCount(0);
 
     await page.locator(".card-item", { hasText: title }).locator(".card-actions").click();
@@ -1763,16 +1828,17 @@ test.describe("a card on a phone (P2-FIX-50)", () => {
     await page.keyboard.press("Escape");
 
     // Holding a card at the lower edge scrolls the page down to the end of the column.
-    const cdp = await page.context().newCDPSession(page);
+    const touch = await finger(page);
     const todo = page.locator("section.column").first();
     const card = page.locator("section.column .card", { hasText: "Traveller" });
     await card.scrollIntoViewIfNeeded();
     const x = (await boxOf(todo)).x + 60;
-    await longPressTo(page, cdp, card, { x, y: 316 });
-    await expect(todo.locator(".card", { hasText: "Row 9" })).toBeInViewport();
+    await longPressTo(page, touch, card, { x, y: 316 });
+    // One step a frame, and WebKit draws few of them on a computer without a graphics card.
+    await expect(todo.locator(".card", { hasText: "Row 9" })).toBeInViewport({ timeout: 30_000 });
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(200);
     await page.waitForTimeout(400);
-    await touch(cdp, "touchEnd", { x, y: 316 });
+    await touch("pointerup", { x, y: 316 });
     await expect(todo.locator(".card", { hasText: "Traveller" })).toHaveCount(1);
     const titles = await todo.locator(".card-title").allTextContents();
     expect(titles.indexOf("Traveller")).toBeGreaterThan(6);
@@ -1809,9 +1875,8 @@ test.describe("a card on a phone (P2-FIX-50)", () => {
   });
 
   test("text at 200 %: the name and the line under it do not meet, the page is never wider than the window, and Add card can be reached", async ({ page }) => {
-    const cdp = await page.context().newCDPSession(page);
-    await cdp.send("Page.setFontSizes", { fontSizes: { standard: 32 } });
     const { view } = await createRoom(page);
+    await largeText(page);
     await addCard(page, "To do", "A card");
     await page.locator(".add-card-cancel").click();
     const apart = async (under: string): Promise<void> => {
@@ -1845,8 +1910,7 @@ test.describe("a card on a phone (P2-FIX-50)", () => {
     const cardId = await page.locator(".card-open", { hasText: "A card" }).getAttribute("data-card-id");
     await post("card.updated", { cardId, startDate: "2026-12-01", dueDate: "2030-01-15" });
     await post("link.added", { cardId, linkId: newId(8), url: "https://example.com/plan", title: "The plan" });
-    const cdp = await page.context().newCDPSession(page);
-    await cdp.send("Page.setFontSizes", { fontSizes: { standard: 32 } });
+    await largeText(page);
     // cut lists what stands out of its panel or window, and what is so narrow that its letters stand under each other.
     const cut = (panel: Locator): Promise<string[]> =>
       panel.evaluate((root) => {
@@ -1939,9 +2003,8 @@ test.describe("a card on a phone (P2-FIX-50)", () => {
     await onLayer(page, 0);
 
     await page.setViewportSize({ width: 360, height: 740 });
-    const cdp = await page.context().newCDPSession(page);
     for (const standard of [24, 32]) {
-      await cdp.send("Page.setFontSizes", { fontSizes: { standard } });
+      await largeText(page, standard);
       const inside = async (): Promise<number> => {
         const box = await boxOf(note);
         return box.x + box.width;
@@ -2512,6 +2575,23 @@ test.describe("filters, sort and the way back (P2-FIX-53)", () => {
     await sheet.locator(".filter-sheet-done").tap();
     await expect(sheet).toHaveCount(0);
     await expect(page.locator(".header-menu-button")).toBeFocused();
+  });
+
+  test("Labels and Filters stay where they are when a button of the head or of the lower edge takes the focus", async ({ page }) => {
+    await createRoom(page);
+    await roomMenu(page, "labels");
+    for (let i = 1; i <= 4; i++) {
+      await page.fill(".labels-panel .label-new .label-name-input", `Label ${i}`);
+      await page.click(".labels-panel .label-create");
+      await expect(page.locator(".labels-panel .label-row")).toHaveCount(i);
+    }
+    await page.setViewportSize({ width: 360, height: 360 });
+    expect(await movedByFocus(page, ".side-panel", 90, page.locator(".labels-close"))).toBeLessThan(1);
+    await page.locator(".labels-close").tap();
+    await roomMenu(page, "filters");
+    for (const button of [".filter-sheet-done", ".filter-sheet-close"]) {
+      expect(await movedByFocus(page, ".filter-sheet", 90, page.locator(button)), button).toBeLessThan(1);
+    }
   });
 
   test("the longest names stay inside the filter sheet, and Escape on a question over it leaves it open", async ({ page }) => {

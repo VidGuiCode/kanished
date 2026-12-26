@@ -19,6 +19,8 @@ export type Attrs = {
 // grep stays clean) and mixed-case variants are caught too.
 const bannedAttrs = new Set(["innerhtml", "outerhtml", "srcdoc"]);
 
+const isNothing = (value: unknown): boolean => value === null || value === undefined || value === false;
+
 // h creates one element. Strings and numbers in children become text nodes, so
 // h("p", null, "<b>x</b>") renders the literal text "<b>x</b>". attrs as plain text is the class: h("p", "hint").
 // A button submits no form unless its type says so.
@@ -30,23 +32,17 @@ export function h<K extends keyof HTMLElementTagNameMap>(
   const el = document.createElement(tag);
   if (tag === "button") el.setAttribute("type", "button");
   for (const [name, value] of Object.entries(typeof attrs === "string" ? { class: attrs } : attrs ?? {})) {
-    if (name === "on") {
-      if (value === null || value === undefined) continue;
-      for (const [event, listener] of Object.entries(value)) el.addEventListener(event, listener as EventListener);
-      continue;
-    }
     if (bannedAttrs.has(name.toLowerCase()) || (name.startsWith("on") && name.length > 2)) {
       throw new TypeError(`attribute ${name} is not allowed`);
     }
-    if (value === null || value === undefined || value === false) continue;
-    if (name === "text") {
-      el.textContent = String(value);
-      continue;
-    }
-    el.setAttribute(name, value === true ? "" : String(value));
+    if (isNothing(value)) continue;
+    if (name === "on") {
+      for (const [event, listener] of Object.entries(value as object)) el.addEventListener(event, listener as EventListener);
+    } else if (name === "text") el.textContent = String(value);
+    else el.setAttribute(name, value === true ? "" : String(value));
   }
   for (const child of children) {
-    if (child !== null && child !== undefined && child !== false) el.append(typeof child === "number" ? String(child) : child);
+    if (!isNothing(child)) el.append(child as Node | string); // a number becomes its text
   }
   return el;
 }

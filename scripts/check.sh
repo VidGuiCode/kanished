@@ -83,11 +83,11 @@ awk -v t="$total" -v g="$COVERAGE_GATE_PCT" 'BEGIN { exit !(t >= g) }' || {
 go run "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}" $GO_PKGS
 echo "check: govulncheck ${GOVULNCHECK_VERSION} ok"
 
-# The scripts of the release workflow (.github/workflows/release.yml).
+# The tests of the scripts.
 for script_test in scripts/*.test.sh; do
     bash "$script_test"
 done
-echo "check: release scripts ok"
+echo "check: scripts ok"
 
 go run "github.com/rhysd/actionlint/cmd/actionlint@${ACTIONLINT_VERSION}"
 echo "check: actionlint ${ACTIONLINT_VERSION} ok"

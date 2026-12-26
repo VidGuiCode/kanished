@@ -8,6 +8,7 @@ import type { Envelope, Payload } from "../../model/types";
 import type { RoomSession } from "../../room/session";
 import { h } from "../../ui/dom";
 import { closeAllDialogs } from "../../ui/dialog";
+import { afterPress } from "../../ui/press";
 import { waitUntil } from "../../testutil/wait";
 
 type FakeSession = RoomSession & {
@@ -209,6 +210,8 @@ describe("renderPriorityDatesSection", () => {
     expect(clearOf("due date").classList.contains("remove-button")).toBe(true);
     const start = root.querySelector('input[aria-label="Start date"]') as HTMLInputElement;
     start.value = "2026-12-02";
+    start.dispatchEvent(new Event("input", { bubbles: true })); // Safari sends no "change" before the field is left
+    expect(clearOf("start date").style.display).toBe("");
     start.dispatchEvent(new Event("change", { bubbles: true }));
     expect(clearOf("start date").style.display).toBe(""); // the kept date can be cleared
     clearOf("start date").click();
@@ -458,6 +461,54 @@ describe("a date that someone else changes while the field is in use", () => {
     expect(session.send).not.toHaveBeenCalled();
     expect(due(root).value).toBe("2028-12-31");
     expect(unsavedDates()).toEqual([]);
+  });
+
+  // Safari sends "change" when a typed date is left: after the "blur", or with the blur that the question makes.
+  it("a change that comes after the blur or the Enter saves nothing twice and asks nothing twice", async () => {
+    const session = sessionWith({ dueDate: "2026-12-05" });
+    const root = mount(session);
+    const type = (value: string): void => {
+      key(due(root), "2");
+      due(root).value = value;
+    };
+    const change = (): boolean => due(root).dispatchEvent(new Event("change"));
+    type("2026-12-25");
+    due(root).dispatchEvent(new FocusEvent("blur"));
+    change();
+    await settle();
+    expect(session.send).toHaveBeenCalledTimes(1);
+
+    for (const [leave, theirs] of [[new FocusEvent("blur"), "2028-12-30"], [new KeyboardEvent("keydown", { key: "Enter" }), "2028-12-31"]] as const) {
+      type("2026-12-26");
+      remote(session, theirs);
+      due(root).dispatchEvent(leave);
+      if (leave.type === "blur") change();
+      await question();
+      if (leave.type !== "blur") change();
+      await afterPress(); // a second question would open now
+      await settle();
+      expect(document.querySelectorAll(".dialog")).toHaveLength(1);
+      (document.querySelector(".dialog-cancel") as HTMLElement).click();
+      await settle();
+    }
+    expect(session.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("after a typed date was refused, one picked from the calendar is saved", async () => {
+    const session = sessionWith({ startDate: "2026-12-03", dueDate: "2026-12-05" });
+    const root = mount(session);
+    key(due(root), "1");
+    due(root).value = "2026-12-01";
+    key(due(root), "Enter");
+    await settle();
+    expect(errorOf(root, "Due date")).toBe("The due date is before the start date.");
+    await afterPress(); // the task of the Enter is over
+    due(root).value = "2026-12-25";
+    due(root).dispatchEvent(new Event("change"));
+    await settle();
+    expect(session.send).toHaveBeenCalledTimes(1);
+    expect(saved(session)).toBe("2026-12-25");
+    expect(errorOf(root, "Due date")).toBe("");
   });
 
   it("Replace saves the typed date, and asks again when the date changed once more", async () => {

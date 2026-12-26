@@ -248,7 +248,7 @@ export class RoomSession {
   readonly #queue: PendingQueue;
   #stream: RoomStream | null = null;
   #presenceSender: PresenceSender | null = null;
-  readonly #streamFactory: ((o: EventStreamOptions) => RoomStream) | null;
+  readonly #makeStream: (o: EventStreamOptions) => RoomStream;
   readonly #presenceDoc: PresenceDoc | undefined;
   // whenGone is set while this page itself burns the room. It hears that the room is gone in place of the board: the
   // stream can tell of the burn before the answer to it is here, and only the page that burns can say what
@@ -264,7 +264,7 @@ export class RoomSession {
     api.onGone = () => this.#fatal("room_not_found");
     this.#now = now;
     this.#takeInfo(info);
-    this.#streamFactory = deps.stream ?? null;
+    this.#makeStream = deps.stream ?? ((o) => new EventStream(o));
     this.#presenceDoc = deps.doc;
     this._confirmed = initialState(info.limits);
     this.#displayed = this._confirmed;
@@ -494,8 +494,7 @@ export class RoomSession {
   // presence (P2-17). Idempotent.
   async start(): Promise<void> {
     if (this.#stream) return;
-    const makeStream = this.#streamFactory ?? ((o: EventStreamOptions) => new EventStream(o));
-    this.#stream = makeStream({
+    this.#stream = this.#makeStream({
       api: this.api,
       roomId: this.roomId,
       after: () => (this.#askedAfter = this.lastSeq),
@@ -601,7 +600,6 @@ export class RoomSession {
   // startPresence posts one "I am here" blob now and every 20 s while the tab is visible. Presence
   // is best effort: it never queues, retries or reports an error (PROTOCOL.md §7).
   #startPresence(): void {
-    if (this.#presenceSender) return;
     this.#presenceSender = new PresenceSender({
       post: async (blob) => {
         // A post cannot succeed while the stream is offline: skip it, the next tick tries again.
@@ -621,9 +619,9 @@ export class RoomSession {
 
   // buildPresence seals this member's presence payload: the member id, the device's display name
   // ("" for a view link, shown as "Viewer") and this page's clock.
-  #buildPresence(): Promise<string> {
+  async #buildPresence(): Promise<string> {
     const memberId = this.#memberId;
-    if (memberId === null) return Promise.reject(new SessionError("no_member"));
+    if (memberId === null) throw new SessionError("no_member");
     const name = getRoom(this.roomId)?.memberName ?? "";
     return encodePresence(this.#key, this.roomId, { v: 1, memberId, name, at: this.#now() });
   }
@@ -637,17 +635,14 @@ export class RoomSession {
   // flush resolves when every queued event got a server answer, or with false after timeoutMs
   // (persistent network failure). Used by the room creator, which must not finish before the
   // first two events are stored.
-  async flush(timeoutMs = 15_000): Promise<boolean> {
-    const drained = this.#queue.drained();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<false>((resolve) => {
-      timer = setTimeout(() => resolve(false), timeoutMs);
+  flush(timeoutMs = 15_000): Promise<boolean> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(false), timeoutMs);
+      void this.#queue.drained().then(() => {
+        clearTimeout(timer); // a drain must not leave the 15 s timer armed
+        resolve(true);
+      });
     });
-    try {
-      return await Promise.race([drained.then(() => true as const), timeout]);
-    } finally {
-      clearTimeout(timer); // a drain must not leave the 15 s timer armed
-    }
   }
 
   // stop ends the stream, own presence and the queue (router navigation away from the board).
@@ -842,7 +837,7 @@ export class RoomSession {
       }
       // Without the event at lastSeq nothing shows that this is still the same log.
       const lastGone = after < start && at === undefined && this.#lastMark !== null;
-      if (lastGone || (newer.length > 0 && newer[0]!.seq > start + 1)) return this.#reloadFromSnapshot(false);
+      if (lastGone || (newer[0]?.seq ?? 0) > start + 1) return this.#reloadFromSnapshot(false);
       this.#lastMark = lastMark;
       if (checkOnly) {
         this.#checkedOpen = open;
@@ -1197,18 +1192,18 @@ export class RoomSession {
   // Everybody loads the board from the snapshot, so the log is asked right before the upload whether
   // it still holds the last event: a page can wake up long after its last check.
   #maybeWriteSnapshot(): void {
+    const state = this._confirmed;
+    const upToSeq = state.lastSeq;
     if (this.#info.role === "view") return;
     if (this.#snapshotWrite) return;
     if (this.#historyGapFrom !== null) return;
     // This page is out of date, or an event of an unknown kind is not resolved yet: the snapshot
     // could lack a change this page skipped (PROTOCOL.md §4.6).
     if (this.#outdated || this.#futureSeen) return;
-    if (this._confirmed.lastSeq - this.#snapshotSeq < SNAPSHOT_WRITE_THRESHOLD) return;
-    if (this._confirmed.lastSeq < this.#snapshotSkipUntil || Date.now() < this.#snapshotRetryAt) return;
-    const state = this._confirmed;
-    const upToSeq = state.lastSeq;
+    if (upToSeq - this.#snapshotSeq < SNAPSHOT_WRITE_THRESHOLD) return;
+    if (upToSeq < this.#snapshotSkipUntil || Date.now() < this.#snapshotRetryAt) return;
     const lastMark = this.#lastMark;
-    const run = (async () => {
+    this.#snapshotWrite = (async () => {
       try {
         const blob = await seal(this.#key, this.roomId, "snapshot", encodeUtf8(serializeState(state)));
         if (blob.length > MAX_SNAPSHOT_BLOB) {
@@ -1238,7 +1233,6 @@ export class RoomSession {
         this.#snapshotWrite = null;
       }
     })();
-    this.#snapshotWrite = run;
   }
 
   // setSnapshotTooLarge records that the snapshot at upToSeq was too large to store, or with null
@@ -1279,12 +1273,9 @@ export class RoomSession {
     if (this.#stopped) return this.#refusedAsStopped();
     if (this.#info.role === "view") return this.#refuse("forbidden", "This link is view-only.");
     if (this._status === "offline") return this.#refuse("offline");
-    let by = this.#memberId;
-    if (by === null) {
-      // member.joined may be the first event of a fresh device: it carries its own member id.
-      if (type === T_MEMBER_JOINED && typeof data.memberId === "string") by = data.memberId;
-      else return this.#refuse("no_member");
-    }
+    // member.joined may be the first event of a fresh device: it carries its own member id.
+    const by = this.#memberId ?? (type === T_MEMBER_JOINED ? data.memberId : null);
+    if (typeof by !== "string") return this.#refuse("no_member");
     const payload: Payload = { v: 1, type, by, at: this.#now(), data };
     const v = validatePayload(payload);
     if (!v.ok) return this.#refuse("bad_request", "This change is not valid.");

@@ -42,8 +42,9 @@ test.describe("start page and create room", () => {
     expect(arr).toHaveLength(1);
     expect(arr[0]?.role).toBe("owner");
     expect(arr[0]?.name).toBe(roomName);
-    const keys = await page.evaluate(() => Object.keys(localStorage));
-    expect(keys.filter((k) => k.startsWith("kanished."))).toEqual(["kanished.rooms.v1"]);
+    const kept = await page.evaluate(() => ({ ...localStorage }) as Record<string, string>);
+    expect(Object.keys(kept).filter((k) => k.startsWith("kanished.")).sort()).toEqual(["kanished.mark", "kanished.rooms.v1"]);
+    expect(kept["kanished.mark"]).toMatch(/^[\w-]{11}$/); // a random id (D-044)
 
     // Reload → the same board opens (from the record, no fragment needed). The room's events are
     // stored first, so the board comes back complete (P2-FIX-14).

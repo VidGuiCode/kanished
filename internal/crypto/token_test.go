@@ -100,8 +100,8 @@ func TestParseTokenErrors(t *testing.T) {
 	}
 }
 
-// TestErrorsNeverContainInput checks that no error message leaks the offending input (AGENTS.md
-// rule 10): no full input and no 8-character substring of it.
+// TestErrorsNeverContainInput checks that no error message leaks the offending input:
+// no full input and no 8-character substring of it.
 func TestErrorsNeverContainInput(t *testing.T) {
 	k := testKey1()
 	secret := seqBytes(0x40, 32)

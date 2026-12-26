@@ -151,6 +151,22 @@ describe("enableDrag", () => {
     }
   });
 
+  it("touch: only a drag stops the page from scrolling, with a listener that is there before the finger", async () => {
+    const { board, card1 } = buildBoard();
+    const listens = vi.spyOn(board, "addEventListener");
+    const cleanup = enableDrag(board, { canEdit: () => true, onCardDrop: vi.fn(), onColumnDrop: vi.fn() });
+    expect(listens.mock.calls.filter(([type]) => type === "touchmove").map((c) => c[2])).toEqual([{ passive: false }]);
+    const stops = (): boolean => !card1.dispatchEvent(new Event("touchmove", { bubbles: true, cancelable: true }));
+    expect(stops()).toBe(false);
+    card1.dispatchEvent(pe("pointerdown", 10, 120, "touch"));
+    expect(stops()).toBe(false); // it can still be a scroll
+    await wait(350);
+    expect(stops()).toBe(true);
+    board.dispatchEvent(pe("pointerup", 10, 120, "touch"));
+    expect(stops()).toBe(false);
+    cleanup();
+  });
+
   it("touch: moving before 300 ms aborts (scroll), long press then move drags", async () => {
     const { board, card1 } = buildBoard();
     const onCardDrop = vi.fn();

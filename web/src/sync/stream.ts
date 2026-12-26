@@ -125,10 +125,7 @@ export class EventStream {
   start(): void {
     if (this.#running) return;
     this.#running = true;
-    const stops = [listen(window, "offline", this.#onWindowOffline), listen(window, "online", this.#onWindowOnline)];
-    this.#stopListening = () => {
-      for (const stop of stops) stop();
-    };
+    this.#stopListening = listen(window, "offline online", (ev) => (ev.type === "online" ? this.#onWindowOnline() : this.#onWindowOffline()));
     this.#setStatus("connecting");
     this.#connect();
   }

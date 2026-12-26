@@ -108,6 +108,11 @@ a dependency or changing an approach described here. Never delete an entry; mark
   card, board, drag and drop, security properties) and that no plaintext reaches disk or logs;
   jsdom unit tests cannot show that. Dev dependency only — nothing ships to the browser or the
   Docker image.
+- **Addition (P5-REVIEW, 2026-12-26):** the PRD promises Firefox and Safari too, and the first run there found faults that
+  Chromium does not show. `npm run e2e:browsers` runs the suite in Firefox and WebKit, and `phone.spec.ts` in WebKit as an
+  iPhone, before each release (TESTING.md §1). `verify.sh` and CI stay with Chromium: the three runs take about an hour.
+  A test that uses the DevTools protocol has another way for the others (`largeText` in `e2e/helpers.ts`, `finger` in
+  `phone.spec.ts`, `conversion` in `typing.spec.ts`), or leaves out what they cannot do.
 
 ### D-015 MCP Go SDK v1.9.1 and its modules
 - **Date:** 2026-12-09 · **Task:** P3-04 · **Status:** accepted
@@ -213,14 +218,21 @@ compaction to delete old events and reclaim space. New events must fit the room 
     the network has an address of the range, and a proxy on the host comes from its gateway, `172.30.89.1`;
   - the examples with a proxy publish 80 and 443 on `0.0.0.0` only, and the README asks for no `AAAA` record;
   - the project, the network and the volume have fixed names (`kanished`, `kanished-data`);
+  - a restore unpacks the backup into the folder `restore/new` of the volume and then changes the two sets of files by renaming. During
+    that the old data lies in `restore/unfinished`, and the server does not start while this folder exists. The next run of the
+    restore first puts it back, so a second try that fails leaves the old data in place. After a complete restore it stays in
+    `restore/before-…` until the operator deletes it;
   - the nginx in a container looks the address of Kanished up again every 5 seconds, and nginx passes on `$http_host`.
-- **Reason:** with a wrong `KANISHED_TRUSTED_PROXIES` all visitors share one limit, so nobody should have to find the value.
+- **Reason:** a damaged backup, a full disk or a crash must leave the old data or the restored data, never neither or a mixture. A
+  second volume would do the same, but then the name of the volume in the compose file changes with each restore.
+  With a wrong `KANISHED_TRUSTED_PROXIES` all visitors share one limit, so nobody should have to find the value.
   Docker forwards IPv6 to a network without IPv6 through a program of its own, and then every IPv6 visitor has the address of the
   gateway: they share one limit, and the server sees nothing wrong. Without a fixed name the volume is called after the
-  folder, and the backup command of the README would save a new, empty one. nginx otherwise keeps the address it
+  folder, and the backup command of the README would look into a new, empty one. nginx otherwise keeps the address it
   found at its start, and an update can change it. `$host` has no port, so without `KANISHED_PUBLIC_URL` an AI app
   would be sent to the wrong address on another port than 443.
-- **Consequences:** visitors who have only IPv6 need a proxy on the host. `scripts/test-proxies.sh` runs the examples in Docker
+- **Consequences:** a restore needs free space for a second copy of the data, also after a crash. Visitors who have
+  only IPv6 need a proxy on the host. `scripts/test-proxies.sh` runs the examples in Docker
   and checks them; `internal/config/deploy_test.go` keeps them, the README and the defaults in step.
 
 ### D-026 Event data decoded with encoding/json/v2
@@ -576,9 +588,34 @@ compaction to delete old events and reclaim space. New events must fit the room 
   of axe-core and brings nothing but it. Both have the licence MPL-2.0, which asks for nothing here: we do not change them
   and ship nothing of them.
 - **Rejected:** Lighthouse (much larger, and it uses axe-core for this too); own checks (a second list of rules to keep).
-- **Consequences:** axe finds only a part of the problems. The order of the focus, a focus that a bar covers and the keys
+- **Consequences:** axe makes the Firefox of Playwright crash, so `npm run e2e:browsers` runs it in WebKit only. It finds
+  only a part of the problems. The order of the focus, a focus that a bar covers and the keys
   are the matter of `keyboard.spec.ts`, a real screen reader that of a person. Rare questions are not checked, for example
   the one about a text that somebody else changed meanwhile; they come from the same `askDialog` as the others.
+
+### D-044 A mark in IndexedDB says whether a tab sees the last change
+- **Date:** 2026-12-26 · **Task:** P5-REVIEW · **Status:** accepted
+- **Decision:** `inStorage` (D-037) keeps its lock, and before the change it asks a small IndexedDB database,
+  `kanished.mark`, for the random id of the last change. It waits until localStorage, as this tab reads it, has the
+  same id under the key `kanished.mark`. Then it stores a new id in the database, makes the change, and writes the new
+  id into localStorage as the last thing. The wait for the id ends after 1 second. The database is opened before the
+  lock is taken: when it does not answer, all tabs wait their 3 seconds at the same time, and each still gets the lock
+  after it. A page that waited in vain does not ask the database again before the late answer comes.
+- **Reason:** the lock alone did not keep the changes. A write to localStorage and the end of a lock reach the
+  next tab in different ways, and the lock can be there first. Of five boards that were opened at the same moment
+  Firefox kept one. Of 500 changes in five tabs, Firefox lost 31 and Safari's engine 43, for good. Chromium lost none,
+  but no standard promises that. IndexedDB transactions have one order in all tabs, so they can say what is missing.
+- **Rejected:** keeping the lock for one more task (enough in Firefox; Safari's engine still lost 82 of 300); a timer
+  (guesses, and a tab in the background gets one only every second); the names of locks as the mark (they are gone
+  when the tab that wrote is closed); BroadcastChannel (in no order with localStorage); one key for each board (two
+  tabs still undo each other's change to the same board, and to the code and the AI apps); everything in IndexedDB
+  (every read of a room would have to wait).
+- **Consequences:** a change takes some 5 to 25 milliseconds more. The mark is new with every change and says nothing
+  about it. When a tab is closed between its mark and its change, the next change waits 1 second, once. A browser
+  whose IndexedDB is missing or does not answer, or whose localStorage has no space for the mark, saves as before, with
+  the lock alone: enough in Chromium, while Firefox and Safari can then still lose a change that two tabs make at the
+  same moment. The space for the mark is taken before its id is in the database, so that no change waits for a mark
+  that cannot come.
 
 ## Workflow
 
@@ -599,5 +636,5 @@ compaction to delete old events and reclaim space. New events must fit the room 
 ### D-012 No AI attribution
 - **Date:** 2026-11-27 · **Task:** prep · **Status:** accepted
 - **Decision:** the owner is the only author of every commit, tag and release; the `commit-msg`
-  hook refuses attribution lines; Mistral Vibe runs with `include_commit_signature = false`.
+  hook refuses attribution lines, and tools that add them by default are set not to.
 - **Reason:** owner's rule.

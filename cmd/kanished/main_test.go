@@ -101,6 +101,44 @@ func TestHealthcheckOneAddress(t *testing.T) {
 	}
 }
 
+// TestHealthcheckStatus: a server that cannot write its data folder is still in use, and the reason is printed.
+func TestHealthcheckStatus(t *testing.T) {
+	status := http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+	defer srv.Close()
+	for _, c := range []struct {
+		status, code int
+		says         string
+	}{{200, 0, ""}, {503, 0, "returned 503"}, {500, 1, "returned 500"}, {404, 1, "returned 404"}} {
+		status = c.status
+		var errOut bytes.Buffer
+		code := healthcheck(srv.Listener.Addr().String(), &errOut)
+		if code != c.code || !strings.Contains(errOut.String(), c.says) || (c.says == "") != (errOut.Len() == 0) {
+			t.Errorf("%d: exit %d, %q", c.status, code, errOut.String())
+		}
+	}
+}
+
+// TestRunServerNamesSetting: an address or a data folder that cannot be used is named by its variable.
+func TestRunServerNamesSetting(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*config.Config){
+		"KANISHED_ADDR":     func(c *config.Config) { c.Addr = "8080" },
+		"KANISHED_DATA_DIR": func(c *config.Config) { c.DataDir = file },
+	} {
+		cfg := config.Default()
+		cfg.DataDir = t.TempDir()
+		change(&cfg)
+		var log bytes.Buffer
+		if code := runServer(t.Context(), cfg, logging.New(&log, "info")); code != 1 || !strings.Contains(log.String(), `"error":"`+name+": ") {
+			t.Errorf("%s: exit %d, log %s", name, code, log.String())
+		}
+	}
+}
+
 // TestOpenInstance: the server opens or makes instance.db. A file it cannot use is left as it is, the
 // log says so, and the server goes on without it.
 func TestOpenInstance(t *testing.T) {

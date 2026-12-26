@@ -139,7 +139,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 	// The server's ReadTimeout (30 s) would cancel the request context and end every stream after
-	// 30 s; long-lived responses clear the read deadline (AGENTS.md §10 gotcha).
+	// 30 s; long-lived responses clear the read deadline.
 	rc := http.NewResponseController(w)
 	if err := rc.SetReadDeadline(time.Time{}); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		s.log.Error("stream: clear read deadline", "room", roomID, "error", err)

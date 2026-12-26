@@ -139,8 +139,7 @@ function renderAddForm(ctx: CardSectionContext): HTMLElement {
   };
   onEscape(form, leave);
   const cancel = textButton("Cancel", "link-cancel secondary-button", () => {
-    clearDraft(ctx.session, ctx.cardId, URL_FIELD);
-    clearDraft(ctx.session, ctx.cardId, TITLE_FIELD);
+    for (const field of [URL_FIELD, TITLE_FIELD]) clearDraft(ctx.session, ctx.cardId, field);
     leave();
   }, "links:cancel");
 

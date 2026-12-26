@@ -3,6 +3,7 @@
 import { ApiError } from "../api/client";
 import { errorCode, messageFor, rateLimitText } from "../api/messages";
 import { ListFullError } from "../crypto/record";
+import { newId } from "../crypto/secrets";
 import { DeviceError } from "./errors";
 
 // MAX_RETRIES is how often a change is made again after another device changed the list.
@@ -113,25 +114,105 @@ export async function oneAtATime<T>(name: LockName, busy: string, work: () => Pr
   }
 }
 
+// MARK is the key in localStorage, and the name of the database, that hold a random id of the last change.
+const MARK = "kanished.mark";
+const SEEN_WAIT_MS = 1_000;
+const DATABASE_WAIT_MS = 3_000;
+
+let silent = false; // the database did not answer in time, and has not answered since
+
+// ask gives the answer of the database, or nothing when there is none: the browser has no database, it refuses it, or
+// it does not answer. No change waits for a silent database again: only the answer that came too late ends that.
+function ask<T>(work: (done: (answer?: T) => void) => void): Promise<T | void> {
+  return new Promise((resolve) => {
+    const late = setTimeout(() => {
+      silent = true;
+      resolve();
+    }, DATABASE_WAIT_MS);
+    const done = (answer?: T): void => {
+      clearTimeout(late);
+      silent = false;
+      resolve(answer);
+    };
+    try {
+      work(done);
+    } catch {
+      done();
+    }
+  });
+}
+
+const openMarks = (): Promise<IDBDatabase | void> =>
+  ask((done) => {
+    const open = indexedDB.open(MARK);
+    open.onerror = () => done();
+    open.onupgradeneeded = () => open.result.createObjectStore(MARK);
+    open.onsuccess = () => done(open.result);
+  });
+
+// catchUp waits until this tab sees the last change of the others, and gives the mark of the change that comes now.
+// The lock alone is not enough: Firefox and Safari can give it to the next tab before the copy of localStorage which
+// that tab reads has the change (D-044). A database is the same for every tab at any moment, so it says which mark has
+// to be in localStorage. The new mark is there before anything is written: when a tab closes in between, the next one
+// waits for SEEN_WAIT_MS and goes on.
+const catchUp = (db: IDBDatabase): Promise<string | void> =>
+  ask((done) => {
+    const tx = db.transaction(MARK, "readwrite");
+    const marks = tx.objectStore(MARK);
+    const next = newId(8);
+    const until = Date.now() + SEEN_WAIT_MS;
+    // Each look is a new task, in which the change can be there. A timer would do that too, but a tab in the
+    // background gets one only every second.
+    const look = (): void => {
+      const last = marks.get(0);
+      last.onsuccess = () => {
+        try {
+          const seen = localStorage.getItem(MARK);
+          if (last.result && last.result !== seen && Date.now() < until) return look();
+          // Takes the space for the mark now. Without it every later change would wait for a mark that never comes.
+          localStorage.setItem(MARK, seen ?? MARK);
+          marks.put(next, 0);
+        } catch {
+          marks.clear(); // no space, or no localStorage at all
+        }
+      };
+    };
+    look();
+    tx.oncomplete = () => done(next);
+    tx.onabort = () => done();
+    db.close(); // when tx is over
+  });
+
 // inStorage runs work while no other tab changes what this browser keeps: the rooms, the code and the AI apps.
 // A tab reads localStorage from a copy of its own that can be some milliseconds old, so of two tabs that read,
-// change and write at the same moment one would lose its change (P3-REVIEW). Every function that changes one of
-// the three and returns no promise is called only in here; one that returns a promise comes here by itself.
+// change and write at the same moment one would lose its change (P3-REVIEW); work begins when the copy is up to
+// date. Every function that changes one of the three and returns no promise is called only in here; one that
+// returns a promise comes here by itself.
 //
 // This is the innermost lock: work does not wait for anything, so it takes no other lock and sends no request.
 // When there is no lock to get, work runs without it: the browser has none, it blocks them together with the
 // storage, or a tab that sleeps has it. A board has to open then too.
 export async function inStorage<T>(work: () => T): Promise<T> {
   let began = false;
+  // Before the lock: when the database is silent, all tabs wait at the same time and not one after the other, which
+  // would take longer than STORAGE_WAIT_MS.
+  const db = !silent && "indexedDB" in globalThis ? await openMarks() : undefined;
+  const change = async (): Promise<T> => {
+    const mark = db && (await catchUp(db));
+    began = true;
+    try {
+      return work();
+    } finally {
+      // The last write of this change: a tab that sees it sees the others too.
+      if (mark) void quietly(() => localStorage.setItem(MARK, mark));
+    }
+  };
   if ((navigator as Partial<Navigator>).locks) {
     try {
-      return await oneAtATime("kanished.storage", "", async () => {
-        began = true;
-        return work();
-      }, STORAGE_WAIT_MS);
+      return await oneAtATime("kanished.storage", "", change, STORAGE_WAIT_MS);
     } catch (err) {
       if (began) throw err;
     }
   }
-  return work();
+  return change();
 }

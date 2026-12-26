@@ -15,14 +15,14 @@
 // Leaving the page while the token is on screen asks first (P3-FIX-03): the token cannot be shown
 // again. Every way out goes through the view's leave(): "Back to board", Escape, and — through the
 // board — the browser's Back button and "Rooms".
-import { ApiClient, ApiError } from "../api/client";
+import { ApiClient, ApiError, isNotFound } from "../api/client";
 import type { TokenInfo } from "../api/client";
 import { errorCode, errorText, messageFor, rateLimitText } from "../api/messages";
 import { importKey, open, seal } from "../crypto/aead";
 import { hashSecret, newId, newSecret } from "../crypto/secrets";
 import { formatToken } from "../crypto/token";
 import { T_MEMBER_JOINED } from "../model/types";
-import { isObject, wellFormed } from "../model/json";
+import { encodeUtf8, isObject, wellFormed } from "../model/json";
 import { codePoints, trimName } from "../model/validate";
 import type { RoomSession } from "../room/session";
 import { announce, announceAlert } from "../ui/announce";
@@ -89,7 +89,7 @@ export async function createTokenFlow(
   try {
     const key = await importKey(session.link.key);
     const secretHash = await hashSecret(secret);
-    const nameBlob = await seal(key, session.roomId, "token-name", new TextEncoder().encode(JSON.stringify({ name })));
+    const nameBlob = await seal(key, session.roomId, "token-name", encodeUtf8(JSON.stringify({ name })));
     ({ tokenId } = await api.createToken(session.roomId, { secretHash, kind: "local", rights: input.rights, nameBlob }));
   } catch (err) {
     secret.fill(0);
@@ -268,7 +268,6 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
   // showMemberRetry shows the one case where a token exists without its board member: the member
   // event was refused. Retry sends the same event again; a second token is never created.
   function showMemberRetry(addMember: () => Promise<boolean>): void {
-    clear(memberSlot);
     const retry = textButton("Retry", "token-member-retry secondary-button compact-button", () => {
       retry.disabled = true;
       void addMember().then((ok) => {
@@ -283,7 +282,7 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
         if (nothingFocused()) (ok ? title : retry).focus(); // it lost the focus while it was disabled
       });
     });
-    memberSlot.append(h("p", "token-member-note", `${MEMBER_NOT_ADDED} `, retry));
+    memberSlot.replaceChildren(h("p", "token-member-note", `${MEMBER_NOT_ADDED} `, retry));
     announceAlert(MEMBER_NOT_ADDED);
   }
 
@@ -366,8 +365,7 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
     const run = ++listRun;
     const pressed = !listShown && listSlot.contains(document.activeElement); // Try again, which goes now
     if (!listShown) {
-      clear(listSlot);
-      listSlot.append(renderLoading("Loading the tokens…"));
+      listSlot.replaceChildren(renderLoading("Loading the tokens…"));
     }
     try {
       const tokens = await api.listTokens(session.roomId);
@@ -379,8 +377,7 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
       if (closed || run !== listRun) return;
       listShown = false;
       const inside = listSlot.contains(document.activeElement);
-      clear(listSlot);
-      listSlot.append(renderError(err, () => void loadList(true), asked || pressed || inside));
+      listSlot.replaceChildren(renderError(err, () => void loadList(true), asked || pressed || inside));
       return;
     }
     listShown = true;
@@ -428,7 +425,7 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
       } catch (err) {
         if (closed) return;
         // Already revoked from somewhere else: the list just has to catch up.
-        if (!(err instanceof ApiError && err.status === 404 && err.code === "not_found")) {
+        if (!isNotFound(err)) {
           revoke.disabled = false;
           revoke.textContent = word;
           const message = errorText(err);

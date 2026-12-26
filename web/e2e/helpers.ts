@@ -801,3 +801,59 @@ export async function restartServer(stopFor: () => Promise<void>): Promise<void>
   await writeFile(pidFile, String(pid));
   await waitHealth(url, true, 20_000);
 }
+
+// twoFrames waits until the browser has drawn: Safari scrolls one frame after the focus.
+export async function twoFrames(page: Page): Promise<void> {
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+}
+
+// movedByFocus scrolls the page ("html") or a panel to a place, gives a control the focus, and says how far this moved it.
+export async function movedByFocus(page: Page, scroller: string, top: number, control: Locator): Promise<number> {
+  const box = page.locator(scroller);
+  await expect(control, "it gets the focus only now").not.toBeFocused();
+  const from = await box.evaluate((el, y) => ((el.scrollTop = y), el.scrollTop), top);
+  expect(from, "there is something to scroll").toBeGreaterThan(0);
+  await twoFrames(page);
+  await control.focus();
+  await twoFrames(page);
+  return Math.abs((await box.evaluate((el) => el.scrollTop)) - from);
+}
+
+// largeText sets the text size of the browser, 200 % if nothing else is asked for. Only Chromium lets a test do that. In the others the
+// page gets the size. There "rem" keeps the size of the browser in two places, in media queries and, in WebKit, on the page itself, so
+// they get the lengths they have with that size.
+export async function largeText(page: Page, px = 32): Promise<void> {
+  if (page.context().browser()?.browserType().name() === "chromium") {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Page.setFontSizes", { fontSizes: { standard: px } });
+    return;
+  }
+  await page.evaluate((size) => {
+    // The texts of the style sheet, for a second size.
+    const texts = ((window as { sheetTexts?: Map<CSSRule, string> }).sheetTexts ??= new Map());
+    const inPx = (rule: CSSRule, now: string): string => {
+      if (!texts.has(rule)) texts.set(rule, now);
+      return texts.get(rule)!.replace(/([\d.]+)r?em\b/g, (_, n) => `${Number(n) * size}px`);
+    };
+    const correct = (rules: CSSRuleList): void => {
+      for (const rule of rules) {
+        if (rule instanceof CSSMediaRule) rule.media.mediaText = inPx(rule, rule.media.mediaText);
+        const bar = rule instanceof CSSStyleRule ? rule.style.getPropertyValue("--bar") : "";
+        if (bar) (rule as CSSStyleRule).style.setProperty("--bar", inPx(rule, bar)); // the scroll-padding of the page
+        if ("cssRules" in rule) correct(rule.cssRules as CSSRuleList);
+      }
+    };
+    for (const sheet of document.styleSheets) correct(sheet.cssRules);
+    document.documentElement.style.fontSize = `${size}px`;
+  }, px);
+}
+
+// typeDate types the parts of a date (month, day, year) into the date field that has the focus. WebKit stays in a
+// part until an arrow key moves on; the others go on by themselves when a part is full.
+export async function typeDate(page: Page, ...parts: string[]): Promise<void> {
+  const webkit = page.context().browser()?.browserType().name() === "webkit";
+  for (const part of parts) {
+    await page.keyboard.type(part, { delay: 30 });
+    if (webkit && part.length === 2) await page.keyboard.press("ArrowRight");
+  }
+}

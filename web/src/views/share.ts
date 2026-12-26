@@ -9,7 +9,7 @@
 // with it (P3-02, OQ-19). What was answered there outlives the dialog (LinkResets): a reset whose
 // answer got lost may be stored, and then its tokens are still to be revoked. The question also names
 // the web AI apps, which a reset does not disconnect (P3-19).
-import { ApiClient, ApiError } from "../api/client";
+import { ApiClient, ApiError, isNotFound } from "../api/client";
 import { errorText, rateLimitText } from "../api/messages";
 import { importKey } from "../crypto/aead";
 import { formatLink } from "../crypto/link";
@@ -336,7 +336,7 @@ class LinkResets {
         if (run.conflict) continue; // its message is there already
         run.conflict = true;
         run.shown = "no";
-        this.#fail(run, new ApiError(409, "conflict", ""));
+        this.#fail(run, new ApiError(409, "conflict"));
       }
     }
     if (over.length === 0) return done;
@@ -421,7 +421,7 @@ class LinkResets {
       try {
         await this.#api.revokeToken(this.#session.roomId, token.tokenId);
       } catch (err) {
-        if (!(err instanceof ApiError && err.status === 404 && err.code === "not_found")) {
+        if (!isNotFound(err)) {
           this.#revoking = false;
           this.revokeError = rateLimitText(err) ?? `Could not revoke ${token.name}.`;
           this.view?.patch();
@@ -699,17 +699,16 @@ export async function openShareDialog(
       built = await links();
     } catch (err) {
       if (n !== renders) return;
-      clear(body);
       // Trying again needs a fresh dialog: the links are rebuilt from scratch, and closing first
       // frees this one (two dialogs never stack up by accident). Close stays next to the error
       // (P2-FIX-05).
-      body.append(
+      body.replaceChildren(
         renderError(err, () => {
           close();
           void openShareDialog(session, o);
         }),
+        h("div", "dialog-actions", closeBtn),
       );
-      body.append(h("div", "dialog-actions", closeBtn));
       return;
     }
 
@@ -720,10 +719,11 @@ export async function openShareDialog(
     // Somebody else's reset can rebuild the rows under a press: the focus stays on the same control of the same
     // link. The first rows take it from Close.
     const focus = body.querySelector(".share-row") ? captureFocus(body) : null;
-    clear(body);
-    body.append(h("p", {}, "Anyone with a link can open this room. Send it only to people you trust."));
-    for (const l of built) body.append(shareRow(l, justReset.has(l.role)));
-    body.append(revokeBox);
+    body.replaceChildren(
+      h("p", {}, "Anyone with a link can open this room. Send it only to people you trust."),
+      ...built.map((l) => shareRow(l, justReset.has(l.role))),
+      revokeBox,
+    );
     if (session.role === "edit") {
       body.append(h("p", "hint", "Only the owner can share a view-only link."));
     }

@@ -258,7 +258,7 @@ func probeDir(dir string) error {
 // every write and flush: http.Server.WriteTimeout would end every stream, and without a deadline a
 // client that stops reading holds the handler and its data for good. Unwrap and FlushError pass
 // through to the wrapped writer, so http.NewResponseController (SSE flush, read deadline) works
-// through the wrapper (AGENTS.md §10 gotcha).
+// through the wrapper.
 type statusWriter struct {
 	http.ResponseWriter
 	status  int
@@ -428,7 +428,7 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 	ln, err := listen("tcp", s.cfg.Addr)
 	if err != nil {
-		return fmt.Errorf("listen: %w", err)
+		return fmt.Errorf("KANISHED_ADDR: %w", err)
 	}
 	ln = newLimitListener(ln, s.maxConns, s.maxStalled)
 	metricsSrv, err := s.startMetrics(listen)

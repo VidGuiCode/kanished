@@ -3,7 +3,7 @@
 // that is reset meanwhile leaves the text on the page, to be copied.
 import { expect, test } from "@playwright/test";
 import type { Browser, Page } from "@playwright/test";
-import { addCard, back, backOverLayers, baseUrl, createRoom, joinRoom, linksOf, mark, onLayer, waitForStoredChanges } from "./helpers";
+import { addCard, back, backOverLayers, baseUrl, createRoom, joinRoom, linksOf, mark, onLayer, typeDate, waitForStoredChanges } from "./helpers";
 
 const T = 5000;
 
@@ -259,24 +259,24 @@ test("a typed date asks before a reload and before Back, and Stay keeps it", asy
     void d.accept();
   });
   const due = page.locator('input[aria-label="Due date"]');
-  const type = async (keys: string): Promise<void> => {
+  const type = async (...parts: string[]): Promise<void> => {
     await page.locator(".card", { hasText: title }).first().click();
     await due.focus();
-    await page.keyboard.type(keys);
+    await typeDate(page, ...parts);
   };
-  await type("12252027");
+  await type("12", "25", "2027");
   await expect(due).toHaveValue("2027-12-25");
   await page.reload();
   await expect(page.locator("main.board")).toBeVisible({ timeout: T });
   expect(asked).toEqual(["beforeunload"]);
   await onLayer(page, 0); // the card was open before the reload: the page leaves its entry
 
-  await type("1225"); // half a date
+  await type("12", "25"); // half a date
   await backOverLayers(page, 1);
   await expect(question(page)).toContainText("You typed text that is not saved.", { timeout: T });
   await question(page).getByRole("button", { name: "Stay" }).click();
   await expect(due).toBeFocused();
-  await page.keyboard.type("12252027");
+  await typeDate(page, "12", "25", "2027");
   await expect(due).toHaveValue("2027-12-25");
   await page.locator(".card-panel-close").click(); // leaving the field saves it
   await expect(page.locator(".card", { hasText: title }).first()).toContainText("25 Dec 2027", { timeout: T });

@@ -292,7 +292,7 @@ export function renderMyBoards(root: HTMLElement, o: MyBoardsOpts): void {
       if (isHere() && nothingFocused()) focusTitle();
     };
     const showCode = button("Show my code", "", () => openSaveCode({ onClosed: refocus }));
-    const notices = [notice, news].filter((text) => text !== "").map((text) => codeNotice(text));
+    const notices = [notice, news].filter(Boolean).map((text) => codeNotice(text));
     const made = waiting();
     if (made) {
       const again = tryButton(() =>

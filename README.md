@@ -101,8 +101,10 @@ Start Kanished alone. It answers only on this server, at `127.0.0.1:8080`:
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/VidGuiCode/kanished/main/deploy/docker-compose.yml
 docker compose up -d
-curl http://127.0.0.1:8080/healthz      # {"status":"ok"}
+curl http://127.0.0.1:8080/healthz
 ```
+
+The last line prints `{"status":"ok"}`. It prints an error? Kanished needs a moment to start: run that line again.
 
 Then point your proxy at it.
 
@@ -230,33 +232,113 @@ limits work together: [DESIGN.md](docs/DESIGN.md#limits--anti-spam).
 ## Backups
 
 The volume `kanished-data` holds everything: encrypted room files, encrypted lists of boards and hashes of links and tokens.
-A backup cannot be read without a link, a token or a personal code that opens its rooms. This makes one in the current folder. Kanished has to stop for
-it, because a copy of a running server can be damaged:
+A backup cannot be read without a link, a token or a personal code that opens its rooms.
+
+This makes a backup in the folder `~/kanished`. Kanished has to stop for it, because a copy of a running server can be
+damaged. Your backup is ready when the block prints `saved` and a name:
 
 ```bash
 cd ~/kanished
 docker compose stop kanished &&
-docker run --rm -v kanished-data:/data:ro -v "$PWD":/backup busybox:1.38.0 tar czf "/backup/kanished-$(date +%F).tgz" -C /data .
+docker run --rm -e FILE="kanished-$(date +%F-%H%M%S).tgz" -v kanished-data:/data:ro -v "$PWD":/backup busybox:1.38.0 sh -ec '
+  trap "exit 1" HUP INT TERM
+  trap "rm -f /backup/$FILE.part" EXIT
+  cd /data
+  if [ ! -d rooms ] || [ -e restore/unfinished ]; then echo "This volume has no complete data."; exit 1; fi
+  tar czf "/backup/$FILE.part" $(ls | grep -vx restore)
+  tar tzf "/backup/$FILE.part" >/dev/null
+  mv "/backup/$FILE.part" "/backup/$FILE"
+  echo "saved $FILE"' || echo "NOTHING was saved. The lines above say why."
 docker compose start kanished
 ```
 
-To restore one, write its name into the third line. **Everything on the server is replaced by the backup.** On a new server,
-do the steps of [Deploy](#deploy-on-a-vps-about-10-minutes) first.
+Keep a copy on another machine too.
+
+### Restore a backup
+
+**Everything on the server is replaced by the backup.** On a new server, do the steps of
+[Deploy](#deploy-on-a-vps-about-10-minutes) first. The backup has to be in `~/kanished`; write its name into the third line:
 
 ```bash
 cd ~/kanished
-docker compose stop kanished &&
-docker run --rm -e FILE=kanished-2026-12-31.tgz -v kanished-data:/data -v "$PWD":/backup:ro busybox:1.38.0 \
-  sh -c 'tar tzf "/backup/$FILE" >/dev/null && rm -rf /data/* && tar xzf "/backup/$FILE" -C /data && echo restored'
-docker compose start kanished
+if docker compose stop kanished &&
+docker run --rm --name kanished-restore -e FILE=kanished-2026-12-31-180000.tgz -v kanished-data:/data -v "$PWD":/backup:ro busybox:1.38.0 sh -ec '
+  trap "" HUP INT TERM
+  move() { for f in instance.db* rooms; do [ ! -e "$f" ] || mv "$f" "$1"; done; }
+  cd /data
+  if [ -d restore/unfinished/rooms ]; then rm -rf instance.db* rooms; mv restore/unfinished/rooms .; fi
+  if [ -d restore/unfinished ]; then cd restore/unfinished; move /data; cd /data; rmdir restore/unfinished; fi
+  if [ ! -d rooms ]; then echo "Start Kanished once before you restore."; exit 1; fi
+  trap "exit 1" HUP INT TERM
+  trap "rm -rf /data/restore/new" EXIT
+  rm -rf restore/new
+  mkdir -p restore/new
+  tar xzf "/backup/$FILE" -C restore/new
+  if [ ! -d restore/new/rooms ]; then echo "$FILE is not a backup of Kanished."; exit 1; fi
+  sync
+  trap "" HUP INT TERM
+  mkdir restore/unfinished
+  move restore/unfinished
+  cd restore/new
+  move /data
+  cd /data
+  sync
+  OLD="restore/before-$(date +%F-%H%M%S)"
+  while [ -e "$OLD" ]; do OLD="$OLD-2"; done
+  mv restore/unfinished "$OLD"
+  echo "restored. The data from before is in $OLD"'
+then docker compose start kanished
+else
+  docker wait kanished-restore >/dev/null 2>&1
+  echo "NOT restored. The lines above say why. To go on with the data from before: docker compose start kanished"
+fi
 ```
+
+- **It says `NOT restored`?** Nothing is lost: the data from before is put aside only after the whole backup is unpacked.
+  Repair what the lines above it say, for example a wrong name, a damaged file or a full disk, and run the block again. It needs
+  free space for a second copy of the data.
+- **It says `restored`, but Kanished cannot be started?** The boards of the backup are in place. Run `docker compose up -d`.
+- **Kanished does not start, and its log says `a restore did not finish`?** The machine went down in the middle. Run the block
+  again: it first puts the data from before back, then restores the backup. If the backup is damaged, `docker compose start
+  kanished` goes on with the data from before.
+- **Look at your boards, then delete the data from before.** Until then it takes space in the volume:
+
+  ```bash
+  docker run --rm -v kanished-data:/data busybox:1.38.0 sh -c 'rm -rf /data/restore/before-*'
+  ```
+
+- **It was the wrong backup?** This makes a backup file of the data from before, with the name that the block printed. Restore it in the
+  same way:
+
+  ```bash
+  cd ~/kanished
+  docker run --rm -v kanished-data:/data:ro -v "$PWD":/backup busybox:1.38.0 tar czf /backup/kanished-before.tgz -C /data/restore/before-2026-12-31-181500 .
+  ```
 
 - **A restored backup also brings back what people ended since:** links, API tokens, personal codes and the
   sign-ins of AI apps that were replaced or removed, perhaps because somebody else had them, work again, and burned rooms
   are there again. Tell people to end them once more ([how](docs/DESIGN.md#timer--persistence)). What was
   changed on the boards since the backup is lost.
-- **A burned room stays in older backups** until you delete them. Whoever still has a link of that room and gets such a
-  backup can read it.
+- **A burned room stays in older backups**, and in the data from before a restore, until you delete them. Whoever still has a
+  link of that room and gets such a copy can read it.
+
+### From an older installation
+
+Did you install Kanished with `git clone` and `docker compose up -d --build`? Then your boards are in another volume,
+normally `kanished_kanished-data` (`docker volume ls` shows it), and the files of today start with an empty one. Your boards
+are not lost. Move them once, and do not remove them from a browser before that:
+
+1. Make a [backup](#backups), with `kanished_kanished-data` in place of `kanished-data` in the block.
+2. Put the old folder aside, then do the steps of [Deploy](#deploy-on-a-vps-about-10-minutes). Your old settings are in
+   `~/kanished-old/docker-compose.yml`. Skip this step when Kanished runs with the files of today already.
+
+   ```bash
+   cd ~/kanished && docker compose down && cd ~ && mv kanished kanished-old
+   ```
+
+3. [Restore](#restore-a-backup) the backup. Did you do step 2? Then copy it from `~/kanished-old` to `~/kanished` first.
+
+The old volume stays as it is. Delete it with `docker volume rm kanished_kanished-data` when your boards are there.
 
 ## Updating
 
@@ -275,6 +357,9 @@ To stay on one version until you decide, add it to the file `.env`:
 echo 'KANISHED_IMAGE=ghcr.io/vidguicode/kanished:1.0.0' >> .env
 ```
 
+To change your domain or a setting later, edit `.env` or `docker-compose.yml` and run `docker compose up -d`. Do not repeat
+the commands of the first setup: they replace both files, and your version, your password and your limits are gone.
+
 The versions of Caddy, Traefik and nginx are written in `docker-compose.yml`. Updating them is up to you.
 
 ## Running a public instance
@@ -287,11 +372,15 @@ All of it can be changed: [Configuration](#configuration).
 are, and delete room files. Decide whether you want an open instance; if not, set `KANISHED_CREATE_PASSWORD`: then only
 people with the password create rooms, and everybody with a link still joins.
 
-```bash
-# the rooms and their sizes
-docker run --rm -v kanished-data:/data:ro busybox:1.38.0 ls -l /data/rooms
+This shows the rooms and their sizes:
 
-# delete one room: ROOM_ID is the part of its address between /r/ and #
+```bash
+docker run --rm -v kanished-data:/data:ro busybox:1.38.0 ls -l /data/rooms
+```
+
+This deletes one room. `ROOM_ID` is the part of its address between `/r/` and `#`:
+
+```bash
 cd ~/kanished
 docker compose stop kanished &&
 docker run --rm -v kanished-data:/data busybox:1.38.0 sh -c 'rm /data/rooms/ROOM_ID.db*'
@@ -334,11 +423,17 @@ An app that cannot sign in? `curl https://board.example.com/.well-known/oauth-pr
 apps are sent to, after `resource`. When it is not yours, set `KANISHED_PUBLIC_URL` ([Configuration](#configuration)).
 
 **Private, over the bridge.** The [kanished program](#the-kanished-program) runs on your computer and opens the board
-there, so the server never sees its key. Create a local token on the page, then run its line:
+there, so the server never sees its key. Create a local token on the page, then run its line. For Claude Code it
+counts for the folder in which you run it:
 
 ```bash
-claude mcp add kanished -e KANISHED_TOKEN="kan_local_..." -- kanished mcp      # Claude Code: for this folder only
-codex mcp add kanished --env KANISHED_TOKEN="kan_local_..." -- kanished mcp    # Codex: for all folders
+claude mcp add kanished -e KANISHED_TOKEN="kan_local_..." -- kanished mcp
+```
+
+For Codex it counts for all folders:
+
+```bash
+codex mcp add kanished --env KANISHED_TOKEN="kan_local_..." -- kanished mcp
 ```
 
 Is a board connected this way already, or an old token? Claude Code refuses a second `kanished` in the same folder and
@@ -368,10 +463,11 @@ app. Disconnect it there too: removing Kanished in the app alone does not end it
 The bridge is the `kanished` program itself (`kanished mcp`). Download it for Windows, macOS or Linux from the
 [releases page](https://github.com/VidGuiCode/kanished/releases): `amd64` is for most computers, `arm64` for a Mac with an
 Apple chip and other ARM computers. Rename the file to `kanished` (`kanished.exe` on Windows) and put it in a folder on
-your `PATH`. On Linux and macOS:
+your `PATH`. On Linux and macOS, with the version you want and your system in the first line (`linux_amd64`, `linux_arm64`,
+`darwin_arm64` or `darwin_amd64`; `darwin` is macOS):
 
 ```bash
-VERSION=1.0.0 SYSTEM=linux_amd64      # or linux_arm64, darwin_arm64, darwin_amd64
+VERSION=1.0.0 SYSTEM=linux_amd64
 curl -fsSL -o kanished "https://github.com/VidGuiCode/kanished/releases/download/v${VERSION}/kanished_${VERSION}_${SYSTEM}"
 chmod +x kanished && sudo mv kanished /usr/local/bin/
 kanished version
@@ -384,6 +480,8 @@ With Docker you need no download. Use this in place of `kanished mcp` above, for
 ```bash
 claude mcp add kanished -e KANISHED_TOKEN="kan_local_..." -- docker run -i --rm -e KANISHED_TOKEN ghcr.io/vidguicode/kanished mcp
 ```
+
+This does not reach a Kanished at `http://localhost`: in a container, `localhost` is the container itself. Use the program there.
 
 To build it yourself you need Node.js 22 and Go:
 
@@ -413,8 +511,16 @@ The exact list is [PROTOCOL.md §11](docs/PROTOCOL.md#11-mcp-tools).
 
 ```bash
 git clone https://github.com/VidGuiCode/kanished.git && cd kanished
-docker compose up -d --build      # http://localhost:8080
-bash scripts/verify.sh            # all checks; needs Go and Node.js 22
+docker compose up -d --build
+```
+
+Then open `http://localhost:8080`. Do this on your own computer, not on a server where Kanished runs: both have the name
+`kanished`, and this one would take the place of the other.
+
+All checks, with Go and Node.js 22:
+
+```bash
+bash scripts/verify.sh
 ```
 
 Without Docker, build the web app first, or the server has no pages:

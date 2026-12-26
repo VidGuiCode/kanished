@@ -8,7 +8,7 @@ import { expect, test } from "@playwright/test";
 import type { Browser, BrowserContextOptions, Locator, Page } from "@playwright/test";
 import { b64u } from "../src/crypto/b64u";
 import { codeListKey, formatCode, newCode, parseCode } from "../src/crypto/code";
-import { addCard, baseUrl, SAVE_CODE, collectRequests, createRoom, mark, onLayer, roomMenuYou, saveCode, shownCode, waitForStoredChanges } from "./helpers";
+import { addCard, baseUrl, SAVE_CODE, collectRequests, createRoom, largeText, mark, onLayer, roomMenuYou, saveCode, shownCode, waitForStoredChanges } from "./helpers";
 
 const T = 10_000;
 const PHONE: BrowserContextOptions = { viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true };
@@ -215,10 +215,10 @@ test.describe("the personal code (P3-21)", () => {
     await start(page);
     const focused = (): Promise<string> => page.evaluate(() => (document.activeElement as HTMLElement | null)?.textContent ?? "");
     // press goes to a control with Tab and presses it, checking the width of the page first.
-    const press = async (name: string): Promise<void> => {
+    const press = async (name: string, key = "Tab"): Promise<void> => {
       await expect(button(page, name).first()).toBeVisible({ timeout: T });
       await fits(page);
-      for (let i = 0; i < 40 && (await focused()) !== name; i++) await page.keyboard.press("Tab");
+      for (let i = 0; i < 40 && (await focused()) !== name; i++) await page.keyboard.press(key);
       expect(await focused()).toBe(name);
       await page.keyboard.press("Enter");
     };
@@ -239,7 +239,7 @@ test.describe("the personal code (P3-21)", () => {
     await expect(button(page, "Your code")).toBeFocused(); // it took the place of the button that opened the dialog
     for (const colorScheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
-      await press("Your code");
+      await press("Your code", "Shift+Tab"); // it stands above the boards
       await expect(h2).toHaveText("Your personal code");
       await press("Stop using it here");
       await expect(page.locator(".dialog .dialog-cancel")).toBeFocused(); // Enter alone stops nothing
@@ -263,12 +263,12 @@ test.describe("the personal code (P3-21)", () => {
     }
 
     // Text at 200 % in the settings of the browser: no word is cut off or leaves its button, on any of the screens.
-    const cdp = await page.context().newCDPSession(page);
-    await cdp.send("Page.setFontSizes", { fontSizes: { standard: 32 } });
+    await largeText(page);
     const wordsFit = async (): Promise<void> => {
+      // Text in a line has no clientWidth, and Firefox gives it a scrollWidth.
       const out = (): string[] =>
         [...document.querySelectorAll<HTMLElement>(":is(.device-rooms, .my-boards, .dialog) :is(h2, p, span, button, .code-box):not(.sr-only)")]
-          .filter((el) => el.offsetWidth > 0 && (el.scrollWidth > el.clientWidth + 1 || el.getBoundingClientRect().right > window.innerWidth))
+          .filter((el) => el.offsetWidth > 0 && ((el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1) || el.getBoundingClientRect().right > window.innerWidth))
           .map((el) => `${el.className} ${el.textContent}`);
       expect(await page.evaluate(out)).toEqual([]);
     };

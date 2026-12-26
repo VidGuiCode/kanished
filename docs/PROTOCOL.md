@@ -3,7 +3,7 @@
 The wire format shared by the web app (TypeScript), the bridge and `/mcp` (Go) and the server:
 encodings, secrets, encryption, events, board state, snapshots, HTTP API, Server-Sent Events, API
 tokens, AI connections, personal codes, MCP and OAuth. **Browser and Go implement exactly this
-document.** Shared test vectors in `testdata/vectors/` prove both sides match (AGENTS.md rule 11). A
+document.** Shared test vectors in `testdata/vectors/` prove both sides match. A
 change here changes the vectors, the Go code and the TypeScript code in the same commit. "Added by
 P3-xx" names the task that brought a part. Everything in this document is in the code.
 
@@ -965,7 +965,9 @@ idempotent: browsers that merge the same lists in any order end with the same on
   itself. Only `list` is merged with the server's list, never `kanished.rooms.v1`. What a
   newer version stored is never written over.
 - **One write at a time:** a browser changes `kanished.rooms.v1`, `kanished.code.v1` and `kanished.ai.v1` (§9.6)
-  only under the short Web Lock `kanished.storage`: read, change and write are one step for all its tabs. It is the
+  only under the short Web Lock `kanished.storage`: read, change and write are one step for all its tabs. Before the
+  read it waits, for at most a second, until this tab sees the last change of the others: a random id of it is in the
+  IndexedDB database and in the localStorage key `kanished.mark` (DECISIONS.md D-044). It is the
   innermost lock (the order is `kanished.ai`, `kanished.code`, `kanished.storage`) and is never held during a
   request. When the browser gives no such lock, or not within 5 seconds, it writes without it: a board has to open
   then too. A key leaves the address of the page only after its board is stored.

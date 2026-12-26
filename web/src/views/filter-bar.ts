@@ -354,8 +354,7 @@ export function renderFilterBar(
       if (b) b.textContent = n > 0 ? `${label} (${n})` : label;
       b?.classList.toggle("is-active", n > 0);
     });
-    const count = activeFilterCount(filter);
-    const active = count > 0;
+    const active = activeFilterCount(filter) > 0;
     clearBtn.style.display = active ? "" : "none";
     // The status line is a live region and refresh runs with every board change: the text is
     // written only when it differs, because writing the same words again makes a screen reader read

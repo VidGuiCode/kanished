@@ -84,7 +84,7 @@ export interface Row {
 // access away, when there is some.
 function boardRow(id: string, here: string | undefined, b: Board, mark: string, onPick: (row: Row) => void): Row {
   const rowId = nextId(id);
-  const shown = b.roomId === here ? "This board" : !b.name ? "Unnamed board" : b.name;
+  const shown = b.roomId === here ? "This board" : b.name || "Unnamed board";
   const select = h("select", { id: rowId, class: "ai-access-select", "data-focus-key": `${id}:${b.roomId}` });
   const unknown = h("option", { value: "unknown", disabled: true, hidden: true }, "Not known");
   const options = new Map(Object.entries(RIGHTS).map(([value, text]) => [value, h("option", { value }, text)]));
@@ -118,13 +118,17 @@ function boardRow(id: string, here: string | undefined, b: Board, mark: string, 
       note.replaceChildren(text || rest);
       if (!retry) return;
       // The key of the list box: when the rows are made new, the focus stays in this row.
-      const button = textButton(label, "retry-button", () => {
+      note.append(textButton(label, "retry-button", () => {
         select.focus();
         retry();
-      }, `${id}:${b.roomId}`, `${label}: ${shown}`);
-      note.append(button);
+      }, `${id}:${b.roomId}`, `${label}: ${shown}`));
     },
-    focus: () => select.focus(),
+    // Safari forgets the scrolling of a focus when the page grew above it in the same task (the message). The
+    // margin of the list box has room for that message.
+    focus: () => {
+      select.scrollIntoView?.({ block: "nearest" });
+      select.focus();
+    },
   };
   select.addEventListener("change", () => onPick(row));
   return row;
@@ -157,8 +161,7 @@ export function boardPicker(id: string, here: string | undefined, boards: Board[
   const fold = h("details", { class: "fold ai-others", open: opened }, h("summary", { "data-focus-key": `${id}:others` }, "Other boards ", count), others);
   if (others.childElementCount > 0) el.append(fold);
   el.append(warning);
-  const quiet = rows.length === 0 ? h("p", "ai-row-note", AI_OWNER_ONLY) : null;
-  if (quiet) el.prepend(quiet);
+  if (rows.length === 0) el.prepend(h("p", "ai-row-note", AI_OWNER_ONLY));
   warning.hidden = false; // the first look says nothing aloud
   update();
   return {

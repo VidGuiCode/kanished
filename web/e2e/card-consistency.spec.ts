@@ -139,6 +139,8 @@ test.describe("card panel consistency (P2-FIX-35)", () => {
 
     // The focus is in another field, the last box is in view, the panel is scrolled.
     await panel.locator(".comment-add-input").focus();
+    // Safari brings the cursor into view one frame after the focus, and would undo the next scroll.
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
     const last = panel.locator(".checklist-toggle").last();
     await last.evaluate((el) => el.scrollIntoView({ block: "center" }));
     const before = await panel.evaluate((el) => el.scrollTop);

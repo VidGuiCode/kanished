@@ -212,6 +212,27 @@ describe("Back and the open layers (P3-FIX-12)", () => {
     expect([mark(), history.length]).toEqual([1, length]); // the entry is the one of the card, on the page it is on now
   });
 
+  it("the browser leaves the page where it is scrolled to until the step out of a layer is over", async () => {
+    const seen: string[] = [];
+    const restoration = (): number => seen.push(history.scrollRestoration);
+    // Right after every listener of the step, where Safari scrolls.
+    const stopSeeing = listen(window, "popstate", () => queueMicrotask(restoration), true);
+    press();
+    const close = layer("menu");
+    await task();
+    restoration();
+    await step(close);
+    restoration();
+    expect(seen).toEqual(["manual", "manual", "auto"]);
+    seen.length = 0;
+    const next = layer("menu");
+    await task();
+    next();
+    await step(() => onPage(restoration)); // what changes the address leaves an entry that the browser may scroll
+    stopSeeing();
+    expect(seen[0]).toBe("auto");
+  });
+
   it("what waits in onPage waits also for a step that is on its way already, in its order", async () => {
     press();
     const close = layer("card");

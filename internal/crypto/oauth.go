@@ -28,7 +28,7 @@ type OAuthToken struct {
 	blob         string
 }
 
-// LogValue keeps the value out of every log line (AGENTS.md hard rule 10).
+// LogValue keeps the value out of every log line.
 func (t OAuthToken) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 // ParseAccessToken reads the form of an access token "kan_oa_…". Every failure returns ErrBadToken; the
@@ -57,7 +57,7 @@ type AccessToken struct {
 	Expires int64 // server clock in milliseconds
 }
 
-// LogValue keeps the value out of every log line (AGENTS.md hard rule 10).
+// LogValue keeps the value out of every log line.
 func (a AccessToken) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 func (a AccessToken) bytes() []byte {
@@ -92,7 +92,7 @@ type RefreshToken struct {
 	Client  [32]byte // SHA-256 of the client id of the AI app
 }
 
-// LogValue keeps the value out of every log line (AGENTS.md hard rule 10).
+// LogValue keeps the value out of every log line.
 func (r RefreshToken) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 func (r RefreshToken) bytes() []byte {

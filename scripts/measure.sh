@@ -4,6 +4,7 @@
 # the exit code is 1 when a check fails. Needs Docker, curl, and the ports 8095 and 8096. Not part of verify.sh.
 # Usage: bash scripts/measure.sh
 set -euo pipefail
+export LC_ALL=C # else mawk reads and prints a decimal comma in some languages
 
 cd "$(git rev-parse --show-toplevel)"
 image=kanished:measure
@@ -18,10 +19,6 @@ fail() {
     echo "measure: FAILED: $1" >&2
     exit 1
 }
-
-# Not the exit code of the cleanup: that of the script.
-trap 'code=$?; docker rm -fv "$name" "$idle" "$full" >/dev/null 2>&1 || true; rm -rf "$tmp"; exit "$code"' EXIT
-trap 'exit 130' INT TERM
 
 b64u() { base64 | tr '+/' '-_' | tr -d '=\r\n'; }
 now_ms() { echo $(($(date +%s%N) / 1000000)); }
@@ -49,6 +46,14 @@ start() {
     done
 }
 
+# source_name names what docker build takes: the files of the working copy, also those that are not in the commit.
+source_name() {
+    local commit changes
+    commit="$(git rev-parse --short HEAD)" || return
+    changes="$(git status --porcelain --untracked-files=normal)" || return
+    echo "Commit $commit${changes:+ with changes that are not committed}"
+}
+
 # request <curl arguments...> puts the answer into $tmp/answer and prints its status, 000 when there is none.
 request() { curl -sS --max-time 30 -o "$tmp/answer" -w '%{http_code}' "$@" 2>/dev/null || true; }
 
@@ -67,9 +72,9 @@ create_room() {
 }
 
 # What Docker says is judged. A Docker that keeps images in containerd counts the compressed copy too, so the size of
-# the files alone, as a tar archive, is there as well.
+# the files alone, as a tar archive, is there as well. Sets files.
 measure_size() {
-    local size files
+    local size
     size="$(docker image inspect "$image" --format '{{.Size}}')"
     docker create --name "$name" "$image" >/dev/null
     files="$(docker export "$name" | wc -c)"
@@ -103,10 +108,10 @@ kib() {
     }'
 }
 
-# The lower number: Docker counts the program file only for the container that reads it first, and here it has been read
-# before. To take it out of memory again needs root, so a line under the table says it.
+# Docker counts the program file only for the container that reads it first, as after a reboot, and here it has been
+# read before. To take it out of memory again needs root, so all files of the image ($files) are added to the reading.
 measure_memory() {
-    local worst=0 worst_text="" text n i
+    local worst=0 worst_text="" text n i sum
     start "$idle" 8095
     create_room 8095
     sleep 30
@@ -120,7 +125,10 @@ measure_memory() {
         fi
     done
     docker rm -fv "$idle" >/dev/null
-    row "Memory, 30 s after one room, highest of 3" "< 30 MB (28.6 MiB)" "$worst_text" $((worst * 1024 < 30000000))
+    sum=$((worst * 1024 + files))
+    row "Memory after a reboot, 30 s after one room" "< 30 MB (28.6 MiB)" \
+        "at most $(awk -v n="$sum" 'BEGIN { printf "%.1f", n / 1048576 }') MiB: $worst_text (highest of 3) and the files of the image" \
+        $((sum < 30000000))
 }
 
 # A data folder of 2 MB: changes are stored until there is no room, then the server says so, and the board can still
@@ -166,23 +174,37 @@ measure_full_disk() {
     row "Full disk (2 MB)" "507 storage_full, still readable" "$got" "$ok"
 }
 
+# measure_all builds the image, measures and prints the table.
+measure_all() {
+    local source
+    source="$(source_name)" # before the build: somebody can go on working
+    docker build -t "$image" .
+    measure_size
+    measure_start
+    measure_memory
+    measure_full_disk
+
+    echo
+    echo "$source, Docker $(docker version --format '{{.Server.Version}} on {{.Server.Os}}/{{.Server.Arch}}'), $(date +%F)"
+    echo
+    echo "| Check | Target | Measured | Pass |"
+    echo "|---|---|---|---|"
+    printf '%s\n' "${rows[@]}"
+    echo
+    echo "Memory: Docker showed the lower number, because the program file was in memory already. After a reboot it counts the file too."
+}
+
+# scripts/measure.test.sh takes only the functions.
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
+
+# Not the exit code of the cleanup: that of the script.
+trap 'code=$?; docker rm -fv "$name" "$idle" "$full" >/dev/null 2>&1 || true; rm -rf "$tmp"; exit "$code"' EXIT
+trap 'exit 130' INT TERM
+
 [[ "$(date +%s%N)" =~ ^[0-9]{19}$ ]] || fail "run this script on Linux or in WSL"
 docker version >/dev/null || fail "Docker does not answer"
 
 rm -rf "$tmp"
 mkdir -p "$tmp"
-docker build -t "$image" .
-measure_size
-measure_start
-measure_memory
-measure_full_disk
-
-echo
-echo "Commit $(git rev-parse --short HEAD), Docker $(docker version --format '{{.Server.Version}} on {{.Server.Os}}/{{.Server.Arch}}'), $(date +%F)"
-echo
-echo "| Check | Target | Measured | Pass |"
-echo "|---|---|---|---|"
-printf '%s\n' "${rows[@]}"
-echo
-echo "Memory: the program file was in memory already. On the first start after a reboot Docker counts it too, about 14 MiB more."
+measure_all
 exit "$failed"

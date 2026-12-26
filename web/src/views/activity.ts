@@ -38,7 +38,7 @@ export function renderActivityPanel(session: RoomSession, o: ActivityPanelOpts):
         list.append(h("li", "hint", "No activity yet."));
       }
 
-      const more = h("div", "activity-more-row");
+      const more = h("div");
       if (shown < session.state.audit.length) {
         const btn = textButton("Show more", "activity-more muted-button", () => {
           shown += PAGE;

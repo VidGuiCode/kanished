@@ -319,9 +319,8 @@ function tileMeta(ctx: ColumnCtx, cardId: string, card: Card): HTMLElement[] {
   if (card.dueDate !== null) {
     const due = formatDueDate(card.dueDate, ctx.today);
     if (isOverdue(ctx.state, cardId, ctx.today)) badge("card-due is-near is-overdue", `Overdue, due ${due}`, `Overdue · ${due}`);
-    // The day before tomorrow that is not over: today, unless the card is finished.
-    else if (isOverdue(ctx.state, cardId, addDays(ctx.today, 1))) badges.push(h("span", "card-due is-near", `Due ${due}`));
-    else badges.push(h("span", "card-due", `Due ${due}`));
+    // What is overdue tomorrow and not today is due today, unless the card is finished.
+    else badges.push(h("span", `card-due${isOverdue(ctx.state, cardId, addDays(ctx.today, 1)) ? " is-near" : ""}`, `Due ${due}`));
   }
   // Assignee avatars on the tile (P2-08): up to 3, then "+N"; the group names everyone.
   const { assignees } = card;
@@ -480,16 +479,10 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
     );
     btn.append(...tileMeta(ctx, cardId, card));
     // The tile is rebuilt on every change, so the panel resolves its focus target when it closes
-    // (P2-FIX-04a): the first of the keys that is still on the page.
-    const open = (...focusKeys: string[]): void => {
+    // (P2-FIX-04a): the control that was pressed, or the tile when that is gone.
+    const open = (focusKey: string): void => {
       openCardPanel(ctx.session, cardId, {
-        returnFocus: () => {
-          for (const key of focusKeys) {
-            const el = byFocusKey(key);
-            if (el) return el;
-          }
-          return null;
-        },
+        returnFocus: () => byFocusKey(focusKey) ?? byFocusKey(`card:${cardId}`),
         onCardGone: ctx.onCardGone,
         onManageLabels: ctx.onManageLabels,
       });
@@ -515,7 +508,7 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
             label: "Open",
             icon: phone ? "pencil" : undefined,
             // Back to the tile's actions menu, or the tile itself when the menu is gone.
-            onSelect: () => open(`card-actions:${cardId}`, `card:${cardId}`),
+            onSelect: () => open(`card-actions:${cardId}`),
           },
           // On a phone a card cannot be dragged past the screen's edge in one move, so the sheet has
           // a row for each other column of a small board (P2-FIX-50).

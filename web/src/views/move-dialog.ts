@@ -172,23 +172,19 @@ export function sayMoved(session: RoomSession, cardId: string, columnId: string,
   const show = otherColumn && isPhoneLayout() && topPanel() === null;
   showToast({
     text: `Moved to ${title}`,
-    ...(show
-      ? {
-          action: {
-            label: "Show",
-            onSelect: () => {
-              const tab = Array.from(document.querySelectorAll<HTMLElement>("button.column-tab")).find(
-                (b) => b.dataset.columnId === columnId,
-              );
-              tab?.click();
-              // The button that had the focus is gone with the toast.
-              const tile = byFocusKey(`card:${cardId}`);
-              if (tile) revealInList(tile);
-              (tile ?? tab)?.focus({ preventScroll: true });
-            },
-          },
-        }
-      : {}),
+    ...(show && {
+      action: {
+        label: "Show",
+        onSelect: () => {
+          const tab = document.querySelector<HTMLElement>(`button.column-tab[data-column-id="${columnId}"]`);
+          tab?.click();
+          // The button that had the focus is gone with the toast.
+          const tile = byFocusKey(`card:${cardId}`);
+          if (tile) revealInList(tile);
+          (tile ?? tab)?.focus({ preventScroll: true });
+        },
+      },
+    }),
   });
   // The control that had the focus went to the other column with the card, out of sight. The tab of
   // the column in view takes it.

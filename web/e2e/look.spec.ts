@@ -3,7 +3,7 @@
 // stays where it is.
 import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
-import { addCard, boxOf, card, createRoom, onLayer, openAndJoin, openRoomMenu, openWay, ringOutside, roomMenu, waitForStoredChanges, withConnectorNote } from "./helpers";
+import { addCard, boxOf, card, createRoom, largeText, onLayer, openAndJoin, openRoomMenu, openWay, ringOutside, roomMenu, waitForStoredChanges, withConnectorNote } from "./helpers";
 
 const LONG = "w".repeat(150);
 
@@ -146,6 +146,7 @@ test("the first cards stand on one line, also beside a column that is full", asy
   await createRoom(page);
   for (const title of ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight"]) await addCard(page, "Done", title);
   await addCard(page, "To do", "Alone");
+  await waitForStoredChanges(page); // the server's answer builds the columns again
   await column(page, "Done").locator(".cards").evaluate((el) => (el.scrollTop = 0));
   expect(await column(page, "Done").locator(".cards").evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
   expect((await boxOf(card(page, "One"))).y).toBe((await boxOf(card(page, "Alone"))).y);
@@ -181,7 +182,7 @@ for (const width of [1280, 1024, 768]) {
   });
 }
 
-test("a long room name wraps in the list of a tablet, and very large text cuts nothing", async ({ page }) => {
+test("a long room name wraps in the list of a tablet, and very large text cuts nothing", async ({ page, browserName }) => {
   await page.setViewportSize({ width: 768, height: 1024 });
   await createRoom(page, { roomName: "n".repeat(60) });
   await page.locator(".all-rooms-button").click();
@@ -192,8 +193,7 @@ test("a long room name wraps in the list of a tablet, and very large text cuts n
   expect(name.x + name.width).toBeLessThanOrEqual((await boxOf(page.locator(".device-rooms-remove"))).x);
 
   // The text size of the browser at 200 %.
-  const cdp = await page.context().newCDPSession(page);
-  await cdp.send("Page.setFontSizes", { fontSizes: { standard: 32 } });
+  await largeText(page);
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 900 });
     expect(await wide(), String(width)).toBeLessThanOrEqual(0);
@@ -205,8 +205,8 @@ test("a long room name wraps in the list of a tablet, and very large text cuts n
       return range.getBoundingClientRect().right;
     });
     expect(right, String(width)).toBeLessThanOrEqual(Math.min(width, box.x + box.width) + 1);
-    // The form is not beside the heading: it stands under it.
-    expect((await boxOf(page.locator(".start-form"))).y).toBeGreaterThan(box.y + box.height);
+    // The form is not beside the heading: it stands under it. That is a media query (see largeText).
+    if (browserName === "chromium" || width < 640) expect((await boxOf(page.locator(".start-form"))).y).toBeGreaterThan(box.y + box.height);
   }
 });
 
