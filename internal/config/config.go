@@ -4,9 +4,11 @@
 package config
 
 import (
+	"cmp"
 	"fmt"
 	"log/slog"
 	"math"
+	"net"
 	"net/netip"
 	"regexp"
 	"strconv"
@@ -41,6 +43,7 @@ type Config struct {
 	DataDir            string
 	LogLevel           string
 	PublicURL          string // origin people open, without a trailing slash; empty: from the request
+	MetricsAddr        string // address of the metrics; empty: off
 	TrustedProxies     []netip.Prefix
 	MaxRooms           int
 	RoomsPerIPPerDay   int
@@ -119,6 +122,12 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, err
 		}
 		cfg.PublicURL = origin
+	}
+	if v, ok := get("KANISHED_METRICS_ADDR"); ok {
+		if err := checkMetricsAddr("KANISHED_METRICS_ADDR", v, cfg.Addr); err != nil {
+			return Config{}, err
+		}
+		cfg.MetricsAddr = v
 	}
 	if v, ok := get("KANISHED_TRUSTED_PROXIES"); ok {
 		prefixes, err := parsePrefixes("KANISHED_TRUSTED_PROXIES", v)
@@ -251,6 +260,7 @@ func (c Config) LogValue() slog.Value {
 		slog.String("data_dir", c.DataDir),
 		slog.String("log_level", c.LogLevel),
 		slog.String("public_url", c.PublicURL),
+		slog.String("metrics_addr", cmp.Or(c.MetricsAddr, "off")),
 		slog.Any("trusted_proxies", proxies),
 		slog.Int("max_rooms", c.MaxRooms),
 		slog.Int("rooms_per_ip_per_day", c.RoomsPerIPPerDay),
@@ -268,6 +278,29 @@ func (c Config) LogValue() slog.Value {
 		slog.String("rate_limit_presence", c.RateLimitPresence.String()),
 		slog.String("create_password", password),
 	)
+}
+
+// checkMetricsAddr checks the listen address of the metrics, which must not have the port of addr: the
+// metrics are never on the public one.
+func checkMetricsAddr(name, v, addr string) error {
+	port := func(hostport string) uint64 { // 0: it has none
+		_, p, err := net.SplitHostPort(hostport)
+		if err != nil {
+			return 0
+		}
+		n, err := strconv.ParseUint(p, 10, 16)
+		if err != nil {
+			return 0
+		}
+		return n
+	}
+	switch n := port(v); n {
+	case 0:
+		return fmt.Errorf("%s: must be host:port like \"127.0.0.1:9090\", got %q", name, v)
+	case port(addr):
+		return fmt.Errorf("%s: must have another port than KANISHED_ADDR (%s), got %q", name, addr, v)
+	}
+	return nil
 }
 
 // parseInt parses a whole number >= 1.

@@ -411,7 +411,7 @@ func (c *mcpCall) check(ctx context.Context, b *ailist.Board) (store.Credential,
 // neither activity in a room nor a use of its token.
 func (c *mcpCall) status(ctx context.Context, entries []mcp.BoardEntry) ([]mcp.BoardEntry, error) {
 	if ok, retry := c.s.rl.lists.Allow("ai:" + c.connectionID); !ok {
-		return nil, tooManyCalls(retry)
+		return nil, c.s.tooManyCalls(retry)
 	}
 	out := slices.Clone(entries)
 	for i := range out {
@@ -441,7 +441,7 @@ func (c *mcpCall) open(ctx, request context.Context, roomID string) (*webRoom, f
 			return store.Credential{}, err
 		}
 		if ok, retry := c.s.rl.token.Allow("tok:" + cred.TokenID); !ok {
-			return store.Credential{}, tooManyCalls(retry)
+			return store.Credential{}, c.s.tooManyCalls(retry)
 		}
 		return cred, nil
 	})
@@ -452,7 +452,8 @@ func (c *mcpCall) open(ctx, request context.Context, roomID string) (*webRoom, f
 	return w, w.close, nil
 }
 
-// tooManyCalls is the tool error for a budget that is used up.
-func tooManyCalls(retry time.Duration) error {
+// tooManyCalls counts a call whose budget is used up and returns its tool error.
+func (s *Server) tooManyCalls(retry time.Duration) error {
+	s.metrics.RateLimited.Inc()
 	return &mcp.APIError{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: "rate limit reached", RetryAfter: waitSeconds(retry)}
 }

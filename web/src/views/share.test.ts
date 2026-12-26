@@ -26,6 +26,13 @@ const tell = (e: SessionEvent): void => {
   for (const fn of [...listeners]) fn(e);
 };
 
+// leaveNoDialog closes the dialog of a test. One that stays open would go on answering what later tests tell, and look at
+// its page three seconds later, when the page can be gone.
+const leaveNoDialog = (): void => {
+  for (const button of document.querySelectorAll<HTMLElement>(".share-close")) button.click();
+  listeners.clear(); // some tests take a dialog off the page without closing it
+};
+
 function fakeSession(role: "owner" | "edit" | "view", secret: Uint8Array = OWNER, linkVersions?: { view: number; edit: number }): RoomSession {
   const state = makeState();
   const session = {
@@ -125,7 +132,7 @@ describe("shareLinks", () => {
 
 describe("openShareDialog", () => {
   afterEach(() => {
-    (document.querySelector(".dialog-cancel") as HTMLElement | null)?.click();
+    leaveNoDialog();
     vi.unstubAllGlobals();
     document.body.replaceChildren();
   });
@@ -357,6 +364,7 @@ function roomInfoBody(linkVersions: { view: number; edit: number }) {
 
 describe("openShareDialog reset link (P2-18)", () => {
   afterEach(() => {
+    leaveNoDialog();
     storedBefore = null;
     vi.unstubAllGlobals();
     document.body.replaceChildren();

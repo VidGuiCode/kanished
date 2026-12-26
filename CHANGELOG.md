@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
+- Optional metrics for Prometheus on an address of their own (`KANISHED_METRICS_ADDR`, off by default): rooms, storage, open streams, requests, refusals and events, never content, ids or addresses. The public address answers 404 for `/metrics` (P5-03).
 - Move to a fresh room: the owner copies the board into a new room with a new key and new links, then the old room is burned (P4-09c).
 - The note “AI connector was used since …” has “Move to a fresh room…” beside it for the owner, where the top bar has room for it (P4-09c).
 - The owner can burn a room with “Burn room…” in the Room menu, after an export offer and typing the room name; open tabs and every link and token then show that the room no longer exists (P4-04).

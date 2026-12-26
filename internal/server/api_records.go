@@ -360,7 +360,7 @@ func (s *Server) createRecord(w http.ResponseWriter, r *http.Request, rt recordR
 		return
 	}
 	if used >= s.cfg.MaxTotalStorage {
-		httpx.WriteError(w, http.StatusInsufficientStorage, "storage_full", storageFullMessage)
+		s.writeStorageFull(w, storageFullMessage)
 		return
 	}
 	s.clockTrusted() // the new record can take the place of an expired one

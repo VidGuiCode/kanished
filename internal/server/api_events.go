@@ -270,7 +270,7 @@ func (s *Server) handlePostEvent(w http.ResponseWriter, r *http.Request) {
 // writeAppendError is writeStoreError for changes of the board.
 func (s *Server) writeAppendError(w http.ResponseWriter, err error) {
 	if errors.Is(err, store.ErrStorageFull) {
-		httpx.WriteError(w, http.StatusInsufficientStorage, "storage_full", storageFullEventMessage)
+		s.writeStorageFull(w, storageFullEventMessage)
 		return
 	}
 	s.writeStoreError(w, err)
@@ -381,6 +381,7 @@ func (s *Server) appendEvents(ctx context.Context, roomID string, cred store.Cre
 	for i, res := range results {
 		if !res.Existed {
 			added += int64(len(evs[i].Blob))
+			s.metrics.Events.Inc()
 		}
 	}
 	s.storage.Add(added)

@@ -12,6 +12,7 @@ import (
 
 	"github.com/VidGuiCode/kanished/internal/crypto"
 	"github.com/VidGuiCode/kanished/internal/httpx"
+	"github.com/VidGuiCode/kanished/internal/metrics"
 	"github.com/VidGuiCode/kanished/internal/room"
 	"github.com/VidGuiCode/kanished/internal/store"
 )
@@ -120,6 +121,7 @@ func (s *Server) createRoomCapped(w http.ResponseWriter, r *http.Request, hashes
 	// releases its own slot, even for simultaneous requests from one network.
 	key := s.clientKey(r)
 	if ok, retry := s.daily.Take(key); !ok {
+		s.metrics.Refused(metrics.LimitRoomsPerIP)
 		writeDailyLimited(w, retry, "Too many rooms were created from your network today.")
 		return "", false
 	}
@@ -135,6 +137,7 @@ func (s *Server) createRoomCapped(w http.ResponseWriter, r *http.Request, hashes
 		return "", false
 	}
 	if n >= s.cfg.MaxRooms {
+		s.metrics.Refused(metrics.LimitRooms)
 		httpx.WriteError(w, http.StatusForbidden, "room_limit_reached",
 			fmt.Sprintf("This server has reached its limit of %d rooms. Try again later or ask the server's operator.", s.cfg.MaxRooms))
 		return "", false
@@ -145,7 +148,7 @@ func (s *Server) createRoomCapped(w http.ResponseWriter, r *http.Request, hashes
 		return "", false
 	}
 	if used >= s.cfg.MaxTotalStorage {
-		httpx.WriteError(w, http.StatusInsufficientStorage, "storage_full", storageFullCreateMessage)
+		s.writeStorageFull(w, storageFullCreateMessage)
 		return "", false
 	}
 	roomID, err := crypto.NewID(16)
@@ -162,7 +165,7 @@ func (s *Server) createRoomCapped(w http.ResponseWriter, r *http.Request, hashes
 		}
 	}
 	if errors.Is(err, store.ErrStorageFull) {
-		httpx.WriteError(w, http.StatusInsufficientStorage, "storage_full", storageFullCreateMessage)
+		s.writeStorageFull(w, storageFullCreateMessage)
 		return "", false
 	}
 	if err != nil {
@@ -170,6 +173,7 @@ func (s *Server) createRoomCapped(w http.ResponseWriter, r *http.Request, hashes
 		return "", false
 	}
 	created = true
+	s.metrics.RoomsCreated.Inc()
 	return roomID, true
 }
 

@@ -259,7 +259,7 @@ size of their answers (DECISIONS.md D-030).
 | Variable | Default | What it does |
 |---|---|---|
 | `KANISHED_PUBLIC_URL` | empty (derived from the request: scheme and host, DECISIONS.md D-016) | The address people open, e.g. `https://board.example.com`, without a path. Web AI apps are told to sign in there. Set it behind a reverse proxy |
-| `KANISHED_METRICS_ADDR` | empty (off) | Prometheus metrics on a separate address (e.g. `127.0.0.1:9090`); never expose it publicly. Not there yet: comes with P5-03 |
+| `KANISHED_METRICS_ADDR` | empty (off) | Prometheus metrics (`GET /metrics`) on a separate address (e.g. `127.0.0.1:9090`), with another port than `KANISHED_ADDR`; it has no password, so never expose it publicly. In a container `127.0.0.1` is the container itself: use `:9090` there and do not publish the port to other machines. It shows how many rooms, bytes, open streams, requests, refusals and events there are, never content, ids, addresses or paths |
 
 - **Why some limits are "enforced by the app":** boards are encrypted, so the server cannot tell
   a card from a column. The app (browser and bridge) enforces card and column limits. The server

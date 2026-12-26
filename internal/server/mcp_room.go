@@ -14,6 +14,7 @@ import (
 	"github.com/VidGuiCode/kanished/internal/events"
 	"github.com/VidGuiCode/kanished/internal/limits"
 	"github.com/VidGuiCode/kanished/internal/mcp"
+	"github.com/VidGuiCode/kanished/internal/metrics"
 	"github.com/VidGuiCode/kanished/internal/store"
 )
 
@@ -416,8 +417,10 @@ func (s *Server) boardError(ctx context.Context, roomID string, err, unexpected 
 	case errors.Is(err, store.ErrForbidden):
 		return errReadOnlyNow
 	case errors.Is(err, store.ErrRoomFull):
+		s.metrics.Refused(metrics.LimitRoomSize)
 		return &mcp.APIError{Status: http.StatusInsufficientStorage, Code: "room_full", Message: "room is full"}
 	case errors.Is(err, store.ErrStorageFull):
+		s.metrics.Refused(metrics.LimitStorage)
 		return &mcp.APIError{Status: http.StatusInsufficientStorage, Code: "storage_full", Message: "storage is full"}
 	case errors.Is(err, store.ErrClosed):
 		return errServerStops

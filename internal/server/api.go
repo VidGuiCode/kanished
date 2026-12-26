@@ -12,6 +12,7 @@ import (
 
 	"github.com/VidGuiCode/kanished/internal/crypto"
 	"github.com/VidGuiCode/kanished/internal/httpx"
+	"github.com/VidGuiCode/kanished/internal/metrics"
 	"github.com/VidGuiCode/kanished/internal/store"
 )
 
@@ -166,8 +167,9 @@ func (s *Server) writeStoreError(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrBadInput):
 		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "invalid request")
 	case errors.Is(err, store.ErrStorageFull):
-		httpx.WriteError(w, http.StatusInsufficientStorage, "storage_full", storageFullMessage)
+		s.writeStorageFull(w, storageFullMessage)
 	case errors.Is(err, store.ErrRoomFull):
+		s.metrics.Refused(metrics.LimitRoomSize)
 		httpx.WriteError(w, http.StatusInsufficientStorage, "room_full", "This room has reached its size limit ("+formatMB(s.cfg.MaxRoomSize)+" MB). No more changes can be saved.")
 	case errors.Is(err, store.ErrClosed):
 		httpx.WriteError(w, http.StatusServiceUnavailable, "storage_unavailable", "storage is unavailable")

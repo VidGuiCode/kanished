@@ -31,6 +31,7 @@ type rig struct {
 	sweeper *Sweeper
 	log     *lockedLog
 	burned  burnedIDs
+	reasons []BurnReason // as OnBurned tells them
 	trusted func() bool
 
 	mu  sync.Mutex
@@ -87,6 +88,7 @@ func (r *rig) openStore(t *testing.T) {
 	t.Cleanup(func() { _ = st.Close() })
 	r.st = st
 	r.lc = NewLifecycle(st, &r.burned, testTTL, log, r.clock)
+	r.lc.OnBurned(func(reason BurnReason) { r.reasons = append(r.reasons, reason) })
 	r.sweeper = NewSweeper(r.lc, st, time.Hour, func() bool { return r.trusted() }, log, r.clock)
 }
 
@@ -156,6 +158,9 @@ func TestLifecycleBurn(t *testing.T) {
 	if !slices.Equal(r.burned, []string{id}) {
 		t.Errorf("notified %v, want once %s", r.burned, id)
 	}
+	if !slices.Equal(r.reasons, []BurnReason{ReasonBurn}) {
+		t.Errorf("counted %v, want one burn", r.reasons)
+	}
 	if _, err := r.lc.Meta(t.Context(), other); err != nil {
 		t.Errorf("the other room: %v", err)
 	}
@@ -176,6 +181,9 @@ func TestLifecycleBurnAt(t *testing.T) {
 	}
 	if left := r.files(t, id); len(left) != 0 || !slices.Equal(r.burned, []string{id}) {
 		t.Errorf("files left: %v, notified %v", left, r.burned)
+	}
+	if !slices.Equal(r.reasons, []BurnReason{ReasonBurn}) {
+		t.Errorf("counted %v, want one burn", r.reasons)
 	}
 }
 
@@ -201,6 +209,9 @@ func TestLifecycleBurnFilesRemain(t *testing.T) {
 	}
 	if !slices.Equal(r.burned, []string{id, expired}) {
 		t.Errorf("notified %v, want each once", r.burned)
+	}
+	if !slices.Equal(r.reasons, []BurnReason{ReasonBurn, ReasonExpired}) {
+		t.Errorf("counted %v, want a burn and an expired room", r.reasons)
 	}
 }
 

@@ -526,6 +526,8 @@ OWNER box.
       enabled in the repository settings.
 - [ ] 16. Read the README as a stranger. → Deploy, configuration, backups, updating, public
       instance note and AI agent setup are all there and match what you did in items 1–9.
-- [ ] 17. With `KANISHED_METRICS_ADDR=127.0.0.1:9090`: `curl -s 127.0.0.1:9090/metrics` on the
-      VPS. → Room count and request counters; no room ids, tokens or IP addresses. Without the
-      setting nothing listens on 9090.
+- [ ] 17. In `docker-compose.yml` set `KANISHED_METRICS_ADDR: ":9090"` and add
+      `"127.0.0.1:9090:9090"` to `ports`; then `curl -s 127.0.0.1:9090/metrics` on the
+      VPS. → Room count and request counters; no room ids, tokens or IP addresses. From another
+      machine port 9090 does not answer, and `https://<your host>/metrics` is 404. Without the
+      setting nothing answers on 9090.

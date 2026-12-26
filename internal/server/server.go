@@ -4,6 +4,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 	"github.com/VidGuiCode/kanished/internal/httpx"
 	"github.com/VidGuiCode/kanished/internal/limits"
 	"github.com/VidGuiCode/kanished/internal/logging"
+	"github.com/VidGuiCode/kanished/internal/metrics"
 	"github.com/VidGuiCode/kanished/internal/room"
 	"github.com/VidGuiCode/kanished/internal/store"
 )
@@ -98,6 +100,8 @@ type Server struct {
 	rl             *rateLimits                                      // request budgets
 	version        string                                           // what /mcp tells AI apps (SetVersion)
 	health         healthProbe                                      // the last look at the data directory (/healthz)
+	metrics        *metrics.Registry                                // counters, served only at KANISHED_METRICS_ADDR (metrics.go)
+	metricsWarned  warnTime                                         // that a number for the metrics cannot be read
 	mcpDone        func(*mcpCall)                                   // nil; tests look at a /mcp call that is over
 	api            *apiRoutes
 	handler        http.Handler
@@ -142,6 +146,7 @@ func New(cfg config.Config, log *slog.Logger, webFS fs.FS, st *store.Store) *Ser
 		maxStalled:     maxStalled,
 		formatVersion:  events.FormatVersion,
 	}
+	s.metrics = metrics.New(func() time.Time { return s.now() })
 	s.stopping, s.stop = context.WithCancelCause(context.Background())
 	s.stopped, s.end = context.WithCancelCause(context.Background())
 	s.writer = st
@@ -150,6 +155,7 @@ func New(cfg config.Config, log *slog.Logger, webFS fs.FS, st *store.Store) *Ser
 		st.SetClock(func() time.Time { return s.now() })
 	}
 	s.lifecycle = room.NewLifecycle(st, s.hub, cfg.UnusedRoomTTL, log, func() time.Time { return s.now() })
+	s.lifecycle.OnBurned(s.countBurned)
 	s.daily = limits.NewDailyCounter(cfg.RoomsPerIPPerDay, 24*time.Hour, func() time.Time { return s.now() })
 	s.records = newRecordLimits(func() time.Time { return s.now() })
 	s.rl = &rateLimits{
@@ -188,6 +194,7 @@ func New(cfg config.Config, log *slog.Logger, webFS fs.FS, st *store.Store) *Ser
 	s.registerRecords()
 	mcp := s.registerMCP(mux)
 	mux.HandleFunc("GET /api/", s.api.refuse)
+	mux.HandleFunc("GET "+metricsPath, s.api.refuse)
 	s.registerStatic(mux, mcp)
 	s.handler = s.securityHeaders(s.requestLog(s.recover(closeAfterSecret(noStoreAPI(s.rateLimitIP(refuseDotSegments(s.shareMemory(mux))))))))
 	return s
@@ -336,24 +343,28 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 	}
 }
 
+// serveWatched runs a handler with the deadlines of statusWriter and returns the status of the answer. The
+// listener knows meanwhile whether the server works for the connection or waits for its client.
+func (s *Server) serveWatched(next http.Handler, w http.ResponseWriter, r *http.Request) (status int) {
+	sw := &statusWriter{ResponseWriter: w, timeout: s.writeTimeout, conn: connOf(r)}
+	if r.Body != nil && r.Body != http.NoBody {
+		sw.body = &requestBody{ReadCloser: r.Body, conn: sw.conn, start: time.Now()}
+		r.Body = sw.body
+	}
+	sw.conn.busy()
+	next.ServeHTTP(sw, r)
+	sw.dropBody()
+	// What is left is the client's part: take the rest of the answer, send the next request.
+	sw.conn.waiting(time.Now())
+	return cmp.Or(sw.status, http.StatusOK)
+}
+
 // requestLog logs method, path (never the query string, never a link secret), status and duration of every request.
 func (s *Server) requestLog(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		sw := &statusWriter{ResponseWriter: w, timeout: s.writeTimeout, conn: connOf(r)}
-		if r.Body != nil && r.Body != http.NoBody {
-			sw.body = &requestBody{ReadCloser: r.Body, conn: sw.conn, start: start}
-			r.Body = sw.body
-		}
-		sw.conn.busy()
-		next.ServeHTTP(sw, r)
-		sw.dropBody()
-		// What is left is the client's part: take the rest of the answer, send the next request.
-		sw.conn.waiting(time.Now())
-		status := sw.status
-		if status == 0 {
-			status = http.StatusOK
-		}
+		status := s.serveWatched(next, w, r)
+		s.countRequest(r, status)
 		s.log.Info("request",
 			"method", logging.Method(r.Method),
 			"path", logging.Path(r.URL.Path),
@@ -402,9 +413,10 @@ func (s *Server) httpServer() *http.Server {
 	}
 }
 
-// Run listens on cfg.Addr and serves until ctx is cancelled, then shuts down gracefully with a
-// 10 s timeout. It returns nil on a clean shutdown. Open SSE streams are ended by Shutdown via
-// RegisterOnShutdown(hub.CloseAll), so shutdown does not wait out the timeout on them.
+// Run listens on cfg.Addr, and for the metrics on cfg.MetricsAddr when it is set. It serves until ctx is
+// cancelled, then shuts down gracefully with a 10 s timeout. It returns nil on a clean shutdown. Open SSE
+// streams are ended by Shutdown via RegisterOnShutdown(hub.CloseAll), so shutdown does not wait out the
+// timeout on them.
 func (s *Server) Run(ctx context.Context) error {
 	s.startClock()
 	srv := s.httpServer()
@@ -419,6 +431,11 @@ func (s *Server) Run(ctx context.Context) error {
 		return fmt.Errorf("listen: %w", err)
 	}
 	ln = newLimitListener(ln, s.maxConns, s.maxStalled)
+	metricsSrv, err := s.startMetrics(listen)
+	if err != nil {
+		return errors.Join(err, ln.Close())
+	}
+	defer metricsSrv.Close()
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- srv.Serve(ln)
@@ -443,7 +460,9 @@ func (s *Server) Run(ctx context.Context) error {
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if err := srv.Shutdown(shutdownCtx); err != nil {
+		metricsErr := make(chan error, 1)
+		go func() { metricsErr <- metricsSrv.Shutdown(shutdownCtx) }()
+		if err := errors.Join(srv.Shutdown(shutdownCtx), <-metricsErr); err != nil {
 			return fmt.Errorf("shutdown: %w", err)
 		}
 		return nil

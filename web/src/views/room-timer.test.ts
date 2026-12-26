@@ -6,6 +6,8 @@ import { closeToast } from "../ui/toast";
 import { renderBoard } from "./board";
 import { openKeepDialog } from "./room-timer";
 
+// A whole day here is thousands of ticks of the page's timers: nearly a second of work, more on a busy computer.
+const DAYS_PASS = 30_000;
 const NOW = new Date(2026, 11, 1, 14, 5).getTime();
 let stop: () => void = () => {};
 
@@ -76,7 +78,7 @@ describe("the line of the timer (P4-02)", () => {
     session.expiresAt = Date.now() + 7 * DAY_MS;
     session.notify({ kind: "room" });
     expect(label()).toBe("Deleted in 7 days if unused");
-  });
+  }, DAYS_PASS);
 
   it("leaves no timer behind when the board goes", () => {
     board("owner");
@@ -106,7 +108,7 @@ describe("the banner (P4-02)", () => {
     session.expiresAt = Date.now() + 7 * DAY_MS;
     session.notify();
     expect(banner().hidden).toBe(true);
-  });
+  }, DAYS_PASS);
 
   it.each([
     ["owner", ["Export now", "Extend"]],
@@ -278,7 +280,7 @@ describe("a person who comes back to the tab (P4-02)", () => {
     session.notify({ kind: "status", status: "online" });
     await flush();
     expect(session.refreshInfo).toHaveBeenCalledTimes(1);
-  });
+  }, DAYS_PASS);
 
   it("without a network it counts when the connection is back", async () => {
     const session = board("view");

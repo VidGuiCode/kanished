@@ -10,6 +10,7 @@ import (
 
 	"github.com/VidGuiCode/kanished/internal/crypto"
 	"github.com/VidGuiCode/kanished/internal/httpx"
+	"github.com/VidGuiCode/kanished/internal/metrics"
 	"github.com/VidGuiCode/kanished/internal/room"
 	"github.com/VidGuiCode/kanished/internal/store"
 )
@@ -138,7 +139,7 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if used >= s.cfg.MaxTotalStorage {
-		httpx.WriteError(w, http.StatusInsufficientStorage, "storage_full", storageFullMessage)
+		s.writeStorageFull(w, storageFullMessage)
 		return
 	}
 	s.clockTrusted() // a new token ends the old web tokens for good
@@ -152,6 +153,7 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 	}, s.cfg.MaxTokensPerRoom, s.nowMillis())
 	switch {
 	case errors.Is(err, store.ErrTokenLimit):
+		s.metrics.Refused(metrics.LimitTokens)
 		httpx.WriteError(w, http.StatusForbidden, "token_limit_reached",
 			fmt.Sprintf("This room already has %d API tokens. Revoke one to create another.", s.cfg.MaxTokensPerRoom))
 		return

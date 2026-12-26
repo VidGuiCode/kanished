@@ -26,6 +26,10 @@ services:
       # The address people open in the browser. Set it behind a reverse proxy: web AI apps are told to
       # sign in at this address, and without it the server has to guess it from each request.
       # KANISHED_PUBLIC_URL: https://board.example.com
+      # Counters for Prometheus, off by default: rooms, storage, requests, never content or addresses.
+      # This port has no password: never publish it to the internet. Containers of the same network reach
+      # ":9090". For a program on this host also add "127.0.0.1:9090:9090" to the ports above.
+      # KANISHED_METRICS_ADDR: ":9090"
       # Every setting with its default — see docs/DESIGN.md "Limits & anti-spam".
       # KANISHED_ADDR: ":8080"
       # KANISHED_DATA_DIR: /data

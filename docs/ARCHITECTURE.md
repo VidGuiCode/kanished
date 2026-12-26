@@ -30,6 +30,7 @@ stable (add, do not renumber).
 | `cmd/kanished` | `main`: subcommands `serve`, `mcp`, `healthcheck`, `version` | everything below |
 | `internal/config` | env var parsing, defaults, validation | stdlib |
 | `internal/logging` | slog JSON logger, `Redact` | stdlib |
+| `internal/metrics` (Phase 5) | counters and the Prometheus text format; names and labels are fixed lists | stdlib |
 | `internal/httpx` | JSON responses and errors, middleware helpers | `logging` |
 | `internal/server` | HTTP routing, middleware, static files, security headers | all `internal/*` except `bridge` |
 | `web` (Go package in `web/`) | `embed.FS` of the built web app | stdlib |
@@ -275,6 +276,8 @@ func NewLifecycle(st *store.Store, notify BurnNotifier, unusedTTL time.Duration,
 func (l *Lifecycle) Touch(ctx context.Context, roomID string) error // room activity
 func (l *Lifecycle) Meta(ctx context.Context, roomID string) (store.RoomMeta, error)
 func (l *Lifecycle) ExpiresAt(m store.RoomMeta) int64
+type BurnReason string                                        // ReasonBurn: Burn or BurnAt deleted the room, ReasonExpired: BurnIf did
+func (l *Lifecycle) OnBurned(f func(BurnReason))              // f is called once for every deleted room; the server counts them for the metrics
 func (l *Lifecycle) Burn(ctx context.Context, roomID string) error  // the only delete path, with BurnIf: Store.DeleteRoom, then Burned, also when it passes on ErrFilesRemain
 func (l *Lifecycle) BurnIf(ctx context.Context, roomID string, over func(store.RoomMeta) bool) (burned bool, err error) // Store.DeleteRoomIf; the sweeper
 func (l *Lifecycle) BurnAt(ctx context.Context, roomID string, lastSeq int64) error // Store.DeleteRoomAt; DELETE with ifLastSeq
@@ -538,6 +541,10 @@ func (r *Room) Identity(ctx context.Context) (mcp.Identity, error) // rights fro
   accepts it; both are prepared at start (`internal/server/static.go`).
 - The routes of the API are registered with `Server.api` (`internal/server/routes.go`), which knows the methods
   of every path and answers `405` for the others.
+- Optional second listener for metrics: `KANISHED_METRICS_ADDR` serves only `GET /metrics`, with the timeouts and
+  the header limit of the public one, a write timeout and at most 16 connections (`internal/server/metrics.go`).
+  A metric never has a label with a value from a request, a room or a client. The public listener answers `404`
+  for `/metrics`. When the address cannot be used, the server does not start.
 - The server makes no outgoing connections (`scripts/check.sh` looks for them).
 
 ## 8. Security and privacy

@@ -255,6 +255,39 @@ func TestCreatePasswordNeverLeaks(t *testing.T) {
 	}
 }
 
+func TestMetricsAddrConfig(t *testing.T) {
+	load := func(addr, metrics string) (Config, error) {
+		return Load(envMap(map[string]string{"KANISHED_ADDR": addr, "KANISHED_METRICS_ADDR": metrics}))
+	}
+	for _, tc := range []struct{ addr, metrics, logged string }{
+		{"", "", "off"},
+		{"", "127.0.0.1:9090", "127.0.0.1:9090"},
+		{"", ":9090", ":9090"},
+		{"127.0.0.1:9090", "[::1]:65535", "[::1]:65535"},
+		{"", ":1", ":1"},
+		{"unix", ":8080", ":8080"}, // the listener will complain about KANISHED_ADDR
+	} {
+		cfg, err := load(tc.addr, tc.metrics)
+		if err != nil || cfg.MetricsAddr != tc.metrics {
+			t.Errorf("%q: %q, %v", tc.metrics, cfg.MetricsAddr, err)
+		}
+		if got := cfg.LogValue().String(); !strings.Contains(got, " metrics_addr="+tc.logged+" ") {
+			t.Errorf("%q: LogValue = %q, want metrics_addr=%s in it", tc.metrics, got, tc.logged)
+		}
+	}
+	for _, v := range []string{"abc", "9090", "127.0.0.1", "127.0.0.1:", ":0", ":65536", ":99999", ":-1", ":+9090", ":http", "::1:9090", "http://127.0.0.1:9090"} {
+		want := fmt.Sprintf("KANISHED_METRICS_ADDR: must be host:port like \"127.0.0.1:9090\", got %q", v)
+		if _, err := load("", v); err == nil || err.Error() != want {
+			t.Errorf("%q: %v, want %s", v, err, want)
+		}
+	}
+	for addr, v := range map[string]string{"": "127.0.0.1:8080", "10.0.0.1:9090": "127.0.0.1:9090", ":9090": ":09090"} {
+		if _, err := load(addr, v); err == nil || !strings.HasPrefix(err.Error(), "KANISHED_METRICS_ADDR: must have another port than KANISHED_ADDR") {
+			t.Errorf("%q beside %q: %v, want an error about the port", v, addr, err)
+		}
+	}
+}
+
 func TestLogValueContainsAllFields(t *testing.T) {
 	cfg, err := Load(envMap(map[string]string{"KANISHED_ADDR": ":9090", "KANISHED_MAX_ROOMS": "42"}))
 	if err != nil {
