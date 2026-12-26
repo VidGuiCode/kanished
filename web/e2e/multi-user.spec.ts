@@ -280,11 +280,8 @@ test.describe("three browsers on one board (P2-20)", () => {
     // The avatar stack of the header (P2-FIX-39, FR-LINK-06): its name says how many are online
     // and who, the viewer without a name included.
     const stack = page.locator(".people-stack-button");
-    await expect(stack).toHaveAttribute("aria-label", /^People: 2 members, 3 online: /, { timeout: 25_000 });
-    const label = (await stack.getAttribute("aria-label")) ?? "";
-    expect(label).toContain("(you)");
-    expect(label).toContain("Bo ");
-    expect(label).toContain("Viewer");
+    await expect(stack).toHaveAccessibleName(/^People: 2 members, 3 online: /, { timeout: 25_000 });
+    for (const who of [/\(you\)/, /Bo /, /Viewer/]) await expect(stack).toHaveAccessibleName(who);
     await expect(stack.locator(".avatar.is-online")).toHaveCount(3);
 
     // Under the pointer and under the keyboard focus the stack names the same three people.

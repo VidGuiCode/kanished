@@ -43,6 +43,9 @@ describe("the question which AI app to connect (P3-FIX-10)", () => {
     choose("codex");
     expect(texts(".ai-ways > details:nth-child(2) p")).toEqual([PRIVATE_TEXT, PROGRAM_NOTE]);
     expect(need(".ai-ways > details:nth-child(2)").contains(need(".local"))).toBe(true);
+    // The words are the link, and the README has this heading: GitHub makes the address from it.
+    const program = need<HTMLAnchorElement>(".ai-ways > details:nth-child(2) a");
+    expect([program.textContent, program.href, program.target, program.rel]).toEqual([PROGRAM_NOTE, "https://github.com/VidGuiCode/kanished#the-kanished-program", "_blank", "noopener noreferrer"]);
     expect(texts(".ai-ways > details:nth-child(3) p")).toEqual([TOKEN_TEXT]);
     expect(need(".ai-ways > details:nth-child(3)").contains(need(".connect"))).toBe(true);
     expect(TOKEN_TEXT).toContain("The server can read these boards");

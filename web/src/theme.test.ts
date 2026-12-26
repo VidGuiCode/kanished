@@ -120,6 +120,7 @@ const FIXED_PAIRS: readonly Pair[] = [
   { fg: "--accent-fg", bg: "--accent", min: AA_TEXT, why: "primary button" },
   { fg: "--accent-fg", bg: "--accent-hover", min: AA_TEXT, why: "primary button hover" },
   { fg: "--accent-text", bg: "--accent-soft", min: AA_TEXT, why: "accent badge, reminder and active control" },
+  { fg: "--accent", bg: "--bg", min: AA_TEXT, why: "tick, bar and outline in the accent colour on canvas" },
   { fg: "--accent-text", bg: "--bg", min: AA_TEXT, why: "accent link on canvas" },
   { fg: "--accent-text", bg: "--bg-raised", min: AA_TEXT, why: "accent text on raised surface" },
   { fg: "--accent-text", bg: "--surface", min: AA_TEXT, why: "accent text on surface" },
@@ -301,6 +302,23 @@ describe("theme.css", () => {
     }
   });
 
+  it("the cards of a board that is offline are paler and still meet AA (P5-06)", () => {
+    const css = stripComments(stylesheet("app.css"));
+    const opacity = Number(/\.board\[data-offline="true"\] \.card\s*\{\s*opacity: ([\d.]+);/.exec(css)?.[1]);
+    expect(opacity).toBeLessThan(1);
+    const onTiles = [...FIXED_PAIRS.filter(({ bg }) => bg.startsWith("--note-")), ...chipPairs("label")];
+    expect(onTiles).toHaveLength(34);
+    for (const map of [light, dark]) {
+      // over is the colour of a pale tile as it is seen on the canvas.
+      const over = (token: string): string =>
+        `#${[1, 3, 5].map((at) => {
+          const [ink, canvas] = [token, "--bg"].map((name) => parseInt((map.get(name) ?? "").slice(at, at + 2), 16)) as [number, number];
+          return Math.round(ink * opacity + canvas * (1 - opacity)).toString(16).padStart(2, "0");
+        }).join("")}`;
+      for (const { fg, bg, min } of onTiles) expect(contrast(over(fg), over(bg)), `${fg} on ${bg}`).toBeGreaterThanOrEqual(min);
+    }
+  });
+
   it("the papers of the columns are told apart in both themes (P3-FIX-11)", () => {
     const papers = ["yellow", "peach", "mint", "blue", "lilac"];
     const rgb = (hex: string): number[] => [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16));
@@ -427,7 +445,7 @@ describe("theme.css", () => {
       count++;
       const rem = /^([0-9.]+)rem$/.exec(value);
       const em = /^([0-9.]+)em$/.exec(value);
-      const px = /^([0-9.]+)px$/.exec(value);
+      const px = /^(?:max\()?([0-9.]+)px(?:, 1rem\))?$/.exec(value);
       // em is relative to the parent: only a factor below 1 on small text could go under, and the
       // sheet uses none below 0.85 (on body-size text). rem and px are absolute.
       if (rem !== null && Number(rem[1]) < 0.75) small.push(value);

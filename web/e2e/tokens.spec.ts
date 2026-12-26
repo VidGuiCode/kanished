@@ -2,33 +2,10 @@
 // the "AI connector active" badge on in every open browser and leaves the lasting note when the
 // last one is revoked; the token is shown once and stays out of every request and of the browser's
 // storage; a member's local token is listed in the owner's reset dialog and revoked with the link.
-import { appendFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
-import type { Page } from "@playwright/test";
 import { b64u } from "../src/crypto/b64u";
 import { parseAiToken } from "../src/crypto/ai";
-import { parseToken } from "../src/crypto/token";
-import { collectRequests, connectAiApp, createRoom, deliveryMs, joinRoom, linksOf, mark, openWay, roomMenu } from "./helpers";
-
-// recordToken adds the token string and its secret to the values the teardown looks for in the
-// server's files and log: neither may ever be there.
-async function recordToken(token: string): Promise<void> {
-  const file = process.env.KANISHED_E2E_SECRETS;
-  if (file === undefined || file === "") return;
-  await appendFile(file, `${token}\n${b64u(parseToken(token).secret)}\n`);
-}
-
-// createToken fills the form on the open tokens page and returns the token that is shown once.
-async function createToken(page: Page, name: string, o: { read?: boolean } = {}): Promise<string> {
-  await openWay(page, "Private");
-  await page.fill(".token-name-input", name);
-  if (o.read === true) await page.locator('.token-choice-rights input[value="read"]').check();
-  await page.click(".token-create");
-  await expect(page.locator(".token-once-title")).toHaveText("Copy your token now");
-  const token = await page.locator(".token-value").inputValue();
-  await recordToken(token);
-  return token;
-}
+import { collectRequests, connectAiApp, createRoom, createToken, deliveryMs, joinRoom, linksOf, mark, roomMenu } from "./helpers";
 
 test.describe("API tokens page (P3-02)", () => {
   test("an AI app: its token shown once, badge in every browser, the lasting note after the revoke", async ({ page, browser }) => {

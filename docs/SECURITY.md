@@ -309,10 +309,11 @@ it, and nothing of them is in the program:
 | `vitest`, `@vitest/coverage-v8` | 5.1.2 | MIT |
 | `jsdom` | 29.0.0 | MIT |
 | `@playwright/test` | 1.65.1 | Apache-2.0 |
+| `@axe-core/playwright` | 4.14.1 | MPL-2.0 |
 | `qrcode-generator` | 2.0.4 | MIT |
 
 The packages that these bring along have the licences MIT, MIT-0, Apache-2.0, BSD, ISC, BlueOak-1.0.0, CC0-1.0 and, for
-`lightningcss`, MPL-2.0.
+`lightningcss` and `axe-core`, MPL-2.0.
 
 ## Reporting a vulnerability
 

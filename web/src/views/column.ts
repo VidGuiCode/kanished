@@ -438,6 +438,7 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
     "span",
     {
       class: `column-count${full ? " is-full" : ""}`,
+      role: "img", // without a role the words in place of the number are not read
       "aria-label":
         col.limit === null
           ? countWords(shown.length, "card")
@@ -472,6 +473,7 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
         class: "card card-open",
         "data-card-id": cardId,
         "data-focus-key": `card:${cardId}`,
+        "aria-describedby": canEdit(ctx.session) ? "board-pickup-hint" : null,
       },
       col.done ? h("span", { class: "finish-star", "aria-hidden": "true" }) : null,
       h("span", "card-title", card.title),

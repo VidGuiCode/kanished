@@ -52,7 +52,7 @@ function names(p: Presence): string[] {
 }
 
 function label(el: HTMLElement): string | null {
-  return (el.querySelector(".people-stack-button") as HTMLButtonElement).getAttribute("aria-label");
+  return el.querySelector(".people-stack-button > .sr-only")?.textContent ?? null;
 }
 
 // faces lists the avatars of the stack: the title of each one, with "*" for an online dot.

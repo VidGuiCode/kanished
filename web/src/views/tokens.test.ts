@@ -837,17 +837,16 @@ describe("renderTokensView: the list", () => {
 });
 
 describe("renderTokensView: connecting an agent (P3-FIX-03)", () => {
-  it("asks which program first, then says how its private way works and where the kanished program comes from, without a link", () => {
+  it("asks which program first, then says how its private way works and where the kanished program comes from", () => {
     const { api } = fakeApi();
-    const { root } = mount(session(), api);
+    mount(session(), api);
     expect(texts(".ai-ways summary")).toEqual([WAY_PRIVATE]);
     expect(texts(".ai-ways .fold-body > p")).toEqual([PRIVATE_TEXT, PROGRAM_NOTE]);
     const order = (a: string, b: string): boolean =>
       (need(a).compareDocumentPosition(need(b)) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
     expect(order(".tokens-lead", ".ai-access fieldset")).toBe(true);
     expect(order(".ai-access fieldset", ".token-form")).toBe(true);
-    // No download exists yet (FR-MCP-08): nothing on the page is a link.
-    expect(root.querySelector("a")).toBeNull();
+    expect(texts("a")).toEqual([PROGRAM_NOTE]);
   });
 
   it("Create token says Creating… while it works, and its own words again afterwards", async () => {

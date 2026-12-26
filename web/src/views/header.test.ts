@@ -210,6 +210,7 @@ describe("renderBoardHeader", () => {
     const view = mount("view", device({ role: "view", memberName: "" }));
     expect(q(view.root, ".role-badge").textContent).toBe("View only");
     expect(q(view.root, ".role-badge").getAttribute("aria-label")).toBe("You have a view-only link");
+    expect(q(view.root, ".role-badge").getAttribute("role")).toBe("img");
     // A view link has no name: it reads as "Viewer", as in the list of who is online (OQ-02).
     q(view.root, ".room-menu-button").click();
     expect(q(document, ".menu-head-name").textContent).toBe("Viewer");
@@ -723,7 +724,7 @@ describe("the header's avatar stack (FR-LINK-06)", () => {
   it("stands before Share, names who is online and opens the People panel", () => {
     const m = mount("owner");
     const stack = q<HTMLButtonElement>(m.root, ".people-stack-button");
-    expect(stack.getAttribute("aria-label")).toBe("People: 1 member, 1 online: Ana (you)");
+    expect(stack.querySelector(".sr-only")?.textContent).toBe("People: 1 member, 1 online: Ana (you)");
     expect(stack.closest(".people-stack")?.nextElementSibling?.classList.contains("share-button")).toBe(true);
     stack.click();
     expect(m.spies.people).toHaveBeenCalledTimes(1);
@@ -734,7 +735,7 @@ describe("the header's avatar stack (FR-LINK-06)", () => {
     m.header.destroy();
     m.state.members["CCCCCCCCCCC"] = { name: "Bo", kind: "human" };
     m.session.notify({ kind: "state" });
-    expect(q(m.root, ".people-stack-button").getAttribute("aria-label")).toBe("People: 1 member, 1 online: Ana (you)");
+    expect(q(m.root, ".people-stack-button > .sr-only").textContent).toBe("People: 1 member, 1 online: Ana (you)");
   });
 });
 

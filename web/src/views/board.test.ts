@@ -1313,13 +1313,18 @@ describe("renderBoard keyboard moves (P2-16)", () => {
 
   it("Space picks up, arrows move the preview without sending, Space drops and sends one move", async () => {
     const { root, session, btn } = mount();
+    // A screen reader says on every card how to move it (P5-06).
+    const hint = root.querySelector("#board-pickup-hint") as HTMLElement;
+    expect([hint.className, hint.textContent]).toEqual(["sr-only", "Press Space to move this card."]);
+    for (const el of root.querySelectorAll(".card-open")) expect(el.getAttribute("aria-describedby")).toBe(hint.id);
     btn("cardA2").focus();
     key(btn("cardA2"), " ");
     expect(btn("cardA2").classList.contains("is-picked")).toBe(true);
-    expect(btn("cardA2").getAttribute("aria-describedby")).toBe("board-pickup-hint");
+    // It is said on the picked card alone, also after a redraw.
+    const described = (): (string | undefined)[] => Array.from(root.querySelectorAll<HTMLElement>("[aria-describedby='board-pickup-hint']"), (el) => el.dataset.cardId);
+    expect(described()).toEqual(["cardA2"]);
     // The keys are on the screen for as long as the card is in the air (P3-FIX-11).
-    const hint = root.querySelector("#board-pickup-hint") as HTMLElement;
-    expect(hint.className).toBe("toast");
+    expect([hint.className, hint.textContent]).toEqual(["toast", "Picked up. Use the arrow keys to move it, Space to drop, Escape to cancel."]);
     expect(region()).toContain("Picked up “A two”.");
     expect(session.send).not.toHaveBeenCalled();
 
@@ -1328,6 +1333,7 @@ describe("renderBoard keyboard moves (P2-16)", () => {
     const moved = root.querySelector('[data-column-id="colB"] .card-open[data-card-id="cardA2"]') as HTMLElement;
     expect(moved).not.toBeNull(); // the preview shows it in the new place
     expect(moved.classList.contains("is-picked")).toBe(true);
+    expect(described()).toEqual(["cardA2"]);
     expect(document.activeElement).toBe(moved); // the focus stays on the card
     expect(region()).toContain("“A two”, “Doing”, position 1 of 1");
 
@@ -1336,7 +1342,8 @@ describe("renderBoard keyboard moves (P2-16)", () => {
     expect(session.send).toHaveBeenCalledTimes(1);
     expect(session.send.mock.calls[0]![0]).toBe("card.moved");
     expect(session.send.mock.calls[0]![1]).toEqual({ cardId: "cardA2", columnId: "colB", after: null });
-    expect(hint.className).toBe("sr-only");
+    expect([hint.className, hint.textContent]).toEqual(["sr-only", "Press Space to move this card."]);
+    expect(described()).toHaveLength(root.querySelectorAll(".card-open").length);
     expect(region()).toContain("Dropped “A two” in “Doing”, position 1 of 1.");
   });
 
@@ -1395,6 +1402,36 @@ describe("renderBoard keyboard moves (P2-16)", () => {
     key(btn("cardA1"), " ");
     expect(root.querySelector(".is-picked")).toBeNull();
     expect(region()).toContain("Cards are sorted. Use “Move to…” or choose Manual order.");
+  });
+
+  it("no card promises that Space moves it while the board is sorted, filtered or offline (P5-06)", () => {
+    const { root, session } = mount();
+    const hint = root.querySelector("#board-pickup-hint") as HTMLElement;
+    const says = "Press Space to move this card.";
+    const select = root.querySelector(".filter-sort-select") as HTMLSelectElement;
+    const sort = (value: string): void => {
+      select.value = value;
+      select.dispatchEvent(new Event("change"));
+    };
+    const search = root.querySelector(".filter-search") as HTMLInputElement;
+    const filter = (text: string): void => {
+      search.value = text;
+      search.dispatchEvent(new Event("input"));
+      vi.advanceTimersByTime(1000);
+    };
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    expect(hint.textContent).toBe(says);
+    for (const [refused, moves] of [
+      [() => sort("priority"), () => sort("manual")],
+      [() => filter("two"), () => filter("")],
+      [() => session.notify({ kind: "status", status: "offline" }), () => session.notify({ kind: "status", status: "online" })],
+    ] as const) {
+      refused();
+      expect(hint.textContent).toBe("");
+      moves();
+      expect(hint.textContent).toBe(says);
+    }
   });
 
   it("a view link announces read-only", () => {

@@ -4,43 +4,19 @@
 //
 // The server takes 10 new AI connections a day from one address, and the whole suite is one address: the main test
 // makes the only one of this file.
-import { createHash, randomBytes } from "node:crypto";
 import { appendFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { aiRow, baseUrl, collectRequests, createRoom, mark, roomMenu, waitForStoredChanges } from "./helpers";
+import { aiRow, baseUrl, collectRequests, createRoom, mark, newApp, OAUTH_STATE, roomMenu, waitForStoredChanges } from "./helpers";
+import type { OAuthApp } from "./helpers";
 
 const T = 10_000;
 const CLAUDE = "https://claude.ai/api/mcp/auth_callback";
-const STATE = "a state/with+signs&=";
 
 // record puts what no file of the server may hold into the list that the teardown looks for.
 async function record(...secrets: string[]): Promise<void> {
   const file = process.env.KANISHED_E2E_SECRETS;
   if (file !== undefined && file !== "") await appendFile(file, `${secrets.join("\n")}\n`);
-}
-
-interface App {
-  clientId: string;
-  verifier: string;
-  url: string; // of the page, with the request
-}
-
-// newApp registers an app and writes its authorization request.
-async function newApp(redirectUri: string, name: string): Promise<App> {
-  const res = await fetch(`${baseUrl()}/oauth/register`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ redirect_uris: [redirectUri], client_name: name }),
-  });
-  expect(res.status).toBe(201);
-  const { client_id: clientId } = (await res.json()) as { client_id: string };
-  const verifier = randomBytes(32).toString("base64url");
-  const query = new URLSearchParams({
-    response_type: "code", client_id: clientId, redirect_uri: redirectUri, state: STATE, resource: `${baseUrl()}/mcp`,
-    code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256", scope: "boards",
-  });
-  return { clientId, verifier, url: `${baseUrl()}/oauth/authorize?${query}` };
 }
 
 // answers takes the place of the AI app's website and collects the addresses that the browser was sent to.
@@ -53,7 +29,7 @@ async function answers(page: Page, pattern: string): Promise<URL[]> {
   return got;
 }
 
-async function exchange(app: App, code: string): Promise<{ status: number; body: Record<string, unknown> }> {
+async function exchange(app: OAuthApp, code: string): Promise<{ status: number; body: Record<string, unknown> }> {
   const res = await fetch(`${baseUrl()}/oauth/token`, {
     method: "POST",
     body: new URLSearchParams({ grant_type: "authorization_code", code, client_id: app.clientId, code_verifier: app.verifier, redirect_uri: CLAUDE }),
@@ -72,9 +48,9 @@ async function call(token: string, method: string, params: object = {}): Promise
 }
 
 // finish takes the code from the return address and gives the access token for it.
-async function finish(app: App, back: URL): Promise<string> {
+async function finish(app: OAuthApp, back: URL): Promise<string> {
   expect(`${back.origin}${back.pathname}`).toBe(CLAUDE);
-  expect(Object.fromEntries(back.searchParams)).toEqual({ code: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/) as string, state: STATE, iss: baseUrl() });
+  expect(Object.fromEntries(back.searchParams)).toEqual({ code: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/) as string, state: OAUTH_STATE, iss: baseUrl() });
   const code = back.searchParams.get("code") ?? "";
   const { status, body } = await exchange(app, code);
   expect(status, JSON.stringify(Object.keys(body))).toBe(200);
@@ -251,7 +227,7 @@ test.describe("An AI app signs in (P3-08c)", () => {
     await expect(page.locator(".consent-who")).toContainText("It is a program on this device.");
     await page.getByRole("button", { name: "Cancel" }).click();
     await expect(page.getByRole("heading", { name: "The AI app" })).toBeVisible();
-    expect(Object.fromEntries(got[0]?.searchParams ?? [])).toEqual({ error: "access_denied", state: STATE, iss: baseUrl() });
+    expect(Object.fromEntries(got[0]?.searchParams ?? [])).toEqual({ error: "access_denied", state: OAUTH_STATE, iss: baseUrl() });
     // A link with a mistake in it sends nobody there unasked: anybody can write one (P3-REVIEW).
     await page.goto(url.replace("code_challenge_method=S256", "code_challenge_method=plain"));
     const back = page.getByRole("button", { name: "Back to localhost:47999" });

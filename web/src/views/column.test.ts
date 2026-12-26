@@ -515,6 +515,7 @@ describe("column card limit (P2-13)", () => {
     root.append(renderColumn(ctx, ctx.state.columns[0]!)); // no limit
     expect(root.querySelector(".column-count")?.textContent).toBe("2");
     expect(root.querySelector(".column-count")?.getAttribute("aria-label")).toBe("2 cards");
+    expect(root.querySelector(".column-count")?.getAttribute("role")).toBe("img"); // a span without a role has no name (P5-06)
     expect(root.querySelector(".column-count.is-full")).toBeNull();
 
     ctx.state.columns[0]!.limit = 5;

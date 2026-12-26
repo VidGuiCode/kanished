@@ -134,7 +134,8 @@ export function renderAvatarStack(session: RoomSession, presence: Presence, o: {
   const el = h("span", "people-stack");
   const button = h("button", { class: "people-stack-button", "aria-haspopup": "dialog" });
   const avatars = h("span", { class: "avatar-stack", "aria-hidden": "true" });
-  button.append(avatars);
+  const name = h("span", "sr-only"); // not an aria-label: a name of its own would have to hold the initials too
+  button.append(name, avatars);
   // The names of who is online, shown under the pointer and under the keyboard focus. The button's
   // accessible name says the same words, so a screen reader skips this box.
   const tip = h("span", { class: "people-tip", "aria-hidden": "true" });
@@ -169,14 +170,14 @@ export function renderAvatarStack(session: RoomSession, presence: Presence, o: {
     const key = JSON.stringify([label, online.map((p) => p.memberId), others, offline]);
     if (key === shown) return;
     shown = key;
-    button.setAttribute("aria-label", label);
+    name.textContent = label;
 
     // name gives the initials, label is what the tooltip says (“Ana (you)”), with the state in words.
     const faces = [
       ...online.map((p) => ({ id: p.memberId, name: p.name, label: onlineLabel(p), online: !offline })),
       ...others.map((id) => {
-        const name = getOwn(session.state.members, id)?.name ?? "";
-        return { id, name, label: name, online: false };
+        const given = getOwn(session.state.members, id)?.name ?? "";
+        return { id, name: given, label: given, online: false };
       }),
     ];
     const visible = faces.length > STACK_MAX ? faces.slice(0, STACK_MAX - 1) : faces;

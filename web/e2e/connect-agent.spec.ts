@@ -128,9 +128,9 @@ test.describe("connecting an AI agent (P3-FIX-03)", () => {
     await page.keyboard.press("ArrowDown");
     await expect(text).toHaveText(`codex mcp add kanished-web --url ${baseUrl()}/mcp`);
     await openWay(page, "Private");
-    await expect(page.locator(".ai-ways .hint")).toHaveText("Build it from Kanished's source code first: see “The kanished program” in the README.");
+    await expect(page.locator(".ai-ways .hint")).toHaveText("Download it first: see “The kanished program” in the README.");
     await expect(page.locator(".token-form")).toBeVisible();
-    await expect(page.locator(".tokens-page a")).toHaveCount(0); // no download link yet
+    await expect(page.locator(".tokens-page a")).toHaveAttribute("href", "https://github.com/VidGuiCode/kanished#the-kanished-program");
 
     // The browser's Back button: the board, with the focus on the button that opened the page.
     await back(page, 0);

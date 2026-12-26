@@ -48,8 +48,7 @@ describe("setup blocks", () => {
       // The local lines never name the server: the bridge reads it from the token.
       expect(localSnippet(LOCAL, kind).text).not.toContain(ORIGIN);
     }
-    expect(PROGRAM_NOTE).toContain("see “The kanished program” in the README");
-    expect(PROGRAM_NOTE).not.toMatch(/https?:/); // no download link before there is a download
+    expect(PROGRAM_NOTE).toBe("Download it first: see “The kanished program” in the README.");
   });
 
   it("signing in needs no token: the address for a web app, the lines for Claude Code and Codex (P3-FIX-10)", () => {

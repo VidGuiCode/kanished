@@ -269,7 +269,7 @@ test.describe("an input method", () => {
     const other = await ctx.newPage();
     await other.goto(edit);
     await joinRoom(other, `Bo ${mark()}`);
-    await expect(page.locator(".people-stack-button")).toHaveAttribute("aria-label", /^People: 2 members/);
+    await expect(page.locator(".people-stack-button")).toHaveAccessibleName(/^People: 2 members/);
     await cdp.send("Input.insertText", { text: "会議" });
     await expect(field).toHaveValue("会議");
     await page.keyboard.press("Enter");

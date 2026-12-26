@@ -70,6 +70,7 @@ import type { Change } from "../room/change";
 
 // SaveStatus is what the save slot says: a line, or an error with the way to repeat the change. Nothing is {}.
 type SaveStatus = { line?: string; error?: string; retry?: () => void };
+const KEYS = "Use the arrow keys to move it, Space to drop, Escape to cancel.";
 const SAVING = "Saving…";
 const SAVED = "Saved";
 
@@ -111,18 +112,14 @@ export function renderBoard(
   const bannerSlot = h("div");
   const msgSlot = h("div");
   const main = h("main", { class: "board", role: "region", "aria-label": "Board", tabindex: "-1" });
-  // Accessibility (P2-16): a skip link as the first focusable element, and the hidden hint the
-  // picked-up card is described by. While a card is picked up, everybody sees it.
+  // Accessibility (P2-16): a skip link as the first focusable element, and the hidden hint that describes
+  // every card that can move. While a card is picked up it describes that one alone, and everybody sees it.
   const skipLink = h("a", { href: "#", class: "skip-link" }, "Skip to board");
   skipLink.addEventListener("click", (ev) => {
     ev.preventDefault();
     main.focus();
   });
-  const pickupHint = h(
-    "div",
-    { id: "board-pickup-hint", class: "sr-only" },
-    "Picked up. Use the arrow keys to move it, Space to drop, Escape to cancel.",
-  );
+  const pickupHint = h("div", { id: "board-pickup-hint", class: "sr-only" });
   // The filter bar and the notes above the columns (P2-14).
   const filterSlot = h("div", "filter-slot");
   const noteSlot = h("div");
@@ -558,12 +555,22 @@ export function renderBoard(
   const placeText = (pos: MovePosition, cardId: string): string =>
     `“${columnTitleOf(pos.columnId)}”, position ${pos.index + 1} of ${cardsWithout(session.state, pos.columnId, cardId).length + 1}.`;
 
+  // whyNoPickup says why Space moves no card now, "" when it does. A filter hides cards, so a preview position
+  // would be wrong and the spoken positions would count hidden cards (P2-FIX-06, OQ-28).
+  const whyNoPickup = (): string =>
+    !canEdit(session) ? "This board is read-only."
+    : offline ? "You are offline."
+    : filterState.sort !== "manual" ? "Cards are sorted. Use “Move to…” or choose Manual order."
+    : isFilterActive(filterState.filter) ? "Cards are filtered. Use “Move to…” or clear the filters."
+    : "";
+
   const applyPickupStyle = (): void => {
     pickupHint.className = picked ? "toast" : "sr-only"; // everybody sees the keys
+    pickupHint.textContent = picked ? `Picked up. ${KEYS}` : whyNoPickup() ? "" : "Press Space to move this card.";
     if (!picked) return;
     const el = main.querySelector(`.card-open[data-card-id="${picked.cardId}"]`);
+    for (const tile of main.querySelectorAll(".card-open")) if (tile !== el) tile.removeAttribute("aria-describedby");
     el?.classList.add("is-picked");
-    el?.setAttribute("aria-describedby", "board-pickup-hint");
     el?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   };
 
@@ -594,13 +601,7 @@ export function renderBoard(
       void dropPicked(); // Space drops whatever is picked (the focus is on a card either way)
       return;
     }
-    // A filter hides cards, so a preview position would be wrong and the spoken positions would
-    // count hidden cards: the pick-up is refused while a filter is active (P2-FIX-06, OQ-28).
-    const refusal = !canEdit(session) ? "This board is read-only."
-      : offline ? "You are offline."
-      : filterState.sort !== "manual" ? "Cards are sorted. Use “Move to…” or choose Manual order."
-      : isFilterActive(filterState.filter) ? "Cards are filtered. Use “Move to…” or clear the filters."
-      : "";
+    const refusal = whyNoPickup();
     if (refusal) {
       announce(refusal);
       return;
@@ -610,7 +611,7 @@ export function renderBoard(
     picked = { cardId, startPos: start, pos: start };
     applyPickupStyle();
     const title = session.state.cards[cardId]?.title ?? "";
-    announce(`Picked up “${title}”. Use the arrow keys to move it, Space to drop, Escape to cancel.`);
+    announce(`Picked up “${title}”. ${KEYS}`);
   };
 
   // focusNeighbour moves the focus between card tiles without a mouse (P2-16).
@@ -730,6 +731,7 @@ export function renderBoard(
     for (const el of main.querySelectorAll<HTMLButtonElement>("button, input, textarea, select")) {
       if (!el.classList.contains("card")) el.disabled = offline;
     }
+    applyPickupStyle(); // the hint: no card moves while the board is offline
   }
 
   function setOffline(on: boolean): void {
@@ -1060,7 +1062,6 @@ export function renderBoard(
     renderTabs(visible);
     restoreFocus(main, snap);
     applyOffline();
-    applyPickupStyle();
     renderFilterNotes();
     playBoard(main, before, dropped);
     dropped = null;

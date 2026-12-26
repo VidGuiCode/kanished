@@ -47,7 +47,7 @@ export function renderAssigneesSection(ctx: CardSectionContext): HTMLElement {
     if (ctx.editable) {
       const rm = textButton("Remove", "assignee-remove remove-button", () => {
         void ctx.session.send(T_CARD_UNASSIGNED, { cardId: ctx.cardId, memberId: id });
-      }, undefined, `Unassign ${name}`);
+      }, undefined, `Remove ${name}`);
       row.append(rm);
     }
     list.append(row);

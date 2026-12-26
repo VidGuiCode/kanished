@@ -438,6 +438,7 @@ describe("openShareDialog reset link (P2-18)", () => {
       const row = await openOwnerShare(api, { view: 1, edit: 1 }, role);
       const reset = row.querySelector(".share-reset") as HTMLElement;
       expect(reset.textContent).toBe("Reset link");
+      expect(reset.getAttribute("aria-label")).toBe(role === "edit" ? "Reset link: join link" : "Reset link: view link");
       expect(reset.classList.contains("remove-button")).toBe(true);
       expect(row.querySelectorAll(".remove-button").length).toBe(1);
       expect(row.querySelector(".danger-button")).toBeNull();

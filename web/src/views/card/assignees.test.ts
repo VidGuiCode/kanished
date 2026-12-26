@@ -157,7 +157,7 @@ describe("renderAssigneesSection", () => {
     const boxes = Array.from(root.querySelectorAll<HTMLInputElement>(".assignee-check"));
     expect(boxes.map((b) => b.checked)).toEqual([false, false, true, false, false]);
 
-    (root.querySelector('[aria-label="Unassign Bo"]') as HTMLElement).click();
+    (root.querySelector('[aria-label="Remove Bo"]') as HTMLElement).click();
     for (let i = 0; i < 10; i++) await Promise.resolve();
     expect(session.send).toHaveBeenCalledWith("card.unassigned", { cardId: CARD_ID, memberId: BO });
     expect(root.textContent).toContain("Nobody assigned.");
@@ -281,7 +281,7 @@ describe("an agent whose API token was revoked (P2-FIX-36)", () => {
     expect(root.querySelector(".assignee-name")?.textContent).toBe("Claude (revoked)");
     expect(root.querySelector(".assignee-row .avatar")?.getAttribute("title")).toBe("Claude");
     const remove = root.querySelector(".assignee-remove") as HTMLElement;
-    expect(remove.getAttribute("aria-label")).toBe("Unassign Claude (revoked)");
+    expect(remove.getAttribute("aria-label")).toBe("Remove Claude (revoked)");
     remove.click();
     await Promise.resolve();
     expect(session.send).toHaveBeenCalledWith("card.unassigned", { cardId: CARD_ID, memberId: TOK });
@@ -308,7 +308,7 @@ describe("two agents of the same name (P3-FIX-10)", () => {
     (root.querySelector(".assignee-assign") as HTMLElement).click();
     expect(offered(root).sort()).toEqual(["Claude (Local, since 25 Dec 2026, 14:05)", "Claude (Web app, since 25 Dec 2026, 14:06)"]);
     expect(root.querySelector(".assignee-name")?.textContent).toBe("Claude (Web app, since 25 Dec 2026, 14:06)");
-    expect(root.querySelector(".assignee-remove")?.getAttribute("aria-label")).toBe("Unassign Claude (Web app, since 25 Dec 2026, 14:06)");
+    expect(root.querySelector(".assignee-remove")?.getAttribute("aria-label")).toBe("Remove Claude (Web app, since 25 Dec 2026, 14:06)");
   });
 
   it("are never the same in the list: the kind tells two of one minute apart, and their id two of one kind", () => {

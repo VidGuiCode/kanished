@@ -140,7 +140,7 @@ for (const phone of [false, true]) {
       const burn = dialog.getByRole("button", { name: "Burn room" });
       const field = dialog.getByLabel("Room name");
       if (phone) for (const el of await dialog.locator("button, input").all()) expect((await boxOf(el)).height).toBeGreaterThanOrEqual(44);
-      expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
 
       // The export comes first, and Back closes one dialog at a time.
       await save.click();

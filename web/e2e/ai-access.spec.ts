@@ -8,6 +8,7 @@ import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import { b64u } from "../src/crypto/b64u";
 import { parseAiToken } from "../src/crypto/ai";
+import { check } from "./a11y";
 import { addCard, aiRow, baseUrl, boxOf, collectRequests, connectAiApp, createRoom, mark, newAiToken, onLayer, openAndJoin, openWay, roomMenu, waitForStoredChanges } from "./helpers";
 
 const T = 10_000;
@@ -374,12 +375,14 @@ test.describe("AI apps (P3-19)", () => {
     await newAiToken(page);
     await belowBar(".token-once-title");
     await fits();
+    await check(page, "token of an AI app");
     const text = await boxOf(page.locator(".token-once .token-snippet-text"));
     expect(text.x + text.width).toBeLessThanOrEqual(360.5);
     await page.click(".token-done");
     await belowBar(".ai-title");
     await card(page).locator(".ai-others > summary").click({ timeout: T });
     await fits();
+    await check(page, "connected AI app");
     // "Saving…" and "Saved" come and go without moving what stands below.
     const place = (): Promise<number> => card(page).locator(".ai-disconnect").evaluate((el) => el.getBoundingClientRect().top + window.scrollY);
     const own = aiRow(card(page), "This board");

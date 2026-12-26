@@ -30,6 +30,10 @@ owner tests behaviour only and does not review code. Commands:
 - Crypto (Phase 1): encrypt/decrypt round trip, wrong key fails cleanly, damaged ciphertext fails
   cleanly, test vectors match in Go and TypeScript.
 - Store (Phase 1): append order, concurrent appends, a room file contains no plaintext.
+- Accessibility (P5-06): `web/src/theme.test.ts` measures the contrast of the colours in both themes;
+  `web/e2e/a11y.spec.ts` checks the pages and the panels, menus and dialogs of normal use with axe-core;
+  `web/e2e/keyboard.spec.ts` goes from the start page to an export without a mouse, and looks whether a bar covers the
+  control that has the focus.
 
 ## 2. Test targets (owner)
 

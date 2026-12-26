@@ -270,7 +270,7 @@ test("somebody who joins sees at once who is online", async ({ page, browser }) 
   try {
     const guest = await context.newPage();
     await openAndJoin(guest, edit, "Bo");
-    await expect(guest.locator(".people-stack-button")).toHaveAttribute("aria-label", "People: 2 members, 2 online: Bo (you), Ana", { timeout: 20_000 });
+    await expect(guest.locator(".people-stack-button")).toHaveAccessibleName("People: 2 members, 2 online: Bo (you), Ana", { timeout: 20_000 });
     // The next round does not lie on the dot of the first one: the dot looks the same without it (P3-FIX-13).
     const rounds = guest.locator(".avatar-stack .avatar");
     const first = await boxOf(rounds.first());

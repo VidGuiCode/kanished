@@ -20,8 +20,9 @@ export const WAY_SIGN_IN = "Sign in, without a token";
 export const WAY_PRIVATE = "Private: the server never reads the board";
 export const WAY_TOKEN = "With a token";
 export const PRIVATE_TEXT = "A small program on your computer, the bridge, opens this board alone for the AI app. The key stays on your computer.";
-// There is no download yet (FR-MCP-08), so the note names the README section and gives no link.
-export const PROGRAM_NOTE = "Build it from Kanished's source code first: see “The kanished program” in the README.";
+// The README has the downloads, the Docker line and how to build it (FR-MCP-08).
+export const PROGRAM_NOTE = "Download it first: see “The kanished program” in the README.";
+const README = "https://github.com/VidGuiCode/kanished#the-kanished-program";
 export const TOKEN_TEXT = "You choose the boards here and give the app one token. The server can read these boards while the app works.";
 export const WAYS_OWNER_ONLY = "Only the owner of this board can connect claude.ai, ChatGPT and other web apps.";
 
@@ -47,7 +48,7 @@ export function renderAiWays(id: string, mayConnect: boolean, local: HTMLElement
       "div",
       "ai-ways",
       mayConnect && fold(WAY_SIGN_IN, true, ...snippetParts(signInSnippet(next, location.origin)).parts),
-      isProgram && fold(WAY_PRIVATE, !mayConnect, h("p", {}, PRIVATE_TEXT), h("p", "hint", PROGRAM_NOTE), local),
+      isProgram && fold(WAY_PRIVATE, !mayConnect, h("p", {}, PRIVATE_TEXT), h("p", "hint", h("a", { href: README, target: "_blank", rel: "noopener noreferrer" }, PROGRAM_NOTE)), local),
       isProgram && mayConnect && fold(WAY_TOKEN, false, h("p", {}, TOKEN_TEXT), connect),
     ));
     announce("The steps are below.");

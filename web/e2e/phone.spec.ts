@@ -3,6 +3,7 @@
 // the card panel covers the viewport. The last block checks the dark theme at this size (P2-19a).
 import type { CDPSession, Locator, Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
+import { newId } from "../src/crypto/secrets";
 import {
   addCard,
   back,
@@ -21,6 +22,7 @@ import {
   openRoomMenu,
   openWay,
   openViewer,
+  posterOf,
   ringOutside,
   roomMenu,
   roomMenuLabels,
@@ -544,7 +546,7 @@ test.describe("phone long-press drag (P2-FIX-19)", () => {
     const second = await other.newPage();
     await openAndJoin(second, owner, `Bo ${mark()}`);
     await waitForStoredChanges(second);
-    await expect(page.locator(".people-stack-button")).toHaveAttribute("aria-label", /2 members/);
+    await expect(page.locator(".people-stack-button")).toContainText(/2 members/); // hidden on a phone
     await page.evaluate(() => {
       const w = window as unknown as { gate?: Promise<void>; open?: () => void };
       w.gate = new Promise((resolve) => (w.open = resolve));
@@ -1553,7 +1555,7 @@ test.describe("phone card sheet and fields fit (P2-FIX-33)", () => {
     });
     expect(short).toBe(false);
     // The page itself has no horizontal scroll.
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
     await waitForStoredChanges(page);
   });
 });
@@ -1823,7 +1825,7 @@ test.describe("a card on a phone (P2-FIX-50)", () => {
     await waitForStoredChanges(page);
     for (const [width, height] of [[660, 320], [768, 280], [844, 390]] as const) {
       await page.setViewportSize({ width, height });
-      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
       await page.locator("section.column").first().locator(".add-card").click();
       await expect(page.locator(".add-card-input")).toBeVisible();
       await page.locator(".add-card-cancel").click();
@@ -1831,6 +1833,58 @@ test.describe("a card on a phone (P2-FIX-50)", () => {
     await page.setViewportSize({ width: 360, height: 740 });
     await openViewer(page, view);
     await apart(".role-badge.role-view");
+  });
+
+  test("text at 200 %: the fields of a card grow, its rows wrap, and Archived is not wider than the window (P5-06)", async ({ page }) => {
+    const { owner } = await createRoom(page);
+    await addCard(page, "To do", "A card");
+    await addCard(page, "To do", "An old card");
+    await page.locator(".add-card-cancel").click();
+    await waitForStoredChanges(page);
+    const post = await posterOf(page, owner);
+    const cardId = await page.locator(".card-open", { hasText: "A card" }).getAttribute("data-card-id");
+    await post("card.updated", { cardId, startDate: "2026-12-01", dueDate: "2030-01-15" });
+    await post("link.added", { cardId, linkId: newId(8), url: "https://example.com/plan", title: "The plan" });
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Page.setFontSizes", { fontSizes: { standard: 32 } });
+    // cut lists what stands out of its panel or window, and what is so narrow that its letters stand under each other.
+    const cut = (panel: Locator): Promise<string[]> =>
+      panel.evaluate((root) => {
+        const out: string[] = [];
+        for (const el of [root, ...root.querySelectorAll<HTMLElement>("*")]) {
+          const box = el.getBoundingClientRect();
+          if (!el.checkVisibility() || el.closest(".sr-only")) continue;
+          const hasText = [...el.childNodes].some((c) => c.nodeType === Node.TEXT_NODE && (c.textContent ?? "").trim().length > 3);
+          if (box.left < -1 || box.right > document.documentElement.clientWidth + 1 || (hasText && box.width < 40)) out.push(`${el.className || el.tagName}: ${box.left} to ${box.right}`);
+        }
+        return root.scrollWidth > root.clientWidth ? [...out, `scrolls sideways: ${root.scrollWidth}`] : out;
+      });
+
+    await page.locator(".card-open", { hasText: "A card" }).click();
+    const panel = page.locator(".card-panel");
+    await panel.locator(".assignee-assign").click();
+    await panel.locator(".assignee-option input").first().check();
+    await expect(panel.locator(".assignee-remove")).toBeVisible();
+    await panel.locator(".checklist-add-input").fill("First step");
+    await page.keyboard.press("Enter");
+    await expect(panel.locator(".checklist-item")).toHaveCount(1);
+    await expect(panel.locator(".link-delete")).toBeVisible();
+    expect(await cut(panel)).toEqual([]);
+    for (const field of ["#card-start-date", ".checklist-add-input", ".comment-add-input"]) await expect(panel.locator(field)).toHaveCSS("font-size", "32px");
+    // The whole date can be read: "Clear" is not over it.
+    const date = await boxOf(panel.locator("#card-start-date"));
+    expect(date.width).toBeGreaterThan(300);
+    expect((await boxOf(panel.locator(".date-clear:visible").first())).y).toBeLessThan(date.y);
+    await panel.locator(".checklist-item-menu").click();
+    expect(await cut(page.locator(".menu"))).toEqual([]);
+    await page.keyboard.press("Escape");
+    await page.locator(".card-panel-close").click();
+
+    await page.locator('.card-actions[aria-label="Actions for An old card"]').click();
+    await page.locator(".menu .menu-item", { hasText: "Archive" }).click();
+    await roomMenu(page, "archived");
+    await expect(page.locator(".archived-row")).toHaveCount(1);
+    expect(await cut(page.locator(".archived-panel"))).toEqual([]);
   });
 
   test("the note about an AI app wraps with large text, and a phone on its side has one row with the dot of the owner key (P3-FIX-13)", async ({ page }) => {

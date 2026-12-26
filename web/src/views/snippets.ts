@@ -22,9 +22,8 @@ export type AiKind = "web" | "code" | "codex" | "other";
 // program. Claude Code adds the entry for the folder it runs in, and refuses a second one of that name: the old
 // one would go on with its board. Codex has one list for all folders, and a new entry replaces the old one.
 //
-// TODO(P5-05): add the line for the bridge in Docker when the image is published (claude mcp add kanished -e
-// KANISHED_TOKEN="<token>" -- docker run -i --rm -e KANISHED_TOKEN <image> mcp, with the note that a bridge in
-// Docker cannot reach a server at localhost). Until then the line cannot work, so it is not offered (P3-FIX-03).
+// The README also has the line for the bridge in Docker. It is not offered here: a bridge in Docker cannot reach a
+// server at localhost, and the app cannot know which image belongs to its server.
 export function localSnippet(token: string, kind: AiKind): Snippet {
   if (kind === "code") {
     return {

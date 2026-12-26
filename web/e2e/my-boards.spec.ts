@@ -47,7 +47,7 @@ async function eventually(page: Page, names: string[]): Promise<void> {
 }
 
 const fits = async (page: Page): Promise<void> => {
-  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
 };
 
 test.describe("the personal code (P3-21)", () => {

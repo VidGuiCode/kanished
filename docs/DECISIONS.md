@@ -28,6 +28,7 @@ a dependency or changing an approach described here. Never delete an entry; mark
 | actionlint | v1.7.12 (pinned in `scripts/check.sh`) | dev tool, not in the binary | D-005 |
 | `qrcode-generator` | 2.0.4 (pinned in `web/package.json`) | dev tool: the tests compare our QR encoder with it; not shipped | D-035 |
 | `@playwright/test` | 1.65.1 (pinned in `web/package.json`) | browser end-to-end tests (P1-13), dev tool, not shipped | D-014 |
+| `@axe-core/playwright` | 4.14.1 (pinned in `web/package.json`, with `axe-core` 4.14.1) | accessibility checks in the browser tests, dev tool, not shipped | D-043 |
 
 ## Stack and build
 
@@ -561,6 +562,23 @@ compaction to delete old events and reclaim space. New events must fit the room 
   California) and `crypt` for Linux (Poul-Henning Kamp). The linker leaves this code out today. Its notices are in the
   file all the same, because a later SQLite could use it. The sources of `modernc.org` also have comments of system
   headers from Apple, GNU and others. The file does not repeat them: only constants and types come from there, no code.
+
+### D-043 axe-core for accessibility checks
+- **Date:** 2026-12-26 · **Task:** P5-06 · **Status:** accepted
+- **Decision:** `web/e2e/a11y.spec.ts` runs `axe-core` through `@axe-core/playwright` 4.14.1 (exact version, dev
+  dependency) on the pages and on the panels, menus and dialogs of normal use: the rules for WCAG 2.2 A and AA, light
+  and dark, 1280 x 800 and 360 x 740. No rule is switched off, and a finding of any impact fails the test. A contrast that
+  axe does not decide fails too. axe cannot judge a control that lies partly under a bar which stays in view; the test
+  checks such a control again in the middle of the panel. Text beside a decoration of CSS (the corner of a card) is
+  measured against the ground of its element, without the decoration.
+- **Reason:** the unit tests know the colour tokens and the names, but not what a real page makes of them: a colour with
+  an opacity, a button of 20 px, a name that does not contain the words on the button. The package comes from the makers
+  of axe-core and brings nothing but it. Both have the licence MPL-2.0, which asks for nothing here: we do not change them
+  and ship nothing of them.
+- **Rejected:** Lighthouse (much larger, and it uses axe-core for this too); own checks (a second list of rules to keep).
+- **Consequences:** axe finds only a part of the problems. The order of the focus, a focus that a bar covers and the keys
+  are the matter of `keyboard.spec.ts`, a real screen reader that of a person. Rare questions are not checked, for example
+  the one about a text that somebody else changed meanwhile; they come from the same `askDialog` as the others.
 
 ## Workflow
 

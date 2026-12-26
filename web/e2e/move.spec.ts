@@ -5,37 +5,17 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
-import { importKey } from "../src/crypto/aead";
 import { b64u } from "../src/crypto/b64u";
 import { parseLink } from "../src/crypto/link";
 import { newId } from "../src/crypto/secrets";
-import { encryptPayload } from "../src/model/codec";
 import type { BoardState } from "../src/model/types";
-import { addCard, baseUrl, boxOf, card, collectRequests, createRoom, mark, onLayer, openAndJoin, recordSecrets, roomMenu, saveCode, waitForStoredChanges } from "./helpers";
+import { addCard, baseUrl, boxOf, card, collectRequests, createRoom, devices, mark, onLayer, openAndJoin, posterOf, recordSecrets, roomMenu, saveCode, waitForStoredChanges } from "./helpers";
 
 const PHONE = { viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true };
 const GONE = "This room no longer exists";
 
 const dialogOf = (page: Page, name: string): Locator => page.getByRole("dialog", { name });
 const files = async (): Promise<string[]> => readdir(join(process.env.KANISHED_E2E_DATA ?? "", "rooms"));
-
-type Device = { memberId: string; roomId: string; role: string; name: string; link: string };
-const devices = (page: Page): Promise<Device[]> => page.evaluate(() => JSON.parse(localStorage.getItem("kanished.rooms.v1") ?? "[]") as Device[]);
-
-type Post = (type: string, data: Record<string, unknown>) => Promise<void>;
-// posterOf stores changes in the room of a link, as the person who has it open in page.
-async function posterOf(page: Page, link: string): Promise<Post> {
-  const { roomId, key, secret } = parseLink(link);
-  const by = (await devices(page)).find((d) => d.roomId === roomId)!.memberId;
-  const imported = await importKey(key);
-  return async (type, data) => {
-    const blob = await encryptPayload(imported, roomId, { v: 1, type, by, at: Date.now(), data });
-    const res = await fetch(`${baseUrl()}/api/v1/rooms/${roomId}/events`, {
-      method: "POST", headers: { Authorization: `Bearer ${b64u(secret)}`, "Content-Type": "application/json" }, body: JSON.stringify({ id: newId(16), blob }),
-    });
-    expect(res.status, type).toBe(201);
-  };
-}
 
 // plain is a board without its ids, times and authors: what a move has to keep.
 function plain(state: BoardState): unknown {
@@ -135,7 +115,7 @@ for (const phone of [false, true]) {
       expect((await files()).filter((n) => n.startsWith(oldId))).toEqual([]);
       if (phone) {
         for (const el of await page.locator(".moved-page button").all()) expect((await boxOf(el)).height).toBeGreaterThanOrEqual(44);
-        expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
       }
 
       // Every request of the move had only encrypted text in it, and no key.

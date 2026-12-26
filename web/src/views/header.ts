@@ -120,7 +120,7 @@ export function renderBoardHeader(
     backText.textContent = backToBoard() ? "Back to board" : "Rooms";
   };
   allRooms.addEventListener("click", () => (backToBoard() ?? (() => o.navigate("/")))());
-  const roleBadge = (label?: string): HTMLElement => h("span", { class: `role-badge role-${session.role}`, "aria-label": label }, ROLE_BADGE[session.role]);
+  const roleBadge = (label?: string): HTMLElement => h("span", { class: `role-badge role-${session.role}`, role: label && "img", "aria-label": label }, ROLE_BADGE[session.role]);
   const nameEl = h("h1", "board-name", roomTitle(session.state.name));
   nameEl.title = nameEl.textContent;
   const badge = roleBadge(session.role === "view" ? "You have a view-only link" : undefined);

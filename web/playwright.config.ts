@@ -1,7 +1,11 @@
 // Playwright config (P1-13, D-014): Chromium only, one worker, no retries. The server is built and
 // started in globalSetup (a random port there would differ per worker, so the port travels through
 // process.env — the documented Playwright pattern; tests read it via helpers.baseUrl()).
+import { fileURLToPath } from "node:url";
 import { defineConfig, devices } from "@playwright/test";
+
+// On Linux every computer shows the pages with the same font (e2e/fonts.conf).
+process.env.FONTCONFIG_FILE ??= fileURLToPath(new URL("e2e/fonts.conf", import.meta.url));
 
 export default defineConfig({
   testDir: "e2e",

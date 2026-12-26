@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release workflow: multi-arch image on ghcr.io, `kanished` binaries for Windows, macOS and Linux with checksums, release notes from the changelog (P5-05)
 - Load test tool `kanished-load`: it measures the speed of `/mcp` and of the local bridge, and how fast a change reaches the open boards of others (docs/TESTING.md §6.1) (P5-01).
 - Optional metrics for Prometheus on an address of their own (`KANISHED_METRICS_ADDR`, off by default): rooms, storage, open streams, requests, refusals and events, never content, ids or addresses. The public address answers 404 for `/metrics` (P5-03).
+- The pages and the panels, menus and dialogs of normal use are checked against WCAG 2.2 AA in the light and the dark theme, on a desktop and on a phone, and a test goes from the start page to an export without a mouse (P5-06)
 - Move to a fresh room: the owner copies the board into a new room with a new key and new links, then the old room is burned (P4-09c).
 - The note “AI connector was used since …” has “Move to a fresh room…” beside it for the owner, where the top bar has room for it (P4-09c).
 - The owner can burn a room with “Burn room…” in the Room menu, after an export offer and typing the room name; open tabs and every link and token then show that the room no longer exists (P4-04).
@@ -168,6 +169,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MCP bridge: kanished mcp --token runs the board tools locally over stdio; the server never sees the room key (P3-06)
 
 ### Changed
+- The API tokens page links to the downloads of the `kanished` program; it no longer says that you must build it (P5-06)
 - `/mcp` answers a call on a board of 300 cards in about half the processor time: encrypted text is decoded faster, a request gets only the tool that it calls, and the ids of a saved board are checked faster. Nothing is kept between two calls (P5-01).
 - The web app is about 11 KB smaller, and works as before. Menus and dialogs have a solid background (P4-FIX-01, P4-FIX-01b).
 - The API tokens page is easier to follow: it asks which AI app you want to connect and then shows only the steps for that one, the simplest way first. claude.ai and ChatGPT need an address, Claude Code and Codex can sign in without a token too, and the private way over the bridge, where the server never reads the board, stands beside them. The page still says before anything is connected what the server can read (P3-FIX-10).
@@ -265,6 +267,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Kanished does not start with a `KANISHED_MAX_COLUMNS_PER_BOARD` below 3, the number of columns of a new board (P5-FIX-03)
 - The message of a full room names its exact size limit, such as 128 KB or 1.5 MB, instead of whole megabytes (P5-FIX-03)
 - After a change of what an AI app may do, "Saved" stays for its two seconds, also when the list is read again at that moment (P5-FIX-02)
+- The cards of a board that is offline are easier to read, the people in the Assign list have larger rows, and a long card name in "Blocked by" no longer squeezes the words beside it on a phone (P5-06)
+- With the keyboard, the bar at the top no longer covers the control that has the focus on the API tokens page, on the board and in an open card (P5-06)
+- With large text in the browser, the fields on a phone grow too, and the dates and assignees of a card and the Archived list wrap instead of being cut (P5-06)
+- A filter that is typed moves nothing in the filter bar and on the board, also with narrower system fonts (P5-06)
+- Screen readers: a card says that Space moves it when it does, the number of cards in a column and your role in the room are read, and the names of "Remove", "Reset link" and the people in the header contain the words that you see (P5-06)
 - The bridge in the Docker image (`docker run … kanished mcp`) reaches a server on https: the image now has the list of certificate authorities (P5-04)
 - The move to a fresh room never deletes a new room in which somebody works already. When the old room or the new one is burned by somebody else meanwhile, it never ends without the newest changes: the page finishes the copy or makes another one, also after a lost connection (P4-09c).
 - “Cancel” and “Done” of the forms for a new card and a new column give the keyboard focus back to the button that opened them (P2-FIX-04b).

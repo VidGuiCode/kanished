@@ -64,19 +64,19 @@ test.describe("offline and catch-up (P2-20)", () => {
       // Ana). The avatar stack says it in its name (P2-FIX-39).
       const count = /^People: 2 members, [12] online: /;
       const stack = b.locator(".people-stack-button");
-      await expect(stack).toHaveAttribute("aria-label", count);
+      await expect(stack).toHaveAccessibleName(count);
       await expect(stack.locator(".avatar.is-online").first()).toBeVisible();
       await ctx.setOffline(true);
       await expect(b.locator(".banner-offline-title")).toHaveText(OFFLINE_TEXT, { timeout: 5000 });
-      await expect(stack).toHaveAttribute("aria-label", "People: 2 members. You are offline.", { timeout: 5000 });
+      await expect(stack).toHaveAccessibleName("People: 2 members. You are offline.", { timeout: 5000 });
       // Who is online is not known: no avatar carries the dot.
       await expect(stack.locator(".avatar.is-online")).toHaveCount(0);
       // The other browser is still connected and keeps its count.
-      await expect(page.locator(".people-stack-button")).toHaveAttribute("aria-label", count);
+      await expect(page.locator(".people-stack-button")).toHaveAccessibleName(count);
 
       await ctx.setOffline(false);
       await expect(b.locator(".banner-offline")).toHaveCount(0, { timeout: 10_000 });
-      await expect(stack).toHaveAttribute("aria-label", count, { timeout: 10_000 });
+      await expect(stack).toHaveAccessibleName(count, { timeout: 10_000 });
     } finally {
       await ctx.setOffline(false);
       await ctx.close();

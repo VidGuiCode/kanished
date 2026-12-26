@@ -4,15 +4,19 @@
 // multi-browser pieces: opening a join or view link, a tile by its title, a timed `within`, and
 // `restartServer`, which brings the server back on the same port and data dir.
 import { spawn, execFile } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import { appendFile, open, readFile, writeFile } from "node:fs/promises";
 import { kill } from "node:process";
 import { promisify } from "node:util";
 import { expect, type Locator, type Page, type Request } from "@playwright/test";
+import { importKey } from "../src/crypto/aead";
 import { b64u } from "../src/crypto/b64u";
 import { parseAiToken } from "../src/crypto/ai";
 import { codeAuth, codeListKey, parseCode } from "../src/crypto/code";
 import { formatLink, parseLink } from "../src/crypto/link";
-import { deriveLinkSecret } from "../src/crypto/secrets";
+import { deriveLinkSecret, newId } from "../src/crypto/secrets";
+import { parseToken } from "../src/crypto/token";
+import { encryptPayload } from "../src/model/codec";
 
 const execFileP = promisify(execFile);
 
@@ -212,12 +216,77 @@ export async function expectOnTop(loc: Locator, timeout = 5000): Promise<void> {
   await expect.poll(() => isOnTop(loc), { timeout }).toBe(true);
 }
 
+// Device is a record of a room that this browser remembers.
+export type Device = { memberId: string; roomId: string; role: string; name: string; link: string };
+export const devices = (page: Page): Promise<Device[]> => page.evaluate(() => JSON.parse(localStorage.getItem("kanished.rooms.v1") ?? "[]") as Device[]);
+
+export type Post = (type: string, data: Record<string, unknown>) => Promise<void>;
+// posterOf stores changes in the room of a link, as the person who has it open in page.
+export async function posterOf(page: Page, link: string): Promise<Post> {
+  const { roomId, key, secret } = parseLink(link);
+  const by = (await devices(page)).find((d) => d.roomId === roomId)!.memberId;
+  const imported = await importKey(key);
+  return async (type, data) => {
+    const blob = await encryptPayload(imported, roomId, { v: 1, type, by, at: Date.now(), data });
+    const res = await fetch(`${baseUrl()}/api/v1/rooms/${roomId}/events`, {
+      method: "POST", headers: { Authorization: `Bearer ${b64u(secret)}`, "Content-Type": "application/json" }, body: JSON.stringify({ id: newId(16), blob }),
+    });
+    expect(res.status, type).toBe(201);
+  };
+}
+
+export const OAUTH_STATE = "a state/with+signs&=";
+
+// OAuthApp is an AI app that asks to sign in, and the page it sends the person to.
+export interface OAuthApp {
+  clientId: string;
+  verifier: string;
+  url: string; // of the page, with the request
+}
+
+// newApp registers an app and writes its authorization request.
+export async function newApp(redirectUri: string, name: string): Promise<OAuthApp> {
+  const res = await fetch(`${baseUrl()}/oauth/register`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ redirect_uris: [redirectUri], client_name: name }),
+  });
+  expect(res.status).toBe(201);
+  const { client_id: clientId } = (await res.json()) as { client_id: string };
+  const verifier = randomBytes(32).toString("base64url");
+  const query = new URLSearchParams({
+    response_type: "code", client_id: clientId, redirect_uri: redirectUri, state: OAUTH_STATE, resource: `${baseUrl()}/mcp`,
+    code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256", scope: "boards",
+  });
+  return { clientId, verifier, url: `${baseUrl()}/oauth/authorize?${query}` };
+}
+
 // openWay answers the question of the API tokens page, which AI app to connect, and opens one of the ways to do it
 // (P3-FIX-10). kind is the value of the answer.
 export async function openWay(page: Page, way: "Private" | "With a token", kind: "code" | "codex" | "other" = "code"): Promise<void> {
   await page.locator(`.ai-access input[value="${kind}"]`).check();
   const summary = page.locator(".ai-ways > details > summary", { hasText: way });
   if (!(await summary.evaluate((el) => (el.parentElement as HTMLDetailsElement).open))) await summary.click();
+}
+
+// recordToken adds the token string and its secret to the values the teardown looks for in the
+// server's files and log: neither may ever be there.
+export async function recordToken(token: string): Promise<void> {
+  const file = process.env.KANISHED_E2E_SECRETS;
+  if (file === undefined || file === "") return;
+  await appendFile(file, `${token}\n${b64u(parseToken(token).secret)}\n`);
+}
+
+// createToken fills the form on the open tokens page and returns the token that is shown once.
+export async function createToken(page: Page, name: string, o: { read?: boolean } = {}): Promise<string> {
+  await openWay(page, "Private");
+  await page.fill(".token-name-input", name);
+  if (o.read === true) await page.locator('.token-choice-rights input[value="read"]').check();
+  await page.click(".token-create");
+  await expect(page.locator(".token-once-title")).toHaveText("Copy your token now");
+  const token = await page.locator(".token-value").inputValue();
+  await recordToken(token);
+  return token;
 }
 
 // connectAiApp presses "Connect with a token" on the API tokens page and returns the token that

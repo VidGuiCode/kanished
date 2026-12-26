@@ -789,7 +789,7 @@ export async function openShareDialog(
     // It disconnects everyone who uses the link: a gap from Copy (P2-FIX-37), and the quiet look
     // of a remove action (P2-FIX-54). The red button is the last step, in the question.
     if (session.role === "owner") {
-      row.append(textButton("Reset link", "share-reset remove-button", () => void resetRow(role), key("reset"), `Reset the ${what}`), h("span", "share-reset-status"));
+      row.append(textButton("Reset link", "share-reset remove-button", () => void resetRow(role), key("reset"), `Reset link: ${what}`), h("span", "share-reset-status"));
     }
     return row;
   }
