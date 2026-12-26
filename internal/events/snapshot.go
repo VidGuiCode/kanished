@@ -35,7 +35,8 @@ func errSnapshot(reason string) error {
 //
 // Any mismatch returns an error, and the caller loads the room from its events instead.
 func LoadState(b []byte, l Limits) (*State, error) {
-	if utf16Len(b) > maxSnapshotText {
+	// No text has more units than bytes, so most need no count.
+	if len(b) > maxSnapshotText && utf16Len(b) > maxSnapshotText {
 		return nil, errSnapshot("snapshot too large")
 	}
 	s, ok, err := readSnapshot(b)

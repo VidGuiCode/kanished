@@ -125,6 +125,11 @@ func TestLoadStateSizeGuard(t *testing.T) {
 	if _, err := LoadState([]byte(big), Limits{}); err == nil || !strings.Contains(err.Error(), "too large") {
 		t.Fatalf("a text over 8 MiB: err = %v", err)
 	}
+	// As many bytes, but a third of the units: the name is too long, not the text.
+	wide := strings.Replace(big, strings.Repeat(" ", maxSnapshotText), strings.Repeat("€", maxSnapshotText/3+1), 1)
+	if _, err := LoadState([]byte(wide), Limits{}); len(wide) <= maxSnapshotText || err == nil || strings.Contains(err.Error(), "too large") {
+		t.Fatalf("a text of %d bytes: err = %v", len(wide), err)
+	}
 }
 
 // TestLoadStateErrorsHaveNoContent checks that a refused snapshot's error holds none of its text.

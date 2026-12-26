@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
+- Load test tool `kanished-load`: it measures the speed of `/mcp` and of the local bridge, and how fast a change reaches the open boards of others (docs/TESTING.md §6.1) (P5-01).
 - Optional metrics for Prometheus on an address of their own (`KANISHED_METRICS_ADDR`, off by default): rooms, storage, open streams, requests, refusals and events, never content, ids or addresses. The public address answers 404 for `/metrics` (P5-03).
 - Move to a fresh room: the owner copies the board into a new room with a new key and new links, then the old room is burned (P4-09c).
 - The note “AI connector was used since …” has “Move to a fresh room…” beside it for the owner, where the top bar has room for it (P4-09c).
@@ -163,6 +164,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MCP bridge: kanished mcp --token runs the board tools locally over stdio; the server never sees the room key (P3-06)
 
 ### Changed
+- `/mcp` answers a call on a board of 300 cards in about half the processor time: encrypted text is decoded faster, a request gets only the tool that it calls, and the ids of a saved board are checked faster. Nothing is kept between two calls (P5-01).
 - The web app is about 11 KB smaller, and works as before. Menus and dialogs have a solid background (P4-FIX-01, P4-FIX-01b).
 - The API tokens page is easier to follow: it asks which AI app you want to connect and then shows only the steps for that one, the simplest way first. claude.ai and ChatGPT need an address, Claude Code and Codex can sign in without a token too, and the private way over the bridge, where the server never reads the board, stands beside them. The page still says before anything is connected what the server can read (P3-FIX-10).
 - A connected AI app stands once on the API tokens page, with the day and time of connecting, and ends with "Disconnect" everywhere. A second connection of the same app gets a name of its own, and the sign-in page of a program on your computer says when an app of that name is on your list already (P3-FIX-10).

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -20,12 +19,6 @@ var (
 	ErrUnknownType = errors.New("unknown event type")
 )
 
-var (
-	memberIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
-	tokenIDRe  = regexp.MustCompile(`^tok_[A-Za-z0-9_-]{11}$`)
-	shortIDRe  = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
-)
-
 // TrimASCII trims only ASCII whitespace (space, \t, \n, \v, \f, \r) on both sides
 // (PROTOCOL.md §4.3 "Trimming"). It deliberately differs from strings.TrimSpace, which also
 // removes U+0085, U+00A0, U+FEFF and others that JavaScript's trim() removes.
@@ -36,12 +29,27 @@ func TrimASCII(s string) string {
 // validMemberID reports whether s is a member id: 11 base64url characters, or "tok_" + 11
 // characters for an API token's member (PROTOCOL.md §1).
 func validMemberID(s string) bool {
-	return memberIDRe.MatchString(s) || tokenIDRe.MatchString(s)
+	return validShortID(s) || validTokenMember(s)
 }
 
-// validShortID reports whether s is an 11-character base64url id (column, card, label, …).
+// validTokenMember reports whether s is the member id of an API token.
+func validTokenMember(s string) bool {
+	id, ok := strings.CutPrefix(s, tokenMemberPrefix)
+	return ok && validShortID(id)
+}
+
+// validShortID reports whether s is an 11-character base64url id (column, card, label, …). A board has
+// thousands of ids, and all are checked each time it is loaded, so this is not a regular expression.
 func validShortID(s string) bool {
-	return shortIDRe.MatchString(s)
+	if len(s) != 11 {
+		return false
+	}
+	for i := range len(s) {
+		if c := s[i]; !('A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
 }
 
 // runeLen is the length limit unit: Unicode code points (PROTOCOL.md §4.3).

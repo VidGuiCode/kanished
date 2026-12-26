@@ -14,6 +14,7 @@ Code style and working conventions for Kanished. Architecture lives in
 | Release build | `docker build -t kanished:dev .` | last task of a phase; any build/Docker change |
 | Run locally (Go) | `(cd web && npm ci && npm run build)` once and after every change in `web/`, then `KANISHED_DATA_DIR=./data go run ./cmd/kanished serve` | development |
 | Run locally (Docker) | `docker compose up -d --build` | owner, manual tests |
+| Load test (P5-01) with the profiles | `mkdir -p build && go test -tags load -run TestLoad -count=1 -timeout 10m -o build/load.test -cpuprofile build/load-cpu.pprof -memprofile build/load-mem.pprof ./internal/loadtest -v`, then `go tool pprof -top -nodecount 30 build/load-cpu.pprof`. The numbers that count come from `cmd/kanished-load` ([TESTING.md §6.1](TESTING.md#61-load-test)) | when performance matters |
 
 `scripts/check.sh` is created in P0-01 and extended in P0-02, P0-04 and P5-02a. Final order: rules that a search
 proves (no outgoing connections, random sources, no DOM from text) → web checks

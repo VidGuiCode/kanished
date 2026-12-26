@@ -9,7 +9,7 @@ const tokenMemberPrefix = "tok_"
 // tokenOfBy returns the 11-character token id of a by value "tok_<id>", or "" when by is not a
 // token member id. A person's 11-character id never matches (wrong length).
 func tokenOfBy(by string) string {
-	if !tokenIDRe.MatchString(by) {
+	if !validTokenMember(by) {
 		return ""
 	}
 	return by[len(tokenMemberPrefix):]
@@ -19,7 +19,7 @@ func tokenOfBy(by string) string {
 // actor (a link actor, or "token:" with a wrong id).
 func tokenOfActor(actor string) string {
 	id, ok := strings.CutPrefix(actor, ActorTokenPrefix)
-	if !ok || !shortIDRe.MatchString(id) {
+	if !ok || !validShortID(id) {
 		return ""
 	}
 	return id

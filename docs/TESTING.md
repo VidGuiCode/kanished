@@ -531,3 +531,98 @@ OWNER box.
       VPS. → Room count and request counters; no room ids, tokens or IP addresses. From another
       machine port 9090 does not answer, and `https://<your host>/metrics` is 404. Without the
       setting nothing answers on 9090.
+
+---
+
+## 6. v1.0 results
+
+### 6.1 Load test
+
+PRD §5 criteria 3 and 5. `cmd/kanished-load` makes ten rooms on a running server, each with 300 cards that
+have a description of 200 characters. Nine have a snapshot; the tenth has none, like a room that only agents
+use, and the server has to write it. Every room has its own AI connection and its own local token. Then it
+measures:
+
+- **The room without a snapshot**, first and alone: 20 `get_board`, one after another, each of which reads all of its
+  events, and then one `move_card`, after which the server writes the snapshot. From then on the room is like the
+  others.
+- **`/mcp`**: a fixed number of tool calls per second, whether the server answers in time or not: 70 %
+  `get_board`, 20 % `get_card`, 10 % `move_card`, round-robin over the rooms. A call that finds 64 calls open
+  is late and is not sent.
+- **SSE delivery**, at the same time: in five of the rooms one change per second and four open streams. The time
+  runs from sending the change until a stream shows it.
+- **Bridge**, after that: one `kanished mcp` for each room with four callers, each as fast as the answers come.
+
+Only errors, late calls, the snapshot and the delivery are judged. The exit code is 0 when all of them pass, 1 when one
+does not and 2 when the test could not run; when only the bridge could not, the table of the rest is still there. The speed of `/mcp` and
+of the bridge has no fixed target yet: it is set by the owner (OQ-50). Nothing of a room is kept in memory between
+two calls (FR-TOKEN-04), so every call reads, decrypts and checks the whole board again.
+
+Run it against a server that was started with an empty data folder, because a server takes ten new AI connections a
+day from one address, and with high rate limits:
+
+```bash
+docker build -t kanished:dev .
+docker run -d --rm --name kanished-load --cpus=1 --memory=1g -p 127.0.0.1:8090:8080 \
+  -e KANISHED_RATE_LIMIT=1000000/min -e KANISHED_RATE_LIMIT_TOKEN=1000000/min \
+  -e KANISHED_RATE_LIMIT_LINK=1000000/min -e KANISHED_RATE_LIMIT_ADDRESS=1000000/min \
+  -e KANISHED_RATE_LIMIT_PRESENCE=1000000/min -e KANISHED_MAX_ROOMS=1000 \
+  -e KANISHED_ROOMS_PER_IP_PER_DAY=1000 kanished:dev
+go build -o build/kanished-load ./cmd/kanished-load   # "go run" would turn exit code 2 into 1
+./build/kanished-load -url http://127.0.0.1:8090 -out build/load-result.md; echo "exit $?"
+docker stop kanished-load
+```
+
+It offers 60 calls per second; `-rate 100` offers more, `-bridge=false` leaves the bridge out, `-h` shows the rest. A server on
+another machine needs `https://`, as it does for everybody.
+
+**Not in a container yet.** Docker was not available for this measurement. The server ran as a normal process in a
+control group with the limits that `docker run --cpus=1 --memory=1g` sets, and no swap:
+`systemd-run --user --scope -p CPUQuota=100% -p MemoryMax=1G -p MemorySwapMax=0 ./kanished serve`
+(`cpu.max` was `100000 100000`, `memory.max` 1073741824). `AllowedCPUs` had no effect for a normal user there, so the
+server could change between processors and use one of them in total. The load generator and the bridges ran on three
+other processors (`taskset -c 12-14`). **The run in the container above is still to be done on the owner's
+machine.**
+
+Host: virtual machine (KVM) with 16 processors of an Intel Xeon Gold 6138 at 2.00 GHz, 15 GB RAM, Ubuntu 24.04, Go
+1.27.5. Date: 2026-12-26. Commit: the one of P5-01. Other work ran on the machine all the time; its load average
+(1 minute) was 9 to 34 during the three runs.
+
+| Check | Target | Run 1 | Run 2 | Run 3 | Pass |
+|---|---|---|---|---|---|
+| `/mcp` requests/s (offered: 60) | set by the owner | 60.0 | 60.0 | 60.0 | |
+| `/mcp` p50 | set by the owner | 8.8 ms | 8.3 ms | 9.6 ms | |
+| `/mcp` p95 | set by the owner | 12.6 ms | 10.6 ms | 18.2 ms | |
+| `/mcp` p99 | set by the owner | 16.8 ms | 14.1 ms | 96.9 ms | |
+| `/mcp` errors | 0 | 0 | 0 | 0 | Pass |
+| `/mcp` late ticks | 0 | 0 | 0 | 0 | Pass |
+| room without a snapshot, before the load: `get_board` p95 | set by the owner | 28.9 ms | 31.0 ms | 31.8 ms | |
+| the `move_card` after which the server writes it | set by the owner | 42.8 ms | 45.3 ms | 39.9 ms | |
+| errors in that room | 0 | 0 | 0 | 0 | Pass |
+| snapshot written there by the server | yes | written | written | written | Pass |
+| bridge calls/s | set by the owner | 948.0 | 781.2 | 828.8 | |
+| bridge p50 | set by the owner | 36.5 ms | 45.5 ms | 45.9 ms | |
+| bridge p95 | set by the owner | 78.2 ms | 105.4 ms | 88.2 ms | |
+| bridge p99 | set by the owner | 91.1 ms | 184.0 ms | 105.5 ms | |
+| bridge errors | 0 | 0 | 0 | 0 | Pass |
+| SSE delivery p95 | < 1000 ms | 12.1 ms | 11.0 ms | 16.0 ms | Pass |
+| SSE delivery max | < 1000 ms | 15.2 ms | 21.9 ms | 50.7 ms | Pass |
+| SSE errors | 0 | 0 | 0 | 0 | Pass |
+
+A `get_board` of the room without a snapshot takes two to three times as long as another, because it reads 604 events
+instead of a snapshot; the first change of an agent ends that. The server used at most 96 MB, with the files that the
+system keeps in memory for it.
+
+**The three runs differ by more than 20 percent** in the bridge calls, the p95 and p99 of `/mcp` and the largest values.
+Seven more runs on the same day, set up in the same way, had no error either, but a p95 of `/mcp` between 16 and
+81 ms, and the slowest change took 839 ms: for a moment, writes to five rooms, five separate files, waited together. The
+most that the server can answer differs as much: with 200 calls per second offered for 30 seconds it answered 108.0, 90.0
+and 72.1 per second and refused the rest with "The server is busy", while a change still reached the streams within
+110 ms. Single runs of 30 seconds with 70, 80 and 100 calls per second had no error (p95 34.7, 13.1 and 60.3 ms), and
+one with 90 had 17 errors of 2,700 calls (p95 161 ms). These numbers say what this machine does while it is busy with other
+work, not more.
+
+**Where the time goes** (profile of `/mcp` calls at 60 per second, without the garbage collector): 35 % reading
+and checking the saved board, 12 % decrypting it, 12 % reading and applying the events after it. P5-01 made one
+`get_board` of 300 cards about twice as fast (13.5 ms before, 7.1 ms after, with its client on one processor); before,
+the server answered 41 of 200 offered calls per second, and 60 offered calls already gave errors.

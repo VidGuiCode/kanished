@@ -28,6 +28,7 @@ stable (add, do not renumber).
 | Package | Contains | May depend on |
 |---|---|---|
 | `cmd/kanished` | `main`: subcommands `serve`, `mcp`, `healthcheck`, `version` | everything below |
+| `cmd/kanished-load` (P5-01) | `main` of the load test; a tool for development, not in the image and not in a release | `loadtest` |
 | `internal/config` | env var parsing, defaults, validation | stdlib |
 | `internal/logging` | slog JSON logger, `Redact` | stdlib |
 | `internal/metrics` (Phase 5) | counters and the Prometheus text format; names and labels are fixed lists | stdlib |
@@ -42,6 +43,7 @@ stable (add, do not renumber).
 | `internal/limits` (P3-12, P4-05) | quotas and rate limits | `config` |
 | `internal/mcp` (Phase 3) | MCP tool definitions shared by bridge and `/mcp` | `events`, `crypto`, `store` (types only: `RoomMeta`) |
 | `internal/bridge` (Phase 3) | local stdio MCP server talking HTTPS to an instance | `mcp`, `crypto`, `events`, `store` (types only: `RoomMeta`) |
+| `internal/loadtest` (P5-01) | the load test (TESTING.md §6.1): makes rooms on a running server as browsers do and measures `/mcp`, the bridge and the streams from outside | `crypto`, `ailist`, `events`, `bridge`, `mcp`, `logging`; `server` and `store` only in its tests |
 | `internal/e2e` (P3-09) | only tests: the built program over all three MCP transports, from outside | in tests `crypto`, `ailist`, `events`, never `server`, `store`, `mcp` or `bridge` |
 
 ## 3. Layer rules
@@ -339,7 +341,7 @@ type SnapshotMemory interface{ ReserveSnapshot(size int) (release func(), ok boo
 func (l *Loader) SnapshotIfDue(ctx context.Context, sink SnapshotSink) (bool, error) // edit tokens, after Append; never over missing history (PROTOCOL.md §4.6, §6.3)
 type Tools struct{ … }                                      // tool methods on one board; one call at a time per server
 func NewTools(rc RoomClient, id Identity, now func() time.Time, log *slog.Logger) *Tools
-type Options struct{ Version string; Now func() time.Time; Logger *slog.Logger }
+type Options struct{ Version string; Now func() time.Time; Logger *slog.Logger; OnlyTool string }
 func NewServer(rc RoomClient, id Identity, opts Options) *mcpsdk.Server // one board: the bridge
 func NewWaitingServer(rc RoomClient, cause error, identity func(ctx context.Context) (Identity, error), opts Options) *mcpsdk.Server
                                                             // the bridge when its board could not be opened at the start: every tool tries identity again
@@ -355,7 +357,8 @@ type BoardList struct{ Entries []BoardEntry; Status func(…) ([]BoardEntry, err
                                                             // Open keeps the limits of boards open at once: a server knows only its own calls
 var ErrBoardClosed error                                    // BoardList.Open: revoked, ended or gone
 // Tools and schemas are built once per process (toolDefs in server.go) and shared by all servers, so /mcp can make one server per
-// request without keeping memory. They hold nothing of a room.
+// request without keeping memory. They hold nothing of a room. A request that calls a tool gets a server with only this tool
+// (Options.OnlyTool, P5-01), because the SDK checks every tool of a server again.
 func ListBoardsText(st *events.State, roomID string) string; func BoardMarkdown(…) string; func CardMarkdown(…) string
 func RevokedAgents(st *events.State, active []string) map[string]bool // agents.go: agent members without an active token; who a name means
 // internal/mcp/page.go (P3-07) — page: a text that ends at a limit and says what is missing; answers of a server for several boards

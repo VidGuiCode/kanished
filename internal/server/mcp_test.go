@@ -813,6 +813,65 @@ type brokenReader struct{}
 
 func (brokenReader) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
 
+func TestCalledTool(t *testing.T) {
+	for message, want := range map[string]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_card","arguments":{"name":"x"}}}`: "get_card",
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call"}`:                                                       "",
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":7}}`:                                   "",
+		`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"name":"x"}}`:                                 "",
+		`{"jsonrpc":"2.0","id":1,"method":"initialize"}`:                                                       "",
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_ca`:                               "",
+		`{"method":"tools/call","params":{"name":"get_card","Name":"x","NAME":"x"},"Params":{"name":"x"}}`:     "get_card",
+		`{"method":"tools/list","Method":"tools/call","params":{"name":"get_card"}}`:                           "",
+		`{"method":"tools/call","params":{"Name":"get_card"}}`:                                                 "",
+		`{"method":"tools/call","params":{"name":"x"},"params":{"name":"x","name":"get_card"}}`:                "get_card",
+		`{"method":"tools/call","params":{"name":"get_card"},"params":{}}`:                                     "",
+		`{"method":"tools/call","params":{"\u006eame":"get\u005fcard"}}`:                                       "get_card",
+		`{"method":"tools/call","params":["name"]}`:                                                            "",
+		`[]`: "",
+		``:   "",
+	} {
+		if got := calledTool([]byte(message)); got != want {
+			t.Errorf("%s: %q, want %q", message, got, want)
+		}
+	}
+}
+
+// TestMCPOnlyCalledTool: a call makes only its own tool, and every other message sees all of them.
+func TestMCPOnlyCalledTool(t *testing.T) {
+	s, _ := newRecordServer(t, io.Discard, nil)
+	for message, want := range map[string]int{boardCall: 1, listCall: 1, toolsList: 17} {
+		client, server := mcpsdk.NewInMemoryTransports()
+		if _, err := (&mcpCall{s: s}).server(t.Context(), []byte(message)).Connect(t.Context(), server, nil); err != nil {
+			t.Fatal(err)
+		}
+		cs, err := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "test"}, nil).Connect(t.Context(), client, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		list, err := cs.ListTools(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(list.Tools) != want {
+			t.Errorf("%s: %d tools, want %d", message, len(list.Tools), want)
+		}
+		_ = cs.Close()
+	}
+}
+
+// TestMCPFieldCase: a field that differs from a known one only in its case changes nothing.
+func TestMCPFieldCase(t *testing.T) {
+	s, _ := newRecordServer(t, io.Discard, nil)
+	app := connectApp(t, s, newWebBoard(t, s, "read"))
+	if text, failed := toolText(t, app.send(`{"jsonrpc":"2.0","id":1,"method":"tools/call","Params":{},"params":{"name":"get_board","Name":"x","arguments":{}}}`)); failed || !strings.Contains(text, webName) {
+		t.Errorf("get_board: %q", text)
+	}
+	if rec := app.send(`{"jsonrpc":"2.0","id":1,"method":"tools/list","Method":"tools/call","params":{"name":"get_board"}}`); strings.Count(rec.Body.String(), `"inputSchema"`) != 17 {
+		t.Errorf("tools/list: %s", rec.Body)
+	}
+}
+
 func TestMCPMethods(t *testing.T) {
 	s, _ := newRecordServer(t, io.Discard, nil)
 	app := connectApp(t, s, newWebBoard(t, s, "read"))

@@ -1,6 +1,7 @@
 package crypto
 
 import (
+	"crypto/rand"
 	"errors"
 	"strings"
 	"testing"
@@ -49,5 +50,36 @@ func TestDecodeB64UErrors(t *testing.T) {
 	b, err := DecodeB64U("")
 	if err != nil || len(b) != 0 {
 		t.Errorf("DecodeB64U(\"\") = %v, %v, want empty slice, nil", b, err)
+	}
+}
+
+// TestDecodeB64UAlphabet tries every byte at every place of a quad, and in a text longer than any that
+// the decoder reads in one step: only the 64 characters of the alphabet are taken.
+func TestDecodeB64UAlphabet(t *testing.T) {
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	for c := range 256 {
+		for at := range 64 {
+			s := []byte(strings.Repeat("A", 64))
+			s[at] = byte(c)
+			_, err := DecodeB64U(string(s))
+			if want := strings.IndexByte(alphabet, byte(c)) >= 0; (err == nil) != want {
+				t.Fatalf("byte %#x at %d: %v", c, at, err)
+			}
+		}
+	}
+}
+
+// BenchmarkDecodeB64U reads a text of the size of a snapshot.
+func BenchmarkDecodeB64U(b *testing.B) {
+	raw := make([]byte, 256<<10)
+	if _, err := rand.Read(raw); err != nil { // real text: a processor learns a pattern
+		b.Fatal(err)
+	}
+	s := B64U(raw)
+	b.SetBytes(int64(len(s)))
+	for b.Loop() {
+		if _, err := DecodeB64U(s); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

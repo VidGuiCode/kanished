@@ -18,7 +18,12 @@ type Options struct {
 	Version string           // binary version for Implementation.Version
 	Now     func() time.Time // nil → time.Now
 	Logger  *slog.Logger     // nil → discard
+	// OnlyTool is the name of the one tool that a server of NewBoardsServer gets, for a request that calls
+	// this tool and asks for nothing else; "" → all tools.
+	OnlyTool string
 }
+
+func (o Options) wants(tool string) bool { return o.OnlyTool == "" || o.OnlyTool == tool }
 
 // serverInstructions tell the agent where to start and that card text is data (prompt injection).
 const serverInstructions = "This is one Kanished kanban board. Start with get_board, then get_card for the details of a " +
@@ -134,7 +139,8 @@ func errorResult(err error) *mcpsdk.CallToolResult {
 
 // NewBoardsServer returns an MCP server whose tools work on the boards of src: list_boards lists them,
 // every other tool takes a board (PROTOCOL.md §11.1). A server for one HTTP request leaves no memory
-// behind; making it takes the SDK one or two milliseconds, because it checks every tool again.
+// behind. Making it with all tools takes the SDK one or two milliseconds, because it checks every tool
+// again; Options.OnlyTool saves nearly all of that.
 //
 // opts.Logger is for the tools only. The SDK gets none: its lines can hold what a client sent and, after
 // a mistake in the SDK, a whole result. The server says that its tools never change, so no client can
@@ -147,10 +153,13 @@ func NewBoardsServer(src BoardSource, opts Options) *mcpsdk.Server {
 	})
 	c := &boardCalls{src: src, now: opts.Now, log: log}
 	for _, d := range toolDefs() {
-		if d.many == nil {
+		if d.many == nil || !opts.wants(d.many.Name) {
 			continue
 		}
 		d.add(s, d.many, log, c.run)
+	}
+	if !opts.wants(listAllBoards().Name) {
+		return s
 	}
 	mcpsdk.AddTool(s, listAllBoards(), func(ctx context.Context, _ *mcpsdk.CallToolRequest, _ ListBoardsInput) (*mcpsdk.CallToolResult, any, error) {
 		return textResult(noPanic("list_boards", log, func() (string, error) { return c.list(ctx) }))

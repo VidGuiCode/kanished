@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -132,8 +133,7 @@ func (s *Server) runMCP(w http.ResponseWriter, r *http.Request, sdk http.Handler
 	// client is gone. So nothing uses the list after this.
 	defer call.close()
 
-	srv := mcp.NewBoardsServer(call.boards(r.Context()), mcp.Options{Version: s.version, Now: s.now, Logger: s.log})
-	req := r.WithContext(context.WithValue(r.Context(), mcpServerKey{}, srv))
+	req := r.WithContext(context.WithValue(r.Context(), mcpServerKey{}, call.server(r.Context(), body)))
 	req.Body = io.NopCloser(bytes.NewReader(body))
 	a = &answer{header: http.Header{}}
 	sdk.ServeHTTP(a, req)
@@ -330,6 +330,23 @@ func readMessage(w http.ResponseWriter, r *http.Request) (body []byte, ok bool) 
 	return nil, false
 }
 
+// calledTool returns the name of the tool that a message calls, or "" for any other message. The name is only
+// used to leave out the other tools: what the message does is up to the SDK, which reads it again. Like the
+// SDK it takes only fields that are written exactly so, and of two with one name the last: a struct would also
+// take "Name".
+func calledTool(message []byte) string {
+	var m, params map[string]json.RawMessage
+	if json.Unmarshal(message, &m) != nil {
+		return ""
+	}
+	var method, name string
+	if json.Unmarshal(m["method"], &method) != nil || method != "tools/call" ||
+		json.Unmarshal(m["params"], &params) != nil || json.Unmarshal(params["name"], &name) != nil {
+		return ""
+	}
+	return name
+}
+
 // mcpCall is one request of an AI app with the opened list of its connection. The rule at webRoom counts
 // for it too: it exists for one request and is kept nowhere.
 type mcpCall struct {
@@ -364,6 +381,12 @@ func (c *mcpCall) close() {
 	if c.s.mcpDone != nil {
 		c.s.mcpDone(c)
 	}
+}
+
+// server returns the MCP server for one message. A message that calls a tool gets only this tool: making all of
+// them takes longer than most calls.
+func (c *mcpCall) server(ctx context.Context, message []byte) *mcpsdk.Server {
+	return mcp.NewBoardsServer(c.boards(ctx), mcp.Options{Version: c.s.version, Now: c.s.now, Logger: c.s.log, OnlyTool: calledTool(message)})
 }
 
 // boards gives the tools the boards of the connection. request ends when the AI app is gone.

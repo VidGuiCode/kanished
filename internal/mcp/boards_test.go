@@ -1145,9 +1145,46 @@ func TestServersLeaveNoMemory(t *testing.T) {
 // BenchmarkNewBoardsServer shows what one request to /mcp pays for its server.
 func BenchmarkNewBoardsServer(b *testing.B) {
 	l := newConnection().list
-	b.ReportAllocs()
-	for b.Loop() {
-		mcp.NewBoardsServer(l, mcp.Options{})
+	for name, opts := range map[string]mcp.Options{"all tools": {}, "one tool": {OnlyTool: "get_board"}} {
+		b.Run(name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				mcp.NewBoardsServer(l, opts)
+			}
+		})
+	}
+}
+
+// TestOnlyTool: a server for one tool has exactly this one, as the server with all tools describes it, and
+// answers a name that it does not have in the same way.
+func TestOnlyTool(t *testing.T) {
+	c := newConnection(mcp.BoardEntry{ID: roomA, Name: "Website relaunch"})
+	c.add(mcptest.BoardFixture(t), roomA, mcptest.FixtureToken, "edit")
+	unknown := func(cs *mcpsdk.ClientSession) string {
+		_, err := cs.CallTool(t.Context(), &mcpsdk.CallToolParams{Name: "paint_card"})
+		if err == nil {
+			t.Fatal("an unknown tool was called")
+		}
+		return err.Error()
+	}
+	all := connectTo(t, mcp.NewBoardsServer(c.list, mcp.Options{}))
+	list, err := all.ListTools(t.Context(), nil)
+	if err != nil || len(list.Tools) != 17 {
+		t.Fatalf("tools/list: %v", err)
+	}
+	for _, tool := range list.Tools {
+		one, err := connectTo(t, mcp.NewBoardsServer(c.list, mcp.Options{OnlyTool: tool.Name})).ListTools(t.Context(), nil)
+		if err != nil || len(one.Tools) != 1 || !reflect.DeepEqual(one.Tools[0], tool) {
+			t.Errorf("%s: %+v, %v", tool.Name, one, err)
+		}
+	}
+	want, _ := callOn(t, all, "get_board", "", nil)
+	got, isErr := callOn(t, connectTo(t, mcp.NewBoardsServer(c.list, mcp.Options{OnlyTool: "get_board"})), "get_board", "", nil)
+	if got != want || isErr {
+		t.Errorf("get_board:\n%s\nwant\n%s", got, want)
+	}
+	if got, want := unknown(connectTo(t, mcp.NewBoardsServer(c.list, mcp.Options{OnlyTool: "paint_card"}))), unknown(all); got != want {
+		t.Errorf("an unknown tool: %q, want %q", got, want)
 	}
 }
 
