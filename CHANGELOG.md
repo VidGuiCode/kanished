@@ -260,6 +260,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The join page is one calm column that says what Kanished is, your last name in this browser is filled in there and on the start page, and a board that opens slowly says so in the middle of the window (P3-FIX-11).
 
 ### Fixed
+- The browser tests press Back only when the open card, menu or question has its step in the history, so they no longer fail now and then on a busy machine (P5-FIX-04)
+- The random test of the board rules no longer fails for a board without any change, or for a name that comes before the board, and checks that a board never loses its last column (P5-FIX-04)
 - `KANISHED_MAX_TOTAL_STORAGE` holds at once: the server counts the files of a room as they are after every change, not only when it reads the data folder again, and changes to several rooms at the same time can pass the limit by one change at most. The space of a burned or expired room is free at once (P5-FIX-03)
 - Kanished does not start with a `KANISHED_MAX_ROOM_SIZE` below 128KB or a `KANISHED_MAX_TOTAL_STORAGE` below 8MB, and says why. A new board did not fit into less, and the failed try used up one of the rooms (P5-FIX-03)
 - Boards with little content no longer fill a server with a small `KANISHED_MAX_TOTAL_STORAGE` by the working files beside them: the server takes that space back before it refuses a change (P5-FIX-03)

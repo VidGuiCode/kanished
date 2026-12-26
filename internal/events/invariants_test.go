@@ -2,6 +2,7 @@ package events
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -42,8 +43,10 @@ func checkInvariants(s *State) []string {
 			fail("column %s limit %d out of range", c.ColumnID, *c.Limit)
 		}
 	}
-	if s.Name != "" && len(s.Columns) == 0 {
-		fail("room exists (name set) but has no columns")
+	// A name alone does not say that the board was created: the owner link can send a room.renamed first.
+	created := slices.ContainsFunc(s.Audit, func(e AuditEntry) bool { return e.Type == TypeRoomCreated })
+	if created && len(s.Columns) == 0 {
+		fail("the board was created but has no columns")
 	}
 
 	// Cards: texts and priority within the rules.

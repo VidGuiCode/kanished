@@ -2,7 +2,7 @@
 // the owner's choice of the limit, which every open browser sees at once, and the banner when little time is left.
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
-import { addCard, baseUrl, boxOf, createRoom, deliveryMs, joinRoom, mark, openRoomMenu, openViewer, roomMenu, waitForStoredChanges, withConnectorNote } from "./helpers";
+import { addCard, back, baseUrl, boxOf, createRoom, deliveryMs, joinRoom, mark, openRoomMenu, openViewer, roomMenu, waitForStoredChanges, withConnectorNote } from "./helpers";
 import type { Accept } from "./helpers";
 
 const ROOM_PATCH: Accept = { method: "PATCH", path: /^\/api\/v1\/rooms\/[^/]+$/ };
@@ -159,7 +159,7 @@ test("the choice on a phone: big enough for a finger, and Back closes it without
   for (const row of await dialog.locator("label, button").all()) expect((await boxOf(row)).height).toBeGreaterThanOrEqual(44);
   await dialog.getByText("90 days").tap();
   await expect(dialog.getByRole("radio", { name: "90 days" })).toBeChecked();
-  await page.goBack();
+  await back(page, 1);
   await expect(dialog).toHaveCount(0);
   await expect((await openRoomMenu(page)).locator(".menu-head-timer")).toHaveText("Deleted in 30 days if unused");
   await ctx.close();

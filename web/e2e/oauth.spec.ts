@@ -111,6 +111,7 @@ test.describe("An AI app signs in (P3-08c)", () => {
     expect(boards.text).not.toContain(beta);
 
     // The page is not in the history any more: Back goes to where the person was before.
+    // eslint-disable-next-line no-restricted-syntax -- the page of the sign-in makes no entry for a layer (D-038)
     await page.goBack();
     await expect(page).toHaveURL(boardUrl);
     await expect(page.locator("main.board")).toBeVisible();

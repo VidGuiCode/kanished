@@ -129,7 +129,7 @@ for (const layout of [
       });
       await expect(start(page)).toBeVisible({ timeout: T });
       expect(new URL(page.url()).pathname).toBe("/");
-      await page.goBack();
+      await back(page, 0);
       await expect(tile).toBeVisible({ timeout: T });
       await expect(card(page)).toHaveCount(0);
       await back(page, 0);
@@ -153,7 +153,7 @@ for (const layout of [
       await onLayer(page, 1);
       await page.locator(".menu .menu-tokens").click();
       await expect(page.locator(".tokens-title")).toBeVisible();
-      await page.goBack();
+      await back(page, 0);
       await expect(page.locator("main.board")).toBeVisible();
       await expect(page.locator(".tokens-title")).toHaveCount(0);
       await page.goForward();
@@ -318,7 +318,7 @@ test("closing a menu leaves the page where it is scrolled to", async ({ page }) 
   await page.keyboard.press("Escape");
   await onLayer(page, 0);
   await expect.poll(top).toBe(120);
-  expect(await page.evaluate(() => history.scrollRestoration)).toBe("auto");
+  await expect.poll(() => page.evaluate(() => history.scrollRestoration)).toBe("auto");
 });
 
 test("the entries of the layers hold a number and nothing else, and none is added while the address shows a key", async ({ page, browser }) => {

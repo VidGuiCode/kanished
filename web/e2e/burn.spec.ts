@@ -7,7 +7,7 @@ import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import { b64u } from "../src/crypto/b64u";
 import { parseLink } from "../src/crypto/link";
-import { addCard, baseUrl, boxOf, collectRequests, createRoom, mark, openAndJoin, roomMenu, saveCode, waitForStoredChanges } from "./helpers";
+import { addCard, back, baseUrl, boxOf, collectRequests, createRoom, mark, onLayer, openAndJoin, roomMenu, saveCode, waitForStoredChanges } from "./helpers";
 
 const TITLE = "This room no longer exists";
 
@@ -94,7 +94,7 @@ test("a burn: open boards switch to the page at once and stay silent, no link op
     await removeButton.click();
     await expect(page.locator(".dialog")).toContainText("You have not saved the owner key.");
     await expect(page.getByRole("button", { name: "Cancel" })).toBeFocused();
-    await page.goBack(); // the question is a layer: Back closes it and nothing else
+    await back(page, 1); // the question is a layer: Back closes it and nothing else
     await expect(page.locator(".dialog")).toHaveCount(0);
     await expect(title(page)).toHaveText(TITLE);
     await removeButton.click();
@@ -147,7 +147,7 @@ for (const phone of [false, true]) {
       const exported = page.getByRole("dialog", { name: "Export this room" });
       const [file] = await Promise.all([page.waitForEvent("download"), exported.getByRole("button", { name: "Download JSON" }).click()]);
       expect(file.suggestedFilename()).toMatch(/\.json$/);
-      await page.goBack();
+      await back(page, 2);
       await expect(exported).toHaveCount(0);
       await expect(field).toBeFocused();
 
@@ -174,6 +174,7 @@ for (const phone of [false, true]) {
       // The room is not in the list of this browser any more, and not in the one of the code.
       await expect(page.getByRole("button", { name: "Remove from" })).toHaveCount(0);
       await page.getByRole("button", { name: "Back to start" }).click();
+      await expect(page.locator(".create-form, #room-name").first()).toBeVisible();
       await expect(page.locator(".device-rooms-open")).toHaveText(phone ? [kept] : []);
       await page.reload();
       await expect(page.locator(".create-form, #room-name").first()).toBeVisible();
@@ -213,6 +214,7 @@ test("a reload after the burn says again that this person burned the room", asyn
   await expect(dialog.getByRole("alert")).toBeHidden();
   await page.keyboard.press("Enter");
   await expect(page.locator(".problem-page")).toContainText("You burned this room.");
+  await onLayer(page, 0); // the entry of the page says who burned it, for the reload
   await page.reload();
   await expect(page.locator(".problem-page")).toContainText("You burned this room.");
   await page.getByRole("button", { name: "Back to start" }).click();

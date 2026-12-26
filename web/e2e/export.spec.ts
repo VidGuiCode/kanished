@@ -3,7 +3,7 @@
 import { readFile } from "node:fs/promises";
 import type { Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
-import { addCard, boxOf, card, collectRequests, createRoom, mark, openViewer, roomMenu, waitForStoredChanges } from "./helpers";
+import { addCard, back, boxOf, card, collectRequests, createRoom, mark, openViewer, roomMenu, waitForStoredChanges } from "./helpers";
 
 const PHONE = { viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true };
 const DAY = 86_400_000;
@@ -70,7 +70,7 @@ for (const phone of [false, true]) {
     const only = await press(viewer, "Markdown");
     expect(only.text).toContain(open);
     expect(only.text).not.toContain(gone);
-    await viewer.goBack();
+    await back(viewer, 1);
     await expect(dialog).toHaveCount(0);
     await expect(viewer.locator("main.board")).toBeVisible();
     await ctx.close();

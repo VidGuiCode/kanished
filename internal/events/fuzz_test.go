@@ -120,6 +120,8 @@ func FuzzApply(f *testing.F) {
 	}
 	f.Add([]byte("{\"v\":1,\"type\":\"room.created\",\"by\":\"memberAna01\",\"at\":1,\"data\":{\"name\":\"x\",\"columns\":[{\"columnId\":\"colTodo0001\",\"title\":\"T\",\"done\":false}]}}\n" +
 		"{\"v\":1,\"type\":\"card.created\",\"by\":\"memberAna01\",\"at\":2,\"data\":{\"cardId\":\"card0000001\",\"columnId\":\"colTodo0001\",\"title\":\"c\",\"after\":null}}\n"))
+	f.Add([]byte("0"))                                                                           // no event at all
+	f.Add([]byte(`{"v":1,"type":"room.renamed","by":"memberAna01","at":1,"data":{"name":"x"}}`)) // a name, but no board
 	f.Fuzz(func(t *testing.T, b []byte) {
 		const maxColumns, maxCards = 8, 50
 		s := NewState(Limits{MaxCardsPerRoom: maxCards, MaxColumnsPerBoard: maxColumns})
@@ -128,7 +130,7 @@ func FuzzApply(f *testing.F) {
 		if len(lines) > 200 {
 			lines = lines[:200]
 		}
-		prevIgnored := 0
+		prevIgnored, hadColumns := 0, false
 		for i, line := range lines {
 			var p Payload
 			if err := json.Unmarshal(line, &p); err != nil {
@@ -148,6 +150,10 @@ func FuzzApply(f *testing.F) {
 				t.Fatalf("line %d: Ignored decreased: %d < %d", i, s.Ignored, prevIgnored)
 			}
 			prevIgnored = s.Ignored
+			if hadColumns && len(s.Columns) == 0 {
+				t.Fatalf("line %d: the board lost its last column", i)
+			}
+			hadColumns = len(s.Columns) > 0
 			if problems := checkInvariants(s); len(problems) > 0 {
 				t.Fatalf("line %d (payload %s): invariants violated: %v", i, line[:min(len(line), 80)], problems)
 			}
@@ -157,6 +163,12 @@ func FuzzApply(f *testing.F) {
 			t.Fatalf("CanonicalJSON: %v", err)
 		}
 		loaded, err := LoadState(canonical, Limits{MaxCardsPerRoom: maxCards, MaxColumnsPerBoard: maxColumns})
+		if s.LastSeq == 0 { // nobody stores a snapshot of a board without an event
+			if err == nil {
+				t.Fatal("LoadState took a state without an event")
+			}
+			return
+		}
 		if err != nil {
 			t.Fatalf("LoadState(CanonicalJSON()): %v", err)
 		}

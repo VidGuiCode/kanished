@@ -9,7 +9,7 @@ import { b64u } from "../src/crypto/b64u";
 import { parseLink } from "../src/crypto/link";
 import { newId } from "../src/crypto/secrets";
 import type { BoardState } from "../src/model/types";
-import { addCard, baseUrl, boxOf, card, collectRequests, createRoom, devices, mark, onLayer, openAndJoin, posterOf, recordSecrets, roomMenu, saveCode, waitForStoredChanges } from "./helpers";
+import { addCard, back, backOverLayers, baseUrl, boxOf, card, collectRequests, createRoom, devices, mark, onLayer, openAndJoin, posterOf, recordSecrets, roomMenu, saveCode, waitForStoredChanges } from "./helpers";
 
 const PHONE = { viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true };
 const GONE = "This room no longer exists";
@@ -139,6 +139,7 @@ for (const phone of [false, true]) {
       const fresh = await freshCtx.newPage();
       await openAndJoin(fresh, links[0]!, `Cleo ${mark()}`);
       await expect(card(fresh, fullTitle)).toBeVisible();
+      await fresh.goto("about:blank"); // or only the part after # changes, and WebKit can miss the end of that
       await fresh.goto(links[1]!);
       await expect(card(fresh, fullTitle)).toBeVisible();
 
@@ -173,7 +174,7 @@ test("a move that stops can be cancelled: the old board stays as it is, and noth
   await expect(dialog.locator(".dialog-error")).toContainText("full");
   expect(await devices(page)).toHaveLength(2); // the new room is there, and says by its name that it is not finished
   // Back cancels the move and leaves nothing behind.
-  await page.goBack();
+  await back(page, 1);
   await expect(page.locator(".toast")).toContainText("The move was cancelled. The room is as it was.");
   await expect(page.locator(".dialog")).toHaveCount(0);
   await expect(card(page, `Card ${mark()}`)).toBeVisible();
@@ -311,7 +312,7 @@ test("the old room goes while the person leaves the board: the start page offers
   });
   const dialog = await startMove(page);
   await expect(dialog.getByRole("status")).toContainText("Copying");
-  await page.evaluate(() => history.go(-2));
+  await backOverLayers(page, 1);
   await expect(page.locator(".device-rooms-open").first()).toBeVisible();
   expect((await fetch(`${baseUrl()}/api/v1/rooms/${roomId}`, { method: "DELETE", headers: { Authorization: `Bearer ${b64u(secret)}` } })).status).toBe(204);
   release();
@@ -379,7 +380,7 @@ test("on a small phone the reason of a failure is in sight, above the new links;
     await dialog.getByRole("button", { name: "Try again" }).click();
     await expect(page.locator(".moved-page")).toBeVisible();
     await expect(page.locator('body > .sr-only[aria-live="polite"]')).toContainText("Moved to a fresh room. Send the new join link to everyone.");
-    await page.goBack();
+    await back(page, 0);
     await expect(page.locator(".problem-page")).toContainText("If it was burned or moved, no link opens it any more.");
   } finally {
     await ctx.close();

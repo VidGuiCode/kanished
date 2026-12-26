@@ -64,4 +64,17 @@ export default tseslint.config(
       },
     },
   },
+  {
+    // A test is faster than a person: Back before an open layer has its entry in the history leaves the page.
+    files: ["e2e/**/*.spec.ts"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: "CallExpression[callee.property.name='goBack'], CallExpression[callee.object.name='history'][callee.property.name=/^(go|back)$/]",
+          message: "use back(page, n) or backOverLayers(page, n) of e2e/helpers.ts, which wait for the entries of the n open layers",
+        },
+      ],
+    },
+  },
 );

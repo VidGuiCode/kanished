@@ -3,7 +3,7 @@
 // text in the element, so neither may meet a rebuild or an Enter handler too early.
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { addCard, createRoom, joinRoom, linksOf, mark, typeDate, waitForStoredChanges } from "./helpers";
+import { addCard, back, createRoom, joinRoom, linksOf, mark, typeDate, waitForStoredChanges } from "./helpers";
 
 // eventPosts counts the events this page posts from then on.
 function eventPosts(page: Page): () => number {
@@ -270,7 +270,7 @@ for (const way of ["Back", "its deletion by somebody else"]) {
     await waitForStoredChanges(page);
     await start.focus();
     await typeDate(page, "12", "24", "2026");
-    if (way === "Back") await page.goBack();
+    if (way === "Back") await back(page, 1);
     else {
       const ctx = await browser.newContext();
       const other = await ctx.newPage();
