@@ -57,7 +57,7 @@ const confirmTimeoutMs = 3000;
 
 // SETUP_EVENTS are the events the app itself puts into a new room. A room without another one is unused and
 // has a shorter time (PROTOCOL.md §8).
-const SETUP_EVENTS = 2;
+export const SETUP_EVENTS = 2;
 
 // An API token's member id is "tok_" + the token id (PROTOCOL.md §1).
 const TOKEN_MEMBER_PREFIX_LENGTH = "tok_".length;

@@ -1,5 +1,6 @@
 // The pages of the move to a fresh room (P4-09c, import/move.ts): the question, the progress with the ways on after
 // a failure, and the page with the new links.
+import { errorCode } from "../api/messages";
 import { RoomMove } from "../import/move";
 import type { MoveError, MoveStep } from "../import/move";
 import { listen } from "../listen";
@@ -12,7 +13,7 @@ import { say } from "../ui/form";
 import { showToast } from "../ui/toast";
 import { createRoom } from "./create-password";
 import { renderErrorPage } from "./error-page";
-import { errorLine, fileButton } from "./export";
+import { errorLine, fileButton, openExportDialog } from "./export";
 import { linkControls } from "./share";
 
 // OnMoved shows the new room in place of the old one: page first, or its board when there is none.
@@ -62,6 +63,7 @@ export async function openMoveDialog(session: RoomSession, o: { unsaved: boolean
   let dialog: { close: () => void } | undefined;
   let cancelling = false;
   let over = false;
+  let isMoved = false;
   let gone = false; // somebody burned the old room meanwhile, or this move did
   session.whenGone = () => void (gone = true);
   const stay = listen<BeforeUnloadEvent>(window, "beforeunload", (ev) => {
@@ -75,6 +77,7 @@ export async function openMoveDialog(session: RoomSession, o: { unsaved: boolean
     dialog?.close();
   };
   const moved: OnMoved = (created, page) => {
+    isMoved = true;
     end();
     o.onMoved(created, page);
   };
@@ -99,6 +102,17 @@ export async function openMoveDialog(session: RoomSession, o: { unsaved: boolean
   };
   const failed = (err: unknown): void => {
     const { message, changed, step, lost } = err as MoveError;
+    if (!o.isHere()) {
+      end(); // the person left the board
+      if (isMoved) return;
+      // The session of the page that is gone still has the board, and nothing else may have it: time to save it.
+      showToast({
+        text: lost ? message.replace("Finish the copy", "Save an export") : message,
+        alert: true,
+        ...(lost && { ms: 6e5, action: { label: "Save an export", onSelect: () => openExportDialog(session) } }),
+      });
+      return;
+    }
     line.textContent = "";
     const fileError = errorLine();
     // The new room holds the whole board: it can be used, whatever became of the old one.
@@ -108,12 +122,21 @@ export async function openMoveDialog(session: RoomSession, o: { unsaved: boolean
       (cancelling || lost) && textButton("Close", "dialog-cancel", back),
       !lost && textButton(cancelling ? "Cancel again" : "Cancel move", "dialog-cancel", cancel),
       lost && fileButton(session, "json", "Save an export", fileError),
-      ready && textButton("Open the new board", "secondary-button", () => moved(ready)),
-      (lost ? !changed : changed || !cancelling) && textButton(lost ? "Finish the copy" : changed ? "Copy again" : "Try again", "dialog-confirm", run),
+      ready && textButton("Open the new board", "secondary-button", () => openNew(ready)),
+      (lost || changed || !cancelling) && textButton(lost ? "Finish the copy" : changed ? "Copy again" : "Try again", "dialog-confirm", run),
     );
     if (ready) error.after(...linkRows(ready));
     if (lost) error.after(fileError);
     cancelling = false;
+  };
+  // openNew opens the new board, unless it was burned meanwhile: this page can have the last copy then, and run says so.
+  const openNew = async (created: CreatedRoom): Promise<void> => {
+    show("");
+    line.textContent = stepText.plan!;
+    const code = await created.session.api.getRoom(created.roomId).then(() => "", errorCode);
+    if (over || cancelling) return;
+    if (code === "room_not_found") void run();
+    else moved(created);
   };
   const run = async (): Promise<void> => {
     show("", textButton("Cancel move", "dialog-cancel", cancel));
@@ -153,7 +176,7 @@ function linkRows({ links }: CreatedRoom): HTMLElement[] {
 }
 
 // renderMoved is the page after a move.
-function renderMoved(created: CreatedRoom, { burnedElsewhere, filesRemain }: RoomMove, openBoard: () => void): HTMLElement {
+function renderMoved(created: CreatedRoom, { burnedElsewhere, filesRemain, timeLost }: RoomMove, openBoard: () => void): HTMLElement {
   const open = textButton("Open the new board", "", openBoard);
   const title = "Moved to a fresh room";
   const text = "Send the new join link to everyone. The old links now show “This room no longer exists”.";
@@ -171,7 +194,9 @@ function renderMoved(created: CreatedRoom, { burnedElsewhere, filesRemain }: Roo
     ? "Somebody else burned the old room meanwhile. If they moved it too, there is a second new room: agree on one."
     : filesRemain
       ? "The server could not delete the files of the old room yet. It keeps trying. The old room stays in your rooms: if it opens again, burn it there."
-      : "";
+      : timeLost
+        ? "The time of the old room was changed meanwhile. Set it in the new room."
+        : "";
   announce(`${title}. ${text} ${warning}`);
   page.lastChild?.before(
     ...(warning ? [h("p", "dialog-warning", warning)] : []),

@@ -409,49 +409,74 @@ phone browser and Claude Code. Each item: do the action, compare with the expect
 only if it fully matches. A failing item becomes a `P4-FIX-NN` line in PROGRESS.md above the
 OWNER box (docs/TESTING.md §4).
 
-For items 9–14, restart the container with the small limits shown, then put the defaults back.
+- **Room menu:** the button "Room" at the top right of the board; on the phone the button with three lines.
+- **To change a setting** (items 4 and 9–14): open `docker-compose.yml`, find the line with its name under
+  `environment:`, take the `#` away and write the value of the item in quotes. Then run `docker compose up -d`. Set
+  only the one of the item. At the end put the `#` back before each line and run `docker compose up -d` again.
+- Each such restart begins with an empty log, so do item 16 for what you did so far **before** it.
 
-- [ ] 1. Create a room and add a card. → The board header says "Deleted in 30 days if unused".
-- [ ] 2. As owner, open "Keep this room…", choose "6 months", save. → The header says "Deleted in
-      180 days if unused". The phone (join link, already open) shows the same within a second.
-- [ ] 3. Open the join link and the view link. → Neither shows "Keep this room…" or any way to
-      change the timer.
-- [ ] 4. Create a room, add nothing, close every tab. Run the server with
-      `KANISHED_UNUSED_ROOM_TTL=5m` and wait 75 minutes without a restart (the server deletes nothing in
-      its first hour). → Opening that room's link shows "This
-      room no longer exists".
-- [ ] 5. In any room, as the view link, open "Export…" in the Room menu → "Download Markdown", then "Download JSON". → Each press saves one file.
-      The `.md` file shows every column, every card with its description, checklist, links,
-      comments and history summary. The `.json` file starts with `"kanished": 1`.
-- [ ] 6. As owner, "Burn room…" → "Export first" → save → close → type the room name with a
-      wrong capital letter. → The "Burn room" button stays disabled, and the dialog says
-      that this is not the name of the room.
-- [ ] 7. Type the exact room name and burn. → The owner tab says "You burned this room". The phone,
-      which had the room open, switches to "This room no longer exists" within a few seconds
-      without reloading.
-- [ ] 8. After the burn, open the join, view and owner links, and use the room's API token in
-      Claude Code. → Every one says the room no longer exists / "Room not found". Nothing else.
-- [ ] 9. With `KANISHED_MAX_ROOMS=2`, create three rooms. → The third shows a plain message that
-      the server has reached its room limit. No crash, the page still works.
-- [ ] 10. With `KANISHED_ROOMS_PER_IP_PER_DAY=2` (fresh restart), create three rooms. → The third
-      says too many rooms were created from your network today, with a time to try again.
-- [ ] 11. With `KANISHED_MAX_CARDS_PER_ROOM=3`, add a 4th card in the browser, then ask Claude Code
-      to create one. → The browser shows "This board has reached its limit of 3 cards…"; Claude
-      reports "Card limit reached (3/3)…". No card is added.
-- [ ] 12. With `KANISHED_MAX_TOKENS_PER_ROOM=1`, create two API tokens. → The second shows that the
-      room has reached its token limit.
-- [ ] 13. With `KANISHED_RATE_LIMIT=5/min`, reload the start page quickly 10 times. → After a few
-      reloads you get a "Too many requests" error; after a minute it works again.
-- [ ] 14. With `KANISHED_CREATE_PASSWORD=<any word>`, create a room: first with a wrong password,
-      then the right one. → "The room creation password is not correct.", then the new board.
-      Joining with a link asks for no password.
-- [ ] 15. On the start page, "Import a board" → pick the JSON from item 5. → A new room with the
-      same columns, cards and fields appears (comments show the original author's name). Picking
-      a random `.json` file says "This file is not a Kanished export." and creates nothing.
-- [ ] 16. Check the server log (`docker compose logs kanished`). → No room key, link, token,
-      password or card text in any line; expiry lines show counts only.
-- [ ] 17. With the proxy configured as in `KANISHED_TRUSTED_PROXIES`, the log has **no** line
-      "X-Forwarded-For ignored…". (If it has, the trusted proxy setting is wrong.)
+- [ ] 1. In a browser window at least 1300 px wide, create a room with a short name and add a card. → The header
+      of the board says "Deleted in 30 days if unused". In a narrower window and on the phone the header does not show
+      it: there it stands at the top of the Room menu.
+- [ ] 2. Open the join link of this room on the phone. As owner on the desktop: Room menu → "Keep this room…" →
+      "6 months" → "Save". → The header says "Deleted in 180 days if unused". Open the Room menu on the phone, without a
+      reload → its top says the same.
+- [ ] 3. Open the Room menu with the join link, and in a private window with the view link. → Neither has
+      "Keep this room…", "Move to a fresh room…" or "Burn room…".
+- [ ] 4. With `KANISHED_UNUSED_ROOM_TTL: "5m"` (it also deletes the other rooms to which nobody added anything):
+      create a room, copy its join link, add nothing and close its tabs. Wait 75 minutes without a restart (the
+      server deletes nothing in its first hour), then open the link. → "This room no longer exists".
+      `docker compose logs kanished | grep sweep` prints a line with the numbers `checked`, `expired` and `failed`, and
+      no name or id of a room.
+- [ ] 5. With the view link: Room menu → "Export…" → "Download Markdown", then "Download JSON". → Each press saves one
+      file. The `.md` file shows every column, and every card with its description, checklist, links,
+      comments and a summary of its history. The second line of the `.json` file is `"kanished": 1,`.
+- [ ] 6. Connect Claude Code to the room of item 1 with a local token (Room menu → "API tokens"), and leave the room open
+      on the phone. As owner: Room menu → "Burn room…" → "Save an export first" → "Download JSON" → "Close" → type the
+      name of the room with a wrong capital letter. → The button "Burn room" stays off, and the dialog says "This is not
+      the name of the room."
+- [ ] 7. Type the exact name and press "Burn room". → The page says "This room no longer exists" and "You burned
+      this room." The phone changes to "This room no longer exists" within a few seconds, without a reload.
+- [ ] 8. Open the join, view and owner links of the burned room. → Each one says "This room no longer exists". Ask
+      Claude Code for the board. → It reports that the room "was burned or has expired". If the room was open to a
+      web AI app, ask that app too. → It reports that the board "is not open to this AI app any more". Nothing of the
+      board shows anywhere.
+- [ ] 9. With `KANISHED_MAX_ROOMS: "1"` and at least one room on the server, create a room. → The page says "This server
+      has reached its limit of 1 rooms. Try again later or ask the server's operator." The rooms that are there still
+      open.
+- [ ] 10. With `KANISHED_ROOMS_PER_IP_PER_DAY: "2"`, create three rooms. → The third is refused with "Too many rooms
+      were created from your network today. Try again in 24 hours."
+- [ ] 11. Before the restart make two rooms: one with 3 cards, to which Claude Code is connected, and one with 5
+      cards. With `KANISHED_MAX_CARDS_PER_ROOM: "3"`:
+      add a 4th card to the first room → "This board has reached its limit of 3 cards (archived cards count too)."
+      Ask Claude Code to create a card there → it reports "Card limit reached (3/3)". No card is added.
+      In the room with 5 cards: Room menu → "Move to a fresh room…" → "Move to a fresh room" → "This board has 5 cards;
+      this server allows 3 in a new room." Press "Cancel move" → the room is as it was.
+- [ ] 12. With `KANISHED_MAX_TOKENS_PER_ROOM: "1"`, create two API tokens in a new room. → The second is refused with "This
+      room already has 1 API tokens. Revoke one to create another."
+- [ ] 13. With `KANISHED_RATE_LIMIT: "5/min"`: take a join link, change the first character after `t=` and open this wrong
+      link 8 times within a minute, each time in a new tab of a private window. → First "This link is not valid", from
+      about the 6th time on "Too many requests. Please wait a moment and try again." Open the right link at that moment →
+      it works. Wait a minute and open the wrong link again → "This link is not valid".
+- [ ] 14. With `KANISHED_CREATE_PASSWORD: "word"`, create a room. → A dialog asks for the room creation password. Type a
+      wrong one → "The room creation password is not correct." Type `word` → the new board opens. Open a join link →
+      it asks for no password.
+- [ ] 15. With the default settings again. Make a room with a column limit, an archived card, and a card with a
+      description, a checklist, a label, a comment and a blocker ("Blocked by"). Set "Keep this room…" to "90 days" and
+      open the join link on the phone. As owner: Room menu → "Move to a fresh room…", read the text → "Save an export
+      first" → a JSON file is saved → "Move to a fresh room". → The page "Moved to a fresh room" shows a new join link,
+      view link and owner link. The phone changes to "This room no longer exists", and the old links say the same.
+      "Open the new board" → the same columns, cards, fields and archived cards; each comment begins with the name
+      of its author and the time; "Deleted in 90 days if unused". On the start page the board stands once, and it opens.
+- [ ] 15a. As owner, connect a web AI app to a room (Room menu → "API tokens") and disconnect it there again. → The header
+      says "AI connector was used since <date>". In a window at least 1300 px wide, and on the phone held upright, the
+      button "Move to a fresh room…" stands beside it (in between only the Room menu has it). Press it → the same question
+      as from the Room menu; press "Cancel". Open the join link → the note is there, the button is not.
+- [ ] 16. Before each restart with another setting and at the end, read the log: `docker compose logs kanished`. →
+      No room key, link, token, password, name or card text in any line.
+- [ ] 17. With the proxy configured as in `KANISHED_TRUSTED_PROXIES`:
+      `docker compose logs kanished | grep "X-Forwarded-For ignored"` prints nothing. (If it prints a line, the trusted
+      proxy setting is wrong.)
 
 ### Phase 5 — v1.0 "Release"
 

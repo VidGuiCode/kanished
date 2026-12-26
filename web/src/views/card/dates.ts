@@ -16,7 +16,7 @@ import { isRebuilding } from "../../ui/focus-keep";
 import { inEditorNote } from "./overwrite";
 import { afterPress } from "../../ui/press";
 import { capital } from "../../ui/text";
-import { holdPanel, onPanelClose, releasePanel, rerenderPanel } from "./panel-host";
+import { holdPanel, isShownCard, onPanelClose, releasePanel, rerenderPanel } from "./panel-host";
 import type { UnsavedText } from "../unsaved-text";
 
 type DateField = "startDate" | "dueDate";
@@ -26,13 +26,12 @@ type DateField = "startDate" | "dueDate";
 // and can correct it (P2-FIX-35). The panel rebuilds on every session change and both must
 // outlive that (P2-FIX-21). A kept value is never saved; it leaves when the person changes the
 // field again, when the other date is saved or the panel closes. base is the saved date the kept value started from.
-const NOTHING = { message: "", value: null, base: null };
-const refused: Record<DateField, { message: string; value: string | null; base: string | null }> = {
+type Refused = { message: string; value: string | null; base: string | null };
+const NOTHING: Refused = { message: "", value: null, base: null };
+const refused: Record<DateField, Refused> = {
   startDate: { ...NOTHING },
   dueDate: { ...NOTHING },
 };
-
-const forget = (field: DateField): void => void Object.assign(refused[field], NOTHING);
 
 // unsaved says, per date field of the open panel, which date stands in it without being saved.
 const unsaved = new Map<DateField, () => UnsavedText | null>();
@@ -44,8 +43,7 @@ export function unsavedDates(): UnsavedText[] {
 }
 
 onPanelClose(() => {
-  forget("startDate");
-  forget("dueDate");
+  for (const kept of Object.values(refused)) Object.assign(kept, NOTHING);
   unsaved.clear();
 });
 
@@ -125,7 +123,11 @@ function dateInput(ctx: CardSectionContext, label: string, field: DateField, tod
     "aria-label": label,
     "data-focus-key": `dates:${field}`,
   });
-  const err: FieldError = fieldError(refused[field]);
+  const err: FieldError = fieldError({ ...refused[field] });
+  // keep is the one way to change what is kept, because an answer can come late (panel-host.ts).
+  const keep = (which: DateField, kept: Partial<Refused>): void => {
+    if (isShownCard(ctx.cardId)) Object.assign(refused[which], kept);
+  };
   input.value = refused[field].value ?? ctx.card[field] ?? "";
   // base is the saved date the person knows of: the one the field showed before they changed it.
   let base = refused[field].value !== null ? refused[field].base : ctx.card[field];
@@ -145,8 +147,7 @@ function dateInput(ctx: CardSectionContext, label: string, field: DateField, tod
   // refuse keeps the chosen value in the field and says why it was not saved. A refused Clear
   // has no value to keep: the field shows the saved date again.
   const refuse = (value: string | null, message: string): void => {
-    refused[field].value = value;
-    refused[field].base = base;
+    keep(field, { message, value, base });
     if (value === null) showSaved();
     err.show(message);
     syncClear();
@@ -163,7 +164,7 @@ function dateInput(ctx: CardSectionContext, label: string, field: DateField, tod
   };
   // settle drops what was refused: the field shows the saved date, with no message.
   const settle = (): void => {
-    forget(field);
+    keep(field, NOTHING);
     err.clear();
     showSaved();
   };
@@ -209,7 +210,7 @@ function dateInput(ctx: CardSectionContext, label: string, field: DateField, tod
   const send = async (value: string | null): Promise<void> => {
     const before = base;
     base = value;
-    forget(field);
+    keep(field, NOTHING);
     err.clear();
     const res = await ctx.session.send(T_CARD_UPDATED, { cardId: ctx.cardId, [field]: value });
     if (!res.ok) {
@@ -219,7 +220,7 @@ function dateInput(ctx: CardSectionContext, label: string, field: DateField, tod
     } else if (refused[other].message) {
       // The other field's kept value was checked against the old date: it goes, and the field
       // shows what is saved again.
-      forget(other);
+      keep(other, NOTHING);
       rerenderPanel();
     }
   };
@@ -253,7 +254,7 @@ function dateInput(ctx: CardSectionContext, label: string, field: DateField, tod
   // field was a key, so a "change" comes from typing and not from the calendar.
   let typing = false;
   let byKey = false;
-  const hold = `date:${field}`;
+  const hold = field + ctx.cardId; // a late release is not for the panel of another card
   unsaved.set(field, () => {
     const value = input.value;
     if (typing || asking ? value === (base ?? "") && !input.validity.badInput : refused[field].value === null) return null;

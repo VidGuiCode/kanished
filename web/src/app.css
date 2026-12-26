@@ -4768,6 +4768,11 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
   border-radius: var(--radius-2xl);
   box-shadow: var(--elev-4);
   animation: sheet-in var(--dur-3) var(--ease-out);
+  /* A shadow at the lower edge while more follows below it. The first layer moves with the list and covers it at the end. */
+  background:
+    linear-gradient(var(--glass), var(--glass)) bottom / 100% 1.25rem no-repeat local,
+    linear-gradient(transparent, color-mix(in srgb, var(--text) 22%, transparent)) bottom / 100% 1.25rem no-repeat,
+    var(--glass);
 }
 
 /* The small bar at the top of a sheet: it says "this came up from the bottom". The strip around it
@@ -5174,6 +5179,13 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
 
   :has(.badge-ai-used) .board-name {
     flex-basis: 6rem;
+  }
+}
+
+/* The Room menu has it at every width. */
+@media (min-width: 641px) and (max-width: 79.99em) {
+  .note-move {
+    display: none;
   }
 }
 

@@ -59,6 +59,13 @@ describe("the line of the timer (P4-02)", () => {
     expect(q(".menu-head-timer")!.textContent).toBe("Deleted in 30 days if unused");
   });
 
+  it("follows a change in a Room menu that is open", async () => {
+    const session = board("view");
+    q(".room-menu-button")!.click();
+    await session.keepFor(180); // the owner, in another browser
+    expect(q(".menu .menu-head-timer")!.textContent).toBe("Deleted in 180 days if unused");
+  });
+
   it("follows the time, a change and a message about the room", () => {
     const session = board("edit");
     vi.advanceTimersByTime(DAY_MS);
@@ -161,6 +168,25 @@ describe("“Keep this room…” (P4-02)", () => {
     expect(session.keepFor.mock.calls).toEqual([[90]]);
     expect(dialog()).toBeNull();
     expect(label()).toBe("Deleted in 90 days if unused");
+    expect(q(".toast-text")!.textContent).toBe("This room now stays for 90 days after the last activity.");
+  });
+
+  it("names the limit that was saved, not one that was chosen while it was being saved", async () => {
+    const session = board("owner");
+    keepItem()!.click();
+    const radios = dialog()!.querySelectorAll<HTMLInputElement>("input[type=radio]");
+    let arrive: () => void = () => {};
+    const slow = new Promise<void>((resolve) => (arrive = resolve));
+    session.keepFor.mockImplementation(async (days) => {
+      await slow;
+      Object.assign(session, { info: { role: "owner", inactivityDays: days } });
+    });
+    radios[2]!.click();
+    button(dialog()!, "Save").click();
+    radios[0]!.click();
+    arrive();
+    await flush();
+    expect(session.keepFor.mock.calls).toEqual([[90]]);
     expect(q(".toast-text")!.textContent).toBe("This room now stays for 90 days after the last activity.");
   });
 

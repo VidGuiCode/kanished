@@ -34,6 +34,7 @@ export function renderRoomTimer(session: RoomSession, extend?: () => void): Room
     const now = session.serverNow();
     label.textContent = timerLabel(expiresAt, now);
     label.title = formatDateTime(expiresAt);
+    document.querySelector(".menu-head-timer")?.replaceChildren(label.textContent); // of the Room menu that is open
     // There is nothing to keep in a room that nobody used, and its first hours are not the owner's limit.
     const warn = !isUnused && shouldWarn(expiresAt, now);
     text.textContent = warningText(expiresAt, now);
@@ -62,7 +63,8 @@ export function openKeepDialog(session: RoomSession, onClosed: () => void): void
     try {
       await session.keepFor(days);
       if (error.isConnected) close();
-      const name = daysChoiceLabel(days as (typeof ALLOWED_DAYS)[number]);
+      // Not days: that is what the person chose last, perhaps while this was being saved.
+      const name = daysChoiceLabel(session.info.inactivityDays as (typeof ALLOWED_DAYS)[number]);
       showToast({ text: `This room now stays for ${name} after the last activity.${session.isUnused ? " That starts with the first change." : ""}` });
     } catch (err) {
       const words = session.status === "offline" ? messageFor("offline") : errorText(err);

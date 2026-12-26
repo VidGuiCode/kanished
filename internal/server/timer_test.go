@@ -102,6 +102,42 @@ func TestPatchRoomPublishesRoomEvent(t *testing.T) {
 	}
 }
 
+// leavingWriter ends the request right after the new timer is stored.
+type leavingWriter struct {
+	roomWriter
+	leave func()
+}
+
+func (w leavingWriter) SetInactivity(ctx context.Context, roomID string, by store.Credential, days int, now int64) error {
+	defer w.leave()
+	return w.roomWriter.SetInactivity(ctx, roomID, by, days, now)
+}
+
+// TestPatchRoomCallerLeaves: the owner closes the page right after the change is stored, and the other boards
+// hear of it all the same.
+func TestPatchRoomCallerLeaves(t *testing.T) {
+	s, _ := newRecordServer(t, io.Discard, nil)
+	roomID, secrets := newTestRoom(t, s)
+	fillRoom(t, s, roomID, secrets, 3, 100)
+	sub := s.hub.Subscribe(roomID, "link:view")
+	defer s.hub.Unsubscribe(sub)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s.writer = leavingWriter{s.st, cancel}
+	req := httptest.NewRequestWithContext(ctx, "PATCH", "/api/v1/rooms/"+roomID, strings.NewReader(`{"inactivityDays":7}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+bearer(secrets[store.RoleOwner]))
+	s.Handler().ServeHTTP(httptest.NewRecorder(), req)
+	select {
+	case m := <-sub.C():
+		if m.Event != "room" || !strings.Contains(string(m.Data), `"inactivityDays":7,`) {
+			t.Errorf("message %s %s, want room with 7 days", m.Event, m.Data)
+		}
+	default:
+		t.Error("the open board was not told of the new timer")
+	}
+}
+
 // refusingWriter refuses a change of the timer.
 type refusingWriter struct {
 	roomWriter

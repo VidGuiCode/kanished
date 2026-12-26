@@ -774,6 +774,8 @@ describe("a board that moved to a fresh room", () => {
     await flush();
     expect(root.textContent).toBe("Another page");
     expect(document.querySelector(".dialog")).toBeNull();
+    // The old links are dead by now, and nobody has the new ones.
+    expect(document.querySelector(".toast")!.textContent).toBe("The board moved to a fresh room. Open it to send the new links.");
   });
 });
 

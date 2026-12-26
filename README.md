@@ -3,8 +3,8 @@
 > The open-source, self-hosted kanban that **kanishes** when you're done.
 
 Kanished is an ephemeral, end-to-end encrypted, AI-native kanban. Create a room in one click,
-share a link, work together — with any AI agent able to drive the board over MCP — and from v0.4 on
-the room burns itself when the project ends. The server stores only encrypted data. Whoever runs it
+share a link, work together — with any AI agent able to drive the board over MCP — and the room
+deletes itself when the project is over. The server stores only encrypted data. Whoever runs it
 cannot read your boards — unless the owner opens a room to a web AI app, and then the room shows it.
 
 ## Why
@@ -31,8 +31,10 @@ cannot read your boards — unless the owner opens a room to a web AI app, and t
   boards (the server decrypts in memory while it answers; the room shows "AI connector active"). Agents
   can list boards, create/move/update cards, comment, and read a full card as one Markdown document.
 - **Burns when done.** A room deletes itself after 30 days without activity — every visit or edit resets
-  the timer — and a new one that nobody used after 24 hours. Still to come with v0.4: the owner exports
-  (Markdown + JSON, decrypted in the browser) and burns the room, or extends the limit up to 6 months.
+  the timer — and a new one that nobody used after 24 hours. The board says when, and warns in the last
+  week. The owner can choose 7 days to 6 months, burn the room at once, or move the board to a fresh room
+  with a new key and new links. Everybody who can open the board can export it before (Markdown + JSON,
+  made in the browser). Kanished cannot open an exported file again.
 - **Lightweight self-host.** One static Go binary in a tiny container, one port, one data volume,
   one SQLite file per room. Put it behind your reverse proxy and you are done.
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"time"
 
 	"github.com/VidGuiCode/kanished/internal/crypto"
 	"github.com/VidGuiCode/kanished/internal/httpx"
@@ -263,8 +264,10 @@ func (s *Server) handleTokenRights(w http.ResponseWriter, r *http.Request) {
 }
 
 // publishRoomInfo sends the room's timer and web-connector state to its open streams as a "room"
-// message (PROTOCOL.md §7).
+// message (PROTOCOL.md §7). The change is stored, so they hear of it also when whoever asked for it is gone.
 func (s *Server) publishRoomInfo(ctx context.Context, roomID string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
 	if ev, ok := s.roomEvent(ctx, roomID); ok {
 		s.hub.PublishRoom(roomID, ev)
 	}

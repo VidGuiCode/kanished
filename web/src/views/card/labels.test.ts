@@ -53,7 +53,7 @@ function mount(session: FakeSession, manage = vi.fn()): HTMLElement {
     const next = buildSectionContext(session, CARD_ID);
     root.replaceChildren(next === null ? document.createTextNode("") : renderLabelsSection(next));
   };
-  setPanelHost({ rerender, openLabelManager: manage });
+  setPanelHost({ cardId: CARD_ID, rerender, openLabelManager: manage });
   const unsub = session.subscribe((e) => {
     if (e.kind === "state") rerender();
   });

@@ -1591,6 +1591,36 @@ describe("Escape in the new-card box (P3-FIX-11)", () => {
     expect(box()?.value).toBe("");
   });
 
+  it("Cancel gives the focus back to the button that opened it", () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    renderBoard(root, makeFakeSession(makeState(), "edit"));
+    for (const [opener, leave] of [[".add-card", ".add-card-cancel"], [".add-column-button", ".add-column-cancel"]] as const) {
+      root.querySelector<HTMLElement>(opener)!.click();
+      const cancel = root.querySelector<HTMLElement>(leave)!;
+      cancel.focus();
+      cancel.click();
+      expect(document.activeElement).toBe(root.querySelector(opener));
+    }
+  });
+
+  it("a refused title that is put away keeps the reason of the refusal; Cancel ends both", () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState(), "edit");
+    renderBoard(root, session);
+    session.notify({ kind: "rejected", message: "The room is full.", change: { type: "card.created", data: { cardId: "n", columnId: "colA", title: "Refused", after: null } } });
+    const box = (): HTMLTextAreaElement | null => root.querySelector(".add-card-input");
+    expect(box()?.value).toBe("Refused");
+    box()?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(box()).toBeNull();
+    expect(root.querySelector(".msg-bar-text")?.textContent).toContain("The room is full.");
+    root.querySelector<HTMLElement>(".add-card")?.click();
+    expect(box()?.value).toBe("Refused");
+    root.querySelector<HTMLElement>(".add-card-cancel")?.click();
+    expect(root.querySelector(".msg-bar")).toBeNull();
+  });
+
   it("a title that was put away stops nobody who leaves, and is among the texts to copy when the room closes", () => {
     const root = document.createElement("div");
     document.body.append(root);

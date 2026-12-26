@@ -58,10 +58,11 @@ export interface ColumnCtx {
   clearFilters: () => void;
 }
 
-// closeForm closes the inline form `key` and gives up what was typed in it.
-function closeForm(ctx: ColumnCtx, key: string): void {
-  Object.assign(ctx.form(key), { open: false, message: "", value: "" });
+// closeForm closes the inline form `key`; value is what it keeps of the typed text.
+function closeForm(ctx: ColumnCtx, key: string, value = ""): void {
+  Object.assign(ctx.form(key), { open: false, message: "", value });
   ctx.rerender();
+  if (nothingFocused()) refocus(null, key); // the button that opened it
 }
 
 // renderAddForm is the inline form that adds a card or a column with the title typed in input. ready can ask
@@ -123,9 +124,8 @@ export function renderAddForm(
   onEnter(input, () => void submit(), isCard ? withoutShift : undefined);
   onEscape(input, () => {
     // For a card Escape only puts the box away: the title is in it again the next time. Cancel gives it up.
-    const { value } = form;
-    closeForm(ctx, key);
-    if (isCard) form.value = value;
+    // It never looks empty in between: the board takes an empty form for a text that is dealt with.
+    closeForm(ctx, key, isCard ? form.value : "");
   });
   return h("div", `add-${what}-form`, input, err.el, h("div", "add-card-actions", addButton, cancel));
 }

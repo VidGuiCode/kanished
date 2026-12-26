@@ -394,6 +394,54 @@ test("the note about an AI app stands inside the top bar, and the Room menu show
   expect((await boxOf(page.locator(".board-header"))).height).toBeLessThan(100);
 });
 
+test("“Move to a fresh room…” stands beside the note about AI apps where the bar has room for it", async ({ page }) => {
+  await createRoom(page, { roomName: "Website relaunch 2027 with the whole team and all the partners" });
+  await withConnectorNote(page);
+  await page.reload();
+  const note = page.locator(".badge-ai-used");
+  await expect(note).toBeVisible();
+  const move = page.locator(".note-move");
+  const bar = page.locator(".board-header");
+  // The highest bar is what the note alone needs: two rows at 780 px, on a phone with the columns.
+  for (const [width, shows, highest] of [[360, true, 160], [780, false, 100], [1024, false, 64], [1280, true, 60], [1440, true, 60]] as const) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect(move, String(width)).toBeVisible({ visible: shows });
+    const box = await boxOf(bar);
+    expect(box.height, String(width)).toBeLessThan(highest);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth), String(width)).toBeLessThanOrEqual(width);
+    expect((await boxOf(page.locator(".board-name"))).width, String(width)).toBeGreaterThan(90);
+    if (!shows) continue;
+    const [left, right] = [await boxOf(note), await boxOf(move)];
+    expect(right.x, String(width)).toBeGreaterThanOrEqual(left.x + left.width);
+    expect(right.x + right.width, String(width)).toBeLessThanOrEqual(box.x + box.width);
+    expect(await move.evaluate((el) => el.scrollWidth <= el.clientWidth), String(width)).toBe(true);
+    await move.click();
+    await expect(page.getByRole("dialog", { name: "Move to a fresh room?" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".dialog")).toHaveCount(0);
+  }
+});
+
+test("a menu on a small phone shows at its lower edge that more follows", async ({ page }) => {
+  await createRoom(page);
+  await page.setViewportSize({ width: 360, height: 740 });
+  const menu = await openRoomMenu(page);
+  // A strip of the empty edge under the rows.
+  const edge = async (): Promise<Buffer> => {
+    const box = await boxOf(menu);
+    return page.screenshot({ clip: { x: box.x + 40, y: box.y + box.height - 9, width: 200, height: 6 } });
+  };
+  const more = await edge();
+  await menu.evaluate((el) => el.scrollTo(0, el.scrollHeight));
+  const end = await edge();
+  expect(more.equals(end)).toBe(false);
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({ width: 360, height: 900 });
+  await openRoomMenu(page);
+  expect(await menu.evaluate((el) => el.scrollHeight - el.clientHeight)).toBe(0);
+  expect((await edge()).equals(end)).toBe(true);
+});
+
 test("Escape while a column is dragged leaves no frame round the board, and the ring of “Column title” is whole", async ({ page }) => {
   await createRoom(page);
   const title = await boxOf(column(page, "To do").locator(".column-title"));

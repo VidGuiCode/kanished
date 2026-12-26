@@ -14,7 +14,7 @@ import type { CardSectionContext } from "./context";
 import { clearDraft, draftFields, getDraft, getDraftBase, renderDraftNote, setDraft } from "./drafts";
 import { askOverwrite, followStored, missesDraft, renderChangedNote, wouldOverwrite } from "./overwrite";
 import type { TextEdit } from "./overwrite";
-import { focusAfterRender, onPanelClose, rerenderPanel } from "./panel-host";
+import { focusAfterRender, isShownCard, onPanelClose, rerenderPanel } from "./panel-host";
 
 // CardEdit is an open editor. field names its draft. message is its error, which stays through a
 // re-render (P2-FIX-21). restored is true while it shows a draft from an earlier visit; it then carries
@@ -104,7 +104,7 @@ export function textEditor(edit: CardEdit, input: HTMLInputElement | HTMLTextAre
     }
     o.save(c.value, () => {
       setDraft(session, cardId, field, again.value, again.base);
-      put(again, true);
+      if (isShownCard(cardId)) put(again, true);
     });
   };
   return {

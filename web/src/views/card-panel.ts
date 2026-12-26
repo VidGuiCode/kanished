@@ -111,8 +111,13 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
       },
       save: (value, giveBack) => {
         void save(T_CARD_UPDATED, { cardId, [field]: value }).then((ok) => {
-          if (ok || editing !== null) return;
+          const open = editing;
+          if (ok || open?.field === field) return;
           giveBack();
+          if (open) {
+            editing = open; // the other field is open by now: the text waits as a draft
+            focusRequest = false;
+          }
           render();
         });
       },
@@ -199,6 +204,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
   };
 
   const render = () => {
+    if (closed) return; // a late answer: the sections may belong to another card now
     const card = session.state.cards[cardId];
     if (!card) {
       // What was typed into it is the board's to show or to forget (takeLostDrafts).
@@ -415,7 +421,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
     if (e.kind === "state" || e.kind === "rejected" || e.kind === "status") render();
   });
   current = { close, opts };
-  setPanelHost({ rerender: render, openLabelManager: opts.onManageLabels ? () => opts.onManageLabels?.(cardId) : null, hold });
+  setPanelHost({ cardId, rerender: render, openLabelManager: opts.onManageLabels ? () => opts.onManageLabels?.(cardId) : null, hold });
   // The 60 s refresh of the relative times belongs to the panel now, not to the comments section.
   const refresh = setInterval(render, 60_000);
   render();

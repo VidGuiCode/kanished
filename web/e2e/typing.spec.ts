@@ -219,6 +219,37 @@ async function imeKey(cdp: CDPSession, key: "Enter" | "Escape"): Promise<void> {
   }
 }
 
+for (const way of ["Back", "its deletion by somebody else"]) {
+  test(`a date that was being typed in a card closed by ${way} does not show in the next card`, async ({ page, browser }) => {
+    const { edit } = await linksOf((await createRoom(page)).owner);
+    await addCard(page, "To do", "First");
+    await addCard(page, "To do", "Second");
+    await page.locator(".card", { hasText: "First" }).click();
+    const start = page.locator("#card-start-date");
+    await page.locator("#card-due-date").fill("2026-12-10");
+    await waitForStoredChanges(page);
+    await start.focus();
+    await page.keyboard.type("12242026");
+    if (way === "Back") await page.goBack();
+    else {
+      const ctx = await browser.newContext();
+      const other = await ctx.newPage();
+      await other.goto(edit);
+      await joinRoom(other, "Ben");
+      await other.locator(".card", { hasText: "First" }).click();
+      await other.locator(".card-panel-delete").click();
+      await other.locator(".dialog-confirm").click();
+      await expect(page.locator(".card", { hasText: "First" })).toHaveCount(0);
+      await ctx.close();
+    }
+    await expect(page.locator(".card-panel")).toHaveCount(0);
+    await page.locator(".card", { hasText: "Second" }).click();
+    await expect(page.locator(".card-panel-title")).toHaveText("Second");
+    await expect(start).toHaveValue("");
+    await expect(page.locator(".card-panel .field-error").filter({ hasText: /./ })).toHaveCount(0);
+  });
+}
+
 test.describe("an input method", () => {
   test("Enter and Escape of a conversion stay with it; a change by someone else does not break it", async ({ page, browser }) => {
     const { edit } = await linksOf((await createRoom(page)).owner);

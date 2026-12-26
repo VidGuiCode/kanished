@@ -45,8 +45,8 @@ export interface ImportPlan {
 // signed is a comment with its author and its time on top. The limit of a comment counts both, so the end of a
 // very long text can need a second comment; "…" on both sides shows the cut.
 function signed(state: BoardState, { by, at, text, edited }: Comment): string[] {
-  // Without the spaces at the end, which the limit does not count but which can make an event too large.
-  const all = trimAscii(`**${oneLine(memberLabel(state, by))}** · ${fmtTime(at)}${edited ? " (edited)" : ""}\n\n${text}`);
+  // Without the spaces around the text, which its limit does not count: they would count here, or make an event too large.
+  const all = `**${oneLine(memberLabel(state, by))}** · ${fmtTime(at)}${edited ? " (edited)" : ""}\n\n${trimAscii(text)}`;
   const chars = [...all];
   if (chars.length <= MAX_COMMENT) return [all];
   const first = chars.splice(0, MAX_COMMENT - 1);
@@ -72,7 +72,8 @@ export function planImport(state: BoardState, newId: () => string, joined: Reado
     add(T_MEMBER_JOINED, { memberId, name, kind });
   }
   const labels = fresh(Object.keys(state.labels));
-  const columns = fresh(state.columns.map((c) => c.columnId));
+  // The first character stays: it gives the column its colour (model/paper.ts).
+  const columns = new Map(state.columns.map(({ columnId: id }) => [id, id.charAt(0) + newId().slice(1)]));
   const cards = new Map<string, string>();
 
   // An old board can have two labels with one name, which a new one refuses: the second gets a number.

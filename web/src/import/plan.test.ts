@@ -1,7 +1,9 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
+import { newId, validShortId } from "../crypto/secrets";
 import { boardToJson } from "../export/json";
 import { archivedCards } from "../model/derived";
+import { paperOf } from "../model/paper";
 import { apply, applyToDraft, initialState } from "../model/reducer";
 import type { BoardState, Card } from "../model/types";
 import { codePoints, trimAscii, validatePayload } from "../model/validate";
@@ -103,7 +105,7 @@ function shape(state: BoardState, comment: (c: Card["comments"][number]) => stri
 
 describe("planImport", () => {
   it("plans every part of the board in order, with new ids", () => {
-    const [ana, bot, bug, colA, colB, second, first] = [id(1), `tok_${id(2)}`, id(3), id(4), id(5), id(6), id(7)];
+    const [ana, bot, bug, colA, colB, second, first] = [id(1), `tok_${id(2)}`, id(3), "cew00000004", "cew00000005", id(6), id(7)];
     const [wash, dry, link, hi, ho, third, fourth] = [id(8), id(9), id(10), id(11), id(12), id(13), id(14)];
     expect(planImport(full(), counter())).toEqual({
       roomName: "Plan",
@@ -150,6 +152,16 @@ describe("planImport", () => {
     expect(plan.events.filter((e) => e.type === "card.assigned").map((e) => e.data.memberId)).toEqual(["mover000001", `tok_${id(1)}`, "ai", `tok_${id(1)}`]);
     expect(dryRun(plan, "Ana", "mover000001")).toBe(0);
     expect(dryRun(plan, "Ana")).toBe(1); // nobody with that id is in the room
+  });
+
+  it("gives every column the colour that it has", () => {
+    const state = full();
+    state.columns = ["-", "_", "0", "9", "A", "Z", "a", "z"].map((c) => ({ columnId: `${c}olumn00001`, title: c, done: false, limit: null, cards: [] }));
+    const papers = (columns: { columnId: string }[]): number[] => columns.map((c) => paperOf(c.columnId));
+    const { columns } = planImport(state, () => newId(8));
+    expect(papers(columns)).toEqual(papers(state.columns));
+    expect(columns.every((c) => validShortId(c.columnId))).toBe(true);
+    expect(new Set([...columns, ...state.columns].map((c) => c.columnId)).size).toBe(16);
   });
 
   it("builds the same board again", () => {
@@ -209,9 +221,9 @@ describe("planImport", () => {
     for (const c of state.columns) c.cards = [];
     const plan = planImport(state, counter());
     expect(plan.events.filter((e) => e.type.startsWith("card."))).toEqual([
-      { type: "card.created", data: { cardId: id(6), columnId: id(5), title: "Old", after: null } },
+      { type: "card.created", data: { cardId: id(6), columnId: "cew00000005", title: "Old", after: null } },
       { type: "card.archived", data: { cardId: id(6) } },
-      { type: "card.created", data: { cardId: id(7), columnId: id(5), title: "New", after: null } },
+      { type: "card.created", data: { cardId: id(7), columnId: "cew00000005", title: "New", after: null } },
       { type: "card.archived", data: { cardId: id(7) } },
     ]);
     const built = rebuild(plan);
@@ -297,6 +309,11 @@ describe("the author on top of a comment", () => {
   it("drops spaces at the end, which the limit does not count and which can make an event too large", () => {
     const text = "a".repeat(5000 - PREFIX.length);
     expect(planned(`${text}\n ${" ".repeat(40_000)}`)).toEqual([PREFIX + text]);
+  });
+
+  it("drops spaces and line breaks at the start, too: the text can still have its full length", () => {
+    const text = "a".repeat(5000 - PREFIX.length);
+    expect(planned(`${" ".repeat(12_000)}\n${"\n".repeat(12_000)}${text}`)).toEqual([PREFIX + text]);
   });
 
   it("keeps the name on one line", () => {

@@ -222,13 +222,122 @@ test("the old room goes while the copy is not whole: the copy can still be finis
   const { roomId, secret } = parseLink(owner);
   expect((await fetch(`${baseUrl()}/api/v1/rooms/${roomId}`, { method: "DELETE", headers: { Authorization: `Bearer ${b64u(secret)}` } })).status).toBe(204);
   await dialog.getByRole("button", { name: "Cancel move" }).click();
-  await expect(dialog.locator(".dialog-error").first()).toContainText("Finish the copy, or you lose the board.");
+  await expect(dialog.locator(".dialog-error").first()).toContainText("Finish the copy, or you lose it.");
   expect(await exported(page, dialog.getByRole("button", { name: "Save an export" }))).toMatchObject({ name: roomName });
   isFull = false;
   await dialog.getByRole("button", { name: "Finish the copy" }).click();
   await expect(page.locator(".moved-page .dialog-warning")).toContainText("Somebody else burned the old room");
   await page.getByRole("button", { name: "Open the new board" }).click();
   await expect(card(page, `Only here ${mark()}`)).toBeVisible();
+});
+
+// holdBurn lets run finish while the delete of the old room is on its way, once.
+async function holdBurn(page: Page, oldId: string, run: () => Promise<void>): Promise<void> {
+  let isHeld = false;
+  await page.route(`**/api/v1/rooms/${oldId}?ifLastSeq=*`, async (route) => {
+    if (!isHeld) {
+      isHeld = true;
+      await run();
+    }
+    await route.fallback();
+  });
+}
+
+test("Copy again leaves a first copy alone in which somebody works already", async ({ page, context }) => {
+  const { owner } = await createRoom(page, { roomName: `Move ${mark()}` });
+  await waitForStoredChanges(page);
+  const oldId = parseLink(owner).roomId;
+  const post = await posterOf(page, owner);
+  const columnId = await page.locator("[data-column-id]").first().getAttribute("data-column-id");
+  const late = (): Promise<void> => post("card.created", { cardId: newId(8), columnId, title: `Late ${mark()}`, after: null });
+  await holdBurn(page, oldId, late);
+  const dialog = await startMove(page);
+  const again = dialog.getByRole("button", { name: "Copy again" });
+  await expect(again).toBeVisible();
+  const first = (await devices(page)).find((d) => d.roomId !== oldId)!.roomId;
+  const tab = await context.newPage();
+  await tab.goto(`${baseUrl()}/r/${first}`);
+  await addCard(tab, "To do", `Work ${mark()}`);
+  await waitForStoredChanges(tab);
+
+  await again.click();
+  await expect(dialog.locator(".dialog-error")).toContainText("somebody may work in it. It stays in Rooms on this device.");
+  await again.click();
+  await page.getByRole("button", { name: "Open the new board" }).click();
+  await expect(card(page, `Late ${mark()}`)).toBeVisible();
+  await tab.reload();
+  await expect(card(tab, `Work ${mark()}`)).toBeVisible();
+  const rooms = (await devices(page)).map((d) => d.roomId);
+  expect(rooms).toHaveLength(2);
+  expect(rooms).toContain(first);
+  expect(rooms).not.toContain(oldId);
+});
+
+test("the new room is burned right before the old one: the board is not lost, and a time that changed meanwhile goes along", async ({ page }) => {
+  const { owner } = await createRoom(page, { roomName: `Move ${mark()}` });
+  await addCard(page, "To do", `Only here ${mark()}`);
+  await waitForStoredChanges(page);
+  const { roomId } = parseLink(owner);
+  const ask = async (link: string, method: string, body?: unknown): Promise<Response> => {
+    const to = parseLink(link);
+    return fetch(`${baseUrl()}/api/v1/rooms/${to.roomId}`, {
+      method, headers: { Authorization: `Bearer ${b64u(to.secret)}`, "Content-Type": "application/json" }, body: body === undefined ? null : JSON.stringify(body),
+    });
+  };
+  await holdBurn(page, roomId, async () => {
+    expect((await ask(owner, "PATCH", { inactivityDays: 180 })).status).toBe(200);
+    expect((await ask((await devices(page)).find((d) => d.roomId !== roomId)!.link, "DELETE")).status).toBe(204);
+  });
+  const dialog = await startMove(page);
+  await expect(dialog.locator(".dialog-error").first()).toContainText("The old room is gone, and the new one does not have the whole board.");
+  await dialog.getByRole("button", { name: "Finish the copy" }).click();
+  await expect(page.locator(".moved-page .dialog-warning")).toHaveCount(0);
+  const link = await page.locator('[data-role="owner"] .share-link').inputValue();
+  await page.getByRole("button", { name: "Open the new board" }).click();
+  await expect(card(page, `Only here ${mark()}`)).toBeVisible();
+  expect(await (await ask(link, "GET")).json()).toMatchObject({ inactivityDays: 180 });
+});
+
+test("the answer to the burn is lost and the new room is burned too: its button does not open a room that is gone, and the board is not lost", async ({ page }) => {
+  const { owner } = await createRoom(page, { roomName: `Move ${mark()}` });
+  await addCard(page, "To do", `Only here ${mark()}`);
+  await waitForStoredChanges(page);
+  const { roomId } = parseLink(owner);
+  await page.route(`**/api/v1/rooms/${roomId}?ifLastSeq=*`, async (route) => {
+    expect((await route.fetch()).status()).toBe(204);
+    await route.abort();
+  });
+  const dialog = await startMove(page);
+  const open = dialog.getByRole("button", { name: "Open the new board" });
+  await expect(open).toBeVisible();
+  const second = parseLink((await devices(page)).find((d) => d.roomId !== roomId)!.link);
+  expect((await fetch(`${baseUrl()}/api/v1/rooms/${second.roomId}`, { method: "DELETE", headers: { Authorization: `Bearer ${b64u(second.secret)}` } })).status).toBe(204);
+  await open.click();
+  await expect(dialog.locator(".dialog-error").first()).toContainText("Finish the copy, or you lose it.");
+  await dialog.getByRole("button", { name: "Finish the copy" }).click();
+  await page.getByRole("button", { name: "Open the new board" }).click();
+  await expect(card(page, `Only here ${mark()}`)).toBeVisible();
+});
+
+test("the old room goes while the person leaves the board: the start page offers an export", async ({ page }) => {
+  const { owner, roomName } = await createRoom(page, { roomName: `Move ${mark()}` });
+  await waitForStoredChanges(page);
+  const { roomId, secret } = parseLink(owner);
+  let release = (): void => undefined;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/events/batch", async (route) => {
+    await held;
+    await route.abort();
+  });
+  const dialog = await startMove(page);
+  await expect(dialog.getByRole("status")).toContainText("Copying");
+  await page.evaluate(() => history.go(-2));
+  await expect(page.locator(".device-rooms-open").first()).toBeVisible();
+  expect((await fetch(`${baseUrl()}/api/v1/rooms/${roomId}`, { method: "DELETE", headers: { Authorization: `Bearer ${b64u(secret)}` } })).status).toBe(204);
+  release();
+  await expect(page.locator(".toast-text")).toContainText("Save an export, or you lose it.");
+  await page.locator(".toast-action").click();
+  expect(await exported(page, dialogOf(page, "Export this room").getByRole("button", { name: "Download JSON" }))).toMatchObject({ name: roomName });
 });
 
 test("a text of somebody else that an own change replaced stops the move, and can be copied", async ({ page, browser }) => {

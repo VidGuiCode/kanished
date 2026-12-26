@@ -26,6 +26,7 @@ class FakeMove {
   created: CreatedRoom | undefined;
   burnedElsewhere = false;
   filesRemain = false;
+  timeLost = false;
   constructor(readonly session: unknown, readonly deps: MoveDeps) {
     moves.push(this);
   }
@@ -41,7 +42,8 @@ vi.mock("../import/move", () => ({
 
 const NEW = "BBBBBBBBBBBBBBBBBBBBBB";
 const links = { owner: `https://k.test/r/${NEW}#o`, edit: `https://k.test/r/${NEW}#e`, view: `https://k.test/r/${NEW}#v` };
-const created = { roomId: NEW, links, saved: true } as unknown as CreatedRoom;
+const askNew = vi.fn<(roomId: string) => Promise<unknown>>(); // the request for the new room
+const created = { roomId: NEW, links, saved: true, session: { api: { getRoom: askNew } } } as unknown as CreatedRoom;
 
 const dialog = (): HTMLElement | null => document.querySelector(".dialog");
 const heading = (): string => dialog()?.querySelector("h2")?.textContent ?? "";
@@ -60,6 +62,7 @@ const last = (): FakeMove => moves.at(-1)!;
 
 beforeEach(() => {
   isHere = true;
+  askNew.mockReset().mockResolvedValue({});
   session = makeFakeSession(makeState(), "owner");
 });
 afterEach(async () => {
@@ -260,6 +263,16 @@ describe("a move whose old room left files on the server", () => {
   });
 });
 
+it("the page says that the new room did not get a time that was set at the very end", async () => {
+  const move = await start();
+  move.timeLost = true;
+  move.runs[0]!.resolve(created);
+  await waitUntil(() => onMoved.mock.calls.length > 0, "the end");
+  expect(onMoved.mock.calls[0]![1]!(vi.fn()).querySelector(".dialog-warning")!.textContent).toBe(
+    "The time of the old room was changed meanwhile. Set it in the new room.",
+  );
+});
+
 describe("a move that stops", () => {
   it("before the copy is whole: Try again goes on, and nothing offers the new room", async () => {
     const move = await start();
@@ -286,6 +299,35 @@ describe("a move that stops", () => {
     await flush();
     expect(onMoved.mock.calls).toEqual([[created, undefined]]);
     expect([dialog(), move.cancels.length, asksToStay()]).toEqual([null, 0, false]); // the new room is not deleted
+  });
+
+  it.each([[404, "room_not_found"], [0, "network"]])("the new board does not open when it is burned meanwhile, but without a connection it does (%d)", async (httpStatus, code) => {
+    const move = await start();
+    move.created = created;
+    await fail(move, "The new room is ready, but …", "burn");
+    askNew.mockRejectedValue(new ApiError(httpStatus, code, ""));
+    press("Open the new board");
+    expect([error(), buttons()]).toEqual(["", []]);
+    await flush();
+    expect(askNew.mock.calls).toEqual([[NEW]]);
+    expect([onMoved.mock.calls.length, move.runs.length]).toEqual(code === "network" ? [1, 1] : [0, 2]); // the run says what is left
+  });
+
+  it("the new board does not open any more when the move is cancelled meanwhile", async () => {
+    const move = await start();
+    move.created = created;
+    await fail(move, "This browser could not save the new room.", "save");
+    let answer = (): void => undefined;
+    askNew.mockReturnValue(new Promise((resolve) => (answer = () => resolve({}))));
+    press("Open the new board");
+    expect(status()).toBe("Checking the board");
+    escape();
+    await flush();
+    move.cancels[0]!.resolve();
+    await flush();
+    answer();
+    await flush();
+    expect([dialog(), onMoved.mock.calls.length]).toEqual([null, 0]);
   });
 
   it("when the board changed meanwhile: Copy again, and not the board of an old copy", async () => {
@@ -383,12 +425,17 @@ describe("a move that the person cancels", () => {
     expect(move.runs).toHaveLength(2);
   });
 
-  it("the old room is gone and the copy lacks changes: only the export has the whole board", async () => {
+  it("the old room is gone while the move was on its way: no way out leaves the board behind without a word", async () => {
     const move = await start();
     move.created = created;
-    await fail(move, "The old room is gone …", "burn", true, true);
-    expect(buttons()).toEqual(["Close", "Save an export"]);
+    await fail(move, "The old room is gone …", "burn", false, true);
+    expect(buttons()).toEqual(["Close", "Save an export", "Finish the copy"]);
     expect(dialog()!.querySelector(".share-row")).toBeNull();
+    escape(); // it asks again
+    await flush();
+    move.cancels[0]!.reject(new FakeMoveError("The old room is gone …", "burn", false, true));
+    await flush();
+    expect(buttons()).toEqual(["Close", "Save an export", "Finish the copy"]);
   });
 
   it("a cancel after the old room went does not say that the room is as it was", async () => {
@@ -429,5 +476,30 @@ describe("a move that the person cancels", () => {
     move.cancels[0]!.reject(new FakeMoveError("The partly copied room could not be deleted.", "copy", true));
     await flush();
     expect(dialog()).toBeNull();
+    expect(document.querySelector(".toast-alert")!.textContent).toBe("The partly copied room could not be deleted.");
+  });
+
+  it("leaving a board that only this page still has: an export saves it from the next page", async () => {
+    const move = await start();
+    closeAllDialogs();
+    isHere = false;
+    await flush();
+    move.cancels[0]!.reject(new FakeMoveError("The old room is gone. Finish the copy, or you lose it.", "copy", false, true));
+    await flush();
+    expect(document.querySelector(".toast-text")!.textContent).toBe("The old room is gone. Save an export, or you lose it.");
+    press("Save an export");
+    expect(heading()).toBe("Export this room");
+  });
+
+  it("leaving the board while the old room is burned: no refusal stands beside the end of the move", async () => {
+    const move = await start();
+    closeAllDialogs();
+    isHere = false;
+    await flush();
+    move.runs[0]!.resolve(created);
+    move.cancels[0]!.reject(new FakeMoveError("The old room may be burned already, so the new room was kept.", "done"));
+    await flush();
+    expect(onMoved).toHaveBeenCalledTimes(1);
+    expect([dialog(), document.querySelector(".toast"), asksToStay()]).toEqual([null, null, false]);
   });
 });

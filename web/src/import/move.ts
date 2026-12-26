@@ -1,7 +1,8 @@
 // The move of a board to a fresh room: a new key and new links, a copy of the board, and only then is the old
 // room burned. The old room's delete is sent in one place (#burn), after the new room holds the whole board
 // and this browser has its owner link. The new room's delete is sent in one place (#drop), while the old room is
-// there. No error and no progress names a key, a link or a text of the board.
+// there and only for a room that holds nothing but this copy. No error and no progress names a key, a link or a
+// text of the board.
 import type { ApiClient } from "../api/client";
 import { ApiError, isUnclear } from "../api/client";
 import { createErrorText, errorCode, messageFor } from "../api/messages";
@@ -20,7 +21,7 @@ import { MAX_ROOM_NAME, T_ROOM_CREATED, T_ROOM_RENAMED } from "../model/types";
 import { cut } from "../model/validate";
 import { RoomCreator } from "../room/create";
 import type { CreatedRoom } from "../room/create";
-import { MAX_EVENT_BLOB } from "../room/session";
+import { MAX_EVENT_BLOB, SETUP_EVENTS } from "../room/session";
 import type { RoomSession } from "../room/session";
 import { countWords } from "../ui/text";
 import { dryRun, planImport } from "./plan";
@@ -29,7 +30,7 @@ export type MoveStep = "plan" | "create" | "timer" | "copy" | "save" | "burn" | 
 
 // MoveError says in plain words at which step the move stopped. The old room is as it was. changed: the copy is
 // not the board as it is now, or not whole; run then copies it once more. lost: the old room is gone, and only this
-// page has the whole board. run can finish the copy then, unless it is changed too.
+// page has the whole board; run then finishes the copy, or makes another one of what the page has.
 export class MoveError extends Error {
   readonly step: MoveStep;
   readonly changed: boolean;
@@ -46,7 +47,7 @@ export class MoveError extends Error {
 export type MoveProgress = { step: MoveStep; sent: number; total: number };
 
 // MoveApi is what the move asks of a room, with its owner secret.
-export type MoveApi = Pick<ApiClient, "getRoom" | "getEvents" | "postEventsBatch" | "patchRoom" | "deleteRoom">;
+export type MoveApi = Pick<ApiClient, "getRoom" | "getEvents" | "postEventsBatch" | "deleteRoom">;
 
 export type MoveDeps = {
   api: (secret: Uint8Array) => MoveApi;
@@ -63,11 +64,9 @@ const UNFINISHED = " (copy not finished)"; // on the name of the new room until 
 // Moving is what a move has so far. Every step that is done stays done.
 type Moving = {
   seq: number; // the last event of the old board that is in the copy
-  days: number;
   events: { id: string; payload: Payload; size: number }[];
   creator: RoomCreator;
   created?: CreatedRoom;
-  timed?: boolean;
   board?: BoardState; // the new board, as the stored events make it
   sent: number;
   copied?: boolean;
@@ -95,12 +94,15 @@ export class RoomMove {
   #step: MoveStep = "plan";
   #untold = ""; // what a text that is only on the page of the old board now has to do with, until a try has said it
   #endWait: () => void = () => undefined;
+  #oldGone = false; // the old room is burned, by this move or by somebody else
   // burnedElsewhere: the move is done, but somebody else had burned the old room, maybe with a move on another
   // page. The team can then have a second new room.
   burnedElsewhere = false;
   // filesRemain: the server could not delete the files of the old room yet, so it can come back. It stays in the
   // rooms of this device then: its owner link is the only way to burn it again.
   filesRemain = false;
+  // timeLost: the time of the old room changed at the very end, and the new room did not take it.
+  timeLost = false;
 
   constructor(oldSession: RoomSession, deps: MoveDeps) {
     this.#old = oldSession;
@@ -146,12 +148,10 @@ export class RoomMove {
     const m = (this.#moving ??= await this.#take("plan", () => this.#plan()));
     const created = (m.created ??= await this.#take("create", () => this.#deps.create(m.creator)));
     const api = this.#deps.api(created.ownerLink.secret);
-    if (!m.timed) {
-      const info = await this.#take("timer", () => api.patchRoom(created.roomId, m.days));
-      created.session.handleRoom({ ...info, webConnectorSince: null });
-      m.timed = true;
+    if (!m.copied) {
+      await this.#take("timer", () => this.#keepTime(created));
+      await this.#take("copy", () => this.#copy(m, created, api));
     }
-    if (!m.copied) await this.#take("copy", () => this.#copy(m, created, api));
     m.copied = true;
     // These two every time: the record can have left this browser since the last try.
     await this.#take("save", () => this.#save(m, created));
@@ -169,7 +169,10 @@ export class RoomMove {
       return await work();
     } catch (err) {
       if (err instanceof MoveError) throw err;
-      throw this.#moving && isGone(err) ? this.#incomplete(this.#moving) : this.#error(createErrorText(err));
+      if (!isGone(err)) throw this.#error(createErrorText(err));
+      if (this.#moving) throw this.#incomplete(this.#moving);
+      this.#noteGone(true);
+      throw this.#lost();
     }
   }
 
@@ -184,14 +187,40 @@ export class RoomMove {
     this.#deps.onProgress({ step, sent, total: events.length });
   }
 
-  #error(message: string, changed?: boolean, lost?: boolean): MoveError {
-    return new MoveError(message, this.#step, changed, lost);
+  // isReady: the new room holds the whole board.
+  get #isReady(): boolean {
+    return !!this.#moving?.copied && !this.#moving.changed;
+  }
+
+  // Once the old room is gone, every failure before the copy is whole is one that can lose the board.
+  #error(message: string, changed?: boolean): MoveError {
+    return new MoveError(message, this.#step, changed, this.#oldGone && !this.#isReady);
   }
 
   // incomplete is the error for a new room that is not what was copied into it. The next try makes another one.
   #incomplete(m: Moving): MoveError {
     m.changed = true;
-    return this.#error("The new room lacks a part of this board. The old room was not burned.", true);
+    return this.#oldGone ? this.#lost() : this.#error("The new room lacks a part of this board. The old room was not burned.", true);
+  }
+
+  #lost(): MoveError {
+    return this.#error("The old room is gone, and the new one does not have the whole board. Finish the copy, or you lose it. An older copy can stay in Rooms on this device.");
+  }
+
+  // noteGone remembers that the old room is gone. A change that only this page has now makes the copy useless.
+  #noteGone(elsewhere: boolean): void {
+    this.#oldGone = true;
+    this.burnedElsewhere = elsewhere;
+    const m = this.#moving;
+    if (m && (this.#old.lastSeq > m.seq || this.#old.pendingCount > 0)) m.changed = true;
+  }
+
+  // keepTime gives the new room the time of the old one. No event tells of a change of it. When the old room does
+  // not answer, the last time that this page heard of counts.
+  async #keepTime({ session }: CreatedRoom): Promise<void> {
+    await this.#old.refreshInfo();
+    const { inactivityDays } = this.#old.info;
+    if (session.info.inactivityDays !== inactivityDays) await session.keepFor(inactivityDays);
   }
 
   // tellText stops the move for a text that would go with the page of the old board: of a change of this page that
@@ -222,21 +251,25 @@ export class RoomMove {
     }
   }
 
-  // plan reads the old board as the server has it and finds out whether a new room takes all of it. Nothing
-  // is created before that is certain.
+  // plan reads the old board as the server has it, or as this page has it when it is gone, and finds out whether a
+  // new room takes all of it. Nothing is created before that is certain.
   async #plan(): Promise<Moving> {
     const old = this.#old;
-    old.retryPending();
-    if (await old.flush()) await old.retrySync();
-    this.#tellText();
-    if (old.pendingCount > 0 || old.syncError !== null) throw this.#error(old.rateLimitMessage ?? messageFor(old.syncError ?? "network"));
-    // The room as it is now: the operator can have changed the limits since the page was opened.
-    const info = await this.#deps.api(old.link.secret).getRoom(old.roomId);
+    let { info } = old;
+    if (!this.#oldGone) {
+      old.retryPending();
+      if (await old.flush()) await old.retrySync();
+      this.#tellText();
+      // The room as it is now: the operator can have changed the limits since the page was opened. It comes before the
+      // sync error, which stays when the room went while the connection was away.
+      info = await this.#deps.api(old.link.secret).getRoom(old.roomId);
+      if (old.pendingCount > 0 || old.syncError !== null) throw this.#error(old.rateLimitMessage ?? messageFor(old.syncError ?? "network"));
+    }
     if ((info.formatVersion ?? 1) > FORMAT_VERSION) throw this.#error(messageFor("outdated_client"));
     if (old.historyGapFrom !== null) throw this.#error(messageFor("unreadable_data"));
 
     const seq = old.lastSeq;
-    const { state } = parseJson(boardToJson(old.confirmedState, 0)) as { state: BoardState }; // a copy, as an export has it
+    const { state } = parseJson(boardToJson(this.#oldGone ? old.state : old.confirmedState, 0)) as { state: BoardState }; // a copy, as an export has it
     const memberId = newId(8);
     const me = old.memberId ?? "";
     const displayName = getOwn(state.members, me)?.name ?? "";
@@ -264,7 +297,6 @@ export class RoomMove {
 
     return {
       seq,
-      days: info.inactivityDays,
       events: events.slice(1), // the creator sends the first one
       creator: new RoomCreator({ roomName: unfinished, displayName, origin: old.link.host, columns, memberId }),
       sent: 0,
@@ -298,65 +330,96 @@ export class RoomMove {
   async #save(m: Moving, { roomId, links, session }: CreatedRoom): Promise<void> {
     const isKept = (): boolean => getRoom(roomId)?.link === links.owner;
     if (!isKept()) await m.creator.run(); // it only stores the record again
-    if (!isKept()) throw this.#error("This browser could not save the new room. The old room was not burned. Copy the new owner link below and keep it safe, then burn the old room yourself.");
+    if (!isKept()) throw this.#error(`This browser could not save the new room.${this.#oldGone ? "" : " The old room was not burned."} Copy the new owner link below and keep it safe, then burn the old room yourself.`);
     await updateRoom(roomId, { name: session.state.name });
   }
 
   // burn deletes the old room, unless the server has a change of it that is not in the copy, or the copy is gone.
-  async #burn(m: Moving, { roomId }: CreatedRoom, newApi: MoveApi): Promise<void> {
+  async #burn(m: Moving, created: CreatedRoom, newApi: MoveApi): Promise<void> {
     const old = this.#old;
     const api = this.#deps.api(old.link.secret);
-    const changed = (): MoveError => {
+    const { lastSeq: copied } = m.board!;
+    const hasAll = async (): Promise<boolean> => (await endOf(newApi, created.roomId, copied)) >= copied;
+    const changed = async (): Promise<MoveError> => {
       m.changed = true;
+      await old.retrySync(); // this page can have the last copy of the change soon, and its stream can be late
       const second = m.burning ? " If you copy again, this first copy stays in Rooms on this device." : "";
       return this.#error(`This board was changed during the move, so the old room was not burned. The new room lacks the newest changes.${second}`, true);
     };
-    const wasSent = m.burning; // an earlier delete without an answer can still arrive
-    try {
-      const copied = m.board?.lastSeq ?? Infinity;
-      if ((await endOf(newApi, roomId, copied)) < copied) throw this.#incomplete(m);
-      const { lastSeq } = await api.getEvents(old.roomId, m.seq, 1);
-      if (lastSeq !== m.seq || old.pendingCount > 0) throw changed();
-      this.#tellText();
-      this.#check();
-      m.burning = true;
-      await api.deleteRoom(old.roomId, m.seq);
-    } catch (err) {
-      if (err instanceof MoveError) throw err;
-      if (!isGone(err)) {
-        // An answer of the server itself says that it did not burn the room.
-        if (!isUnclear(err)) m.burning = wasSent;
-        if (errorCode(err) === "conflict") throw changed();
-        throw this.#error(`The new room is ready, but the old room could not be burned: ${createErrorText(err)}`);
+    await this.#keepTime(created);
+    if (!this.#oldGone) {
+      const wasSent = m.burning; // an earlier delete without an answer can still arrive
+      let refusal = "";
+      try {
+        // The old room first: when an earlier delete burned it, the board must not be called safe there.
+        const { lastSeq } = await api.getEvents(old.roomId, m.seq, 1);
+        if (!(await hasAll())) throw this.#incomplete(m);
+        if (lastSeq !== m.seq || old.pendingCount > 0) throw await changed();
+        this.#tellText();
+        this.#check();
+        m.burning = true;
+        await api.deleteRoom(old.roomId, m.seq);
+      } catch (err) {
+        if (err instanceof MoveError) throw err;
+        refusal = errorCode(err);
+        if (!isGone(err)) {
+          // An answer of the server itself says that it did not burn the room.
+          if (!isUnclear(err)) m.burning = wasSent;
+          if (refusal === "conflict") throw await changed();
+          throw this.#error(`The new room is ready, but the old room could not be burned: ${createErrorText(err)}`);
+        }
       }
-      this.filesRemain = errorCode(err) === "files_remain";
-      this.burnedElsewhere = !wasSent && !this.filesRemain;
+      this.filesRemain = refusal === "files_remain";
+      this.#noteGone(!wasSent && refusal === "room_not_found");
     }
-    m.burning = true;
+    // The time can have changed until the old room went. The move is done all the same.
+    this.timeLost = await this.#keepTime(created).then(() => false, () => true);
+    // The last request of the move: the new room can have been burned in another tab since the last look.
+    if (m.changed || !(await hasAll())) throw this.#incomplete(m);
     if (!this.filesRemain) await removeRoom(old.roomId);
     old.stop();
   }
 
-  // drop forgets the move and deletes its new room, but only while the old one is there. again: the board is
-  // copied once more, so a new room that must be kept is no reason to stop.
+  // drop forgets the move and deletes its new room, but only while the old one is there and while nobody else worked
+  // in the new one. again: the board is copied once more, so a new room that must be kept is no reason to stop.
   async #drop(again = false): Promise<void> {
     const m = this.#moving;
     const room = m?.creator.room;
-    if (m && room && !(again && m.burning)) {
-      const { link, roomId } = this.#old;
+    if (!(again && (this.#oldGone || m?.burning))) {
       try {
-        if (m.burning || (await endOf(this.#deps.api(link.secret), roomId, m.seq)) === 0) {
-          if (m.burning || (m.copied && !m.changed)) throw this.#error("The old room may be burned already, so the new room was kept.");
-          throw this.#error(`The old room is gone, and the new one is not finished. ${m.changed ? "Save an export" : "Finish the copy"}, or you lose the board.`, m.changed, true);
+        const { link, roomId } = this.#old;
+        // A room without an answer counts as there. That is safe only while nothing is deleted below.
+        const end = (secret: Uint8Array, id: string): Promise<number> =>
+          endOf(this.#deps.api(secret), id, 0).catch((err: unknown) => {
+            if (this.#oldGone || m?.burning) return 1;
+            throw err;
+          });
+        if (room && !m.done) {
+          if (!this.#oldGone && !(await end(link.secret, roomId))) this.#noteGone(!m.burning);
+          if (this.#oldGone && !(await end(room.secret, room.roomId))) m.changed = true;
         }
-        m.changed = true; // the delete can arrive although it fails here: nothing trusts this copy any more
-        await this.#deps.api(room.secret).deleteRoom(room.roomId);
+        if (this.#oldGone && !this.#isReady) throw this.#lost();
+        if (this.#oldGone || m?.burning) throw this.#error("The old room may be burned already, so the new room was kept.", m?.changed);
+        if (room) {
+          // The answer to the last batch can be lost, so the room can hold more of this copy than the move knows. An
+          // event of somebody else is never in the place of one of these.
+          const known = SETUP_EVENTS + m.sent;
+          const api = this.#deps.api(room.secret);
+          const { events } = await api.getEvents(room.roomId, known);
+          const own = events.filter(({ id, seq }) => id === m.events[seq - SETUP_EVENTS - 1]?.id).length;
+          m.changed = true; // the delete can arrive although it fails here: nothing trusts this copy any more
+          await api.deleteRoom(room.roomId, known + own);
+        }
       } catch (err) {
         if (err instanceof MoveError) throw err;
-        if (!isGone(err)) throw this.#error("The partly copied room could not be deleted. Try again, or burn it later from Rooms on this device.", m.changed);
+        if (errorCode(err) === "conflict") {
+          this.#moving = null;
+          throw this.#error("The new room was changed, so it was not deleted: somebody may work in it. It stays in Rooms on this device.", true);
+        }
+        if (!isGone(err)) throw this.#error("The partly copied room could not be deleted. Try again, or burn it later from Rooms on this device.", m?.changed);
       }
-      await removeRoom(room.roomId);
-      m.created?.session.stop();
+      if (room) await removeRoom(room.roomId);
+      m?.created?.session.stop();
     }
     this.#moving = null;
   }

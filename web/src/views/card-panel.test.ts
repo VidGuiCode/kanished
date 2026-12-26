@@ -402,6 +402,26 @@ describe("openCardPanel", () => {
     expect(back.value).toBe("Renamed");
   });
 
+  it("a refused title is kept when the description is open by then, and does not take its place", async () => {
+    const { session, returnFocus } = setup();
+    openCardPanel(session, "card1", { returnFocus });
+    document.querySelector<HTMLElement>(".card-panel-edit-title")!.click();
+    refuseNext(session, "ignored");
+    const input = document.querySelector<HTMLInputElement>(".card-panel-title-input")!;
+    input.value = "Typed title";
+    input.dispatchEvent(new Event("input"));
+    input.dispatchEvent(new FocusEvent("blur"));
+    document.querySelector<HTMLElement>(".card-panel-edit-desc")!.click();
+    document.querySelector<HTMLElement>(".comment-add-input")!.focus();
+    await flush();
+    expect(document.querySelector(".card-panel-desc-input")).not.toBeNull();
+    expect(document.activeElement).toBe(document.querySelector(".comment-add-input")); // it pulls the focus nowhere
+    document.querySelector<HTMLElement>(".card-panel-cancel")!.click();
+    document.querySelector<HTMLElement>(".card-panel-close")!.click();
+    openCardPanel(session, "card1", { returnFocus });
+    expect(document.querySelector<HTMLInputElement>(".card-panel-title-input")?.value).toBe("Typed title");
+  });
+
   it("a refused save is spoken once; a redraw keeps the line on screen and says nothing (P2-FIX-27)", async () => {
     vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
       cb(0);

@@ -20,6 +20,7 @@ import { closeAllDialogs } from "../ui/dialog";
 import { clear, h, textButton } from "../ui/dom";
 import { countLayers, leavePage, onPage } from "../ui/layers";
 import { renderLoading } from "../ui/states";
+import { showToast } from "../ui/toast";
 import { renderBoard } from "./board";
 import { renderBurned } from "./burned";
 import type { LeaveGuard } from "./board";
@@ -64,7 +65,7 @@ function showBoard(view: View, content: HTMLElement, session: RoomSession, prese
     // The address of the old room goes: Back cannot open it any more.
     onMoved: (created, page) => {
       const root = content.parentElement;
-      if (!root) return; // the person has left
+      if (!root) return showToast({ text: "The board moved to a fresh room. Open it to send the new links." }); // the person has left
       const open = (): void => showCreatedRoom(root, created);
       if (!page) return open();
       onPage(() => {

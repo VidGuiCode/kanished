@@ -5,8 +5,7 @@ encodings, secrets, encryption, events, board state, snapshots, HTTP API, Server
 tokens, AI connections, personal codes, MCP and OAuth. **Browser and Go implement exactly this
 document.** Shared test vectors in `testdata/vectors/` prove both sides match (AGENTS.md rule 11). A
 change here changes the vectors, the Go code and the TypeScript code in the same commit. "Added by
-P3-xx" or "added by P4-xx" marks a part that is fixed here before that task builds it. Everything of
-Phase 3 is in the code.
+P3-xx" names the task that brought a part. Everything in this document is in the code.
 
 Protocol version: **1**. Format version: **1** (§4.6). All JSON is UTF-8. Field names are
 camelCase.

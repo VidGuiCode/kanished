@@ -98,6 +98,7 @@ describe("the owner burns the room (P4-04)", () => {
     expect(dialog()!.getAttribute("role")).toBe("dialog");
     expect(dialog()!.querySelector("h2")!.textContent).toBe("Burn this room?");
     expect(dialog()!.textContent).toContain("Nobody can undo it.");
+    expect(dialog()!.textContent).toContain("An export is a copy to read and keep. Kanished cannot open it as a board again.");
     expect(document.activeElement).toBe(button("Save an export first"));
     expect(button("Burn room").disabled).toBe(true);
     for (const wrong of ["", "uni project", "Uni projec", "Uni  projects"]) {

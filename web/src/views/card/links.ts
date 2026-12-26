@@ -12,7 +12,7 @@ import type { CardSectionContext } from "./context";
 import { renderSection } from "./context";
 import { draftField, sectionSender } from "./send";
 import { onEnter, onEscape } from "../../ui/keys";
-import { focusAfterRender, onPanelClose, rerenderPanel } from "./panel-host";
+import { focusAfterRender, isShownCard, onPanelClose, rerenderPanel } from "./panel-host";
 import { clearDraft, getDraft } from "./drafts";
 
 // The refusal messages and the typed text live in send.ts and drafts.ts.
@@ -122,7 +122,7 @@ function renderAddForm(ctx: CardSectionContext): HTMLElement {
       return;
     }
     void changes.sendForm(ctx, add, { [URL_FIELD]: url, [TITLE_FIELD]: title }, T_LINK_ADDED, { linkId: newId(8), url: address, title: name }, () => {
-      formOpen = true;
+      if (isShownCard(ctx.cardId)) formOpen = true;
     });
   };
   const add = textButton("Add link", "link-add-button", submit);

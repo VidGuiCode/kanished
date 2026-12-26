@@ -77,7 +77,7 @@ function mount(session: FakeSession): HTMLElement {
     const next = buildSectionContext(session, CARD_ID);
     root.replaceChildren(next === null ? document.createTextNode("") : renderAssigneesSection(next));
   };
-  setPanelHost({ rerender, openLabelManager: null });
+  setPanelHost({ cardId: CARD_ID, rerender, openLabelManager: null });
   const unsub = session.subscribe((e) => {
     if (e.kind === "state") rerender();
   });

@@ -92,7 +92,7 @@ export function openBurnDialog(session: RoomSession, warning: HTMLElement | null
       "burn-lead",
       h("p", {}, "This deletes the room for everybody, with all its links and API tokens. Nobody can undo it."),
       warning,
-      h("p", {}, "The JSON file of an export has all it takes to build the board again."),
+      h("p", {}, "An export is a copy to read and keep. Kanished cannot open it as a board again."),
       save,
       h("p", {}, "To burn the room, type its name: ", h("strong", {}, name)),
     ),

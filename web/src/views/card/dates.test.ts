@@ -66,6 +66,7 @@ function mount(session: FakeSession): HTMLElement {
     const next = buildSectionContext(session, CARD_ID);
     root.replaceChildren(next === null ? document.createTextNode("") : renderPriorityDatesSection(next, TODAY));
   };
+  setPanelHost({ cardId: CARD_ID, rerender, openLabelManager: null });
   root.append(renderPriorityDatesSection(ctx, TODAY));
   return root;
 }
@@ -182,7 +183,7 @@ describe("renderPriorityDatesSection", () => {
   it("saving the other date drops a kept date: the field shows what is saved again", async () => {
     const session = sessionWith({ startDate: "2026-11-20", dueDate: "2026-12-01" });
     const root = mount(session);
-    setPanelHost({ rerender: () => session.notify({ kind: "state" }), openLabelManager: null });
+    setPanelHost({ cardId: CARD_ID, rerender: () => session.notify({ kind: "state" }), openLabelManager: null });
     const start = root.querySelector('input[aria-label="Start date"]') as HTMLInputElement;
     start.value = "2026-12-05";
     start.dispatchEvent(new Event("change", { bubbles: true }));

@@ -12,6 +12,7 @@ import { getRoom, listRooms, removeRoom, ROOMS_KEY } from "../device/rooms";
 import { decryptEnvelope, encryptPayload } from "../model/codec";
 import type { BoardState, Envelope, Payload } from "../model/types";
 import { RoomCreator } from "../room/create";
+import { DAY_MS } from "../room/timer";
 import { waitUntil } from "../testutil/wait";
 import type { CreatedRoom } from "../room/create";
 import { MoveError, RoomMove } from "./move";
@@ -24,7 +25,7 @@ const UNFINISHED = "Plan (copy not finished)";
 
 type Fault = { status: number; code?: string; message?: string; retryAfter?: number; late?: boolean }; // late: done, but the answer is lost
 type Body = { secretHashes: Record<string, string>; events: { id: string; blob: string }[]; inactivityDays: number };
-type Room = { hashes: Record<string, string>; events: Envelope[]; days: number };
+type Room = { hashes: Record<string, string>; events: Envelope[]; days: number; used: number };
 
 const rooms = new Map<string, Room>();
 let log: string[] = []; // the requests that change something: "<what> <old or new>"
@@ -35,6 +36,7 @@ let after: (what: string) => void; // called when a request was answered
 let limits: typeof LIMITS;
 let extra: Record<string, unknown>; // more of the room info
 let oldId: string;
+let clock: number; // the time on the server: every request is later than the one before
 let waits: number[];
 const wait = globalThis.setTimeout;
 
@@ -67,7 +69,7 @@ const server = async (url: string, init: RequestInit = {}): Promise<Response> =>
 async function answer(method: string, roomId: string, rest: string, query: URLSearchParams, body: Body, init: RequestInit): Promise<Response> {
   if (roomId === "") {
     const id = newId(16);
-    rooms.set(id, { hashes: body.secretHashes, events: [], days: 30 });
+    rooms.set(id, { hashes: body.secretHashes, events: [], days: 30, used: clock });
     return json(201, { roomId: id });
   }
   const room = rooms.get(roomId);
@@ -75,8 +77,9 @@ async function answer(method: string, roomId: string, rest: string, query: URLSe
   const hash = await hashSecret(fromB64u((init.headers as Record<string, string>).Authorization!.slice(7)));
   const role = Object.keys(room.hashes).find((r) => room.hashes[r] === hash);
   if (role === undefined) return refuse({ status: 401, code: "unauthorized" });
+  room.used = ++clock;
   const info = (): Response => json(200, {
-    roomId, role, createdAt: 1, lastActivityAt: 1, expiresAt: room.days, inactivityDays: room.days, webConnectorActive: false, sizeBytes: 1, limits, ...extra,
+    roomId, role, createdAt: 1, lastActivityAt: room.used, expiresAt: room.used + room.days * DAY_MS, inactivityDays: room.days, webConnectorActive: false, sizeBytes: 1, limits, ...extra,
   });
   const store = ({ id, blob }: { id: string; blob: string }) => {
     let e = room.events.find((x) => x.id === id);
@@ -151,6 +154,7 @@ beforeEach(async () => {
   limits = LIMITS;
   extra = {};
   progress = [];
+  clock = Date.now();
   oldId = "";
   old = await new RoomCreator({ roomName: "Plan", displayName: "Ana", origin: ORIGIN }).run();
   open = [old.session];
@@ -208,6 +212,15 @@ async function failed(move: RoomMove): Promise<MoveError> {
 const many = (n: number): Promise<void> =>
   post(Array.from({ length: n }, (_, i) => ["card.created", { cardId: card(i + 10), columnId: column, title: `Card ${i}`, after: null }]));
 
+// work adds an event to a room as somebody does who opened it on another page.
+const work = (id: string): void => {
+  const { events } = rooms.get(id)!;
+  events.push({ ...events[1]!, seq: events.length + 1, id: newId(16) });
+};
+const KEPT = "The new room was changed, so it was not deleted: somebody may work in it. It stays in Rooms on this device.";
+const LOST = "The old room is gone, and the new one does not have the whole board. Finish the copy, or you lose it. An older copy can stay in Rooms on this device.";
+const titles = ({ session }: CreatedRoom): string[] => Object.values(session.state.cards).map((c) => c.title);
+
 const newRooms = (): string[] => [...rooms.keys()].filter((id) => id !== oldId);
 const people = (s: BoardState): string[] => Object.entries(s.members).map(([id, m]) => `${m.name} ${m.kind}${id.startsWith("tok_") ? " tok" : ""}`);
 
@@ -225,7 +238,7 @@ describe("RoomMove.run", () => {
     expect(rooms.has(oldId)).toBe(false);
     expect(rooms.get(created.roomId)?.days).toBe(90);
     expect(parseLink(created.links.owner).host).toBe(ORIGIN);
-    expect(created.session.info).toMatchObject({ inactivityDays: 90, expiresAt: 90 });
+    expect(created.session.info.inactivityDays).toBe(90);
 
     const { state, memberId } = created.session;
     expect(created.session.pendingCount).toBe(0);
@@ -567,10 +580,7 @@ describe("a move that stops on the way", () => {
   });
 
   it("starts over when the new room is gone or was changed before it was complete", async () => {
-    const lose = [(id: string) => void rooms.delete(id), (id: string) => {
-      const { events } = rooms.get(id)!;
-      events.push({ ...events[1]!, seq: events.length + 1, id: newId(16) });
-    }];
+    const lose = [(id: string) => void rooms.delete(id), work];
     const move = newMove();
     for (const change of lose) {
       fault = (what) => (what.startsWith("events/batch new") ? { status: 507, code: "storage_full" } : undefined);
@@ -579,8 +589,10 @@ describe("a move that stops on the way", () => {
       fault = () => undefined;
       await expect(move.run()).rejects.toMatchObject({ step: "copy", changed: true });
     }
+    const kept = move.created!.roomId; // somebody works in this one
+    await expect(move.run()).rejects.toMatchObject({ step: "copy", changed: true, message: KEPT });
     const { roomId } = await move.run();
-    expect([...rooms.keys()]).toEqual([roomId]);
+    expect([...rooms.keys()]).toEqual([kept, roomId]);
   });
 
   it("shows on the new room's name that the copy is not finished, until it is", async () => {
@@ -708,7 +720,7 @@ describe("a board that changes during the move", () => {
   });
 
   const FULL = "This room has reached its size limit (1 MB). No more changes can be saved.";
-  const LOST = `A change of yours was not saved, so the old room was not burned. ${FULL}`;
+  const REFUSED = `A change of yours was not saved, so the old room was not burned. ${FULL}`;
   const comment = (): Promise<unknown> => old.session.send("comment.added", { cardId: card(1), commentId: "waitwaitwai", text: "Typed for long" });
 
   it("tells once that a change of this page was refused before the copy", async () => {
@@ -717,7 +729,7 @@ describe("a board that changes during the move", () => {
     await comment();
     await waitUntil(() => faults.length === 1, "the first try");
     const move = newMove();
-    await expect(move.run()).rejects.toMatchObject({ step: "plan", message: LOST });
+    await expect(move.run()).rejects.toMatchObject({ step: "plan", message: REFUSED });
     expect(newRooms()).toEqual([]);
     await move.run(); // the person knows it now
     expect(rooms.has(oldId)).toBe(false);
@@ -731,7 +743,7 @@ describe("a board that changes during the move", () => {
       await waitUntil(() => old.session.pendingCount === 0, "the refusal");
       return creator.run();
     });
-    await expect(move.run()).rejects.toMatchObject({ step: "burn", changed: true, message: LOST });
+    await expect(move.run()).rejects.toMatchObject({ step: "burn", changed: true, message: REFUSED });
     expect(log).not.toContain("delete old");
     const first = move.created!.roomId;
     expect((await move.run()).roomId).not.toBe(first); // changed: it copies again
@@ -770,6 +782,7 @@ describe("a board that changes during the move", () => {
     const err = await move.run().catch((e: unknown) => e as MoveError);
     expect(err).toMatchObject({ step: "burn", changed: true });
     expect((err as MoveError).message).toMatch(/newest changes\. If you copy again, this first copy stays in Rooms on this device\.$/);
+    await expect(move.cancel()).rejects.toMatchObject({ changed: true, message: "The old room may be burned already, so the new room was kept." });
     fault = () => undefined;
     const created = await move.run();
     expect([...rooms.keys()]).toEqual([first, created.roomId]);
@@ -849,17 +862,20 @@ describe("RoomMove.cancel", () => {
   it("keeps the new room when the old one is gone, whoever burned it", async () => {
     storageFull = true;
     const move = newMove();
-    await failed(move);
+    await expect(move.run()).rejects.toMatchObject({ step: "save" });
     rooms.delete(oldId);
     await expect(move.cancel()).rejects.toThrow("so the new room was kept.");
     expect([...rooms.keys()]).toEqual([move.created?.roomId]);
   });
 
   it("says that the board is lost without the copy when the old room is gone before the copy is whole, which can still be finished", async () => {
-    const move = await copyFails();
+    fault = (what) => (what.startsWith("events/batch new") ? { status: 507, code: "storage_full" } : undefined);
+    const move = newMove();
+    await expect(move.run()).rejects.toMatchObject({ step: "copy" });
+    log = [];
     rooms.delete(oldId);
     await expect(move.cancel()).rejects.toMatchObject({
-      changed: false, lost: true, message: "The old room is gone, and the new one is not finished. Finish the copy, or you lose the board.",
+      changed: false, lost: true, message: LOST,
     });
     expect(log).toEqual([]);
     fault = () => undefined;
@@ -871,17 +887,22 @@ describe("RoomMove.cancel", () => {
     await expect(move.cancel()).rejects.toMatchObject({ lost: false });
   });
 
-  it("says to save an export when the old room is gone and the copy lacks changes", async () => {
+  it("makes another copy of what the page has when the old room is gone and the first copy is not right", async () => {
     after = (what) => {
       if (what.startsWith("events/batch new")) rooms.get(newRooms()[0]!)!.events.pop();
     };
     const move = newMove();
     await expect(move.run()).rejects.toMatchObject({ changed: true, lost: false });
+    after = () => undefined;
     rooms.delete(oldId);
-    const lost = { changed: true, lost: true, message: "The old room is gone, and the new one is not finished. Save an export, or you lose the board." };
+    const lost = { changed: false, lost: true, message: LOST };
     await expect(move.run()).rejects.toMatchObject(lost);
     await expect(move.cancel()).rejects.toMatchObject(lost);
-    expect(newRooms()).toHaveLength(1); // what there is of it stays
+    const [first] = newRooms(); // what there is of it stays
+    const created = await move.run();
+    expect(titles(created)).toEqual(["Secret one", "Secret two"]);
+    expect([...rooms.keys()]).toEqual([first, created.roomId]);
+    expect(move.burnedElsewhere).toBe(true);
   });
 
   it("deletes the new room when the server refused to burn the old one", async () => {
@@ -974,6 +995,323 @@ describe("RoomMove.cancel", () => {
     const { roomId } = await run;
     expect(log.slice(0, 2)).toEqual(["delete new", "create new"]);
     expect([...rooms.keys()]).toEqual([roomId]);
+  });
+});
+
+describe("a new room in which somebody works already", () => {
+  // stopAtBurn is a move with a whole copy whose old room the server did not burn.
+  async function stopAtBurn(): Promise<RoomMove> {
+    fault = (what) => (what === "delete old" ? { status: 503, code: "storage_unavailable" } : undefined);
+    const move = newMove();
+    await expect(move.run()).rejects.toMatchObject({ step: "burn", changed: false });
+    fault = () => undefined;
+    log = [];
+    return move;
+  }
+
+  it("is not deleted by the next copy, which first says so", async () => {
+    const move = await stopAtBurn();
+    const first = move.created!.roomId;
+    work(first);
+    await post([["card.created", { cardId: card(3), columnId: column, title: "Late", after: null }]], BO);
+    await expect(move.run()).rejects.toMatchObject({ step: "burn", changed: true });
+    await expect(move.run()).rejects.toMatchObject({ changed: true, lost: false, message: KEPT });
+    expect(getRoom(first)?.role).toBe("owner");
+    const created = await move.run();
+    expect(titles(created)).toContain("Late");
+    expect([...rooms.keys()]).toEqual([first, created.roomId]);
+    expect(listRooms().map((r) => r.roomId).sort()).toEqual([first, created.roomId].sort());
+  });
+
+  it("is not deleted by a cancel, which first says so and then ends the move", async () => {
+    const move = await stopAtBurn();
+    const first = move.created!.roomId;
+    work(first);
+    await expect(move.cancel()).rejects.toMatchObject({ changed: true, lost: false, message: KEPT });
+    await move.cancel();
+    expect([...rooms.keys()]).toEqual([oldId, first]);
+    expect(listRooms().map((r) => r.roomId).sort()).toEqual([oldId, first].sort());
+  });
+
+  it("is not deleted when the work comes between the last look and the delete", async () => {
+    const move = await stopAtBurn();
+    after = (what) => {
+      if (what === "read new/events") work(newRooms()[0]!);
+    };
+    await expect(move.cancel()).rejects.toMatchObject({ message: KEPT });
+    expect(log).toEqual(["delete new"]);
+    expect(rooms.size).toBe(2);
+  });
+
+  it.each([[false, 0], [true, 0], [true, 1]])("tells the events of a batch without an answer (stored: %s) from %d of somebody else", async (late, others) => {
+    await many(1200);
+    limits = { ...LIMITS, maxCardsPerRoom: 2000 };
+    let n = 0;
+    fault = (what) => {
+      if (!what.startsWith("events/batch new") || ++n === 1) return undefined;
+      if (n === 2 && others > 0) work(newRooms()[0]!); // before the batch is stored: its events move up by one
+      return { status: 0, late };
+    };
+    const move = newMove();
+    await expect(move.run()).rejects.toMatchObject({ step: "copy" });
+    expect(rooms.get(newRooms()[0]!)!.events).toHaveLength(502 + (late ? 500 : 0) + others);
+    fault = () => undefined;
+    if (others > 0) await expect(move.cancel()).rejects.toMatchObject({ message: KEPT });
+    else await move.cancel();
+    expect(newRooms()).toHaveLength(others);
+  }, 30_000);
+
+  it("is not taken for the copy when the work came before the last batch", async () => {
+    await many(700);
+    let n = 0;
+    after = (what) => {
+      if (what.startsWith("events/batch new") && ++n === 1) work(newRooms()[0]!);
+    };
+    const move = newMove();
+    await expect(move.run()).rejects.toMatchObject({ step: "copy", changed: true });
+    await expect(move.cancel()).rejects.toMatchObject({ message: KEPT });
+    expect(newRooms()).toHaveLength(1);
+  }, 30_000);
+});
+
+describe("a new room that goes while the old one is burned", () => {
+  const burnNew = (at: string): void => {
+    after = (what) => {
+      if (what === at && log.includes("events/batch new")) {
+        after = () => undefined;
+        rooms.delete(newRooms()[0]!);
+      }
+    };
+  };
+
+  it("is noticed before the old one is burned", async () => {
+    burnNew("read old/events");
+    const move = newMove();
+    await expect(move.run()).rejects.toMatchObject({ step: "burn", changed: true, lost: false });
+    expect([...rooms.keys()]).toEqual([oldId]);
+    expect(log).not.toContain("delete old");
+    expect(titles(await move.run())).toEqual(["Secret one", "Secret two"]);
+  });
+
+  it("is no success: the page makes another copy of the board", async () => {
+    burnNew("delete old");
+    const move = newMove();
+    await expect(move.run()).rejects.toMatchObject({ step: "burn", changed: false, lost: true, message: LOST });
+    expect([...rooms.keys()]).toEqual([]);
+    await expect(move.cancel()).rejects.toMatchObject({ lost: true, message: LOST });
+    // Everything that fails now can still lose the board.
+    fault = (what) => (what === "create new" ? { status: 429, code: "rate_limited", message: "Try again in 24 hours." } : undefined);
+    await expect(move.run()).rejects.toMatchObject({ step: "create", lost: true, message: "Try again in 24 hours." });
+    await expect(move.cancel()).rejects.toMatchObject({ lost: true, message: LOST });
+    fault = (what) => (what.startsWith("events/batch new") ? { status: 507, code: "storage_full" } : undefined);
+    await expect(move.run()).rejects.toMatchObject({ step: "copy", lost: true });
+    await expect(move.cancel()).rejects.toMatchObject({ lost: true });
+    expect(newRooms()).toHaveLength(1);
+    fault = () => undefined;
+    const created = await move.run();
+    expect(titles(created)).toEqual(["Secret one", "Secret two"]);
+    expect([created.session.state.name, rooms.get(created.roomId)?.days]).toEqual(["Plan", 90]);
+    expect([...rooms.keys()]).toEqual([created.roomId]);
+    expect(getRoom(oldId)).toBeNull();
+    expect([move.burnedElsewhere, move.filesRemain]).toEqual([false, false]);
+    expect(move.created).toBe(created);
+  });
+
+  it("is looked at last, also after the time was compared", async () => {
+    after = (what) => {
+      if (what === "delete old") old.session.handleRoom({ expiresAt: clock + 7 * DAY_MS, inactivityDays: 7, webConnectorActive: false, webConnectorSince: null });
+      if (what === "read old" && !rooms.has(oldId)) rooms.delete(newRooms()[0]!);
+    };
+    const move = newMove();
+    await expect(move.run()).rejects.toMatchObject({ lost: true, message: LOST });
+    after = () => undefined;
+    const created = await move.run();
+    expect(titles(created)).toEqual(["Secret one", "Secret two"]);
+    expect([rooms.get(created.roomId)?.days, move.timeLost]).toEqual([7, false]); // the second room took the time
+  });
+
+  it.each(["cancel", "run"] as const)("is not called kept when the answer to the burn was lost (%s)", async (next) => {
+    fault = (what) => (what === "delete old" ? { status: 0, late: true } : undefined);
+    const move = newMove();
+    await expect(move.run()).rejects.toMatchObject({ step: "burn", lost: false });
+    rooms.delete(newRooms()[0]!);
+    // Nobody can know it yet, and nothing is deleted or called lost.
+    fault = () => ({ status: 0 });
+    await expect(move.cancel()).rejects.toMatchObject({ lost: false, message: "The old room may be burned already, so the new room was kept." });
+    fault = () => undefined;
+    await expect(move[next]()).rejects.toMatchObject({ lost: true, message: LOST });
+    expect(titles(await move.run())).toEqual(["Secret one", "Secret two"]);
+    expect(move.burnedElsewhere).toBe(false);
+  });
+
+  it("is copied again as often as it goes", async () => {
+    const move = newMove();
+    for (const at of ["delete old", "read new/events"]) {
+      burnNew(at);
+      log = [];
+      await expect(move.run()).rejects.toMatchObject({ lost: true, message: LOST });
+    }
+    const { roomId } = await move.run();
+    expect([...rooms.keys()]).toEqual([roomId]);
+  });
+
+  it("is no success before the server has said that it is there", async () => {
+    fault = (what) => (what === "read new/events" && log.at(-1) === "delete old" ? { status: 503, code: "storage_unavailable" } : undefined);
+    const move = newMove();
+    await expect(move.run()).rejects.toMatchObject({ step: "burn", changed: false, lost: false, message: "The server cannot save data right now." });
+    await expect(move.cancel()).rejects.toThrow("so the new room was kept.");
+    fault = () => undefined;
+    const { roomId } = await move.run();
+    expect([...rooms.keys()]).toEqual([roomId]);
+    expect(log.filter((x) => x === "delete old")).toHaveLength(1);
+    expect(move.burnedElsewhere).toBe(false);
+    expect(getRoom(oldId)).toBeNull();
+  });
+
+  it("keeps the links when only this browser cannot save the second copy", async () => {
+    burnNew("delete old");
+    const move = newMove();
+    await expect(move.run()).rejects.toMatchObject({ lost: true });
+    storageFull = true;
+    await expect(move.run()).rejects.toMatchObject({
+      step: "save", changed: false, lost: false, message: expect.stringMatching(/^This browser could not save the new room\. Copy the new owner link/) as string,
+    });
+    await expect(move.cancel()).rejects.toMatchObject({ lost: false, changed: false });
+    expect([...rooms.keys()]).toEqual([move.created!.roomId]);
+  });
+});
+
+describe("an old room that somebody else burns", () => {
+  it("is noticed when the connection was away before", async () => {
+    fault = () => ({ status: 0 });
+    const move = newMove();
+    await expect(move.run()).rejects.toMatchObject({ step: "plan", lost: false });
+    old.session.whenGone = () => undefined; // as the dialog does
+    fault = () => undefined;
+    rooms.delete(oldId);
+    await expect(move.run()).rejects.toMatchObject({ lost: true, message: LOST });
+    expect(titles(await move.run())).toEqual(["Secret one", "Secret two"]);
+  });
+
+  it.each(["before the last look", "at the delete"])("does not take a change with it that only the server told of (%s)", async (when) => {
+    await post([["card.created", { cardId: card(3), columnId: column, title: "Late", after: null }]], BO);
+    const { events } = rooms.get(oldId)!;
+    const late = events.pop()!;
+    let left = when === "at the delete" ? 2 : 1;
+    after = (what) => {
+      // The copy is read back first, and right before the delete the server is asked for both rooms.
+      if (what === "read new/events" && log.at(-1) === "events/batch new" && --left === 0) events.push(late);
+    };
+    const move = newMove();
+    await expect(move.run()).rejects.toMatchObject({ step: "burn", changed: true, lost: false });
+    expect(log.includes("delete old")).toBe(when === "at the delete");
+    old.session.whenGone = () => undefined;
+    rooms.delete(oldId);
+    await expect(move.run()).rejects.toMatchObject({ lost: true });
+    expect(titles(await move.run()).sort()).toEqual(["Late", "Secret one", "Secret two"]);
+  });
+
+  // late is a change that comes to this page, and right after it the room is burned.
+  async function late(): Promise<void> {
+    await post([["card.created", { cardId: card(3), columnId: column, title: "Late", after: null }]], BO);
+    await old.session.load();
+    rooms.delete(oldId);
+  }
+
+  it.each(["delete old", "events/batch new/events/batch"])("does not take the newest changes with it (after a failure at %s)", async (at) => {
+    fault = (what) => (what === at ? { status: 507, code: "storage_full" } : undefined);
+    const move = newMove();
+    await expect(move.run()).rejects.toMatchObject({ lost: false });
+    await late();
+    fault = () => undefined;
+    if (at === "delete old") await expect(move.run()).rejects.toMatchObject({ changed: false, lost: true, message: LOST });
+    await expect(move.cancel()).rejects.toMatchObject({ changed: false, lost: true, message: LOST });
+    const [first] = newRooms();
+    const created = await move.run();
+    expect(titles(created).sort()).toEqual(["Late", "Secret one", "Secret two"]);
+    expect([...rooms.keys()]).toEqual([first, created.roomId]);
+    expect(move.burnedElsewhere).toBe(true);
+  });
+
+  it("does not take a change of this page with it that was never stored", async () => {
+    fault = (what) => (what === "delete old" ? { status: 503, code: "storage_unavailable" } : undefined);
+    const move = newMove();
+    await expect(move.run()).rejects.toMatchObject({ step: "burn" });
+    old.session.whenGone = () => undefined; // as the dialog of the move does
+    rooms.delete(oldId);
+    await old.session.send("card.created", { cardId: card(4), columnId: column, title: "Not sent", after: null });
+    await expect(move.run()).rejects.toMatchObject({ lost: true });
+    expect(titles(await move.run())).toContain("Not sent");
+  });
+
+  it("before the board is copied once more: the page still has it", async () => {
+    let first = true;
+    after = (what) => {
+      if (what.startsWith("events/batch new") && first) work(oldId);
+      if (what === "delete new") rooms.delete(oldId);
+      first &&= !what.startsWith("events/batch new");
+    };
+    const move = newMove();
+    await expect(move.run()).rejects.toMatchObject({ changed: true, lost: false });
+    await expect(move.run()).rejects.toMatchObject({ step: "plan", changed: false, lost: true, message: LOST });
+    await expect(move.cancel()).rejects.toMatchObject({ lost: true });
+    const created = await move.run();
+    expect(titles(created)).toEqual(["Secret one", "Secret two"]);
+    expect(move.burnedElsewhere).toBe(true);
+  });
+});
+
+describe("the time of the old room that changes during the move", () => {
+  // days sets the time as another owner does. heard: the message about it comes to this page, too.
+  const days = (n: number, heard = false): void => {
+    const room = rooms.get(oldId);
+    if (room) Object.assign(room, { days: n, used: ++clock });
+    if (heard) old.session.handleRoom({ expiresAt: clock + n * DAY_MS, inactivityDays: n, webConnectorActive: false, webConnectorSince: null });
+  };
+
+  it("goes with the board, also when this page has not heard of it", async () => {
+    after = (what) => {
+      if (what.startsWith("events/batch new")) days(180);
+    };
+    const { roomId, session } = await newMove().run();
+    expect([rooms.get(roomId)?.days, session.info.inactivityDays]).toEqual([180, 180]);
+    expect(log.slice(-2)).toEqual(["patch new", "delete old"]);
+  });
+
+  it("goes with the board when it comes right before the burn", async () => {
+    after = (what) => {
+      if (what === "read old/events" && log.includes("events/batch new")) days(7, true);
+    };
+    const { roomId } = await newMove().run();
+    expect(rooms.get(roomId)?.days).toBe(7);
+    expect(log.slice(-2)).toEqual(["delete old", "patch new"]);
+  });
+
+  it("does not undo a finished move when the server refuses the last one", async () => {
+    after = (what) => {
+      if (what === "delete old") {
+        days(7, true);
+        fault = (x) => (x === "patch new" ? { status: 503, code: "storage_unavailable" } : undefined);
+      }
+    };
+    const move = newMove();
+    const { roomId } = await move.run();
+    expect([...rooms.keys()]).toEqual([roomId]);
+    expect(getRoom(oldId)).toBeNull();
+    expect(move.timeLost).toBe(true);
+  });
+
+  it("does not burn the old room before the new one has it", async () => {
+    let n = 0;
+    after = (what) => {
+      if (what.startsWith("events/batch new")) days(180);
+    };
+    fault = (what) => (what === "patch new" && ++n === 2 ? { status: 503, code: "storage_unavailable" } : undefined);
+    const move = newMove();
+    await expect(move.run()).rejects.toMatchObject({ step: "burn", changed: false, lost: false });
+    expect(log).not.toContain("delete old");
+    expect(rooms.get((await move.run()).roomId)?.days).toBe(180);
+    expect(move.timeLost).toBe(false);
   });
 });
 

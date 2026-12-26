@@ -25,7 +25,7 @@ LibreBoard (taken), OpenEmber (robotics framework), Kan.bn / Kanzo / AgentBoard 
 - **Create and go (like draw.io).** Creating a room opens its board at once; the creator is the
   owner on this browser. There is no key card to read first (v0.1 had one; replaced in v0.2).
 - **Capability links instead of credentials.** Each room has three links: join link (edit), view
-  link (read-only), owner link (extend, burn, reset links; every link can export). A **Share**
+  link (read-only), owner link (timer, reset links, move, burn; every link can export). A **Share**
   button shows, at any time, the links you may give out, with Copy and a QR code: the owner sees
   the join and view links, a member the join link, a viewer the view link.
 - **Only the owner key needs a backup.** The owner link is the owner key. The board reminds the
@@ -166,9 +166,10 @@ header has no room for it. The owner changes the time with **Keep this room…**
 - **Unused rooms:** a room to which nobody added anything after it was created is deleted 24 hours after it
   was last opened (`KANISHED_UNUSED_ROOM_TTL`).
 - **Wrong clock:** nothing is deleted in the first hour after the server started, and for an hour after its
-  clock was set (PROTOCOL.md §8).
-- **Warning:** when fewer than 7 days are left, the room shows a banner with "Export now" and
-  "Extend".
+  clock was set (PROTOCOL.md §8). When the clock was weeks behind, open the boards you want to keep within that
+  hour: what people did while it was behind does not count.
+- **Warning:** when fewer than 7 days are left, the board shows a banner with "Export now" and, for the owner,
+  "Extend". A new room that nobody used yet shows none.
 - **Storage:** one SQLite file per room (WAL mode) on a mounted volume. Survives restarts and
   container rebuilds. Not replicated / not HA — it's a self-host. A backup of the volume contains
   only ciphertext.
@@ -184,20 +185,22 @@ header has no room for it. The owner changes the time with **Keep this room…**
 
 All of it is in the Room menu: **Export…** for every role, **Move to a fresh room…** and **Burn room…** for the owner.
 
-- **Export runs in the browser** (or the bridge), because only clients can decrypt: Markdown + JSON
-  archive, saved on the user's device.
+- **Export runs in the browser**, because the server cannot decrypt: a Markdown file for people and a JSON file
+  with everything, saved on the user's device. Kanished cannot open them again.
 - **Owner burn:** the dialog offers the export and asks for the name of the room → the server deletes the room file →
   all links and tokens stop working, and every open board says that the room no longer exists. When the answer to
   the burn is lost, the page looks whether the room is still there and says only what it knows.
 - **Move to a fresh room:** the owner's way to lock out somebody who has the key. The browser copies the board into
   a new room with a new key and new links. The old room is burned only after the new room is complete and saved on
   this device, and only when nobody changed the old board meanwhile. Until then the move can be cancelled, which
-  deletes the new room and leaves the old one as it was. When somebody burned the old room before the copy was
-  complete, nothing is deleted: the page can still finish the copy or save an export.
+  deletes the new room and leaves the old one as it was. A new room in which somebody worked already is never
+  deleted: it stays on this device, and the page says so. When the old room is gone and the new one does not have the
+  whole board, because somebody burned one of them meanwhile, the page still has it: it can finish the copy, or make
+  another one, or save an export. The new room gets the time of the old one, also when that changes during the move.
 - **Files that the server cannot delete yet:** the owner is told, and the room stays in the owner's list of rooms, so
   that it can be burned again if it comes back.
-- **Timer expiry:** the server deletes the room file. It cannot export (it has no key), so the
-  warning banner is the only chance to export.
+- **Timer expiry:** the server deletes the room file. It cannot export (it has no key), so whoever wants to keep
+  something exports it before that; the warning banner reminds of it.
 - **What a burn deletes:** the server's copy of the room. Backups that the operator made and
   exports that members saved are not affected; a person who still has a link of the room and
   such a copy can read it.

@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### Added
 - Move to a fresh room: the owner copies the board into a new room with a new key and new links, then the old room is burned (P4-09c).
+- The note “AI connector was used since …” has “Move to a fresh room…” beside it for the owner, where the top bar has room for it (P4-09c).
 - The owner can burn a room with “Burn room…” in the Room menu, after an export offer and typing the room name; open tabs and every link and token then show that the room no longer exists (P4-04).
 - The server burns a room on request of its owner link (`DELETE /api/v1/rooms/{id}`): everything of it is deleted and all its links and tokens stop working. Everybody who has a deleted room open sees that it no longer exists, at once and without a reload, and can still copy what was not saved. With `?ifLastSeq=<n>` the room is only deleted when it has no newer change (P4-04).
 - Export a room as a Markdown file for people and a JSON file with everything: “Export…” in the Room menu, for every role. The browser makes the files, also without a connection (P4-03)
@@ -250,6 +251,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The join page is one calm column that says what Kanished is, your last name in this browser is filled in there and on the start page, and a board that opens slowly says so in the middle of the window (P3-FIX-11).
 
 ### Fixed
+- The move to a fresh room never deletes a new room in which somebody works already. When the old room or the new one is burned by somebody else meanwhile, it never ends without the newest changes: the page finishes the copy or makes another one, also after a lost connection (P4-09c).
+- “Cancel” and “Done” of the forms for a new card and a new column give the keyboard focus back to the button that opened them (P2-FIX-04b).
+- The move takes over a timer that changes meanwhile, keeps the colours of the columns, copies comments that begin with very many spaces, and says how it ended also when you left the board (P4-09c).
+- A date, a text or an error message of a closed card no longer shows in the next card you open (P4-FIX-01b).
+- A card title that was refused while you opened the description is kept as a draft (P3-FIX-08).
+- Escape in the box of a new card that was refused no longer hides the reason (P4-FIX-01).
+- The question before a burn no longer says that an exported file can become a board again: Kanished cannot open one (P4-04).
+- The message after "Keep this room…" names the time that was saved, and a Room menu that is open on a phone shows a new time at once (P4-02).
+- On a small phone the Room menu shows at its lower edge that more follows (P4-04).
+- Open boards learn of a changed timer, a connected or removed AI app and a reset link also when the page that made the change is closed at that moment (P4-02).
 - “Show more” in Activity can be pressed again: it stood under the note at the end of the list (P4-FIX-01b).
 - A board that is being deleted is gone for every request at once and cannot be opened again; changes that were already on their way finish without an error before its files are removed (P4-10)
 - When a link is reset while somebody writes, the page "This link was replaced" puts the cursor into the text to copy and no longer on "Back to start", where the next space or Enter lost it. As long as such a text is there, "Back to start", "Remove from this device", the Back button and closing the tab ask first (P3-FIX-13)

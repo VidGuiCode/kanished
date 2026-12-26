@@ -793,6 +793,24 @@ describe("the AI connector state (P3-02)", () => {
     expect(root.querySelector(".connector-status button")).toBeNull();
   });
 
+  it("the owner has “Move to a fresh room…” beside the lasting note, and only there", () => {
+    const info = (active: boolean, since: number | null) => ({ info: { role: "owner", webConnectorActive: active, webConnectorSince: since } });
+    const { root, session, spies } = mount("owner", device({ role: "owner" }), info(false, null));
+    const move = q<HTMLButtonElement>(root, ".note-move");
+    expect(move.hidden).toBe(true);
+    Object.assign(session, info(true, SINCE));
+    session.notify({ kind: "room" });
+    expect(move.hidden).toBe(true);
+    Object.assign(session, info(false, SINCE));
+    session.notify({ kind: "room" });
+    expect(move.hidden).toBe(false);
+    expect(move.textContent).toBe("Move to a fresh room…");
+    expect(root.querySelector(".connector-status")?.nextElementSibling).toBe(move); // the live region does not read it out
+    move.click();
+    expect(spies.move).toHaveBeenCalledTimes(1);
+    expect(mountWithConnector(false, SINCE).root.querySelector(".note-move")).toBeNull(); // an edit link
+  });
+
   it("AI connector: the element is written only when the state changes, so it is spoken once (P3-02)", () => {
     const { root, session, setInfo } = mountWithConnector(true, SINCE);
     const slot = root.querySelector(".connector-status") as HTMLElement;

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { applyPendingFocus, focusAfterRender, onPanelClose, openLabelManager, rerenderPanel, setPanelHost } from "./panel-host";
+import { applyPendingFocus, focusAfterRender, isShownCard, onPanelClose, openLabelManager, rerenderPanel, setPanelHost } from "./panel-host";
 
 afterEach(() => {
   setPanelHost(null);
@@ -10,7 +10,7 @@ describe("panel-host", () => {
     const rerender = vi.fn();
     rerenderPanel();
     expect(rerender).not.toHaveBeenCalled();
-    setPanelHost({ rerender, openLabelManager: null });
+    setPanelHost({ cardId: "card1", rerender, openLabelManager: null });
     rerenderPanel();
     expect(rerender).toHaveBeenCalledTimes(1);
   });
@@ -19,20 +19,35 @@ describe("panel-host", () => {
     const order: string[] = [];
     onPanelClose(() => order.push("first"));
     onPanelClose(() => order.push("second"));
-    setPanelHost({ rerender: () => {}, openLabelManager: null });
-    expect(order).toEqual([]); // opening resets nothing
+    setPanelHost({ cardId: "card1", rerender: () => {}, openLabelManager: null });
+    order.length = 0;
     setPanelHost(null);
     expect(order).toEqual(["first", "second"]);
+  });
+
+  it("opening resets too, unless the card is the one that closed", () => {
+    const host = (cardId: string) => ({ cardId, rerender: () => {}, openLabelManager: null });
+    setPanelHost(host("card1"));
+    setPanelHost(null);
+    let resets = 0;
+    const stop = onPanelClose(() => resets++);
+    expect(isShownCard("card1")).toBe(true);
+    setPanelHost(host("card1")); // what came after the close is about this card
+    expect(resets).toBe(0);
+    setPanelHost(host("card2"));
+    expect(resets).toBe(1);
+    expect([isShownCard("card1"), isShownCard("card2")]).toEqual([false, true]);
+    stop();
   });
 
   it("openLabelManager calls the host's when it has one", () => {
     const manager = vi.fn();
     openLabelManager(); // no host: nothing happens
     expect(manager).not.toHaveBeenCalled();
-    setPanelHost({ rerender: () => {}, openLabelManager: null });
+    setPanelHost({ cardId: "card1", rerender: () => {}, openLabelManager: null });
     openLabelManager();
     expect(manager).not.toHaveBeenCalled();
-    setPanelHost({ rerender: () => {}, openLabelManager: manager });
+    setPanelHost({ cardId: "card1", rerender: () => {}, openLabelManager: manager });
     openLabelManager();
     expect(manager).toHaveBeenCalledTimes(1);
   });
@@ -79,7 +94,7 @@ describe("panel-host", () => {
       setPanelHost(null);
       expect(applyPendingFocus(panelWith("panel:edit-title"))).toBe(false);
       focusAfterRender("panel:edit-title");
-      setPanelHost({ rerender: () => {}, openLabelManager: null });
+      setPanelHost({ cardId: "card1", rerender: () => {}, openLabelManager: null });
       expect(applyPendingFocus(panelWith("panel:edit-title"))).toBe(false);
     });
   });

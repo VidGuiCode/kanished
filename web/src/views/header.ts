@@ -148,17 +148,19 @@ export function renderBoardHeader(
 
   const right = h("div", "board-header-right");
   const saveSlot = h("span", "header-save");
-  const status = h("span", "header-status");
   // The AI connector state (P3-02, FR-TOKEN-05, OQ-09): nothing while the room was never open to
   // a web AI app, a badge while it is, and a lasting note after the last one lost access. The element stays in the page and is written only when the state changes, so a screen
   // reader hears a change once and a redraw says nothing.
   const connector = h("span", { class: "connector-status", role: "status" });
-  status.append(connector);
+  // The way out stands beside the note, outside the live region, where the bar has the width for it.
+  const move = o.actions.move && textButton("Move to a fresh room…", "note-move quiet-button", o.actions.move);
+  const status = h("span", "header-status", connector, move);
   let connectorShown = "";
   const renderConnector = (): void => {
     const active = session.info.webConnectorActive === true;
     const since = session.info.webConnectorSince ?? null;
     const key = active ? "active" : since !== null ? `used:${since}` : "";
+    if (move) move.hidden = active || !key;
     if (key === connectorShown) return;
     connectorShown = key;
     clear(connector);

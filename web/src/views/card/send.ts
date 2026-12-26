@@ -8,7 +8,7 @@ import type { FieldErrorSlot } from "../../ui/field-error";
 import { refocus } from "../../ui/focus-keep";
 import type { CardSectionContext } from "./context";
 import { clearDraft, getDraft, setDraft } from "./drafts";
-import { onPanelClose, rerenderPanel } from "./panel-host";
+import { isShownCard, onPanelClose, rerenderPanel } from "./panel-host";
 
 export interface SectionSender {
   // send posts one event. onRefused runs first on a local refusal, so the section can put its draft
@@ -44,8 +44,8 @@ export function sectionSender(): SectionSender {
     const res = await ctx.session.send(type, { cardId: ctx.cardId, ...data });
     if (res.ok) return true;
     onRefused?.();
-    error = res.message;
-    announceAlert(error); // spoken once here; the line itself is plain text (P2-FIX-27)
+    if (isShownCard(ctx.cardId)) error = res.message;
+    announceAlert(res.message); // spoken once here; the line itself is plain text (P2-FIX-27)
     rerenderPanel();
     return false;
   };
