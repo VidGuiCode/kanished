@@ -33,7 +33,7 @@ func TestCounter(t *testing.T) {
 const goldenText = `# HELP kanished_rooms Rooms on this server.
 # TYPE kanished_rooms gauge
 kanished_rooms 3
-# HELP kanished_storage_bytes Size of all data files, measured at most every 10 seconds.
+# HELP kanished_storage_bytes Size of all data files.
 # TYPE kanished_storage_bytes gauge
 kanished_storage_bytes 5368709120
 # HELP kanished_open_streams Open live streams.

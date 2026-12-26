@@ -66,6 +66,21 @@ type Config struct {
 // server's request check uses the same limit (FR-LIMIT-05).
 const maxCreatePasswordBytes = 256
 
+// The smallest limits with which a new board works. A lower one would refuse a board that was just made and
+// leave a room behind that nobody can use (TestSmallestLimits in internal/server).
+const (
+	// MinRoomSize: a new room with its first events needs 48 KB. The rest is for about a hundred small changes.
+	MinRoomSize = 128 << 10
+	// MinTotalStorage: a new room needs 170 KB with instance.db. But the WAL file beside an open room grows to
+	// 4 MB, however little the room holds, before SQLite uses it again.
+	MinTotalStorage = 8 << 20
+	// MinLinkRequests: a new board needs 3 requests to open it and 2 for its first events. With fewer than 3 it could
+	// never be opened, because every try begins with the first one.
+	MinLinkRequests = 5
+	// MinColumnsPerBoard is the number of columns of a new board.
+	MinColumnsPerBoard = 3
+)
+
 // Default returns the Config with every documented default applied and nothing read from the
 // environment.
 func Default() Config {
@@ -151,14 +166,14 @@ func Load(getenv func(string) string) (Config, error) {
 		cfg.RoomsPerIPPerDay = n
 	}
 	if v, ok := get("KANISHED_MAX_ROOM_SIZE"); ok {
-		n, err := parseSize("KANISHED_MAX_ROOM_SIZE", v)
+		n, err := parseSizeFrom("KANISHED_MAX_ROOM_SIZE", v, MinRoomSize)
 		if err != nil {
 			return Config{}, err
 		}
 		cfg.MaxRoomSize = n
 	}
 	if v, ok := get("KANISHED_MAX_TOTAL_STORAGE"); ok {
-		n, err := parseSize("KANISHED_MAX_TOTAL_STORAGE", v)
+		n, err := parseSizeFrom("KANISHED_MAX_TOTAL_STORAGE", v, MinTotalStorage)
 		if err != nil {
 			return Config{}, err
 		}
@@ -175,6 +190,9 @@ func Load(getenv func(string) string) (Config, error) {
 		n, err := parseInt("KANISHED_MAX_COLUMNS_PER_BOARD", v)
 		if err != nil {
 			return Config{}, err
+		}
+		if n < MinColumnsPerBoard {
+			return Config{}, fmt.Errorf("KANISHED_MAX_COLUMNS_PER_BOARD: must be at least %d, because a new board has so many columns, got %q", MinColumnsPerBoard, v)
 		}
 		cfg.MaxColumnsPerBoard = n
 	}
@@ -214,14 +232,14 @@ func Load(getenv func(string) string) (Config, error) {
 		cfg.RateLimitToken = r
 	}
 	if v, ok := get("KANISHED_RATE_LIMIT_LINK"); ok {
-		r, err := parseRate("KANISHED_RATE_LIMIT_LINK", v)
+		r, err := parseLinkRate("KANISHED_RATE_LIMIT_LINK", v)
 		if err != nil {
 			return Config{}, err
 		}
 		cfg.RateLimitLink = r
 	}
 	if v, ok := get("KANISHED_RATE_LIMIT_ADDRESS"); ok {
-		r, err := parseRate("KANISHED_RATE_LIMIT_ADDRESS", v)
+		r, err := parseLinkRate("KANISHED_RATE_LIMIT_ADDRESS", v)
 		if err != nil {
 			return Config{}, err
 		}
@@ -322,7 +340,7 @@ func parseSize(name, v string) (int64, error) {
 		if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil && n >= 1 {
 			return n, nil
 		}
-		return 0, fmt.Errorf("%s: must be a size like \"50MB\", \"512kb\", \"1GB\" or \"100B\", got %q", name, v)
+		return 0, fmt.Errorf("%s: must be a size like \"50MB\" or \"1GB\", got %q", name, v)
 	}
 	n, err := strconv.ParseInt(m[1], 10, 64)
 	if err != nil {
@@ -338,9 +356,33 @@ func parseSize(name, v string) (int64, error) {
 		mult = 1024 * 1024 * 1024
 	}
 	if n < 1 || n > math.MaxInt64/mult {
-		return 0, fmt.Errorf("%s: must be a size like \"50MB\", \"512kb\", \"1GB\" or \"100B\", got %q", name, v)
+		return 0, fmt.Errorf("%s: must be a size like \"50MB\" or \"1GB\", got %q", name, v)
 	}
 	return n * mult, nil
+}
+
+// parseSizeFrom is parseSize for a limit that a new board must fit into.
+func parseSizeFrom(name, v string, least int64) (int64, error) {
+	n, err := parseSize(name, v)
+	if err == nil && n < least {
+		return 0, fmt.Errorf("%s: must be at least %s, because a new board needs that much, got %q",
+			name, strings.ReplaceAll(FormatSize(least), " ", ""), v)
+	}
+	return n, err
+}
+
+// FormatSize writes a size without rounding, in the largest unit that needs at most two decimal places:
+// "50 MB", "1.5 GB", "1100 KB", "100001 bytes".
+func FormatSize(bytes int64) string {
+	for _, u := range []struct {
+		size int64
+		name string
+	}{{1 << 30, "GB"}, {1 << 20, "MB"}, {1 << 10, "KB"}} {
+		if bytes >= u.size && bytes%(u.size/4) == 0 { // quarters are all that binary units have with two decimals
+			return strconv.FormatFloat(float64(bytes/(u.size/4))/4, 'f', -1, 64) + " " + u.name
+		}
+	}
+	return strconv.FormatInt(bytes, 10) + " bytes"
 }
 
 var rateRe = regexp.MustCompile(`(?i)^([0-9]+)/(sec|min|hour)$`)
@@ -365,6 +407,16 @@ func parseRate(name, v string) (RateLimit, error) {
 		per = time.Hour
 	}
 	return RateLimit{N: n, Per: per}, nil
+}
+
+// parseLinkRate is parseRate for a limit that counts the requests of a new board.
+func parseLinkRate(name, v string) (RateLimit, error) {
+	r, err := parseRate(name, v)
+	if err == nil && r.N < MinLinkRequests {
+		return RateLimit{}, fmt.Errorf("%s: must allow at least %d requests, like \"%d/min\", because a new board needs so many, got %q",
+			name, MinLinkRequests, MinLinkRequests, v)
+	}
+	return r, err
 }
 
 // parseDuration parses a positive Go duration like "24h" or "30m".

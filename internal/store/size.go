@@ -63,33 +63,31 @@ type sizeReader interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-// usedPages measures the live pages in bytes. In a transaction it counts what that has written.
-func usedPages(ctx context.Context, db sizeReader) (int64, error) {
-	var size int64
-	const q = `SELECT (page_count - freelist_count) * page_size
+// roomPages measures the pages in bytes: all of them, and those that hold data. In a transaction it counts what
+// that has written.
+func roomPages(ctx context.Context, db sizeReader) (all, used int64, err error) {
+	const q = `SELECT page_count * page_size, (page_count - freelist_count) * page_size
 		FROM pragma_page_count, pragma_freelist_count, pragma_page_size`
-	if err := db.QueryRowContext(ctx, q).Scan(&size); err != nil {
-		return 0, fmt.Errorf("read used room pages: %w", err)
+	if err := db.QueryRowContext(ctx, q).Scan(&all, &used); err != nil {
+		return 0, 0, fmt.Errorf("read used room pages: %w", err)
 	}
-	return size, nil
+	return all, used, nil
 }
 
 // loadSize measures live pages (including those visible only in WAL mode) and
 // the WAL file itself. Unlike TotalSize this excludes free pages and the shared
 // memory index. The caller holds r.mu or has not yet published the room.
 func (st *Store) loadSize(ctx context.Context, r *roomDB, roomID string, db sizeReader) error {
-	size, err := usedPages(ctx, db)
+	all, size, err := roomPages(ctx, db)
 	if err != nil {
 		return err
 	}
-	var wal int64
-	info, err := os.Stat(st.roomPath(roomID) + "-wal")
-	if err == nil {
-		wal = info.Size()
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("stat room WAL: %w", err)
+	wal, err := sizeOf(st.roomPath(roomID) + "-wal")
+	if err != nil {
+		return err
 	}
 	r.sizeBytes, r.walBytes = size+wal, wal
+	st.measureRoom(roomID, all)
 	return nil
 }
 
@@ -120,6 +118,7 @@ func (st *Store) reclaimWAL(ctx context.Context, r *roomDB, roomID string, n int
 func (st *Store) emptyWAL(ctx context.Context, r *roomDB, roomID string) {
 	if _, err := r.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
 		st.log.Warn("empty the WAL of a room", "room", roomID, "err", err)
+		st.measureRoom(roomID, -1)
 		return
 	}
 	st.refreshSize(ctx, r, roomID)
@@ -166,7 +165,7 @@ func (st *Store) checkUsedPages(ctx context.Context, tx *sql.Tx) error {
 	if maxBytes <= 0 {
 		return nil
 	}
-	used, err := usedPages(ctx, tx)
+	_, used, err := roomPages(ctx, tx)
 	if err != nil {
 		return err
 	}
@@ -182,51 +181,40 @@ func (st *Store) checkUsedPages(ctx context.Context, tx *sql.Tx) error {
 func (st *Store) refreshSize(ctx context.Context, r *roomDB, roomID string) {
 	if err := st.loadSize(ctx, r, roomID, r.db); err != nil {
 		r.sizeBytes = 0
+		st.measureRoom(roomID, -1)
 		st.log.Warn("refresh room size", "room", roomID, "err", err)
 	}
 }
 
 // TotalSize returns the bytes used by Kanished's data: every *.db, *.db-wal and *.db-shm file in
-// <dataDir>/rooms plus <dataDir>/instance.db* when present. It opens no database. A file removed
-// while the folder is read (a burn) is skipped.
+// <dataDir>/rooms plus <dataDir>/instance.db* when present. A room that is open counts with the size that its file
+// has when the WAL is moved into it. It opens no database and looks at every file; UsedSize is the quick way
+// afterwards.
 func (st *Store) TotalSize(ctx context.Context) (int64, error) {
-	var total int64
-	add := func(dir string, match func(name string) bool) error {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			return fmt.Errorf("read %s: %w", filepath.Base(dir), err)
+	dir := filepath.Join(st.dataDir, "rooms")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, fmt.Errorf("read rooms: %w", err)
+	}
+	// The known ones too: a room can be gone without a word to the store.
+	paths := map[string]bool{}
+	for _, p := range st.files.paths() {
+		paths[p] = true
+	}
+	for _, e := range entries {
+		if name := besideDB(e.Name()); name != "" {
+			paths[filepath.Join(dir, name)] = true
 		}
-		for _, e := range entries {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if e.IsDir() || !match(e.Name()) {
-				continue
-			}
-			info, err := e.Info()
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			if err != nil {
-				return fmt.Errorf("stat data file: %w", err)
-			}
-			total += info.Size()
+	}
+	for p := range paths {
+		if err := ctx.Err(); err != nil {
+			return 0, err
 		}
-		return nil
+		if err := st.files.measure(p, -1); err != nil {
+			return 0, err
+		}
 	}
-	isDBFile := func(name string) bool {
-		return strings.HasSuffix(name, ".db") || strings.HasSuffix(name, ".db-wal") || strings.HasSuffix(name, ".db-shm")
-	}
-	if err := add(filepath.Join(st.dataDir, "rooms"), isDBFile); err != nil {
-		return 0, err
-	}
-	isInstance := func(name string) bool {
-		return name == "instance.db" || name == "instance.db-wal" || name == "instance.db-shm"
-	}
-	if err := add(st.dataDir, isInstance); err != nil {
-		return 0, err
-	}
-	return total, nil
+	return st.UsedSize()
 }
 
 // CountRooms returns the number of room files (<roomId>.db) in <dataDir>/rooms. Other files

@@ -955,14 +955,17 @@ func TestReplacedContentIsGone(t *testing.T) {
 }
 
 // TestReplacedContentAfterCrash: a server that stops between the change and emptying the WAL leaves
-// the old list in it; the next start removes it.
+// old lists in it and in the file; the next start removes them.
 func TestReplacedContentAfterCrash(t *testing.T) {
 	ctx, dir := t.Context(), t.TempDir()
 	in := openTestInstance(t, dir)
 	hash, rec := addRecord(t, in, MyBoards, day0)
-	// Without emptyWAL: the old and the new list are in the WAL only.
-	if _, err := in.db.ExecContext(ctx, `UPDATE my_boards SET list = 'bmV3' WHERE auth_hash = ?`, hash); err != nil {
-		t.Fatal(err)
+	// Without emptyWAL: the second list is in the WAL only, and the first one still in the file.
+	second := randomRecord(t, MyBoards, 5500)
+	for _, list := range []string{second.List, "bmV3"} {
+		if _, err := in.db.ExecContext(ctx, `UPDATE my_boards SET list = ? WHERE auth_hash = ?`, list, hash); err != nil {
+			t.Fatal(err)
+		}
 	}
 	crashed := t.TempDir()
 	for _, name := range []string{"instance.db", "instance.db-wal"} {
@@ -975,13 +978,17 @@ func TestReplacedContentAfterCrash(t *testing.T) {
 		}
 	}
 	old := fragments{}
-	old.add(rec.List)
-	if old.in(instanceBytes(t, crashed)) == 0 {
-		t.Fatal("the copy does not hold the old list, so this test shows nothing")
+	for _, r := range []Record{rec, second} {
+		one := fragments{}
+		one.add(r.List)
+		if one.in(instanceBytes(t, crashed)) == 0 {
+			t.Fatal("the copy does not hold the old lists, so this test shows nothing")
+		}
+		old.add(r.List)
 	}
 	in = openTestInstance(t, crashed)
 	if n := old.in(instanceBytes(t, crashed)); n != 0 {
-		t.Errorf("%d pieces of the old list after the next start", n)
+		t.Errorf("%d pieces of the old lists after the next start", n)
 	}
 	wantRecord(t, in, MyBoards, hash, day0, Record{List: "bmV3", Version: 1})
 }

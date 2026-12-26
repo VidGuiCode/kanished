@@ -916,8 +916,8 @@ func TestAppendEventShared(t *testing.T) {
 	if err != nil || seq != 1 || ts != s.nowMillis() || existed {
 		t.Fatalf("new event = %d, %d, %v, %v", seq, ts, existed, err)
 	}
-	if now, err := s.storage.Get(t.Context()); err != nil || now != cached+int64(len(blob)) {
-		t.Errorf("counted storage grew by %d, %v; want %d", now-cached, err, len(blob))
+	if now, err := s.storage.Get(t.Context()); err != nil || now < cached+int64(len(blob)) || now > cached+growthOf(1, int64(len(blob))) {
+		t.Errorf("counted storage grew by %d, %v; want at least %d", now-cached, err, len(blob))
 	}
 	retry := func(what string) {
 		t.Helper()

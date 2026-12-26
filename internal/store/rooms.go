@@ -88,6 +88,7 @@ func (st *Store) CreateRoom(ctx context.Context, roomID string, hashes map[Role]
 	r, err := st.acquire(ctx, roomID)
 	if err != nil {
 		st.log.Warn("open the new room", "room", roomID, "err", err)
+		st.measureRoom(roomID, 0)
 		return nil
 	}
 	r.memAct.CompareAndSwap(0, now)

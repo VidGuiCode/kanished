@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/VidGuiCode/kanished/internal/config"
 	"github.com/VidGuiCode/kanished/internal/crypto"
 	"github.com/VidGuiCode/kanished/internal/httpx"
 	"github.com/VidGuiCode/kanished/internal/metrics"
@@ -170,7 +171,7 @@ func (s *Server) writeStoreError(w http.ResponseWriter, err error) {
 		s.writeStorageFull(w, storageFullMessage)
 	case errors.Is(err, store.ErrRoomFull):
 		s.metrics.Refused(metrics.LimitRoomSize)
-		httpx.WriteError(w, http.StatusInsufficientStorage, "room_full", "This room has reached its size limit ("+formatMB(s.cfg.MaxRoomSize)+" MB). No more changes can be saved.")
+		httpx.WriteError(w, http.StatusInsufficientStorage, "room_full", "This room has reached its size limit ("+config.FormatSize(s.cfg.MaxRoomSize)+"). No more changes can be saved.")
 	case errors.Is(err, store.ErrClosed):
 		httpx.WriteError(w, http.StatusServiceUnavailable, "storage_unavailable", "storage is unavailable")
 	default:

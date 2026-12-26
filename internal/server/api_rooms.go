@@ -142,15 +142,16 @@ func (s *Server) createRoomCapped(w http.ResponseWriter, r *http.Request, hashes
 			fmt.Sprintf("This server has reached its limit of %d rooms. Try again later or ask the server's operator.", s.cfg.MaxRooms))
 		return "", false
 	}
-	used, err := s.storage.Get(r.Context())
+	release, err := s.storage.Reserve(r.Context(), s.cfg.MaxTotalStorage, roomGrowth)
+	if errors.Is(err, store.ErrStorageFull) {
+		s.writeStorageFull(w, storageFullCreateMessage)
+		return "", false
+	}
 	if err != nil {
 		s.writeStoreError(w, err)
 		return "", false
 	}
-	if used >= s.cfg.MaxTotalStorage {
-		s.writeStorageFull(w, storageFullCreateMessage)
-		return "", false
-	}
+	defer release()
 	roomID, err := crypto.NewID(16)
 	if err != nil {
 		s.log.Error("generate room id", "error", err)
@@ -342,5 +343,3 @@ func dailyWait(retry time.Duration) string {
 	}
 	return fmt.Sprintf("%d %s", n, unit)
 }
-
-func formatMB(bytes int64) string { return fmt.Sprint(max(1, bytes/(1<<20))) }

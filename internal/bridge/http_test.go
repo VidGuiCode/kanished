@@ -188,6 +188,18 @@ func TestBackoffCap(t *testing.T) {
 	if d := a.backoff(40); d != maxBackoff {
 		t.Errorf("backoff(40) = %v, want %v", d, maxBackoff)
 	}
+	// A random part, so that the bridges that lost the server do not all come back at the same moment.
+	waits := map[time.Duration]bool{}
+	for range 50 {
+		d := a.backoff(0)
+		if d < 4*time.Second || d >= 6*time.Second {
+			t.Fatalf("backoff(0) = %v, want 4 s to 6 s", d)
+		}
+		waits[d] = true
+	}
+	if len(waits) < 2 {
+		t.Error("backoff(0) is the same 50 times")
+	}
 }
 
 func TestNetworkErrorRetried(t *testing.T) {

@@ -251,18 +251,20 @@ func TestBatchLargest(t *testing.T) {
 	if len(body) < batchBodyLimit*49/50 || len(body) > batchBodyLimit {
 		t.Fatalf("the body has %d bytes", len(body))
 	}
-	before, err := s.storage.Get(t.Context())
+	size, err := s.storage.Get(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for range 2 { // the second one adds nothing
+	least := size + int64(len(evs)*len(blob))
+	for i := range 2 { // the second one adds nothing
 		if res := batchResults(t, postBatch(t, s, roomID, bearer(secrets[store.RoleEdit]), body)); res[62].Seq != 63 {
 			t.Errorf("last result %+v", res[62])
 		}
 		after, err := s.storage.Get(t.Context())
-		if want := before + int64(len(evs)*len(blob)); err != nil || after != want {
-			t.Errorf("cached total size %d, %v; want %d", after, err, want)
+		if err != nil || after < least || i == 1 && after != size {
+			t.Errorf("total size %d after %d, %v; want at least %d and no growth by a retry", after, size, err, least)
 		}
+		size = after
 	}
 	if used := s.snapshotBodies.budget.Used() + s.apiBodies.budget.Used(); used != 0 {
 		t.Errorf("%d bytes of memory are still taken", used)
@@ -289,14 +291,14 @@ func TestBatchDecodeMemory(t *testing.T) {
 
 func TestBatchRoomFull(t *testing.T) {
 	cfg := config.Default()
-	cfg.MaxRoomSize = 100 << 10
+	cfg.MaxRoomSize = config.MinRoomSize
 	s, _ := configuredServer(t, cfg)
 	roomID, secrets := newTestRoom(t, s)
 	edit := bearer(secrets[store.RoleEdit])
 	// Too large together, not one by one.
 	evs := testEvents(t, roomID, maxBatchEvents)
 	for i := range evs {
-		evs[i].Blob += strings.Repeat("A", 4*50)
+		evs[i].Blob += strings.Repeat("A", 4*150)
 	}
 	if status, code, _ := errorBody(t, postBatch(t, s, roomID, edit, batchBody(evs...))); status != 507 || code != "room_full" {
 		t.Errorf("%d %s, want 507 room_full", status, code)

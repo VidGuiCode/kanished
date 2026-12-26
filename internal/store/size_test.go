@@ -68,10 +68,20 @@ func TestStoreTotalSizeAndCount(t *testing.T) {
 	if err != nil || n != 2 {
 		t.Errorf("CountRooms = %d, %v; want 2", n, err)
 	}
-	want := sumFiles(t, rooms, a+".db", a+".db-wal", a+".db-shm", b+".db", b+".db-wal", b+".db-shm", "short.db")
+	files := func() int64 {
+		return sumFiles(t, rooms, a+".db", a+".db-wal", a+".db-shm", b+".db", b+".db-wal", b+".db-shm", "short.db")
+	}
+	// The event is still in the WAL only. The room file will grow by it too, and that counts already.
+	want := files() + 2*4096
 	size, err = st.TotalSize(ctx)
 	if err != nil || size != want {
 		t.Errorf("TotalSize = %d, %v; want %d", size, err, want)
+	}
+	st.closeIdle(time.Now().Add(time.Hour), time.Minute)
+	want = files()
+	size, err = st.TotalSize(ctx)
+	if err != nil || size != want {
+		t.Errorf("closed rooms: TotalSize = %d, %v; want %d", size, err, want)
 	}
 	if size < 10_000 {
 		t.Errorf("TotalSize = %d, want at least the 10 000-byte event", size)

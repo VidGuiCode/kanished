@@ -354,15 +354,12 @@ func (s *Server) createRecord(w http.ResponseWriter, r *http.Request, rt recordR
 			}
 		}()
 	}
-	used, err := s.storage.Get(r.Context())
+	release, err := s.storage.Reserve(r.Context(), s.cfg.MaxTotalStorage, growthOf(1, int64(len(rec.List)+len(rec.Wrapped)+len(rec.Mine))))
 	if err != nil {
 		s.writeStoreError(w, err)
 		return
 	}
-	if used >= s.cfg.MaxTotalStorage {
-		s.writeStorageFull(w, storageFullMessage)
-		return
-	}
+	defer release()
 	s.clockTrusted() // the new record can take the place of an expired one
 	err = s.instance.CreateRecord(r.Context(), rt.kind, authHash, rec, s.nowMillis())
 	if errors.Is(err, store.ErrRecordLimit) {
@@ -375,7 +372,6 @@ func (s *Server) createRecord(w http.ResponseWriter, r *http.Request, rt recordR
 		return
 	}
 	created = true
-	s.storage.Add(int64(len(rec.List) + len(rec.Wrapped) + len(rec.Mine)))
 	httpx.WriteJSON(w, http.StatusCreated, versionResponse{Version: 1})
 }
 

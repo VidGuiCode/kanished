@@ -200,15 +200,15 @@ one address.
 | `KANISHED_MAX_ROOMS` | 500 | a server full of rooms |
 | `KANISHED_ROOMS_PER_IP_PER_DAY` | 10 | one address that makes room after room |
 | `KANISHED_UNUSED_ROOM_TTL` | 24h | rooms that nobody uses |
-| `KANISHED_MAX_ROOM_SIZE` | 50MB | one room that fills the disk |
-| `KANISHED_MAX_TOTAL_STORAGE` | 5GB | all rooms together filling the disk |
+| `KANISHED_MAX_ROOM_SIZE` | 50MB, at least 128KB | one room that fills the disk |
+| `KANISHED_MAX_TOTAL_STORAGE` | 5GB, at least 8MB | all rooms together filling the disk. Requests at the same time can pass it by one of them at most |
 | `KANISHED_MAX_TOKENS_PER_ROOM` | 20 | piles of API tokens |
 | `KANISHED_MAX_RECORDS` | 1000 | AI connections and personal lists, 1000 of each |
 | `KANISHED_MAX_CARDS_PER_ROOM` | 1000 | very large boards; only the app and the AI tools can check this |
-| `KANISHED_MAX_COLUMNS_PER_BOARD` | 20 | the same |
+| `KANISHED_MAX_COLUMNS_PER_BOARD` | 20, at least 3 | the same |
 | `KANISHED_RATE_LIMIT` | 60/min per address | new rooms, AI connections and personal lists, wrong links and tokens, the sign-in page for AI apps |
-| `KANISHED_RATE_LIMIT_LINK` | 600/min per link and room | floods through one link |
-| `KANISHED_RATE_LIMIT_ADDRESS` | 600/min per address | floods from one network |
+| `KANISHED_RATE_LIMIT_LINK` | 600/min per link and room, at least 5 requests | floods through one link |
+| `KANISHED_RATE_LIMIT_ADDRESS` | 600/min per address, at least 5 requests | floods from one network |
 | `KANISHED_RATE_LIMIT_PRESENCE` | 120/min per link and room | floods of "who is online" |
 | `KANISHED_RATE_LIMIT_TOKEN` | 300/min per API token or AI connection | AI agents that run wild |
 | `KANISHED_CREATE_PASSWORD` | off | strangers who make rooms at all |

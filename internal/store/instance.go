@@ -356,9 +356,8 @@ func (in *Instance) CreateRecord(ctx context.Context, kind RecordKind, authHash 
 	// An expired record that is not deleted yet makes way for a new one with a value of its own. The
 	// others only do not count: they wait for DeleteExpired, which does not trust a clock at once.
 	// While the clock is in doubt it stays, and its values are in use.
-	replaced := false
 	if !in.doubt.Load() {
-		if replaced, err = deleteExpiredTwin(ctx, tx, kind, authHash, rec, today); err != nil {
+		if err := deleteExpiredTwin(ctx, tx, kind, authHash, rec, today); err != nil {
 			return err
 		}
 	}
@@ -397,9 +396,7 @@ func (in *Instance) CreateRecord(ctx context.Context, kind RecordKind, authHash 
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit: %w", err)
 	}
-	if replaced {
-		in.emptyWAL(ctx)
-	}
+	in.emptyWAL(ctx) // also without a replaced record: the space of the new one counts from now on, not later
 	if !in.nearLimit(n) && in.nearLimit(n+1) {
 		in.warnLimit(kind, n+1)
 	}
@@ -420,22 +417,17 @@ func validRecord(kind RecordKind, rec Record) bool {
 }
 
 // deleteExpiredTwin deletes expired records that have a value of the new record rec.
-func deleteExpiredTwin(ctx context.Context, tx *sql.Tx, kind RecordKind, authHash string, rec Record, today int64) (deleted bool, err error) {
+func deleteExpiredTwin(ctx context.Context, tx *sql.Tx, kind RecordKind, authHash string, rec Record, today int64) error {
 	life := recordLife[kind]
 	same, args := `auth_hash = ?`, []any{today - life.keep, authHash}
 	if kind == AIConnections {
 		same += ` OR connection_id = ? OR token_hash = ?`
 		args = append(args, rec.ConnectionID, rec.TokenHash)
 	}
-	res, err := tx.ExecContext(ctx, `DELETE FROM `+string(kind)+` WHERE `+life.day+` <= ? AND (`+same+`)`, args...)
-	if err != nil {
-		return false, fmt.Errorf("delete expired record: %w", err)
+	if _, err := tx.ExecContext(ctx, `DELETE FROM `+string(kind)+` WHERE `+life.day+` <= ? AND (`+same+`)`, args...); err != nil {
+		return fmt.Errorf("delete expired record: %w", err)
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, fmt.Errorf("delete expired record: %w", err)
-	}
-	return n > 0, nil
+	return nil
 }
 
 // CheckRecord reports whether authHash opens a record: nil, ErrRecordNotFound (ErrRecordExpired) or, for a

@@ -80,11 +80,10 @@ func TestCreateRoomCaps(t *testing.T) {
 		}
 	})
 	t.Run("total storage", func(t *testing.T) {
-		s, clock := newCapServer(t, 500, 1) // 1 byte: the first room fills it
+		s, _ := newCapServer(t, 500, 1) // 1 byte: the first room fills it
 		if code, _, msg := postRoom(t, s); code != 201 {
 			t.Fatalf("first room: %d %s", code, msg)
 		}
-		clock.add(storageCacheTTL) // the cached 0 bytes expire
 		code, errCode, msg := postRoom(t, s)
 		if code != 507 || errCode != "storage_full" || msg != storageFullCreateMessage {
 			t.Errorf("second room: %d %s %q, want 507 storage_full %q", code, errCode, msg, storageFullCreateMessage)
@@ -260,9 +259,8 @@ func TestDiskFullIs507(t *testing.T) {
 	}
 }
 
-// TestStorageCheckUsesCache: an accepted event bumps the cached total size, so the cap holds
-// between two measurements of the data folder.
-func TestStorageCheckUsesCache(t *testing.T) {
+// TestStorageCheckCountsAtOnce: an accepted event counts at once, not only when the data folder is read again.
+func TestStorageCheckCountsAtOnce(t *testing.T) {
 	s, _ := newCapServer(t, 500, config.Default().MaxTotalStorage)
 	roomID, secrets := newTestRoom(t, s)
 	edit := bearer(secrets[store.RoleEdit])
@@ -278,7 +276,7 @@ func TestStorageCheckUsesCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	if after <= before {
-		t.Errorf("cached size %d → %d: an accepted event must bump it", before, after)
+		t.Errorf("size %d → %d: an accepted event must count", before, after)
 	}
 }
 

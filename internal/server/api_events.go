@@ -354,17 +354,22 @@ func (s *Server) appendEvent(ctx context.Context, roomID string, cred store.Cred
 // (store.ErrStorageFull: the total storage limit is reached or the disk is full; store.ErrRoomFull: the
 // room is at its own limit).
 func (s *Server) appendEvents(ctx context.Context, roomID string, cred store.Credential, evs []store.NewEvent) (results []store.AppendResult, err error) {
-	used, err := s.storage.Get(ctx)
-	if err != nil {
-		return nil, err
+	var size int64
+	for _, ev := range evs {
+		size += int64(len(ev.Blob))
 	}
-	if used >= s.cfg.MaxTotalStorage {
+	release, err := s.storage.Reserve(ctx, s.cfg.MaxTotalStorage, growthOf(len(evs), size))
+	if errors.Is(err, store.ErrStorageFull) {
 		if results, err = s.storedBefore(ctx, roomID, cred, evs); err != nil {
 			return nil, err
 		}
 		s.touch(ctx, roomID)
 		return results, nil
 	}
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	err = s.hub.WithRoomLock(roomID, func() error {
 		var err error
 		if results, err = s.writer.AppendEvents(ctx, roomID, cred, evs, s.nowMillis()); err != nil {
@@ -377,14 +382,11 @@ func (s *Server) appendEvents(ctx context.Context, roomID string, cred store.Cre
 		return nil, err
 	}
 	s.touch(ctx, roomID)
-	var added int64
-	for i, res := range results {
+	for _, res := range results {
 		if !res.Existed {
-			added += int64(len(evs[i].Blob))
 			s.metrics.Events.Inc()
 		}
 	}
-	s.storage.Add(added)
 	return results, nil
 }
 
@@ -552,12 +554,8 @@ func (s *Server) handlePutSnapshot(w http.ResponseWriter, r *http.Request) {
 // ahead of the log). Never refused for the total size: a snapshot lets the server drop old events
 // (P3-15); a full disk is still an error.
 func (s *Server) storeSnapshot(ctx context.Context, roomID string, cred store.Credential, upToSeq int64, blob string) error {
-	stored, err := s.writer.PutSnapshot(ctx, roomID, cred, upToSeq, blob, s.formatVersion, s.nowMillis())
-	if err != nil {
+	if _, err := s.writer.PutSnapshot(ctx, roomID, cred, upToSeq, blob, s.formatVersion, s.nowMillis()); err != nil {
 		return err
-	}
-	if stored { // a repeat of the newest snapshot adds no data
-		s.storage.Add(int64(len(blob)))
 	}
 	s.touch(ctx, roomID)
 	return nil

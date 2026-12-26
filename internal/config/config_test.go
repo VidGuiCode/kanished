@@ -103,10 +103,10 @@ func TestLoadSizes(t *testing.T) {
 		{"50MB", 50 * 1024 * 1024},
 		{"512kb", 512 * 1024},
 		{"1GB", 1024 * 1024 * 1024},
-		{"100B", 100},
-		{"100b", 100},
+		{"200000B", 200_000},
+		{"200000b", 200_000},
 		{"2gb", 2 * 1024 * 1024 * 1024},
-		{"1024", 1024},
+		{"131072", 128 * 1024}, // the smallest one
 		{"9223372036854775807B", math.MaxInt64},
 	}
 	for _, c := range cases {
@@ -119,6 +119,50 @@ func TestLoadSizes(t *testing.T) {
 				t.Errorf("MaxRoomSize = %d, want %d", cfg.MaxRoomSize, c.want)
 			}
 		})
+	}
+}
+
+// TestLoadTooSmall: a limit into which no new board fits is refused, and the message names the smallest value.
+func TestLoadTooSmall(t *testing.T) {
+	const size = `: must be at least %s, because a new board needs that much, got %q`
+	const rate = `: must allow at least 5 requests, like "5/min", because a new board needs so many, got %[2]q`
+	for _, c := range []struct{ name, format, least, below string }{
+		{"KANISHED_MAX_ROOM_SIZE", size, "128KB", "131071"},
+		{"KANISHED_MAX_ROOM_SIZE", size, "128KB", "32KB"},
+		{"KANISHED_MAX_TOTAL_STORAGE", size, "8MB", "8388607B"},
+		{"KANISHED_RATE_LIMIT_LINK", rate, "5/min", "4/min"},
+		{"KANISHED_RATE_LIMIT_ADDRESS", rate, "5/hour", "4/sec"},
+		{"KANISHED_MAX_COLUMNS_PER_BOARD", `: must be at least %s, because a new board has so many columns, got %q`, "3", "2"},
+	} {
+		if _, err := Load(envMap(map[string]string{c.name: c.least})); err != nil {
+			t.Errorf("%s=%s: %v", c.name, c.least, err)
+		}
+		_, err := Load(envMap(map[string]string{c.name: c.below}))
+		if want := c.name + fmt.Sprintf(c.format, c.least, c.below); err == nil || err.Error() != want {
+			t.Errorf("%s=%s: %v, want %s", c.name, c.below, err, want)
+		}
+	}
+}
+
+func TestFormatSize(t *testing.T) {
+	for in, want := range map[int64]string{
+		32 << 10:              "32 KB",
+		1536 << 10:            "1.5 MB",
+		5 << 18:               "1.25 MB",
+		1100 << 10:            "1100 KB",
+		50 << 20:              "50 MB",
+		1000 << 20:            "1000 MB",
+		5 << 30:               "5 GB",
+		1<<20 - 1:             "1048575 bytes",
+		100_001:               "100001 bytes",
+		512:                   "512 bytes",
+		1<<30 + 1:             "1073741825 bytes",
+		math.MaxInt64:         "9223372036854775807 bytes",
+		math.MaxInt64 &^ 1023: "9007199254740991 KB",
+	} {
+		if got := FormatSize(in); got != want {
+			t.Errorf("%d: %q, want %q", in, got, want)
+		}
 	}
 }
 
@@ -169,6 +213,7 @@ func TestLoadInvalid(t *testing.T) {
 		{"invalid CIDR", map[string]string{"KANISHED_TRUSTED_PROXIES": "10.0.0.0/99"}},
 		{"invalid IP", map[string]string{"KANISHED_TRUSTED_PROXIES": "not-an-ip"}},
 		{"mapped CIDR shorter than /96", map[string]string{"KANISHED_TRUSTED_PROXIES": "::ffff:0.0.0.0/90"}},
+		{"invalid link rate", map[string]string{"KANISHED_RATE_LIMIT_LINK": "0/min"}},
 		{"invalid log level", map[string]string{"KANISHED_LOG_LEVEL": "shout"}},
 	}
 	for _, c := range cases {
@@ -183,6 +228,23 @@ func TestLoadInvalid(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestSizeExamples: the message about a wrong size names values that every size setting takes.
+func TestSizeExamples(t *testing.T) {
+	for _, name := range []string{"KANISHED_MAX_ROOM_SIZE", "KANISHED_MAX_TOTAL_STORAGE"} {
+		for _, bad := range []string{"lots", "0MB"} {
+			_, err := Load(envMap(map[string]string{name: bad}))
+			if want := name + `: must be a size like "50MB" or "1GB", got "` + bad + `"`; err == nil || err.Error() != want {
+				t.Errorf("%v, want %s", err, want)
+			}
+		}
+		for _, good := range []string{"50MB", "1GB"} {
+			if _, err := Load(envMap(map[string]string{name: good})); err != nil {
+				t.Error(err)
+			}
+		}
 	}
 }
 

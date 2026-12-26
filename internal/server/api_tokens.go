@@ -133,15 +133,12 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Like a new event, a new token needs space on the server; the store checks the room's own limit.
-	used, err := s.storage.Get(r.Context())
+	release, err := s.storage.Reserve(r.Context(), s.cfg.MaxTotalStorage, growthOf(1, int64(len(req.NameBlob))))
 	if err != nil {
 		s.writeStoreError(w, err)
 		return
 	}
-	if used >= s.cfg.MaxTotalStorage {
-		s.writeStorageFull(w, storageFullMessage)
-		return
-	}
+	defer release()
 	s.clockTrusted() // a new token ends the old web tokens for good
 	tokenID, err := s.st.CreateToken(r.Context(), roomID, cred, store.NewToken{
 		SecretHash:           req.SecretHash,
@@ -164,7 +161,6 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 		s.writeStoreError(w, err)
 		return
 	}
-	s.storage.Add(int64(len(req.NameBlob)))
 	s.touch(r.Context(), roomID)
 	if req.Kind == "web" {
 		s.publishRoomInfo(r.Context(), roomID)

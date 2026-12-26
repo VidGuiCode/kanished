@@ -67,7 +67,7 @@ type Server struct {
 	steadySince    time.Time                                        // the start, or when the clock was set last
 	clockStep      func(from, to time.Time) time.Duration           // clockStep; tests set another
 	lifecycle      *room.Lifecycle                                  // the inactivity timer, and the only way to delete a room
-	storage        *storageCache                                    // cached total size of the data folder (P3-15)
+	storage        *storageCache                                    // total size of the data folder and its limit (P3-15)
 	createMu       sync.Mutex                                       // serialises the limit checks and the creation of rooms and records (P3-15)
 	records        *recordLimits                                    // new sealed records and replaced codes per day
 	codes          *codeStore                                       // consents that wait for their AI app (oauth_codes.go)
@@ -169,7 +169,7 @@ func New(cfg config.Config, log *slog.Logger, webFS fs.FS, st *store.Store) *Ser
 		lists:    limits.NewLimiter(listBoardsRate, limits.DefaultMaxKeys, func() time.Time { return s.now() }),
 		trusted:  cfg.TrustedProxies,
 	}
-	s.storage = newStorageCache(storageCacheTTL, func() time.Time { return s.now() }, st.TotalSize)
+	s.storage = newStorageCache(storageCacheTTL, func() time.Time { return s.now() }, st.TotalSize, st.UsedSize, st.EmptyWALs)
 	mux := http.NewServeMux()
 	s.api = newAPIRoutes(mux)
 	s.api.HandleFunc("GET /healthz", s.handleHealthz)

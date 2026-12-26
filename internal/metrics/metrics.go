@@ -113,7 +113,7 @@ func (r *Registry) WriteText(ctx context.Context, w io.Writer, g GaugeFuncs) err
 	}
 
 	gauge("kanished_rooms", "Rooms on this server.", func() (int64, error) { return g.Rooms(ctx) })
-	gauge("kanished_storage_bytes", "Size of all data files, measured at most every 10 seconds.",
+	gauge("kanished_storage_bytes", "Size of all data files.",
 		func() (int64, error) { return g.StorageBytes(ctx) })
 	number("kanished_open_streams", "Open live streams.", g.OpenStreams())
 

@@ -325,13 +325,21 @@ func TestMetricsUnreadable(t *testing.T) {
 	if err := os.Rename(filepath.Join(s.cfg.DataDir, "rooms"), filepath.Join(s.cfg.DataDir, "away")); err != nil {
 		t.Fatal(err)
 	}
+	// A scraper that gave up says nothing about the data, and leaves the warning of the hour to the others.
+	const warning = "metrics: a number cannot be read"
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	s.metricsServer().Handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", metricsPath, nil).WithContext(gone))
+	if strings.Contains(log.String(), warning) {
+		t.Errorf("a scrape that was given up is in the log: %s", log.String())
+	}
 	for range 3 {
 		text := scrape(t, s)
 		if !strings.Contains(text, "\n# error reading kanished_rooms\n") || strings.Contains(text, "\nkanished_rooms ") || !strings.Contains(text, "\nkanished_events_total 0\n") {
 			t.Fatalf("metrics:\n%s", text)
 		}
 	}
-	if n := strings.Count(log.String(), "metrics: a number cannot be read"); n != 1 {
+	if n := strings.Count(log.String(), warning); n != 1 {
 		t.Errorf("%d lines in the log, want 1: %s", n, log.String())
 	}
 }
@@ -476,7 +484,7 @@ func TestMetricsUnreadBody(t *testing.T) {
 		s.storage = newStorageCache(storageCacheTTL, s.now, func(context.Context) (int64, error) {
 			reading <- struct{}{}
 			return 0, nil
-		})
+		}, nil, nil)
 	})
 	send := func(method string) func() {
 		c := rawRequest(t, addr, method+" /metrics HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\n")
@@ -561,7 +569,7 @@ func TestMetricsShutdownWaits(t *testing.T) {
 			reading <- conn != nil && conn.since.Load() == 0
 			<-finish
 			return 4711, nil
-		})
+		}, nil, nil)
 	})
 	got := make(chan string, 1)
 	go func() {

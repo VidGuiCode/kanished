@@ -118,6 +118,7 @@ type Store struct {
 	doubt       atomic.Bool                      // the clock may be wrong (DoubtClock)
 	dataDir     string
 	log         *slog.Logger
+	files       fileSizes // what every room takes
 
 	mu      sync.Mutex
 	rooms   map[string]*roomDB
@@ -341,12 +342,17 @@ func openRoomFile(ctx context.Context, dsn string) (*sql.DB, error) {
 }
 
 // release drops a reference taken by acquire. The last one of a deleted room removes its files.
-func (st *Store) release(r *roomDB) {
+func (st *Store) release(r *roomDB) { st.letGo(r, true) }
+
+// letGo is release for a reference that can also be no use of the room: that does not keep it open longer.
+func (st *Store) letGo(r *roomDB, used bool) {
 	st.mu.Lock()
 	if r.refs > 0 {
 		r.refs--
 	}
-	r.lastUsed = time.Now()
+	if used {
+		r.lastUsed = time.Now()
+	}
 	if r.refs == 0 && r.unused != nil {
 		close(r.unused)
 		r.unused = nil

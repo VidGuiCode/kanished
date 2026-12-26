@@ -209,16 +209,16 @@ not understand; `docker compose logs kanished` then says which one.
 | `KANISHED_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
 | `KANISHED_MAX_ROOMS` | `500` | Rooms on this server |
 | `KANISHED_ROOMS_PER_IP_PER_DAY` | `10` | New rooms from one address in 24 hours |
-| `KANISHED_MAX_ROOM_SIZE` | `50MB` | Size of one room |
-| `KANISHED_MAX_TOTAL_STORAGE` | `5GB` | Size of all data |
+| `KANISHED_MAX_ROOM_SIZE` | `50MB` | Size of one room, at least `128KB` |
+| `KANISHED_MAX_TOTAL_STORAGE` | `5GB` | Size of all data, at least `8MB`. When it is reached, boards can be read but not changed, until there is space again: delete a room or set a higher limit |
 | `KANISHED_MAX_CARDS_PER_ROOM` | `1000` | Cards on a board; the app and the AI tools keep to it |
-| `KANISHED_MAX_COLUMNS_PER_BOARD` | `20` | Columns on a board; the same |
+| `KANISHED_MAX_COLUMNS_PER_BOARD` | `20` | Columns on a board, at least `3`; the same |
 | `KANISHED_MAX_TOKENS_PER_ROOM` | `20` | API tokens of one room |
 | `KANISHED_MAX_RECORDS` | `1000` | AI connections on this server, and as many personal lists of boards |
 | `KANISHED_UNUSED_ROOM_TTL` | `24h` | A new room that nobody used is deleted this long after it was last opened |
 | `KANISHED_RATE_LIMIT` | `60/min` | For each address: creating rooms, wrong links and tokens, the page where AI apps sign in |
-| `KANISHED_RATE_LIMIT_LINK` | `600/min` | For each link and room: all work on the board |
-| `KANISHED_RATE_LIMIT_ADDRESS` | `600/min` | For each address: all use of links |
+| `KANISHED_RATE_LIMIT_LINK` | `600/min` | For each link and room: all work on the board. At least 5 requests, like `5/min` |
+| `KANISHED_RATE_LIMIT_ADDRESS` | `600/min` | For each address: all use of links. At least 5 requests |
 | `KANISHED_RATE_LIMIT_PRESENCE` | `120/min` | For each link and room: who is online |
 | `KANISHED_RATE_LIMIT_TOKEN` | `300/min` | For each API token and each AI connection |
 | `KANISHED_ADDR` | `:8080` | Where the server listens, in the container |

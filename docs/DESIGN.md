@@ -214,16 +214,16 @@ server. All are environment variables in `docker-compose.yml`.
 |---|---|---|
 | `KANISHED_MAX_ROOMS` | 500 | Rooms created until the server is full |
 | `KANISHED_ROOMS_PER_IP_PER_DAY` | 10 | One person or bot spamming new rooms |
-| `KANISHED_MAX_ROOM_SIZE` | 50MB | One room filling the disk |
-| `KANISHED_MAX_TOTAL_STORAGE` | 5GB | All rooms together filling the VPS |
+| `KANISHED_MAX_ROOM_SIZE` | 50MB, at least 128KB | One room filling the disk |
+| `KANISHED_MAX_TOTAL_STORAGE` | 5GB, at least 8MB | All rooms together filling the VPS |
 | `KANISHED_MAX_CARDS_PER_ROOM` | 1000 | Very large boards (enforced by the app) |
-| `KANISHED_MAX_COLUMNS_PER_BOARD` | 20 | Same (enforced by the app) |
+| `KANISHED_MAX_COLUMNS_PER_BOARD` | 20, at least 3 | Same (enforced by the app) |
 | `KANISHED_MAX_TOKENS_PER_ROOM` | 20 | API token spam |
 | `KANISHED_MAX_RECORDS` | 1000 of each kind | AI connections and personal lists filling the server. New ones are also limited to 10 a day per address and 5 a day per board (lists made with a view link are counted on their own, also 5 a day), and new codes for a list to 20 a day per address |
 | `KANISHED_UNUSED_ROOM_TTL` | 24h | Rooms created and never used: they are deleted this long after they were last opened |
 | `KANISHED_RATE_LIMIT` | 60/min per address | Strict budget for creating rooms, AI connections and personal lists, the page where AI apps sign in, and failed authentication (wrong links, wrong tokens) |
-| `KANISHED_RATE_LIMIT_LINK` | 600/min per link and room | Edits from people sharing a link |
-| `KANISHED_RATE_LIMIT_ADDRESS` | 600/min per address | Floods from one network. AI apps that register or ask where to sign in have a second budget of this size |
+| `KANISHED_RATE_LIMIT_LINK` | 600/min per link and room, at least 5 requests | Edits from people sharing a link |
+| `KANISHED_RATE_LIMIT_ADDRESS` | 600/min per address, at least 5 requests | Floods from one network. AI apps that register or ask where to sign in have a second budget of this size |
 | `KANISHED_RATE_LIMIT_PRESENCE` | 120/min per link and room | Presence floods |
 | `KANISHED_RATE_LIMIT_TOKEN` | 300/min per API token, the same per AI connection, and again for renewing the tokens of its sign-in | AI agent floods |
 | `KANISHED_CREATE_PASSWORD` | empty (off) | Optional lock if the server is ever spammed |
@@ -265,6 +265,14 @@ size of their answers (DECISIONS.md D-030).
   a card from a column. The app (browser and bridge) enforces card and column limits. The server
   enforces what it can see: room count, room size, total storage, token count, request rates.
   Room size is the hard stop behind the app limits.
+- **Smallest values:** a new board has to fit. The server does not start with a room size, a total storage, a number of
+  columns or a rate for links or addresses that is too small for one, and its message names the smallest value.
+- **Total storage** is what the data files take on the disk, including the working files that SQLite keeps beside an
+  open room (up to about 4 MB each until a few minutes after the last use). New rooms, changes, API tokens, AI
+  connections and personal lists stop at the limit, and together they can pass it by one request at most. Still
+  allowed: snapshots, which let the server drop old changes, and what takes access away or moves it (new links,
+  revoked tokens, new codes). The space of a deleted room is free at once. Working files alone do not fill a server:
+  before it refuses something, it moves what they hold into the rooms and takes their space back.
 - **Unused room:** a room with no event after creation besides the initial setup.
 - When a limit is hit, the server answers with a clear error (HTTP 429 for rates, 507 for
   storage, 403 for room count), and the app shows it in plain words.

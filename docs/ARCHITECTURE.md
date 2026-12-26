@@ -191,7 +191,9 @@ func (st *Store) ListRooms(ctx context.Context) ([]RoomMeta, error) // RoomTimer
 func (st *Store) RoomTimer(ctx context.Context, roomID string) (RoomMeta, error) // only ID, CreatedAt, LastActivityAt, InactivityDays and LastSeq
 func (st *Store) SetInactivity(ctx context.Context, roomID string, by Credential, days int, now int64) error // 7, 30, 90 or 180, else ErrBadInactivity; owner link only
 func (st *Store) EventByID(ctx context.Context, roomID string, by Credential, eventID string, now int64) (seq, ts int64, found bool, err error) // idempotent retry when storage is full (P3-15)
-func (st *Store) TotalSize(ctx context.Context) (int64, error) // bytes of rooms/*.db, *.db-wal, *.db-shm and instance.db*; opens no database (P3-15)
+func (st *Store) TotalSize(ctx context.Context) (int64, error) // bytes of rooms/*.db, *.db-wal, *.db-shm and instance.db*; an open room counts with what its WAL will add to its file; opens no database (P3-15)
+func (st *Store) UsedSize() (int64, error) // the same without a look at every room: each change of a room measures its files at once (filesizes.go, P5-FIX-03)
+func (st *Store) EmptyWALs(ctx context.Context, most int64) // moves the WAL of open rooms into their files until UsedSize is at most most; nothing when all are not enough (P5-FIX-03)
 func (st *Store) CountRooms(ctx context.Context) (int, error)  // number of rooms/<roomId>.db files (P3-15)
 func (st *Store) Close() error
 var ErrRoomNotFound, ErrUnauthorized, ErrForbidden, ErrConflict, ErrRoomFull, ErrStorageFull, ErrTokenNotFound, ErrTokenKind, ErrTokenLimit, ErrBadInactivity, ErrFilesRemain error
@@ -199,7 +201,9 @@ var ErrRoomNotFound, ErrUnauthorized, ErrForbidden, ErrConflict, ErrRoomFull, Er
 // and ENOSPC to it (mapDiskFull); the transaction is rolled back and the room stays readable (P3-15). A room that
 // is not open is then opened with exclusive locking, which needs no -shm file (dsnFullDisk).
 // The server checks KANISHED_MAX_ROOMS and KANISHED_MAX_TOTAL_STORAGE before a creation (under one
-// mutex) and the total size before a new event or API token, through a 10 s cache of TotalSize (storagecache.go).
+// mutex) and the total size before a new event, API token or record: storageCache.Reserve (storagecache.go) takes UsedSize,
+// and TotalSize every 10 s. Near the limit it lets requests write one after the other, so they pass it by one at most, and
+// at the limit it calls EmptyWALs once before it refuses (P5-FIX-03).
 // instance.go — /data/instance.db, the sealed records of PROTOCOL.md §6.4–6.6 (P3-17). now is the server clock in ms.
 type RecordKind string // AIConnections, MyBoards
 type Record struct{ ConnectionID, TokenHash, Wrapped, Mine, List string; Version int64; LastUsedDay string } // MyBoards: List and Version only

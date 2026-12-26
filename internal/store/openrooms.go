@@ -112,6 +112,7 @@ func (st *Store) closeRoom(e idleRoom) {
 	if err := e.r.db.Close(); err != nil {
 		st.log.Warn("close idle room", "room", e.id, "err", err)
 	}
+	st.measureRoom(e.id, 0) // the WAL is gone
 }
 
 // saveActivity writes the activity that closeRoom could not write. After an answer that the disk is still full
@@ -131,6 +132,7 @@ func (st *Store) saveActivity() {
 		st.takeOutLocked(id)
 		st.mu.Unlock()
 		err := mapDiskFull(writeActivity(st.roomPath(id), at))
+		st.measureRoom(id, 0)
 		if err == nil {
 			st.mu.Lock()
 			delete(st.unsaved, id)
@@ -186,6 +188,7 @@ func (st *Store) finishDelete(roomID string, evenInUse bool) bool {
 		r.mu.Unlock()
 	}
 	gone := st.removeFiles(roomID, st.roomPath(roomID))
+	st.measureRoom(roomID, 0)
 	syncDir(filepath.Join(st.dataDir, "rooms"))
 	st.mu.Lock()
 	defer st.mu.Unlock()

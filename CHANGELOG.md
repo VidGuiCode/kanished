@@ -258,6 +258,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The join page is one calm column that says what Kanished is, your last name in this browser is filled in there and on the start page, and a board that opens slowly says so in the middle of the window (P3-FIX-11).
 
 ### Fixed
+- `KANISHED_MAX_TOTAL_STORAGE` holds at once: the server counts the files of a room as they are after every change, not only when it reads the data folder again, and changes to several rooms at the same time can pass the limit by one change at most. The space of a burned or expired room is free at once (P5-FIX-03)
+- Kanished does not start with a `KANISHED_MAX_ROOM_SIZE` below 128KB or a `KANISHED_MAX_TOTAL_STORAGE` below 8MB, and says why. A new board did not fit into less, and the failed try used up one of the rooms (P5-FIX-03)
+- Boards with little content no longer fill a server with a small `KANISHED_MAX_TOTAL_STORAGE` by the working files beside them: the server takes that space back before it refuses a change (P5-FIX-03)
+- Kanished does not start with a `KANISHED_RATE_LIMIT_LINK` or `KANISHED_RATE_LIMIT_ADDRESS` of fewer than 5 requests, which a new board needs. With fewer than 3 it could never be opened, and it used up one of the rooms (P5-FIX-03)
+- Kanished does not start with a `KANISHED_MAX_COLUMNS_PER_BOARD` below 3, the number of columns of a new board (P5-FIX-03)
+- The message of a full room names its exact size limit, such as 128 KB or 1.5 MB, instead of whole megabytes (P5-FIX-03)
 - After a change of what an AI app may do, "Saved" stays for its two seconds, also when the list is read again at that moment (P5-FIX-02)
 - The bridge in the Docker image (`docker run … kanished mcp`) reaches a server on https: the image now has the list of certificate authorities (P5-04)
 - The move to a fresh room never deletes a new room in which somebody works already. When the old room or the new one is burned by somebody else meanwhile, it never ends without the newest changes: the page finishes the copy or makes another one, also after a lost connection (P4-09c).
