@@ -20,7 +20,7 @@ export interface CardSectionContext {
 // buildSectionContext assembles the context of one card's sections; null when the card vanished.
 export function buildSectionContext(session: RoomSession, cardId: string): CardSectionContext | null {
   const card = session.state.cards[cardId];
-  if (card === undefined) return null;
+  if (!card) return null;
   return {
     session,
     state: session.state,
@@ -48,7 +48,7 @@ export function cardSection(name: string): HTMLElement | null {
 // Assign, Edit labels, Add blocker. Without a button the section stays as it is.
 export function withAction(section: HTMLElement, action: HTMLElement | null): HTMLElement {
   const heading = section.querySelector("h3");
-  if (action === null || heading === null) return section;
+  if (!action || !heading) return section;
   const head = h("div", "card-section-head");
   heading.replaceWith(head);
   head.append(heading, action);

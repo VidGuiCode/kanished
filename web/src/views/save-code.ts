@@ -118,7 +118,7 @@ function codeBox(code: string, o: { name?: "old" | "new"; qr: boolean; main: boo
   ways.push(download);
 
   const Credential = window.PasswordCredential;
-  if (Credential !== undefined) {
+  if (Credential) {
     ways.push(button("Save in password manager", "", () => {
       const id = `My boards ${day} ${now.toTimeString().slice(0, 5)}${mark}`;
       const store = async (): Promise<void> => void (await navigator.credentials.store(new Credential({ id, password: code })));
@@ -131,7 +131,7 @@ function codeBox(code: string, o: { name?: "old" | "new"; qr: boolean; main: boo
     }));
   }
   return {
-    el: h("div", mark === "" ? {} : { role: "group", "aria-label": title }, mark && h("h3", {}, title), groups, spoken, h("div", "share-actions", ...ways), note, qr.box),
+    el: h("div", mark ? { role: "group", "aria-label": title } : {}, mark && h("h3", {}, title), groups, spoken, h("div", "share-actions", ...ways), note, qr.box),
     calm: () => copy.classList.remove("share-copy"),
   };
 }
@@ -186,7 +186,7 @@ export function openSaveCode(o: { intro?: string; onClosed?(): void } = {}): voi
     if (working || !d.isOpen()) return;
     const s = codeState();
     const code = shownCode();
-    if (shown !== null && (s.state !== "on" || s.id !== shown.id)) {
+    if (shown && (s.state !== "on" || s.id !== shown.id)) {
       stop();
       tell(whyGone(s));
     } else if (s.state === "on" && code !== null) {
@@ -196,8 +196,8 @@ export function openSaveCode(o: { intro?: string; onClosed?(): void } = {}): voi
       const why = s.problem?.message ?? "";
       if (told === `pending ${why}`) return;
       told = `pending ${why}`;
-      d.fill(again, h("p", { role: "status" }, why === "" ? CODE_SAVING : NOT_READY), why === "" ? null : h("p", "state-error-inline", why), actions(button("Close", "dialog-cancel", close), again));
-      if (why !== "") announceAlert(why);
+      d.fill(again, h("p", { role: "status" }, why ? NOT_READY : CODE_SAVING), why ? h("p", "state-error-inline", why) : null, actions(button("Close", "dialog-cancel", close), again));
+      if (why) announceAlert(why);
     } else {
       const { code: why = "", message = messageFor("code_not_saved") } = failed ?? s.problem ?? {};
       if (why === "code_only_here") tell(message, "Add them to my list", () => joinDeviceBoards(s), "Then everyone with your code can open them.");
@@ -217,8 +217,8 @@ export function openSaveCode(o: { intro?: string; onClosed?(): void } = {}): voi
         return r.ok ? createCode() : r;
       }),
     );
-    const parts = [h("p", "state-error-inline", message), hint === "" ? null : h("p", {}, hint)];
-    if (first === undefined) d.fill(cancel, ...parts, actions(cancel));
+    const parts = [h("p", "state-error-inline", message), hint ? h("p", {}, hint) : null];
+    if (!first) d.fill(cancel, ...parts, actions(cancel));
     else d.fill(go, ...parts, actions(cancel, go));
     announceAlert(message);
   }
@@ -236,7 +236,7 @@ export function openSaveCode(o: { intro?: string; onClosed?(): void } = {}): voi
 
   function show({ id, boards, onlyHere, saved, changing }: CodeState, code: string): void {
     // A new code that was not confirmed has come to its end, or another tab made one.
-    const news = shown === null ? "" : shown.code !== code ? NEW_WORKS : shown.changing && !changing ? OLD_WORKS : "";
+    const news = !shown ? "" : shown.code !== code ? NEW_WORKS : shown.changing && !changing ? OLD_WORKS : "";
     shown = { id, code, changing };
     const error = fieldError({ message: "" });
     const footer = actions();
@@ -391,7 +391,7 @@ export function openNewCode(o: { made?: NewCode; used?: "tried" | "saved"; onClo
     d.fill(first, first, box.el, warning(CODE_WARNING), others, error.el, actions(cancel, confirm));
   }
 
-  if (made !== undefined) {
+  if (made) {
     if (now() === "other") tell(NOT_THIS_ONE);
     else show(made);
     return;

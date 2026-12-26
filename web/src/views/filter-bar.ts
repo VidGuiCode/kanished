@@ -13,7 +13,7 @@ import type { CardFilter, CardSort } from "../model/filter";
 import type { BoardState, LabelColor } from "../model/types";
 import type { RoomSession } from "../room/session";
 import { announce } from "../ui/announce";
-import { clear, h, textButton } from "../ui/dom";
+import { clear, h, nextId, textButton } from "../ui/dom";
 import { openDrawer } from "../ui/drawer";
 import { captureFocus, focusOr, nothingFocused, restoreFocus } from "../ui/focus-keep";
 import { placeMenu, watchMenu } from "../ui/menu";
@@ -33,9 +33,6 @@ type Menu = { kind: string; label: string; field: Exclude<keyof CardFilter, "tex
 // One filter menu at a time, like ui/menu.ts. `rebuild` lets update(state) refresh an open
 // menu's member or label list without closing it.
 let open: { close: () => void; rebuild: () => void } | null = null;
-
-// id is used for the aria-controls of the bar's menu buttons.
-let barSeq = 0;
 
 // renderFilterBar renders the filter bar. onChange receives a fresh {filter, sort} on every
 // change; visibleCount feeds the "Showing N of M cards" status.
@@ -58,7 +55,7 @@ export function renderFilterBar(
   setSort: (sort: CardSort) => void;
   destroy: () => void;
 } {
-  const barId = `filter-bar-${String(++barSeq)}`;
+  const barId = nextId("filter-bar");
   let state = session.state;
   const filter = structuredClone(o.initial.filter); // changed in place; the board gets copies
   let sort: CardSort = o.initial.sort;
@@ -241,7 +238,7 @@ export function renderFilterBar(
   // keeps Tab inside, makes the board inert and closes the sheet with the page. The sheet is built
   // for each opening; opener gets the focus back.
   function openSheet(opener: HTMLElement): void {
-    if (!isPhoneLayout() || sheet !== null) return;
+    if (!isPhoneLayout() || sheet) return;
     const id = `${barId}-sheet`;
     const title = h("h2", { id: `${id}-title`, class: "filter-sheet-title" }, "Filters");
     const clearAll = textButton("Clear all", "filter-sheet-clear secondary-button", () => {
@@ -274,7 +271,7 @@ export function renderFilterBar(
       if (show.textContent !== text) show.textContent = text;
       // The status line of the bar is inert under the sheet, so the count is spoken here.
       const count = active ? showing() : "";
-      if (count !== "" && count !== counted) announce(count);
+      if (count && count !== counted) announce(count);
       counted = count;
     };
     // rebuild makes the chips again when a member or a label changed, and only then: a chip that is
@@ -316,7 +313,7 @@ export function renderFilterBar(
       close();
     };
     const close = (): void => {
-      if (sheet === null) return;
+      if (!sheet) return;
       sheet = null;
       stopKeys();
       closeDrawer();
@@ -333,7 +330,7 @@ export function renderFilterBar(
 
   function closeMenu(): void {
     const c = open;
-    if (c === null) return;
+    if (!c) return;
     open = null;
     c.close();
   }
@@ -354,7 +351,7 @@ export function renderFilterBar(
       const now = filter[field];
       const n = Array.isArray(now) ? now.length : Number(now !== "any");
       const b = buttons[i];
-      if (b !== undefined) b.textContent = n > 0 ? `${label} (${n})` : label;
+      if (b) b.textContent = n > 0 ? `${label} (${n})` : label;
       b?.classList.toggle("is-active", n > 0);
     });
     const count = activeFilterCount(filter);
@@ -374,7 +371,7 @@ export function renderFilterBar(
   function update(next: BoardState): void {
     state = next;
     refresh();
-    if (open !== null) open.rebuild();
+    if (open) open.rebuild();
     sheet?.rebuild();
   }
 

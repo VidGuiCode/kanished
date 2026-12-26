@@ -17,7 +17,7 @@ export function renderJoin(
   o: { roomName: string; initialName?: string; onJoin: (name: string) => Promise<SendResult> },
 ): void {
   root.replaceChildren();
-  const heading = h("h1", {}, o.roomName === "" ? "Join this room" : `Join “${o.roomName}”`);
+  const heading = h("h1", {}, o.roomName ? `Join “${o.roomName}”` : "Join this room");
   const { label, input, error, show } = textField("join-name", "Your name", {
     autocomplete: "nickname",
     maxlength: "80", // the code-point check below is the real limit
@@ -36,7 +36,7 @@ export function renderJoin(
   };
   const onSubmit = async (): Promise<void> => {
     const name = trimName(input.value);
-    if (name === "") return refuse("Enter your name.");
+    if (!name) return refuse("Enter your name.");
     if (codePoints(name) > MAX_NAME) return refuse("Use at most 40 characters.");
     show("");
     setBusy(true);

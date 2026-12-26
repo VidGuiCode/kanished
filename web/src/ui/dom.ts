@@ -51,10 +51,15 @@ export function h<K extends keyof HTMLElementTagNameMap>(
   return el;
 }
 
+let ids = 0;
+
+// nextId makes an id for an element that a label or a description points to. No two are the same.
+export const nextId = (name: string): string => `${name}-${++ids}`;
+
 // textButton creates a button with a text (or an icon). look: its classes, "" for the filled one. key: see
 // ui/focus-keep.ts. label: its name for a screen reader, where the text alone does not say enough.
 export function textButton(text: Child, look: string, click: EventListener, key?: string, label?: string): HTMLButtonElement {
-  return h("button", { class: look === "" ? null : look, "aria-label": label, "data-focus-key": key, on: { click } }, text);
+  return h("button", { class: look || null, "aria-label": label, "data-focus-key": key, on: { click } }, text);
 }
 
 // clear removes all children of el.

@@ -212,7 +212,7 @@ const isPayload = shape<Payload>({ v: oneOf(1), type: isStr, by: validMemberId, 
 // validatePayload checks a payload's shape and text limits without any state (PROTOCOL.md §4.3). Never throws.
 export function validatePayload(p: unknown): Validation {
   if (isObject(p) && (p.v !== 1 || !isStr(p.type) || !KNOWN_TYPES.has(p.type))) return { ok: false, reason: FUTURE };
-  if (!isPayload(p) || RULES[p.type]?.(p.data) !== true) return { ok: false, reason: "invalid" };
+  if (!isPayload(p) || !RULES[p.type]?.(p.data)) return { ok: false, reason: "invalid" };
   const { v, type, by, at, data } = p;
   return { ok: true, payload: { v, type, by, at, data } };
 }

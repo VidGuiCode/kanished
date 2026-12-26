@@ -101,7 +101,7 @@ export function codeState(): CodeState {
   try {
     const s = readCode();
     const state = useOf(s);
-    if (s === null || state === "off") return { ...nothing, state, problem: givenUp };
+    if (!s || state === "off") return { ...nothing, state, problem: givenUp };
     const isEnded = state === "ended";
     return {
       id: s.id,
@@ -166,11 +166,11 @@ export function sentCode(): string | null {
 export function boardKept(roomId: string): "yes" | "soon" | "no" {
   const s = orElse(null, readCode);
   const room = getRoom(roomId);
-  if (s?.code === undefined || !s.saved || room === null || room.host !== location.origin || s.only.includes(roomId)) return "no";
+  if (s?.code === undefined || !s.saved || !room || room.host !== location.origin || s.only.includes(roomId)) return "no";
   if (compareForCode(s.list, room) === "shared") return "yes";
   const noted = linkInUse(s.todo.boards.find((b) => b.r === roomId));
   const waits = (noted !== null && roleRank(noted.role) >= roleRank(room.role)) || missing(s.list, [room], s).length > 0;
-  return waits && problemNow() === null ? "soon" : "no";
+  return waits && !problemNow() ? "soon" : "no";
 }
 
 // isOnlyHere reports whether a board stays on this device while a code is in use. For a page with many
@@ -286,7 +286,7 @@ export function useNewCode({ id, old, code }: NewCode, api = new ApiClient()): P
 function mustBeOn(): CodeStore {
   const s = readCode();
   const use = useOf(s);
-  if (s === null || use === "off") throw new DeviceError("code_off");
+  if (!s || use === "off") throw new DeviceError("code_off");
   if (use !== "on") throw new DeviceError(use === "ended" ? "code_ended" : "code_pending");
   return s;
 }
@@ -296,7 +296,7 @@ function mustBeOn(): CodeStore {
 // with it.
 function mustUse(id: string): CodeStore {
   const s = readCode();
-  if (s === null || useOf(s) === "off") throw new DeviceError("code_off");
+  if (!s || useOf(s) === "off") throw new DeviceError("code_off");
   if (s.id !== id) throw new DeviceError("code_changed");
   return s;
 }
@@ -346,7 +346,7 @@ export function useCode(found: FoundList, { evenUnsent }: { evenUnsent: boolean 
     await oneAtATime("kanished.ai", "ai_busy", () => withCode(async () => {
       const now = readCode();
       if (now?.code === code) return;
-      if (now !== null && (now.id !== s?.id || (s.code === undefined && now.code !== undefined))) throw new DeviceError("code_changed");
+      if (now && (now.id !== s?.id || (s.code === undefined && now.code !== undefined))) throw new DeviceError("code_changed");
       const { list } = await openCode(api, code);
       const works = await askLinks(api, ownRooms().filter((r) => compareForCode(list, r) === "ask").map(ownLink));
       const inList = (roomId: string): MyBoard | undefined => list.boards.find((b) => b.r === roomId);
@@ -372,7 +372,7 @@ export function useCode(found: FoundList, { evenUnsent }: { evenUnsent: boolean 
         // which another device made before and has not sent yet gives way.
         const kept = ownRooms().filter((r) => isShared(list, r, works)).flatMap((room): MyBoard[] => {
           const link = linkInUse(inList(room.roomId));
-          return link === null ? [] : [{ ...pendingOf(room), l: { [link.role]: [link.at, link.secret] } }];
+          return link ? [{ ...pendingOf(room), l: { [link.role]: [link.at, link.secret] } }] : [];
         });
         mustBeSent(evenUnsent); // another tab can have changed something meanwhile
         left = leftOf(readCode());
@@ -408,7 +408,7 @@ export function copyBoards({ list }: FoundList, api = new ApiClient()): Promise<
       const better: DeviceRoom[] = [];
       for (const room of listRooms()) {
         const other = otherLink(list, room);
-        if (other !== null && (await isBetter(api, room, other.link))) better.push(room);
+        if (other && (await isBetter(api, room, other.link))) better.push(room);
       }
       return inStorage(() => {
         const s = readCode();
@@ -423,9 +423,9 @@ export function copyBoards({ list }: FoundList, api = new ApiClient()): Promise<
         }
         const here = new Set(listRooms().map((r) => r.roomId));
         const added = settleRooms(none, [], list, EMPTY, [], []).rooms.filter((r) => !here.has(r.roomId)).map(remind);
-        if (s !== null) changeCode((x) => (x.only = [...new Set([...x.only, ...added.map((r) => r.roomId)])]));
+        if (s) changeCode((x) => (x.only = [...new Set([...x.only, ...added.map((r) => r.roomId)])]));
         if (!changeRooms((rooms) => [...rooms, ...added])) {
-          if (s !== null) void quietly(() => changeCode((x) => (x.only = s.only)));
+          if (s) void quietly(() => changeCode((x) => (x.only = s.only)));
           throw new DeviceError("code_storage");
         }
         return { count: count + added.length };
@@ -509,7 +509,7 @@ async function beforeLeaving(evenUnsent: boolean, api: ApiClient): Promise<void>
 // mustBeSent throws code_unsent when something is not in the list of the code in use, unless evenUnsent.
 function mustBeSent(evenUnsent: boolean): void {
   const s = readCode();
-  if (!evenUnsent && s !== null && useOf(s) === "on" && countUnsent(s) > 0) throw new DeviceError("code_unsent");
+  if (!evenUnsent && s && useOf(s) === "on" && countUnsent(s) > 0) throw new DeviceError("code_unsent");
 }
 
 // beforeForgetting ends what goes with the list of the code in use, before this browser forgets the code: what
@@ -577,7 +577,7 @@ async function sync(api: ApiClient): Promise<unknown> {
     let { aiFull, waits } = await syncList(api);
     if (await finishForList(api)) ({ aiFull, waits } = await syncList(api));
     const why = waits ?? (aiFull ? new DeviceError("ai_full") : undefined);
-    if (why === undefined) problem = null;
+    if (!why) problem = null;
     else noteProblem(why);
     givenUp = null;
     return waits;

@@ -92,7 +92,7 @@ export type CodeUse = "off" | "on" | "pending" | "ended";
 export function useOf(store: CodeStore | null): CodeUse {
   if (store?.code !== undefined) return "on";
   if (store?.next !== undefined) return "pending";
-  return store?.ended === true ? "ended" : "off";
+  return store?.ended ? "ended" : "off";
 }
 
 // staysHere reports whether a room or an AI connection stays on this device while a code is in use. It
@@ -117,7 +117,7 @@ export function noteRoom(before: DeviceRoom | null, after: DeviceRoom | null, by
   } catch {
     return nothing;
   }
-  if (raw === null || store === null || useOf(store) === "off") return nothing;
+  if (raw === null || !store || useOf(store) === "off") return nothing;
   if ((after ?? before)?.host !== location.origin) return nothing;
   const old = raw;
   const next = noteInto(store, before, after, byLink);
@@ -140,13 +140,13 @@ export function noteRoom(before: DeviceRoom | null, after: DeviceRoom | null, by
 // isFoundBySync reports whether the next sync finds a change that is not noted by itself: a new room or a
 // link of a higher role, when missing would send it.
 function isFoundBySync(store: CodeStore, before: DeviceRoom | null, after: DeviceRoom | null): boolean {
-  if (after === null || (before !== null && ROLES.indexOf(after.role) >= ROLES.indexOf(before.role))) return false;
+  if (!after || (before && ROLES.indexOf(after.role) >= ROLES.indexOf(before.role))) return false;
   return missing(store.list, [after], store).length > 0;
 }
 
 // isSame reports whether nothing changed that the list has.
 function isSame(a: DeviceRoom | null, b: DeviceRoom | null): boolean {
-  if (a === null || b === null) return a === b;
+  if (!a || !b) return a === b;
   return a.link === b.link && a.name === b.name && a.joined === b.joined && a.memberId === b.memberId && a.memberName === b.memberName;
 }
 

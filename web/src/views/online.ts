@@ -66,7 +66,7 @@ export function watchPresence(session: RoomSession, o: { now: () => number }): P
       const member = getOwn(session.state.members, e.memberId);
       // The state's member name wins, then the encrypted presence name, then "Viewer" for a view
       // link that has no name (OQ-02).
-      const name = member !== undefined && member.name !== "" ? member.name : e.name !== "" ? e.name : "Viewer";
+      const name = member?.name || e.name || "Viewer";
       out.push({ memberId: e.memberId, name, self: e.self, member: member !== undefined });
     }
     return out;
@@ -80,7 +80,7 @@ export function watchPresence(session: RoomSession, o: { now: () => number }): P
     if (e.kind === "presence") {
       void (async () => {
         const payload = await session.readPresence(e.blob);
-        if (payload === null) return; // not for this room or malformed: ignored silently
+        if (!payload) return; // not for this room or malformed: ignored silently
         // The server says which link sent the message (PROTOCOL.md §7). Only a link that can edit
         // speaks for a member; from any other one the id and the name inside are a claim.
         const byMember = e.actor === "link:edit" || e.actor === "link:owner";

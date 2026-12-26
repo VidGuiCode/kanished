@@ -47,7 +47,7 @@ export function renderArchivedPanel(session: RoomSession, o: ArchivedPanelOpts):
 
       const needle = wellFormed(filterText).trim().toLowerCase();
       const ids = archivedCards(session.state).filter((id) => {
-        if (needle === "") return true;
+        if (!needle) return true;
         return session.state.cards[id]?.title.toLowerCase().includes(needle) === true;
       });
 
@@ -83,12 +83,12 @@ function renderRow(
 ): HTMLElement {
   const card = session.state.cards[cardId];
   const li = h("li", "archived-row");
-  if (card === undefined) return li;
+  if (!card) return li;
   const title = textButton(card.title, "archived-card", () => o.openCard(cardId), `archived:card:${cardId}`);
   const col = columnOf(session.state, card.columnId);
   li.append(title);
   li.append(
-    h("span", "archived-column", col !== undefined ? `was in “${col.title}”` : "was in a deleted column"),
+    h("span", "archived-column", col ? `was in “${col.title}”` : "was in a deleted column"),
   );
 
   if (editable) {
@@ -124,7 +124,7 @@ function renderRow(
 // that was answered with Cancel reports nothing. Undo after an archive uses it too (P2-FIX-34).
 export async function restoreCard(session: RoomSession, cardId: string, report: (message: string) => void | Promise<void>): Promise<void> {
   const card = session.state.cards[cardId];
-  if (card === undefined || !card.archived) return;
+  if (!card?.archived) return;
   if (!(await confirmRestore(session, card.columnId))) return;
   const res = await session.send(T_CARD_RESTORED, { cardId });
   await report(res.ok ? "" : res.message);

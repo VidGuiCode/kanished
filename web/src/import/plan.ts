@@ -79,13 +79,13 @@ export function planImport(state: BoardState, newId: () => string): ImportPlan {
   // addCard adds a card with all it holds and returns its new id: the next card stands after it.
   const addCard = (id: string, columnId: string | undefined, after: string | null, given?: string): string | null => {
     const card = getOwn(state.cards, id);
-    if (card === undefined || cards.has(id)) return after;
+    if (!card || cards.has(id)) return after;
     const cardId = given ?? newId();
     cards.set(id, cardId);
     const on = (type: string, data: PlannedEvent["data"]): void => add(type, { cardId, ...data });
     on(T_CARD_CREATED, { columnId, title: card.title, after });
     // On its own: a long description can fill an event to the last byte.
-    if (card.description !== "") on(T_CARD_UPDATED, { description: card.description });
+    if (card.description) on(T_CARD_UPDATED, { description: card.description });
     const fields = (["priority", "startDate", "dueDate"] as const).filter((key) => card[key] !== null && card[key] !== "none");
     if (fields.length > 0) on(T_CARD_UPDATED, Object.fromEntries(fields.map((key) => [key, card[key]])));
     for (const l of card.labels) if (labels.has(l)) on(T_CARD_LABELED, { labelId: labels.get(l) });

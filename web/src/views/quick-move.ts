@@ -32,7 +32,7 @@ export async function moveToColumn(session: RoomSession, cardId: string, columnI
   const title = columnOf(session.state, columnId)?.title ?? "";
   if (!(await mayMove(session, cardId, columnId, title))) return;
   const card = session.state.cards[cardId];
-  if (card === undefined || card.archived) {
+  if (!card || card.archived) {
     showRefusal("This card is no longer on the board.");
     return;
   }

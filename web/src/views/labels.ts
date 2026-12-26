@@ -63,7 +63,7 @@ export function renderLabelManager(session: RoomSession, o: { onClose: () => voi
           const now = (): Label | undefined => getOwn(session.state.labels, l.labelId);
           const rename = (): void => {
             const label = now();
-            if (label !== undefined) void renameLabel(session, l.labelId, label.name, refresh, error);
+            if (label) void renameLabel(session, l.labelId, label.name, refresh, error);
           };
           // "Colour" opens the same dots the new-label form has, under this row (P2-FIX-36). One
           // row's dots are open at a time; the entry closes them again.
@@ -77,7 +77,7 @@ export function renderLabelManager(session: RoomSession, o: { onClose: () => voi
           };
           const remove = (): void => {
             const label = now();
-            if (label === undefined) return;
+            if (!label) return;
             const count = cardsUsing(session, l.labelId);
             void confirmDialog({
               title: `Delete label “${label.name}”?`,
@@ -213,18 +213,18 @@ function newLabelForm(
   const submit = () => {
     const name = trimName(input.value);
     const refusal =
-      name === "" ? "Enter a name."
+      !name ? "Enter a name."
       : codePoints(name) > MAX_LABEL_NAME ? "Use at most 40 characters."
       : isLabelNameTaken(session.state, name) ? "A label with this name already exists."
       : "";
     err.show(refusal);
-    if (refusal !== "") {
+    if (refusal) {
       input.focus();
       return;
     }
     const labelId = newId(8);
     void session.send(T_LABEL_CREATED, { labelId, name, color: draft.color }).then(async (res) => {
-      if (res.ok && getOwn(session.state.cards, cardId) !== undefined) res = await session.send(T_CARD_LABELED, { cardId, labelId });
+      if (res.ok && getOwn(session.state.cards, cardId)) res = await session.send(T_CARD_LABELED, { cardId, labelId });
       report(res.ok ? "" : res.message); // offline or refused: one line above the body, the draft stays
       if (!res.ok) return;
       draft.name = "";

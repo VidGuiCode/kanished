@@ -4,7 +4,7 @@
 // held it, also in nodes that are out of the page already.
 import { announce } from "../ui/announce";
 import { copyText, showCopied } from "../ui/copy";
-import { h, textButton } from "../ui/dom";
+import { h, nextId, textButton } from "../ui/dom";
 import type { Child } from "../ui/dom";
 import type { Snippet } from "./snippets";
 
@@ -23,7 +23,7 @@ function copyButton(label: string, text: () => string, target: HTMLElement): { b
   // The visible word is "Copy" on every button; label says what it copies.
   const button = textButton("Copy", "token-copy secondary-button compact-button", () => {
     const value = text();
-    if (value === "") return;
+    if (!value) return;
     const copied = (): void => {
       if (!button.isConnected) return;
       note.textContent = "";
@@ -67,9 +67,6 @@ export function snippetParts({ title, steps = [], text, copyLabel }: Snippet): {
   };
 }
 
-// Each panel gets its own ids.
-let seq = 0;
-
 // renderTokenOnce builds the panel. address, when given, is a second field above the token: where an
 // AI app connects to. Each setup block is behind its title, the first one open.
 export function renderTokenOnce(o: {
@@ -81,7 +78,7 @@ export function renderTokenOnce(o: {
   onDone: () => void;
 }): TokenOnce {
   let { token } = o;
-  const heading = h(o.level ?? "h3", { id: `token-once-${++seq}`, class: "token-once-title", tabindex: "-1" }, "Copy your token now");
+  const heading = h(o.level ?? "h3", { id: nextId("token-once"), class: "token-once-title", tabindex: "-1" }, "Copy your token now");
 
   // valueField is a read-only field with its Copy button.
   function valueField(cls: string, name: string, copyLabel: string, value: () => string) {

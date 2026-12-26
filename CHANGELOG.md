@@ -160,7 +160,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MCP bridge: kanished mcp --token runs the board tools locally over stdio; the server never sees the room key (P3-06)
 
 ### Changed
-- The web app is about 7 KB smaller, and works as before. Menus and dialogs have a solid background (P4-FIX-01).
+- The web app is about 11 KB smaller, and works as before. Menus and dialogs have a solid background (P4-FIX-01, P4-FIX-01b).
 - The API tokens page is easier to follow: it asks which AI app you want to connect and then shows only the steps for that one, the simplest way first. claude.ai and ChatGPT need an address, Claude Code and Codex can sign in without a token too, and the private way over the bridge, where the server never reads the board, stands beside them. The page still says before anything is connected what the server can read (P3-FIX-10).
 - A connected AI app stands once on the API tokens page, with the day and time of connecting, and ends with "Disconnect" everywhere. A second connection of the same app gets a name of its own, and the sign-in page of a program on your computer says when an app of that name is on your list already (P3-FIX-10).
 - Clearer answers of the MCP tools: who can change a read-only token, what helps when a column is full, that a changed card or a blocker is archived, and what it means when `get_board` names no date, assignee or blocker for a card (P3-FIX-07).
@@ -249,6 +249,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The join page is one calm column that says what Kanished is, your last name in this browser is filled in there and on the start page, and a board that opens slowly says so in the middle of the window (P3-FIX-11).
 
 ### Fixed
+- “Show more” in Activity can be pressed again: it stood under the note at the end of the list (P4-FIX-01b).
 - A board that is being deleted is gone for every request at once and cannot be opened again; changes that were already on their way finish without an error before its files are removed (P4-10)
 - When a link is reset while somebody writes, the page "This link was replaced" puts the cursor into the text to copy and no longer on "Back to start", where the next space or Enter lost it. As long as such a text is there, "Back to start", "Remove from this device", the Back button and closing the tab ask first (P3-FIX-13)
 - "You are offline" goes away in an open card, in Labels and the other panels, in "Rename room", in the top bar and in a message at the bottom when the connection is back, and a screen reader no longer finds it there either (P3-FIX-13)

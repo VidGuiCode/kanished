@@ -140,7 +140,7 @@ export async function shareLinks(o: {
   const { roomId, host, key, linkVersions } = o;
   const linkOf = (secret: Uint8Array): string => formatLink({ host, roomId, key, secret });
   if (o.role !== "owner") return [{ role: o.role, link: linkOf(o.secret) }];
-  if (linkVersions === undefined) throw new Error("no link versions");
+  if (!linkVersions) throw new Error("no link versions");
   return Promise.all(LINK_ROLES.map(async (role) => {
     const v = linkVersions[role];
     return { role, link: v < 1 ? null : linkOf(await deriveLinkSecret(o.secret, role, v)) };
@@ -187,12 +187,12 @@ class LinkResets {
   // came after Share was closed was never shown, so it stays for this dialog.
   open(api: ApiClient, view: ShareView): void {
     this.#api = api;
-    if (this.view !== null) this.notice = null;
+    if (this.view) this.notice = null;
     this.view = view;
     this.checked = "waiting";
     for (const role of LINK_ROLES) {
       const run = this.runs[role];
-      if (run === undefined || run.sending) continue;
+      if (!run || run.sending) continue;
       if (run.shown === "here") run.shown = "before";
       if (run.shown === "before" && (run.settled || (!run.mayBeStored && !run.conflict))) delete this.runs[role];
     }
@@ -210,7 +210,7 @@ class LinkResets {
   }
 
   sending(): boolean {
-    return LINK_ROLES.some((role) => this.runs[role]?.sending === true);
+    return LINK_ROLES.some((role) => this.runs[role]?.sending);
   }
 
   // refresh reads the stored link versions from the server into the session, which keeps them for the
@@ -219,7 +219,7 @@ class LinkResets {
   async refresh(): Promise<void> {
     const n = ++this.#asked;
     const { linkVersions } = await this.#api.getRoom(this.#session.roomId);
-    if (linkVersions === undefined) return;
+    if (!linkVersions) return;
     this.checked = "yes";
     if (n <= this.#answered) return;
     this.#answered = n;
@@ -282,7 +282,7 @@ class LinkResets {
       this.#fail(run, err);
     }
     // Versions that became known while the reset waited are used now.
-    if (this.view?.idle() !== true || this.sending()) return;
+    if (!this.view?.idle() || this.sending()) return;
     await this.settle(true);
     await this.view?.update();
   }
@@ -323,7 +323,7 @@ class LinkResets {
     const over: { role: LinkRole; run: ResetRun }[] = [];
     for (const role of LINK_ROLES) {
       const run = this.runs[role];
-      if (run === undefined || run.sending || run.settled || this.version(role) <= run.linkVersion) continue;
+      if (!run || run.sending || run.settled || this.version(role) <= run.linkVersion) continue;
       if (run.conflict && keepConflicts) continue;
       over.push({ role, run });
       if (this.#isStored(role, run)) {
@@ -385,7 +385,7 @@ class LinkResets {
       await this.revoke([...run.tokens, ...(late ?? [])], late !== null);
       return;
     }
-    if (late === null) {
+    if (!late) {
       if (!run.tokensRead) return;
       this.notice = { look: "state-error-inline", text: TOKENS_NOT_CHECKED };
       this.view?.patch();
@@ -417,7 +417,7 @@ class LinkResets {
     this.#revoking = true;
     this.revokeError = null;
     this.view?.patch();
-    for (let token = this.#toRevoke[0]; token !== undefined; token = this.#toRevoke[0]) {
+    for (let token = this.#toRevoke[0]; token; token = this.#toRevoke[0]) {
       try {
         await this.#api.revokeToken(this.#session.roomId, token.tokenId);
       } catch (err) {
@@ -448,7 +448,7 @@ const linkResets = new WeakMap<RoomSession, LinkResets>();
 
 function resetsOf(session: RoomSession, api: ApiClient): LinkResets {
   let resets = linkResets.get(session);
-  if (resets === undefined) {
+  if (!resets) {
     resets = new LinkResets(session, api);
     linkResets.set(session, resets);
   }
@@ -513,7 +513,7 @@ export async function openShareDialog(
       asking = null;
       held = false;
     }
-    if (run !== null) {
+    if (run) {
       await resets.send(role, run);
       return;
     }
@@ -529,7 +529,7 @@ export async function openShareDialog(
   // or an earlier reset of this link whose answer got lost turned out to be stored.
   async function askRow(role: LinkRole): Promise<ResetRun | null> {
     const failed = resets.runs[role];
-    if (failed !== undefined) failed.shown = "before";
+    if (failed) failed.shown = "before";
     let versionRead = true;
     try {
       await resets.refresh();
@@ -635,7 +635,7 @@ export async function openShareDialog(
       const run = resets.runs[role];
       const button = row.querySelector<HTMLButtonElement>(".share-reset");
       const status = row.querySelector<HTMLElement>(".share-reset-status");
-      if (button === null || status === null) continue;
+      if (!button || !status) continue;
       const sending = run?.sending === true;
       button.disabled = sending || asking !== null;
       button.textContent = sending ? "Resetting…" : "Reset link";
@@ -643,7 +643,7 @@ export async function openShareDialog(
       for (const el of row.querySelectorAll<HTMLButtonElement>(".share-actions button")) el.disabled = sending;
       patchStatus(status, role, run);
       const retry = status.querySelector<HTMLButtonElement>(".retry-button");
-      if (retry !== null) retry.disabled = asking !== null;
+      if (retry) retry.disabled = asking !== null;
     }
     patchCheckLine();
     patchTokens();
@@ -652,15 +652,15 @@ export async function openShareDialog(
   // patchStatus shows a failed reset in its row: the plain-words message plus Try again, or Reload
   // when another device already reset that link.
   function patchStatus(status: HTMLElement, role: LinkRole, run: ResetRun | undefined): void {
-    const text = run === undefined || run.error === null ? "" : errorText(run.error);
-    if (text !== "" && run?.shown === "no" && body.isConnected) run.shown = "here";
-    const label = run?.conflict === true ? "Reload" : "Try again";
-    if (status.textContent === (text === "" ? "" : text + label)) return;
+    const text = !run || run.error === null ? "" : errorText(run.error);
+    if (text && run?.shown === "no" && body.isConnected) run.shown = "here";
+    const label = run?.conflict ? "Reload" : "Try again";
+    if (status.textContent === (text ? text + label : "")) return;
     clear(status);
-    if (text === "") return;
+    if (!text) return;
     const action = textButton(label, "retry-button", () => {
       const now = resets.runs[role];
-      if (now !== undefined && !now.sending) void (now.conflict ? resets.reload(role, now) : resets.send(role, now));
+      if (now && !now.sending) void (now.conflict ? resets.reload(role, now) : resets.send(role, now));
     }, `share:${role}:retry`);
     status.append(inlineError(text), action);
   }
@@ -670,9 +670,9 @@ export async function openShareDialog(
     const first = body.querySelector(".share-row");
     const line = body.querySelector(".share-check");
     const text = session.role !== "owner" || resets.checked === "yes" ? "" : resets.checked === "no" ? LINKS_NOT_CHECKED : LINKS_CHECKING;
-    if (first === null || (line?.textContent ?? "") === text) return;
+    if (!first || (line?.textContent ?? "") === text) return;
     line?.remove();
-    if (text === "") return;
+    if (!text) return;
     first.before(h("p", resets.checked === "no" ? "hint share-check share-unchecked" : "hint share-check", text));
   }
 
@@ -682,12 +682,12 @@ export async function openShareDialog(
     const { revokeError: error, notice } = resets;
     const parts = [
       ...(error === null ? [] : [inlineError(error), textButton("Try again", "retry-button", () => void resets.revokeRest())]),
-      ...(notice === null ? [] : [h("span", notice.look, notice.text)]),
-      ...(notice?.left === undefined ? [] : [textButton("Revoke these", "share-revoke-left danger-button compact-button", () => {
+      ...(notice ? [h("span", notice.look, notice.text)] : []),
+      ...(notice?.left ? [textButton("Revoke these", "share-revoke-left danger-button compact-button", () => {
         const left = resets.notice?.left;
         resets.notice = null;
-        if (left !== undefined) void resets.revoke(left.tokens, left.complete);
-      })]),
+        if (left) void resets.revoke(left.tokens, left.complete);
+      })] : []),
     ];
     if (revokeBox.textContent !== parts.map((part) => part.textContent).join("")) revokeBox.replaceChildren(...parts);
   }
@@ -722,7 +722,7 @@ export async function openShareDialog(
     shown = key;
     // Somebody else's reset can rebuild the rows under a press: the focus stays on the same control of the same
     // link. The first rows take it from Close.
-    const focus = body.querySelector(".share-row") === null ? null : captureFocus(body);
+    const focus = body.querySelector(".share-row") ? captureFocus(body) : null;
     clear(body);
     body.append(h("p", {}, "Anyone with a link can open this room. Send it only to people you trust."));
     for (const l of built) body.append(shareRow(l, justReset.has(l.role)));
@@ -753,7 +753,7 @@ export async function openShareDialog(
     if (view === resets.view && resets.checked === "waiting") resets.checked = "no";
   };
   const check = resets.refresh().then(unanswered, unanswered);
-  if (session.info.linkVersions === undefined) await check;
+  if (!session.info.linkVersions) await check;
   else await Promise.race([check, new Promise((resolve) => setTimeout(resolve, CHECK_GRACE_MS))]);
   if (!body.isConnected) return;
   const late = resets.checked === "waiting";
@@ -803,12 +803,12 @@ export async function openShareDialog(
     const now = (): string | Promise<string> => (session.role === "owner" ? toHandOut(role) : link);
     const say = (text: string): void => {
       const note = part(role, "share-copy-note");
-      if (note !== null) note.textContent = text;
+      if (note) note.textContent = text;
     };
     const copy = textButton("Copy", "share-copy", () => {
       const copied = (): void => {
         const button = part(role, "share-copy");
-        if (button === null) return;
+        if (!button) return;
         if (button !== copy) button.focus();
         showCopied(button, "Copy");
         say("");

@@ -45,7 +45,7 @@ export function renderLabelsSection(ctx: CardSectionContext): HTMLElement {
   const chips = h("div", "label-chips");
   for (const id of ctx.card.labels) {
     const l = ctx.state.labels[id];
-    if (l !== undefined) chips.append(renderLabelChip(l));
+    if (l) chips.append(renderLabelChip(l));
   }
   if (ctx.card.labels.length === 0) body.push(h("p", "hint", "No labels."));
   body.push(chips);

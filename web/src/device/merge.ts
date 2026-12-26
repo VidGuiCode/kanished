@@ -98,7 +98,7 @@ function mergeAi(a: MyAi, b: MyAi): MyAi {
     n: larger(a.n, b.n),
     u: larger(a.u, b.u),
     at: Math.max(a.at, b.at),
-    ...(a.off === true || b.off === true ? { off: true as const } : {}),
+    ...(a.off || b.off ? { off: true as const } : {}),
     ...mergeUnknown(a, b, AI_FIELDS),
   };
 }

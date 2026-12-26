@@ -23,7 +23,7 @@ export function blockers(
   cardId: string,
 ): Array<{ cardId: string; active: boolean }> {
   const card = getOwn(state.cards, cardId);
-  if (card === undefined) return [];
+  if (!card) return [];
   return card.blockedBy.map((id) => ({ cardId: id, active: blockerActive(state, id) }));
 }
 
@@ -33,7 +33,7 @@ export function blocking(state: BoardState, cardId: string): string[] {
   for (const col of state.columns) {
     for (const id of col.cards) {
       const c = getOwn(state.cards, id);
-      if (c !== undefined && c.blockedBy.includes(cardId)) out.push(id);
+      if (c?.blockedBy.includes(cardId)) out.push(id);
     }
   }
   return out;

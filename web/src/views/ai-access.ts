@@ -36,7 +36,7 @@ import { codePoints, trimName } from "../model/validate";
 import type { RoomSession } from "../room/session";
 import { announce, announceAlert } from "../ui/announce";
 import { confirmDialog } from "../ui/dialog";
-import { clear, h, textButton } from "../ui/dom";
+import { clear, h, nextId, textButton } from "../ui/dom";
 import { fieldError } from "../ui/field-error";
 import { captureFocus, nothingFocused, restoreFocus } from "../ui/focus-keep";
 import { onEnter, onEscape } from "../ui/keys";
@@ -83,8 +83,6 @@ export interface AiAccessView {
   close(): void;
 }
 
-let viewSeq = 0;
-
 // renderAiAccess builds the part. onStep says when a step (the form or a token) wants the page for
 // itself; onChanged says that tokens of this board may have changed, onRead that an app was read (appTokens); onCode
 // opens the page of the personal code. local makes a token for the bridge. api is a testing seam.
@@ -93,7 +91,7 @@ export function renderAiAccess(
   o: { onStep: (active: boolean) => void; onChanged: () => void; onRead?: () => void; onCode?: () => void; local: HTMLElement; api?: ApiClient },
 ): AiAccessView {
   const api = o.api ?? new Client();
-  const id = `ai-${++viewSeq}`;
+  const id = nextId("ai");
   let closed = false;
   let making = false; // a token is being made: one at a time, because its panel is the only place it shows
   let givenUp = false;
@@ -121,7 +119,7 @@ export function renderAiAccess(
   // showStep puts one step in the place of the connected apps; null brings them back.
   function showStep(step: HTMLElement | null): void {
     clear(stepSlot);
-    if (step !== null) stepSlot.append(step);
+    if (step) stepSlot.append(step);
     home.hidden = step !== null;
     tradeOff.hidden = once !== null; // it was read before; now only the token counts
     o.onStep(step !== null);
@@ -188,7 +186,7 @@ export function renderAiAccess(
         name.disabled = on;
       },
       check: () => {
-        if (typed() !== "" && codePoints(typed()) <= MAX_MEMBER_NAME) return true;
+        if (typed() && codePoints(typed()) <= MAX_MEMBER_NAME) return true;
         nameErr.show(AI_NAME_ERROR);
         name.focus();
         return false;
@@ -240,7 +238,7 @@ export function renderAiAccess(
 
   function appCard(first: AiApp): Card {
     const appId = first.id;
-    const name = first.name === "" ? "AI app" : first.name;
+    const name = first.name || "AI app";
     const { address } = first; // an app that signed in gets a new token only by signing in again
     const heading = h("h4", { id: `${id}-app-${appId}`, class: "ai-app-name" }, name);
     // The time tells two connections of the same app apart.
@@ -248,13 +246,13 @@ export function renderAiAccess(
     const used = h("p", "ai-app-used", connected);
     const host = askerOf(address)?.at ?? "an app";
     // Whether the sign-in was finished is known only after the app was read.
-    const from = address === "" ? null : h("p", "ai-app-line", host);
+    const from = address ? h("p", "ai-app-line", host) : null;
     const body = h("div", "ai-app-body", renderLoading("Loading the boards…"));
     const problem = h("p", "ai-app-problem");
     const renew = textButton("New token", "ai-new-token secondary-button compact-button", () => {
       const question = { title: `Make a new token for “${name}”?`, message: "The old token stops working at once. You then give the new one to the AI app.", confirmLabel: "Make a new token", danger: true };
       void act(renew, "Making…", question, async () => {
-        if (making || once !== null) return; // another app was faster while the question was open
+        if (making || once) return; // another app was faster while the question was open
         setMaking(true);
         const result = await newAiAppToken(appId, api);
         setMaking(false);
@@ -277,7 +275,7 @@ export function renderAiAccess(
         o.onChanged();
         renderList();
         if (!result.ok) fail(result);
-        else if (!result.later) announce(result.gone === true ? `${name} is removed from this browser.` : `${name} is disconnected.`);
+        else if (!result.later) announce(result.gone ? `${name} is removed from this browser.` : `${name} is disconnected.`);
       });
     }, undefined, `Disconnect ${name}`);
     const card = h("li", { class: "ai-app", "aria-labelledby": heading.id }, h("div", "ai-app-head", heading, used), from, body, problem, h("div", "ai-actions", renew, end));
@@ -381,13 +379,13 @@ export function renderAiAccess(
       picker = boardPicker(id, session.roomId, boards, "open", (row) => void save(row, saved, open), opened);
       facts(app);
       wait();
-      fill(picker.el, ...(app.tokenUnseen && from === null ? [line(AI_UNSEEN)] : []));
+      fill(picker.el, ...(app.tokenUnseen && !from ? [line(AI_UNSEEN)] : []));
       o.onRead?.();
     }
 
     function facts(app: AiAppState): void {
       used.textContent = `${connected} · ${lastUsedText(app.lastUsedDay)}`;
-      if (from === null) return;
+      if (!from) return;
       const said = `Signed in from ${host}. To sign in again, start in the AI app.`;
       if (away && app.signedIn) announce(said);
       away = !app.signedIn;
@@ -447,14 +445,14 @@ export function renderAiAccess(
           const shut = result.code === "ai_board_closed";
           lost = result.code === "ai_gone";
           if (shut) saved.set(roomId, "none");
-          if (result.unsure === true) {
+          if (result.unsure) {
             // Without an answer the old state may be wrong, and it must not say less than the app can do.
             // The request can also arrive later than a newer one, so the app is read again after that time.
             saved.set(roomId, "unknown");
             unsure = true;
             after(LANDED_MS, () => show(now));
           }
-          if (shut || (want === "none" && result.unsure === true)) open.delete(roomId);
+          if (shut || (want === "none" && result.unsure)) open.delete(roomId);
           // A newer choice counts, not the one that failed.
           const next = row.choice();
           if (!lost && !shut && next !== want && next !== "unknown") continue;
@@ -466,7 +464,7 @@ export function renderAiAccess(
             void save(row, saved, open);
           };
           // The person first adds such a board to the list, on the page of the code.
-          if (result.code === "ai_only_here" && o.onCode !== undefined) row.note(result.message, true, o.onCode, "Your code");
+          if (result.code === "ai_only_here" && o.onCode) row.note(result.message, true, o.onCode, "Your code");
           else row.note(result.message, true, shut ? undefined : again); // a closed board is opened by a choice only
           announceAlert(result.message);
           break;
@@ -486,7 +484,7 @@ export function renderAiAccess(
       row.set(row.choice());
       if (nothingFocused()) end.focus(); // a list box that nobody may open again lost it
       picker?.update();
-      if (done !== "") {
+      if (done) {
         row.note(done);
         announce(done);
         if (done === "Saved") after(SAVED_MS, () => {
@@ -497,12 +495,12 @@ export function renderAiAccess(
       if (lost) show(now);
       // Reading takes the notes of the rows away. "Saved" stays for its time, and after a failure the
       // message and its Try again stay.
-      else if (stale && done !== "") after(SAVED_MS, () => (stale ? show(now) : undefined));
+      else if (stale && done) after(SAVED_MS, () => (stale ? show(now) : undefined));
     }
 
     // act runs one of the two buttons after its question.
     async function act(button: HTMLButtonElement, doing: string, question: Parameters<typeof confirmDialog>[0] | null, work: () => Promise<void>): Promise<void> {
-      if (question !== null && !(await confirmDialog(question))) return;
+      if (question && !(await confirmDialog(question))) return;
       if (closed || acting) return;
       clear(problem);
       const label = button.textContent ?? "";
@@ -662,11 +660,11 @@ export function renderAiAccess(
 
   return {
     el,
-    holds: () => (once !== null ? "token" : making && !givenUp ? "making" : null),
+    holds: () => (once ? "token" : making && !givenUp ? "making" : null),
     focusToken: () => once?.focusCopy(),
     giveUp: () => {
       givenUp = making;
-      if (once !== null) endStep();
+      if (once) endStep();
     },
     refresh,
     setListed: (web) => {

@@ -16,7 +16,7 @@ import type { CodeResult, CodeState, FoundList, Left, NewCode } from "../device/
 import { compareNames, getRoom, listRooms } from "../device/rooms";
 import { announce, announceAlert } from "../ui/announce";
 import { askDialog, closeAllDialogs, confirmDialog } from "../ui/dialog";
-import { h, textButton } from "../ui/dom";
+import { h, nextId, textButton } from "../ui/dom";
 import { fieldError } from "../ui/field-error";
 import { submitForm } from "../ui/form";
 import { captureFocus, captureScroll, nothingFocused, restoreFocus } from "../ui/focus-keep";
@@ -68,7 +68,7 @@ const cameOf = (sent: NewCode | null): string =>
 // whichWorks says it for a person who has left the list. used: the code that opened it at that moment. "" when nobody
 // knows, when the list had ended, or when a third code came.
 const whichWorks = (sent: NewCode | null, { used }: Left): string =>
-  sent === null || used === undefined ? "" : used === sent.code ? NEW_WORKS : used === sent.old ? OLD_WORKS : "";
+  !sent || used === undefined ? "" : used === sent.code ? NEW_WORKS : used === sent.old ? OLD_WORKS : "";
 
 // askUnsent asks what to do with what is not in the list which this browser is about to leave: changes, and a new
 // code that the server has not confirmed, which counts as one of them. A sync can end that while the question is
@@ -85,8 +85,8 @@ async function askUnsent(unsent: number): Promise<"again" | "anyway" | null> {
     const text = n === 1
       ? "1 change is not in your list yet. If you continue, it stays in this browser, but your other devices will not get it."
       : n > 0 ? `${n} changes are not in your list yet. If you continue, they stay in this browser, but your other devices will not get them.`
-      : sent === null ? "Your changes are in your list now." : "";
-    const code = changing ? "The server has not confirmed your new code yet. Keep both codes." : sent === null ? "" : cameOf(sent);
+      : !sent ? "Your changes are in your list now." : "";
+    const code = changing ? "The server has not confirmed your new code yet. Keep both codes." : !sent ? "" : cameOf(sent);
     if (text + code !== box.textContent) box.replaceChildren(...[text, code].filter(Boolean).map((part) => h("p", {}, part)));
     return n > 0 ? "Some changes are not saved in your list" : changing ? "Your new code is not confirmed" : "Go on now?";
   };
@@ -135,7 +135,7 @@ function isSaved(intro: string): Promise<boolean> {
 }
 
 // A message that says which code works stays longer: after it nothing in this browser knows the two codes.
-const longer = (came: string): { ms?: number } => (came === "" ? {} : { ms: 12_000 });
+const longer = (came: string): { ms?: number } => (came ? { ms: 12_000 } : {});
 const boardName = (name: string): string => name || "Unnamed board";
 const title = (text: string): HTMLElement => h("h2", { tabindex: "-1" }, text);
 
@@ -151,8 +151,6 @@ interface Choice {
   pick(): void;
 }
 
-let choiceSeq = 0;
-
 // choiceList shows buttons, each with a line that says what it does. A locked one does nothing but keeps the
 // focus.
 function choiceList(choices: Choice[], locked = false): { el: HTMLElement; lock(on: boolean): void } {
@@ -166,7 +164,7 @@ function choiceList(choices: Choice[], locked = false): { el: HTMLElement; lock(
     const b = button(text, look ?? "secondary-button", () => (isLocked ? undefined : pick()));
     buttons.push(b);
     if (hint === undefined) return h("div", {}, b);
-    const id = `code-choice-${++choiceSeq}`;
+    const id = nextId("code-choice");
     b.setAttribute("aria-describedby", id);
     const line = h("p", { class: "hint", id }, hint);
     return name === undefined ? h("div", {}, b, line) : h("div", "code-row", h("div", "token-row-main", h("strong", "token-row-name", name), line), b);
@@ -216,19 +214,19 @@ export function renderMyBoards(root: HTMLElement, o: MyBoardsOpts): void {
     const { state, id, problem, changing, refused } = codeState();
     const before = news;
     const isOther = state !== was?.state || id !== was.id;
-    if (isOther || (passes && problem === null)) notice = "";
+    if (isOther || (passes && !problem)) notice = "";
     // The page promised to say which code works. A dialog that shows this code, or what the person just pressed,
     // says it itself.
     if (isOther || changing || refused !== null) news = "";
-    else if (was?.changing === true && doing !== CHANGING && ![...document.querySelectorAll("[role=dialog] .code-box")].some((el) => el.textContent === shownCode())) {
+    else if (was?.changing && doing !== CHANGING && ![...document.querySelectorAll("[role=dialog] .code-box")].some((el) => el.textContent === shownCode())) {
       news = cameOf(sent);
     }
-    if (news !== "" && news !== before) announce(news);
+    if (news && news !== before) announce(news);
     if (!follows || look() === seen || hold.skip()) return;
     // Nobody pressed anything: the page stays where the person reads.
     const keepScroll = captureScroll(document.documentElement);
     // A text that is being typed stays: the code is asked about when the person sends it.
-    if (entry !== null && entry.input.value !== "") redraw(entry.around);
+    if (entry?.input.value) redraw(entry.around);
     else home();
     keepScroll();
   }
@@ -255,9 +253,9 @@ export function renderMyBoards(root: HTMLElement, o: MyBoardsOpts): void {
     else if (s.state === "pending") {
       show(
         head("Your personal code"),
-        h("p", { role: "status" }, s.problem === null || doing !== "" ? CODE_SAVING : NOT_READY),
-        notice === "" ? null : codeNotice(notice),
-        s.problem === null ? null : codeNotice(s.problem.message),
+        h("p", { role: "status" }, !s.problem || doing ? CODE_SAVING : NOT_READY),
+        notice ? codeNotice(notice) : null,
+        s.problem ? codeNotice(s.problem.message) : null,
         h("div", "code-actions", tryButton(() => void act(CODE_SAVING, syncMyBoards), doing !== ""), button("Enter another code", "secondary-button", () => enter(true))),
       );
     } else enter(false);
@@ -296,16 +294,16 @@ export function renderMyBoards(root: HTMLElement, o: MyBoardsOpts): void {
     const showCode = button("Show my code", "", () => openSaveCode({ onClosed: refocus }));
     const notices = [notice, news].filter((text) => text !== "").map((text) => codeNotice(text));
     const made = waiting();
-    if (made !== null) {
+    if (made) {
       const again = tryButton(() =>
         void act(CHANGING, () => useNewCode(made)).then((r) => {
-          if (r?.ok === true) showToast({ text: NEW_WORKS });
-          else if (r !== null && r.message !== codeState().problem?.message) fail(r.code, r.message);
+          if (r?.ok) showToast({ text: NEW_WORKS });
+          else if (r && r.message !== codeState().problem?.message) fail(r.code, r.message);
         }), busy);
-      const why = s.problem === null ? "" : ` ${s.problem.message}`;
+      const why = s.problem ? ` ${s.problem.message}` : "";
       notices.push(codeNotice(`The server has not confirmed your new code yet. Keep both codes until this page shows which one works.${why}`, again));
     } else {
-      if (s.problem !== null) notices.push(renderCodeProblem(s.problem));
+      if (s.problem) notices.push(renderCodeProblem(s.problem));
       if (s.refused !== null) notices.push(codeNotice(`${LAST_REFUSED} ${s.refused}`));
     }
     const makeNew = (): void => {
@@ -322,7 +320,7 @@ export function renderMyBoards(root: HTMLElement, o: MyBoardsOpts): void {
     if (!s.changing) {
       choices.unshift({ name: "New code", text: "Make a new code", hint: "For when someone else knows your code. The old one stops working.", pick: makeNew });
     }
-    if (only !== "") choices.unshift({ name: "Not added yet", text: "Add to my list", hint: only, pick: () => join(s, home) });
+    if (only) choices.unshift({ name: "Not added yet", text: "Add to my list", hint: only, pick: () => join(s, home) });
     show(
       head("Your personal code"),
       s.changing ? null : h("p", "code-lead", s.boards === 0 ? NO_BOARDS : `It opens your list of ${countWords(s.boards, "board")} in any browser.`),
@@ -364,7 +362,7 @@ export function renderMyBoards(root: HTMLElement, o: MyBoardsOpts): void {
     const r = await act("Your list is being deleted…", () => deleteList(id));
     if (r === null) return;
     // Without an answer nobody knows. The next sync finds out, and until then this must stay true.
-    left(id, !r.ok && r.unsure === true ? { ...r, message: "The server did not confirm that your list is deleted." } : r, r.ok && r.gone === true ? listGone() : "Your list is deleted. Your boards are still in this browser.");
+    left(id, !r.ok && r.unsure ? { ...r, message: "The server did not confirm that your list is deleted." } : r, r.ok && r.gone ? listGone() : "Your list is deleted. Your boards are still in this browser.");
   }
 
   // came: which code works, for a person who had two of them.
@@ -383,7 +381,7 @@ export function renderMyBoards(root: HTMLElement, o: MyBoardsOpts): void {
   function enter(instead: boolean): void {
     follows = !instead;
     const { state, problem } = codeState();
-    if (state === "off" && problem !== null && BLOCKED.includes(problem.code)) {
+    if (state === "off" && problem && BLOCKED.includes(problem.code)) {
       show(head("Enter your personal code"), codeNotice(problem.message, reloadButton()));
       return;
     }
@@ -440,8 +438,8 @@ export function renderMyBoards(root: HTMLElement, o: MyBoardsOpts): void {
       const hasBoards = listRooms().some((r) => r.host === location.origin);
       const above = [
         head(isEnded ? "Enter your new code" : "Enter your personal code"),
-        instead || notice === "" || notice === messageFor("code_ended") ? null : codeNotice(notice),
-        news === "" ? null : codeNotice(news),
+        instead || !notice || notice === messageFor("code_ended") ? null : codeNotice(notice),
+        news ? codeNotice(news) : null,
         ...(isEnded ? unsavedCode() : []),
         hasTouchKeyboard() ? h("p", {}, "Easier: on your other device open “Your code”, show the QR code, and scan it with this device's camera.") : null,
       ];
@@ -455,7 +453,7 @@ export function renderMyBoards(root: HTMLElement, o: MyBoardsOpts): void {
         : null;
       for (const el of [...(form.parentElement?.children ?? [])]) if (el !== form) el.remove();
       form.before(...above.filter((el) => el !== null));
-      if (below !== null) form.after(below);
+      if (below) form.after(below);
       if (cancels) send.after(cancel);
       else cancel.remove();
     };
@@ -531,8 +529,8 @@ export function renderMyBoards(root: HTMLElement, o: MyBoardsOpts): void {
         list.lock(false);
         status.textContent = "";
         error.show(message);
-        if (way !== null) more.replaceChildren(way);
-        if (message !== "") reveal(way ?? error.el);
+        if (way) more.replaceChildren(way);
+        if (message) reveal(way ?? error.el);
       },
     };
   }
@@ -541,7 +539,7 @@ export function renderMyBoards(root: HTMLElement, o: MyBoardsOpts): void {
   // which code of the list before works. After that the text must not take the entered one for one of those.
   function arrive(all: number, none: string, came = ""): void {
     toStart();
-    showToast({ text: came !== "" ? `${came} This browser now uses the code you entered.` : all === 0 ? none : `${countWords(all, "board")} from the code ${all === 1 ? "is" : "are"} in this browser now.`, ...longer(came) });
+    showToast({ text: came ? `${came} This browser now uses the code you entered.` : all === 0 ? none : `${countWords(all, "board")} from the code ${all === 1 ? "is" : "are"} in this browser now.`, ...longer(came) });
     document.querySelector<HTMLElement>(".device-rooms-open")?.focus();
   }
 
@@ -551,7 +549,7 @@ export function renderMyBoards(root: HTMLElement, o: MyBoardsOpts): void {
     // The code that this one would replace, "" without one.
     const present = (): string => (codeState().state === "on" && shownCode() !== found.code ? codeState().id : "");
     const replaces = present();
-    const other = replaces === "" ? "" : " This browser then stops using your present code; the boards that are here stay.";
+    const other = replaces ? " This browser then stops using your present code; the boards that are here stay." : "";
     const mine: Choice = {
       text: "This is my code",
       hint: `This browser keeps the code. Boards you add here then open on your other devices too.${other}`,
@@ -587,9 +585,9 @@ export function renderMyBoards(root: HTMLElement, o: MyBoardsOpts): void {
       const s = codeState();
       const end = (): void => {
         const now = codeState();
-        arrive(now.problem === null ? now.boards : 0, "This browser uses your code now.", r.came); // 0 also when it is not sure
+        arrive(now.problem ? 0 : now.boards, "This browser uses your code now.", r.came); // 0 also when it is not sure
       };
-      if (onlyHereText(s.onlyHere) === "") end();
+      if (!onlyHereText(s.onlyHere)) end();
       else join(s, end);
     };
     const refused = (r: Failed): void => {
@@ -638,7 +636,7 @@ export function renderMyBoards(root: HTMLElement, o: MyBoardsOpts): void {
   // ---- Start -------------------------------------------------------------------------------------
 
   if (o.link === null) home();
-  else if (o.link === "") broken();
+  else if (!o.link) broken();
   else if (o.link === LINK_SEEN) wasSeen();
   else void openLink(o.link);
 }

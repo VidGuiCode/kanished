@@ -39,7 +39,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ["build.mjs"],
+    files: ["build.mjs", "order.mjs"],
     languageOptions: {
       globals: {
         console: "readonly",

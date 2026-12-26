@@ -27,7 +27,7 @@ export function failure(err: unknown): Failure {
     code,
     message,
     ...(known?.roomId !== undefined ? { roomId: known.roomId } : {}),
-    ...(known?.unsure === true ? { unsure: true } : {}),
+    ...(known?.unsure ? { unsure: true } : {}),
   };
 }
 
@@ -94,7 +94,7 @@ const queues = new Map<LockName, Promise<unknown>>();
 // without them only this page is in line. An operation that needs both locks takes "kanished.ai" first.
 export async function oneAtATime<T>(name: LockName, busy: string, work: () => Promise<T>, waitMs = LOCK_WAIT_MS): Promise<T> {
   const locks = (navigator as Partial<Navigator>).locks;
-  if (locks === undefined) {
+  if (!locks) {
     const next = (queues.get(name) ?? Promise.resolve()).then(work);
     queues.set(name, next.catch(() => undefined));
     return next;
@@ -123,7 +123,7 @@ export async function oneAtATime<T>(name: LockName, busy: string, work: () => Pr
 // storage, or a tab that sleeps has it. A board has to open then too.
 export async function inStorage<T>(work: () => T): Promise<T> {
   let began = false;
-  if ((navigator as Partial<Navigator>).locks !== undefined) {
+  if ((navigator as Partial<Navigator>).locks) {
     try {
       return await oneAtATime("kanished.storage", "", async () => {
         began = true;

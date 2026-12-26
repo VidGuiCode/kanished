@@ -10,7 +10,7 @@ let alertRegion: HTMLElement | null = null;
 
 // ensure returns the live region el, or a new one when the page does not have it.
 function ensure(el: HTMLElement | null, attrs: Attrs): HTMLElement {
-  if (el !== null && el.isConnected) return el;
+  if (el?.isConnected) return el;
   const made = h("div", attrs);
   document.body.append(made);
   return made;

@@ -64,8 +64,8 @@ export function archivedCards(state: BoardState): string[] {
 export function memberLabel(state: BoardState, memberId: string, revoked?: RevokedLookup): string {
   if (memberId === "ai") return "Any agent";
   const m = getOwn(state.members, memberId);
-  const name = m !== undefined ? m.name : memberId.startsWith("tok_") ? "Agent" : "Unknown member";
-  return revoked?.(memberId) === true ? `${name} (revoked)` : name;
+  const name = m ? m.name : memberId.startsWith("tok_") ? "Agent" : "Unknown member";
+  return revoked?.(memberId) ? `${name} (revoked)` : name;
 }
 
 // RevokedLookup says whether a member id is an agent whose API token was revoked. The board state
@@ -89,7 +89,7 @@ export function visibleCards(
   for (const col of state.columns) {
     const ids = col.cards.filter((id) => {
       const card = getOwn(state.cards, id);
-      if (card === undefined || card.archived) return false;
+      if (!card || card.archived) return false;
       // Text: every term matches somewhere (title, description, checklist, comments, labels).
       if (terms.length > 0) {
         const haystack = [

@@ -32,9 +32,9 @@ export function sectionPicker(name: string, parts: string, first: string): Secti
     if (!isOpen) return;
     const target = ev.target;
     const section = cardSection(name);
-    if (!(target instanceof Element) || section === null || section.contains(target)) return;
+    if (!(target instanceof Element) || !section || section.contains(target)) return;
     // A layer above the card (the Labels panel, a question, a toast) leaves the picker open.
-    if (target.closest(".side-panel, .drawer-backdrop, .dialog-backdrop, .toast") !== null) return;
+    if (target.closest(".side-panel, .drawer-backdrop, .dialog-backdrop, .toast")) return;
     isOpen = false;
     for (const el of section.querySelectorAll(parts)) el.remove();
     const toggle = toggleInDom();

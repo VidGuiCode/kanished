@@ -96,7 +96,7 @@ export function renderColumnTabs(
       else b.removeAttribute("aria-current");
     }
     const tab = buttons.get(columnId);
-    if (columnId !== activeId && tab !== undefined) {
+    if (columnId !== activeId && tab) {
       activeId = columnId;
       reveal(tab);
       o.onActive?.(columnId);
@@ -122,7 +122,7 @@ export function renderColumnTabs(
   };
   // seenInView takes the column the scroll position names.
   const seenInView = (columnId: string): void => {
-    if (columnId === "" || (goal !== null && columnId !== goal)) return;
+    if (!columnId || (goal !== null && columnId !== goal)) return;
     goal = null;
     setActive(columnId);
   };
@@ -135,7 +135,7 @@ export function renderColumnTabs(
         .filter((p) => ratioOf(p) >= OBSERVER_THRESHOLD)
         .sort((a, b) => ratioOf(a) - ratioOf(b))
         .pop();
-      return page === undefined ? "" : pageIdOf(page);
+      return page ? pageIdOf(page) : "";
     };
     // Someone who takes over with a finger or the wheel ends the slide.
     const stopTouch = listen(container, "pointerdown wheel", slideOver, { passive: true });

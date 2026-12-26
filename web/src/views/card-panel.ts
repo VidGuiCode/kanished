@@ -178,7 +178,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
   // column (P2-FIX-50). An archived card is in no column: the line says where it was (P2-FIX-35).
   const renderWhere = (card: Card, editable: boolean): HTMLElement => {
     const column = columnOf(session.state, card.columnId)?.title ?? "";
-    const where = !card.archived ? `In ${column}` : column !== "" ? `Was in ${column}` : "Was in a deleted column";
+    const where = !card.archived ? `In ${column}` : column ? `Was in ${column}` : "Was in a deleted column";
     if (card.archived || !editable) return h("p", "card-panel-column", where);
     const button = h(
       "button",
@@ -200,7 +200,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
 
   const render = () => {
     const card = session.state.cards[cardId];
-    if (card === undefined) {
+    if (!card) {
       // What was typed into it is the board's to show or to forget (takeLostDrafts).
       opts.onCardGone?.();
       close();
@@ -214,7 +214,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
     let snap = captureFocus(panel);
     // Offline the edit controls go, and the focus waits on Close. Back online it returns to the
     // field it was in, unless the person went somewhere else meanwhile (P2-FIX-50).
-    if (parked !== null && snap?.key === "panel:close") snap = parked;
+    if (parked && snap?.key === "panel:close") snap = parked;
     parked = null;
     const scrollBack = captureScroll(panel);
     rebuilding(() => clear(panel));
@@ -288,7 +288,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
         // "Edit title" button next to it is the way for the keyboard and a screen reader. A click
         // that ends a text selection is not a wish to edit.
         title.addEventListener("click", () => {
-          if ((window.getSelection()?.toString() ?? "") === "") startEdit("title");
+          if (!(window.getSelection()?.toString() ?? "")) startEdit("title");
         });
         const editTitle = textButton(renderIcon("pencil"), "card-panel-edit-title icon-button", () => startEdit("title"), "panel:edit-title", "Edit title");
         editTitle.title = "Edit title";
@@ -332,7 +332,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
       onEscape(editor, () => leave(false));
       panel.append(editor);
       if (focusEditor) queueMicrotask(() => ta.focus());
-    } else if (card.description.trim() !== "") {
+    } else if (card.description.trim()) {
       panel.append(h("div", "md", renderMarkdown(card.description)));
       if (editable) descHead.append(textButton("Edit", "card-panel-edit-desc quiet-button", () => startEdit("description"), "panel:edit-desc", "Edit description"));
     } else if (editable) {
@@ -342,7 +342,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
     // The composed sections of the panel in the fixed order of context.ts: priority and dates
     // (P2-10), assignees (P2-08), labels (P2-09), checklist (P2-06), links (P2-11), blockers (P2-12), comments (P2-07).
     const ctx = buildSectionContext(session, cardId);
-    if (ctx !== null) {
+    if (ctx) {
       // History (P2-15) stands after the comments; the panel's 60 s refresh updates the relative
       // times of both.
       panel.append(
@@ -401,7 +401,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
     // An editor that just closed hands the focus to the button that opened it (P2-FIX-31).
     applyPendingFocus(panel);
     // The control that had the focus is gone: the focus stays in the panel.
-    if (snap !== null && nothingFocused()) {
+    if (snap && nothingFocused()) {
       closeBtn.focus({ preventScroll: true });
       if (session.status === "offline") parked = snap;
     }
@@ -415,7 +415,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
     if (e.kind === "state" || e.kind === "rejected" || e.kind === "status") render();
   });
   current = { close, opts };
-  setPanelHost({ rerender: render, openLabelManager: opts.onManageLabels === undefined ? null : () => opts.onManageLabels?.(cardId), hold });
+  setPanelHost({ rerender: render, openLabelManager: opts.onManageLabels ? () => opts.onManageLabels?.(cardId) : null, hold });
   // The 60 s refresh of the relative times belongs to the panel now, not to the comments section.
   const refresh = setInterval(render, 60_000);
   render();

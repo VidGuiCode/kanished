@@ -15,7 +15,7 @@ export function renderLoading(text = "Loading…"): HTMLElement {
 // takeFocus false is for a refresh that the person did not ask for: the focus stays where they are.
 export function renderError(err: unknown, onRetry?: () => void, takeFocus = true): HTMLElement {
   const box = h("div", { class: "state-error", role: "alert" }, errorText(err));
-  if (onRetry !== undefined) {
+  if (onRetry) {
     const button = textButton("Try again", "secondary-button", () => onRetry());
     box.append(button);
     // Focus on render so keyboard users land on the retry path.

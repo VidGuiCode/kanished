@@ -100,7 +100,7 @@ function spotOf(el: Element, moving: readonly Element[]): Spot {
   for (const m of moving) {
     if (!running.some((r) => r.el === m)) continue;
     const t = /^matrix\((.+)\)$/.exec(getComputedStyle(m).transform)?.[1]?.split(",").map(Number);
-    if (t === undefined || t.length !== 6) continue;
+    if (!t || t.length !== 6) continue;
     const [scale, , , , x, y] = t as [number, number, number, number, number, number];
     home.left -= x + ((box.width / scale) * (1 - scale)) / 2;
     home.top -= y + ((box.height / scale) * (1 - scale)) / 2;
@@ -136,7 +136,7 @@ export function captureBoard(board: HTMLElement): BoardSnapshot | null {
 // their new place, new cards appear, a count that changed gives a short nod. dropped is the card a
 // drag just let go: it starts where the pointer left it.
 export function playBoard(board: HTMLElement, from: BoardSnapshot | null, dropped: DroppedCard | null = null): void {
-  if (from === null || !canAnimate()) {
+  if (!from || !canAnimate()) {
     finishBoardMotion(); // what still runs belongs to a board that is gone
     return;
   }
@@ -144,7 +144,7 @@ export function playBoard(board: HTMLElement, from: BoardSnapshot | null, droppe
   // while something moves. What is on its way to the same place goes on and does not start over
   // (P2-FIX-50); what has another place now goes there from where it is seen.
   const old = takeRunning();
-  if (dropped !== null) {
+  if (dropped) {
     const before = from.cards.get(dropped.cardId);
     if (before !== undefined) from.cards.set(dropped.cardId, { ...before, left: dropped.left, top: dropped.top });
   }
@@ -167,13 +167,13 @@ export function playBoard(board: HTMLElement, from: BoardSnapshot | null, droppe
     else if (Math.abs(columnX) > 1 && !phone) moves.push(() => glide(column, columnX, 0));
     const count = countOf(column);
     const nods = old.get(`count:${columnId}`);
-    if (count !== null && nods !== undefined && was.count === count.textContent) moves.push(() => goOn(count, nods));
-    else if (count !== null && was.count !== count.textContent) {
+    if (count && nods !== undefined && was.count === count.textContent) moves.push(() => goOn(count, nods));
+    else if (count && was.count !== count.textContent) {
       moves.push(() => play(count, [{ transform: "scale(1)" }, { transform: "scale(1.22)" }, { transform: "scale(1)" }], MOVE_MS, "ease-out"));
     }
     const list = column.querySelector<HTMLElement>(".cards");
     const view = list?.getBoundingClientRect();
-    if (list === null || view === undefined) continue;
+    if (!list || !view) continue;
     const scrolls = scrollsNow(list);
     for (const card of cardsOf(column)) {
       const item = itemOf(card);
@@ -196,7 +196,7 @@ export function playBoard(board: HTMLElement, from: BoardSnapshot | null, droppe
       const crossed = seen.columnId !== columnId || dropped?.cardId === id || under?.flies === true;
       if (!crossed) {
         moves.push(() => glide(item, 0, y));
-      } else if (phone && dropped?.cardId !== id && under?.flies !== true) {
+      } else if (phone && dropped?.cardId !== id && !under?.flies) {
         moves.push(() => enter(item)); // it comes from another page
       } else if (scrolls) {
         // A list that scrolls clips what is outside it, so the card comes in from the side it
@@ -273,7 +273,7 @@ const EXIT_FRAMES: Record<Exit, Keyframe> = {
 // that a finger has pulled down (ui/sheet-drag.ts) leaves from where the finger let it go.
 export function leave(el: HTMLElement, exit: Exit): void {
   const parent = el.parentElement;
-  if (!el.isConnected || parent === null || !canAnimate()) {
+  if (!el.isConnected || !parent || !canAnimate()) {
     el.remove();
     return;
   }
@@ -282,7 +282,7 @@ export function leave(el: HTMLElement, exit: Exit): void {
   const selects = copy.querySelectorAll("select");
   el.querySelectorAll("select").forEach((select, i) => {
     const twin = selects[i];
-    if (twin !== undefined) twin.selectedIndex = select.selectedIndex;
+    if (twin) twin.selectedIndex = select.selectedIndex;
   });
   for (const node of [copy, ...Array.from(copy.querySelectorAll("*"))]) {
     for (const name of ["id", "data-focus-key", "role", "aria-modal", "aria-live"]) node.removeAttribute(name);
@@ -296,7 +296,7 @@ export function leave(el: HTMLElement, exit: Exit): void {
   el.replaceWith(copy);
   copy.scrollTop = scrollTop;
   const from: Keyframe = { opacity: getComputedStyle(copy).opacity };
-  if (pulled !== "") from.transform = pulled;
+  if (pulled) from.transform = pulled;
   const animation = copy.animate([from, EXIT_FRAMES[exit]], { duration: LEAVE_MS, easing: EASE_IN, fill: "forwards" });
   const gone = (): void => copy.remove();
   listen(animation, "finish cancel", gone);
@@ -305,7 +305,7 @@ export function leave(el: HTMLElement, exit: Exit): void {
 // celebrate shows the one short burst when a card reaches Done. It lies over the page, takes no
 // click and changes no layout.
 export function celebrate(root: HTMLElement): void {
-  if (prefersReducedMotion() || root.querySelector(".finish-burst") !== null) return;
+  if (prefersReducedMotion() || root.querySelector(".finish-burst")) return;
   const burst = h("div", { class: "finish-burst", "aria-hidden": "true" });
   root.append(burst);
   setTimeout(() => burst.remove(), 750);

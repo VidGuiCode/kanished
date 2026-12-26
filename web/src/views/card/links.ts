@@ -65,17 +65,17 @@ function renderOpenButton(ctx: CardSectionContext): HTMLElement {
 // validation keeps out of state) renders as plain text, never as a link.
 function renderLink(ctx: CardSectionContext, l: CardLink): HTMLElement {
   const li = h("li", "link-item");
-  const label = l.title !== "" ? l.title : l.url;
+  const label = l.title || l.url;
   if (!isLinkUrl(l.url)) {
     li.append(h("span", "link-text", label));
     return li;
   }
   li.append(h("a", { href: l.url, target: "_blank", rel: "noopener noreferrer nofollow", class: "link-anchor" }, label));
-  if (l.title !== "") li.append(h("span", "link-host", linkHost(l.url)));
+  if (l.title) li.append(h("span", "link-host", linkHost(l.url)));
   if (ctx.editable) {
     const del = textButton("Delete", "link-delete remove-button", () => {
       void changes.send(ctx, T_LINK_DELETED, { linkId: l.linkId });
-    }, `links:delete:${l.linkId}`, `Delete link ${l.title !== "" ? l.title : linkHost(l.url)}`);
+    }, `links:delete:${l.linkId}`, `Delete link ${l.title || linkHost(l.url)}`);
     li.append(del);
   }
   return li;
@@ -109,13 +109,13 @@ function renderAddForm(ctx: CardSectionContext): HTMLElement {
     const address = trimAscii(url.value);
     const name = trimAscii(title.value);
     const refusal =
-      address === "" ? "Enter a link."
+      !address ? "Enter a link."
       : codePoints(address) > MAX_LINK_URL ? "This link is too long."
       : !isLinkUrl(url.value) ? "Links must start with http:// or https://."
       : codePoints(name) > MAX_LINK_TITLE ? "Use at most 200 characters for the title."
       : "";
     err.show(refusal);
-    if (refusal !== "") {
+    if (refusal) {
       const field = aboutUrl() ? url : title;
       field.after(err.el);
       field.focus();

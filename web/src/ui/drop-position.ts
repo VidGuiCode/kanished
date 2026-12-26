@@ -34,6 +34,6 @@ export function columnUnderPointer(
   x: number,
 ): string | null {
   const distance = (r: { left: number; right: number }): number => Math.max(r.left - x, x - r.right, 0);
-  const nearest = rects.reduce<(typeof rects)[number] | null>((best, r) => (best !== null && distance(best) <= distance(r) ? best : r), null);
+  const nearest = rects.reduce<(typeof rects)[number] | null>((best, r) => (best && distance(best) <= distance(r) ? best : r), null);
   return nearest?.id ?? null;
 }

@@ -19,7 +19,7 @@ export function readTyped(text: string): Typed {
   // Every character of a code is one letter or digit; there is no U, because it looks like V.
   const foreign = [...chars].find((c) => !/[0-9A-TV-Z]/.test(c));
   if (foreign !== undefined) return { kind: "bad", message: `A code never contains “${foreign}”.` };
-  if (chars === "") return { kind: "empty", message: "Enter your code first." };
+  if (!chars) return { kind: "empty", message: "Enter your code first." };
   if (chars.length !== LENGTH) {
     return { kind: chars.length < LENGTH ? "part" : "bad", message: `A code has ${LENGTH} characters. This one has ${chars.length}.` };
   }
@@ -31,12 +31,12 @@ export function readTyped(text: string): Typed {
 export function readLoose(text: string): { chars: string; bad?: string } {
   let code = text.normalize("NFC").replace(/[\s\p{Cf}]/gu, ""); // Cf: characters that nobody sees
   const link = linkRe.exec(code);
-  if (link !== null) {
+  if (link) {
     const [, host = "", page = "", hash = ""] = link;
     if (page.toLowerCase() === "r") return { chars: "", bad: "This is the link of one board, not your personal code." };
-    if (host !== "" && host.toLowerCase() !== location.host) return { chars: "", bad: `This code belongs to ${host}. Open it there.` };
+    if (host && host.toLowerCase() !== location.host) return { chars: "", bad: `This code belongs to ${host}. Open it there.` };
     code = new URLSearchParams(hash).get("c") ?? "";
-    if (code === "") return { chars: "", bad: "This link is incomplete. Enter the code itself." };
+    if (!code) return { chars: "", bad: "This link is incomplete. Enter the code itself." };
   }
   // Only ASCII letters become capitals: toUpperCase turns some other letters into I and S.
   const chars = code

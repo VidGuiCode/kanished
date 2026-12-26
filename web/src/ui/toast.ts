@@ -71,5 +71,5 @@ export function showToast({ text, action, ms = DEFAULT_MS, alert = false }: Toas
   document.body.append(el);
   current = entry;
   start();
-  (alert ? announceAlert : announce)(action === undefined ? text : `${text}. ${action.label} is available.`);
+  (alert ? announceAlert : announce)(action ? `${text}. ${action.label} is available.` : text);
 }

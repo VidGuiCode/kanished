@@ -15,7 +15,7 @@
 //  - A question about something that cannot be undone starts on Cancel (confirmDialog with
 //    danger), so one Enter never deletes.
 import { listen } from "../listen";
-import { h, textButton } from "./dom";
+import { h, nextId, textButton } from "./dom";
 import { refocus } from "./focus-keep";
 import { say } from "./form";
 import { onEnter } from "./keys";
@@ -25,10 +25,6 @@ import { topPanel } from "./panels";
 import { keepTab, tabStops } from "./tab-stops";
 import { closeNote } from "./toast";
 import { codePoints, trimAscii, trimName } from "../model/validate";
-
-// Every dialog gets a unique id prefix, so a second dialog on top of the first never repeats the
-// title, label or error ids (P2-FIX-05).
-let idSeq = 0;
 
 // InitialFocus is the dialog's first useful control: the element, or a function that finds it in
 // content the dialog builds later (the Share dialog's first Copy button).
@@ -69,7 +65,7 @@ export function closeDialogsOf(panel: HTMLElement): void {
 // focus was taken away from it); otherwise, and when that control is gone, on the dialog's first
 // useful control.
 function focusInto(entry: OpenDialog, back: boolean): void {
-  const last = back && entry.last !== null && entry.last.isConnected && entry.dialog.contains(entry.last) ? entry.last : null;
+  const last = back && entry.last?.isConnected && entry.dialog.contains(entry.last) ? entry.last : null;
   const target = last ?? entry.initial() ?? tabStops(entry.dialog)[0] ?? null;
   target?.focus();
 }
@@ -78,7 +74,7 @@ function focusInto(entry: OpenDialog, back: boolean): void {
 // code behind the dialog (the person cannot reach anything there), and goes straight back.
 function onFocusIn(ev: FocusEvent): void {
   const top = topDialog();
-  if (top === undefined) return;
+  if (!top) return;
   const target = ev.target;
   if (target instanceof HTMLElement && top.dialog.contains(target)) {
     top.last = target;
@@ -91,7 +87,7 @@ function onFocusIn(ev: FocusEvent): void {
 // own Escape, and also while the focus is not in the dialog.
 function onKeyDown(ev: KeyboardEvent): void {
   const top = topDialog();
-  if (top === undefined) return;
+  if (!top) return;
   if (ev.key === "Escape") {
     ev.preventDefault();
     ev.stopPropagation();
@@ -130,7 +126,7 @@ export function openDialog(
   // The board rebuilds its buttons on every change, so the key finds the rebuilt opener when the
   // kept element is detached (P2-FIX-04b).
   const previousKey = previouslyFocused?.getAttribute("data-focus-key") ?? null;
-  const titleId = `dialog-title-${++idSeq}`;
+  const titleId = nextId("dialog-title");
   const dialog = h(
     "div",
     { class: "dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": titleId },
@@ -146,7 +142,7 @@ export function openDialog(
     },
     initial: () => {
       const el = typeof initialFocus === "function" ? initialFocus() : initialFocus;
-      return el !== null && el.isConnected && dialog.contains(el) ? el : null;
+      return el?.isConnected && dialog.contains(el) ? el : null;
     },
     last: null,
     owner: topPanel(),
@@ -295,7 +291,7 @@ export function promptDialog(opts: PromptOpts): Promise<string | null> {
   return new Promise((resolve) => {
     // The label names the field and the error line is described by it, so a screen reader reads
     // the error with the field it belongs to (P2-FIX-05).
-    const inputId = opts.inputId ?? `dialog-input-${++idSeq}`;
+    const inputId = opts.inputId ?? nextId("dialog-input");
     const input = h("input", { type: "text", id: inputId, "aria-label": opts.label });
     if (opts.initial !== undefined) input.value = opts.initial;
     const done = (value: string | null) => {
@@ -303,9 +299,9 @@ export function promptDialog(opts: PromptOpts): Promise<string | null> {
       resolve(value);
     };
     const submit = async (): Promise<void> => {
-      const value = opts.allowEmpty === true || input.value === opts.initial ? trimAscii(input.value) : trimName(input.value);
+      const value = opts.allowEmpty || input.value === opts.initial ? trimAscii(input.value) : trimName(input.value);
       const refused =
-        value === "" && opts.allowEmpty !== true
+        !value && !opts.allowEmpty
           ? (opts.messages?.empty ?? "Please enter a text.")
           : codePoints(value) > opts.maxCodePoints
             ? (opts.messages?.tooLong ?? "This is too long.")

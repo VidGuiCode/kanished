@@ -60,7 +60,7 @@ function topDrawer(): Drawer | undefined {
 // focus still cannot land on it.
 function onKeyDown(ev: KeyboardEvent): void {
   const top = topDrawer();
-  if (top !== undefined && !isAbove(document.activeElement)) keepTab(ev, top.panel, false);
+  if (top && !isAbove(document.activeElement)) keepTab(ev, top.panel, false);
 }
 listen(document, "keydown", onKeyDown, true);
 
@@ -80,7 +80,7 @@ function sync(): void {
   for (const drawer of stack) drawer.backdrop.classList.toggle("is-covered", drawer !== top);
   for (const el of inerted) el.removeAttribute("inert");
   // An element that is inert for a reason of its own stays as it is and is not taken back later.
-  inerted = top === undefined ? [] : Array.from(document.body.children).filter((el) => el !== top.panel && !el.matches(NEVER_INERT) && !el.hasAttribute("inert"));
+  inerted = top ? Array.from(document.body.children).filter((el) => el !== top.panel && !el.matches(NEVER_INERT) && !el.hasAttribute("inert")) : [];
   for (const el of inerted) el.setAttribute("inert", "");
 }
 
@@ -91,10 +91,10 @@ function sync(): void {
 // drawer's first stop, so it is never left on the page behind.
 function keepFocusInTop(opener: HTMLElement | null, openerKey: string | null): void {
   const top = topDrawer();
-  if (top === undefined) return;
+  if (!top) return;
   const active = document.activeElement;
   if (top.panel.contains(active) || isAbove(active)) return;
-  const before = opener !== null && top.panel.contains(opener) ? opener : byFocusKey(openerKey ?? "", top.panel);
+  const before = opener && top.panel.contains(opener) ? opener : byFocusKey(openerKey ?? "", top.panel);
   (before ?? tabStops(top.panel)[0])?.focus();
 }
 
@@ -120,7 +120,7 @@ export function openDrawer(panel: HTMLElement, close: () => void): () => void {
     // A drag closes nothing. Someone who presses on a card they see behind the backdrop and moves
     // it wants to drag that card, not to close the drawer; with a mouse the browser still sends a
     // click when the button comes up over the backdrop.
-    if (press !== null && Math.hypot(ev.clientX - press.x, ev.clientY - press.y) > DRAG_PX) return;
+    if (press && Math.hypot(ev.clientX - press.x, ev.clientY - press.y) > DRAG_PX) return;
     // The second click of a double click closes nothing: the first one opened this drawer (a
     // double-clicked card tile), and the drawer would be gone as soon as it showed.
     if (ev.detail > 1) return;
@@ -154,7 +154,7 @@ export function openDrawer(panel: HTMLElement, close: () => void): () => void {
     if (at >= 0) stack.splice(at, 1);
     // The dim of a drawer that lies on another one was the only dim: it goes at once, because the
     // drawer below dims the page again in the same frame.
-    if (topDrawer() === undefined) leave(backdrop, "fade");
+    if (!topDrawer()) leave(backdrop, "fade");
     else backdrop.remove();
     leave(panel, isPhoneLayout() ? "down" : "right");
     sync();

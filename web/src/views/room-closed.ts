@@ -63,7 +63,7 @@ export function renderRoomClosed(root: HTMLElement, o: RoomClosedOpts): void {
       keepFocus,
     });
   };
-  if (record !== null && !sameSecret(record, o.link)) {
+  if (record && !sameSecret(record, o.link)) {
     root.append(offer(false));
     return;
   }
@@ -80,7 +80,7 @@ export function renderRoomClosed(root: HTMLElement, o: RoomClosedOpts): void {
   };
   const remove = async (): Promise<void> => {
     const now = getRoom(roomId);
-    if (now !== null && !isHere() && !(await askRemoveRoom(now, isHere))) return;
+    if (now && !isHere() && !(await askRemoveRoom(now, isHere))) return;
     // While the page was on screen this device can have got a link that works: then the board opens.
     o.navigate((await removeFailed(o.link)) ? "/" : `/r/${roomId}`);
   };
@@ -93,7 +93,7 @@ export function renderRoomClosed(root: HTMLElement, o: RoomClosedOpts): void {
   });
   if (o.roomName === undefined) return; // views/room.ts has looked in the list already
   void linkFromList(o.link).then((link) => {
-    if (link === null) return;
+    if (!link) return;
     // The focus moves only from the page itself, never from a text below it that somebody copies. Nor does
     // the page scroll: the person can be reading there.
     const isOnPage = box.contains(document.activeElement);

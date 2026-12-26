@@ -138,7 +138,7 @@ function dateInput(ctx: CardSectionContext, label: string, field: DateField, tod
     releasePanel(hold);
   }, `dates:clear:${field}`, `Clear ${label.toLowerCase()}`);
   const syncClear = (): void => {
-    clear.style.display = input.value === "" ? "none" : "";
+    clear.style.display = input.value ? "" : "none";
   };
   syncClear();
 
@@ -180,7 +180,7 @@ function dateInput(ctx: CardSectionContext, label: string, field: DateField, tod
       await afterPress();
       while (saved(field) !== base && saved(field) !== value) {
         // The browser's Back button took the board away: there is no page to ask on.
-        if (!input.isConnected && document.querySelector("main.board") === null) return false;
+        if (!input.isConnected && !document.querySelector("main.board")) return false;
         const now = saved(field);
         const what = label.toLowerCase();
         const card = quotedCardTitle(stored().title);
@@ -216,7 +216,7 @@ function dateInput(ctx: CardSectionContext, label: string, field: DateField, tod
       base = before;
       refuse(value, res.message);
       rerenderPanel(); // this section may have been rebuilt meanwhile: show the kept message
-    } else if (refused[other].message !== "") {
+    } else if (refused[other].message) {
       // The other field's kept value was checked against the old date: it goes, and the field
       // shows what is saved again.
       forget(other);
@@ -226,7 +226,7 @@ function dateInput(ctx: CardSectionContext, label: string, field: DateField, tod
 
   // commit saves what the field holds. It resolves when the session has taken or refused it.
   const commit = async (): Promise<void> => {
-    const value = input.value === "" ? null : input.value;
+    const value = input.value || null;
     syncClear();
     if (value === null && input.validity.badInput) {
       refuse(null, "Enter the whole date."); // half a date is no wish to clear the saved one
@@ -298,7 +298,7 @@ function dateInput(ctx: CardSectionContext, label: string, field: DateField, tod
     if (inEditorNote((ev as FocusEvent).relatedTarget)) return; // "Leave this room?": it comes back
     // Another window took the focus and the field has it back later. A year below 1000 is then a
     // year that is still being typed.
-    if (document.activeElement === input && (input.value === "" || input.value < "1000")) return;
+    if (document.activeElement === input && (!input.value || input.value < "1000")) return;
     finishTyping();
   });
   // A press on Clear drops the typed date, so it must not save it first: the field keeps the focus

@@ -116,7 +116,7 @@ export function renderBoardHeader(
   // board, and only from the board to the rooms.
   const backToBoard = (): (() => void) | undefined => (isPhoneLayout() && o.actions.tokensOpen?.() ? o.actions.toBoard : undefined);
   const renderBack = (): void => {
-    backText.textContent = backToBoard() === undefined ? "Rooms" : "Back to board";
+    backText.textContent = backToBoard() ? "Back to board" : "Rooms";
   };
   allRooms.addEventListener("click", () => (backToBoard() ?? (() => o.navigate("/")))());
   const roleBadge = (label?: string): HTMLElement => h("span", { class: `role-badge role-${session.role}`, "aria-label": label }, ROLE_BADGE[session.role]);
@@ -132,7 +132,7 @@ export function renderBoardHeader(
   const chip = h("span", "key-chip");
   const chipHelp = h("span", "sr-only");
   const chipOpen = h("button", { class: "key-chip-open", on: { click: () => ownerKey?.open() } }, renderDot("ember"), "Key not saved", chipHelp);
-  if (ownerKey !== null) {
+  if (ownerKey) {
     const hide = "Hide this reminder on this device";
     const dismiss = textButton("×", "key-chip-dismiss", () => {
       ownerKey.dismiss();
@@ -161,7 +161,7 @@ export function renderBoardHeader(
     if (key === connectorShown) return;
     connectorShown = key;
     clear(connector);
-    if (key === "") return;
+    if (!key) return;
     const text = active ? "AI connector active" : `AI connector was used since ${formatDate(since ?? 0)}`;
     const help = active ? CONNECTOR_ACTIVE_HELP : CONNECTOR_USED_HELP;
     const look = active ? "badge badge-ai" : "badge badge-ai-used";
@@ -198,10 +198,9 @@ export function renderBoardHeader(
   // whoHead is the line that says who you are. It is no menu item: nothing happens on a press.
   const whoHead = (phone: boolean): HTMLElement => {
     const memberId = session.memberId;
-    const member = memberId !== null ? getOwn(session.state.members, memberId) : undefined;
-    const name = member !== undefined && member.name !== "" ? member.name : (o.device?.memberName ?? "");
+    const name = getOwn(session.state.members, memberId ?? "")?.name || (o.device?.memberName ?? "");
     // A view link has no name (OQ-02).
-    const words = name !== "" ? name : session.role === "view" ? "Viewer" : "You";
+    const words = name || (session.role === "view" ? "Viewer" : "You");
     return h(
       "div",
       "menu-head",
@@ -247,7 +246,7 @@ export function renderBoardHeader(
     if (session.role === "owner") {
       add("rename", "pencil", "Rename room", () => void renameRoom(session, nameEl.textContent ?? ""), { separator: true });
     }
-    if (ownerKey !== null) {
+    if (ownerKey) {
       const { open, dismiss } = ownerKey;
       add("owner-key", "key", "Save owner key", open, {
         ...(ownerKey.saved() ? {} : { meta: "Not saved", dot: "ember" }),
@@ -308,7 +307,7 @@ export function renderBoardHeader(
   el.append(left, right, usage, tabsSlot);
 
   const refresh = (): void => {
-    const remind = ownerKey !== null && ownerKey.reminder();
+    const remind = !!ownerKey?.reminder();
     const help = ownerKey?.unkept() ? NOT_KEPT : OWNER_KEY_HELP;
     chipHelp.textContent = `. ${help}`;
     chipOpen.title = help;

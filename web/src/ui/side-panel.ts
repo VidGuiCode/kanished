@@ -105,7 +105,7 @@ export function renderSidePanel(o: SidePanelOpts): SidePanel {
   say(errorLine, "");
   const error = (message: string): void => {
     say(errorLine, message);
-    if (message !== "") announceAlert(message);
+    if (message) announceAlert(message);
   };
 
   const refresh = (): void => {

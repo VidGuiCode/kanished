@@ -48,7 +48,7 @@ export function renderCodeProblem({ code, message }: { code: string; message: st
 
 // renderCodeSaving is the box of a first code that the server has not confirmed yet.
 export function renderCodeSaving(problem: { message: string } | null): HTMLElement {
-  return codeNotice(problem === null ? CODE_SAVING : `${NOT_READY} ${problem.message}`, tryAgain());
+  return codeNotice(problem ? `${NOT_READY} ${problem.message}` : CODE_SAVING, tryAgain());
 }
 
 // tryButton is “Try again”. busy: it runs already. Then it does nothing but keeps the focus, which a disabled

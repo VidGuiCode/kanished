@@ -113,7 +113,7 @@ function fitsTogether({ members, columns, cards, labels }: BoardState): boolean 
   for (const { columnId, cards: listedHere } of columns) {
     for (const id of listedHere) {
       const card = getOwn(cards, id);
-      if (card === undefined || card.archived || card.columnId !== columnId) return false;
+      if (!card || card.archived || card.columnId !== columnId) return false;
     }
   }
   if (Object.values(cards).filter((c) => !c.archived).length !== listed.length) return false;

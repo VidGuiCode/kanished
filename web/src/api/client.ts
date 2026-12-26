@@ -239,7 +239,7 @@ function refusal(res: Response, text: string): ApiError {
 
 // readText reads the whole body as text and calls onPiece whenever a piece of it arrived.
 async function readText(res: Response, onPiece: () => void): Promise<string> {
-  if (res.body === null) return "";
+  if (!res.body) return "";
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let text = "";
@@ -566,7 +566,7 @@ export class ApiClient {
 
   // fetch sends one request with the credential of this client. /oauth/ is no part of the API.
   #fetch(path: string, init: RequestInit & { headers: Record<string, string> }): Promise<Response> {
-    if (this.#secret !== null) init.headers.Authorization = `Bearer ${b64u(this.#secret)}`;
+    if (this.#secret) init.headers.Authorization = `Bearer ${b64u(this.#secret)}`;
     return this.fetchFn(path.startsWith("/oauth/") ? path : this.#baseUrl + path, {
       ...init,
       credentials: "omit",

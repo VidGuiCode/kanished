@@ -27,7 +27,7 @@ export function shouldShowOwnerKeyReminder(
   kept: ReturnType<typeof boardKept>,
 ): boolean {
   if (role !== "owner" || dismissed || kept !== "no") return false;
-  if (device === null) return true; // storage blocked: still remind, but cannot persist "Not now"
+  if (!device) return true; // storage blocked: still remind, but cannot persist "Not now"
   return device.ownerKeySaved !== true && device.ownerKeyReminderOff !== true;
 }
 
@@ -111,14 +111,14 @@ export function openOwnerKeyDialog(o: {
     dialog.close();
     openSaveCode({ onClosed: o.onCodeClosed });
   });
-  const first = offer === "" ? closeBtn : codeBtn;
+  const first = offer ? codeBtn : closeBtn;
   const where = isKept
     ? "Your personal code keeps this key too."
-    : getRoom(o.roomId) === null ? NOT_KEPT : "It is stored only in this browser. Save it to manage the room from another device or after clearing this browser.";
+    : !getRoom(o.roomId) ? NOT_KEPT : "It is stored only in this browser. Save it to manage the room from another device or after clearing this browser.";
   const body = h(
     "div",
     "dialog-body owner-key-dialog",
-    ...(offer === "" ? [] : [h("p", {}, "One personal code opens all your boards on any phone or computer."), codeBtn, h("h3", "owner-key-or", "Or save only this board")]),
+    ...(offer ? [h("p", {}, "One personal code opens all your boards on any phone or computer."), codeBtn, h("h3", "owner-key-or", "Or save only this board")] : []),
     h("p", {}, `This key makes you the owner of “${o.roomName}”: you can share it and reset its links. ${where}`),
     h(
       "p",

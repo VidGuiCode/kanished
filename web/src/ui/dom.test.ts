@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { clear, h, textButton } from "./dom";
+import { clear, h, nextId, textButton } from "./dom";
 
 describe("h", () => {
   it("creates the element and appends string children as text nodes", () => {
@@ -92,5 +92,13 @@ describe("clear", () => {
     const el = h("div", null, h("span", null, "a"), "b");
     clear(el);
     expect(el.childNodes.length).toBe(0);
+  });
+});
+
+describe("nextId", () => {
+  it("starts with the name and is never the same twice, also for another name", () => {
+    const ids = [nextId("title"), nextId("title"), nextId("field")];
+    expect(ids).toEqual([expect.stringMatching(/^title-\d+$/), expect.stringMatching(/^title-\d+$/), expect.stringMatching(/^field-\d+$/)]);
+    expect(new Set(ids.map((id) => id.replace(/^\D+/, ""))).size).toBe(3);
   });
 });

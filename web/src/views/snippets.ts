@@ -114,5 +114,5 @@ export function aiSnippets(token: string, origin: string, again = false, kind: A
     },
   };
   const one = all[kind];
-  return one === undefined ? Object.values(all) : [one];
+  return one ? [one] : Object.values(all);
 }

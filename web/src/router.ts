@@ -24,17 +24,17 @@ function takeCode(): string | null {
   const { pathname, search, hash } = location;
   if (!/^\/my-boards/i.test(pathname)) return null;
   const isPage = codePathRe.test(pathname);
-  if (isPage && search === "" && hash === "") return null;
+  if (isPage && !search && !hash) return null;
   history.replaceState(null, "", "/my-boards");
   if (/%(25)*23c/i.test(pathname + search)) return LINK_SEEN;
   if (!isPage) return "";
-  return hash === "" ? null : (new URLSearchParams(hash.slice(1)).get("c") ?? "");
+  return hash ? (new URLSearchParams(hash.slice(1)).get("c") ?? "") : null;
 }
 
 // render shows the page of the address; link is what takeCode returned.
 function render(link: string | null): void {
   const root = currentRoot;
-  if (root === null) return;
+  if (!root) return;
   const path = location.pathname;
   if (path === "/") {
     // Leaving a room stops its session and closes its panels (P2-FIX-05); every page closes its dialogs.
@@ -58,7 +58,7 @@ function render(link: string | null): void {
 // the room on screen has something unsaved and asks first.
 function moved(ev: Event): void {
   const link = takeCode();
-  if (currentRoot === null) return;
+  if (!currentRoot) return;
   // A new part after # sends popstate and then hashchange. The first one took the code, and the page
   // with its question stays.
   if (ev.type === "hashchange" && link === null && codePathRe.test(location.pathname)) return;

@@ -12,7 +12,7 @@
 // a text node — nothing is ever parsed as HTML. Entities stay literal text.
 // The vectors in testdata/vectors/markdown.json are the spec; render.test.ts applies all of them.
 
-import { findRun, inWord, isPunct, isWs, runLength } from "../model/runs";
+import { findRun, inWord, isPunct, isWs, runLength } from "./runs";
 import { h, type Child } from "../ui/dom";
 
 const MAX_QUOTE_DEPTH = 5;
@@ -71,7 +71,7 @@ function before(line: string, start: number, end: number, c: string): number {
 // way to share it out. null means the line is no heading.
 function parseHeading(line: string): { level: number; content: string } | null {
   const m = headingStartRe.exec(line);
-  if (m === null || /[\u2028\u2029]/.test(line)) return null;
+  if (!m || /[\u2028\u2029]/.test(line)) return null;
   let start = m[0].length;
   while (line[start] === " ") start++;
   let end = before(line, start, line.length, " ");
@@ -129,19 +129,19 @@ function parseBlocksInto(src: string, out: ParentNode, quoteDepth: number): void
       // Before lists, so "- - -" is a rule.
       out.append(el("hr"));
       i++;
-    } else if (heading !== null) {
+    } else if (heading) {
       out.append(withInline(el(`h${heading.level}` as Tag), [heading.content]));
       i++;
     } else if (quoteRe.test(line) && quoteDepth < MAX_QUOTE_DEPTH) {
       const quote = el("blockquote");
       parseBlocksInto(take((l) => quoteRe.exec(l)?.[1]).join("\n"), quote, quoteDepth + 1);
       out.append(quote);
-    } else if (listRe !== undefined) {
+    } else if (listRe) {
       // Bullet or ordered; a different kind starts a new list.
       const list = el(listRe === bulletRe ? "ul" : "ol");
       const start = Number(orderedRe.exec(line)?.[1] ?? 1);
       if (start !== 1) list.setAttribute("start", String(start));
-      for (let item; (item = listRe.exec(lines[i] ?? "")) !== null; ) {
+      for (let item; (item = listRe.exec(lines[i] ?? "")); ) {
         i++;
         // Continuation lines: non-blank, not a block start, indented ≥ 2 spaces.
         const more = take((l) => (l.startsWith("  ") && !endsText(l) ? l.slice(2) : null));
@@ -177,7 +177,7 @@ function renderInlineInto(src: string, out: ParentNode, depth: number, noLinks: 
   // address that starts before it, so the way there is taken once and not for each "[a](".
   let urlEnd = -1;
   const flush = (): void => {
-    if (buf !== "") out.append(buf);
+    if (buf) out.append(buf);
     buf = "";
   };
   // put appends a node behind the text before it, and goes on at next.
@@ -216,7 +216,7 @@ function renderInlineInto(src: string, out: ParentNode, depth: number, noLinks: 
         continue;
       }
       let content = src.slice(i + n, end);
-      if (content.startsWith(" ") && content.endsWith(" ") && content.trim() !== "") content = content.slice(1, -1);
+      if (content.startsWith(" ") && content.endsWith(" ") && content.trim()) content = content.slice(1, -1);
       put(el("code", content), end + n);
       continue;
     }
@@ -228,7 +228,7 @@ function renderInlineInto(src: string, out: ParentNode, depth: number, noLinks: 
       if (c === "<" || isBare) {
         const re = isBare ? /^(https?:\/\/[^\s<]+)/ : /^<(https?:\/\/[^\s<]*|mailto:[^\s<]*)>/;
         let url = re.exec(src.slice(i))?.[1] ?? "";
-        while (isBare && url !== "" && ".,:;!?)'\"".includes(url.slice(-1))) url = url.slice(0, -1); // the full stop after an address is text of the sentence
+        while (isBare && url && ".,:;!?)'\"".includes(url.slice(-1))) url = url.slice(0, -1); // the full stop after an address is text of the sentence
         const href = safeUrl(url);
         if (href !== null) {
           put(makeLink(href, url), i + url.length + (isBare ? 0 : 2));

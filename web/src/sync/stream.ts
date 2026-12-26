@@ -31,7 +31,7 @@ export function createSseParser(onMessage: (m: SseMessage) => void): { push(chun
       const lines = buf.split(/\r\n|\r|\n/);
       buf = lines.pop() ?? "";
       for (const line of lines) {
-        if (line === "") {
+        if (!line) {
           if (data.length > 0) onMessage({ event: event || "message", data: data.join("\n") });
           event = "";
           data = [];
@@ -225,7 +225,7 @@ export class EventStream {
         this.#resetWatchdog();
         const parser = createSseParser((m) => this.#onSse(m));
         const reader = res.body?.getReader();
-        if (reader === undefined) throw new ApiError(res.status, "bad_response");
+        if (!reader) throw new ApiError(res.status, "bad_response");
         const dec = new TextDecoder();
         // Race every read against the abort signal: the watchdog, window-offline and stop() abort
         // the controller, and the read loop must notice even when the body itself never errors.

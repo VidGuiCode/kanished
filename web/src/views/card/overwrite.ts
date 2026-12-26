@@ -58,8 +58,8 @@ export function renderChangedNote(field: string, what: string, stored: string, o
   return h(
     "div",
     "changed-note",
-    h("span", {}, `${changedText(what)} ${stored.trim() === "" ? "It is empty now." : "It is now:"}`),
-    stored.trim() === "" ? null : h("div", "changed-note-text", stored),
+    h("span", {}, `${changedText(what)} ${stored.trim() ? "It is now:" : "It is empty now."}`),
+    stored.trim() ? h("div", "changed-note-text", stored) : null,
     take,
   );
 }

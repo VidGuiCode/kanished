@@ -80,7 +80,7 @@ export function leaveRoom(root: HTMLElement): View {
   const old = views.get(root);
   const view: View = { left: false };
   views.set(root, view);
-  if (old !== undefined) {
+  if (old) {
     old.left = true;
     old.cleanup?.();
   }
@@ -96,10 +96,10 @@ export function holdRoom(root: HTMLElement): boolean {
   const view = views.get(root);
   const guard = view?.guard;
   const now = view?.room;
-  if (view === undefined || guard === undefined || now === undefined || !guard.needed()) return false;
+  if (!view || !guard || !now || !guard.needed()) return false;
   const m = roomHrefRe.exec(location.href);
-  if (m !== null && m[1] === now.roomId && (m[2] ?? "") === now.fragment) return false; // a page inside the room
-  history.pushState(null, "", roomPath(now.roomId, now.page) + (now.fragment === "" ? "" : `#${now.fragment}`));
+  if (m && m[1] === now.roomId && (m[2] ?? "") === now.fragment) return false; // a page inside the room
+  history.pushState(null, "", roomPath(now.roomId, now.page) + (now.fragment ? `#${now.fragment}` : ""));
   guard.leave(() => {
     view.guard = undefined;
     leavePage();
@@ -129,7 +129,7 @@ function navigateWithoutReload(path: string): void {
 // and the room stays open.
 export function renderRoomView(root: HTMLElement, href: string): void {
   const m = roomHrefRe.exec(href);
-  if (m === null) {
+  if (!m) {
     leaveRoom(root);
     renderNotFound(root, backToStart);
     return;
@@ -137,7 +137,7 @@ export function renderRoomView(root: HTMLElement, href: string): void {
   const roomId = m[1] ?? "";
   const fragment = m[2] ?? "";
   const now = views.get(root)?.room;
-  if (now !== undefined && now.roomId === roomId && now.fragment === fragment) {
+  if (now?.roomId === roomId && now.fragment === fragment) {
     now.address.changed();
     return;
   }
@@ -159,7 +159,7 @@ export function openRoom(root: HTMLElement, roomId: string, fragment: string): v
   clear(root);
   let link: Link;
   let rec: DeviceRoom | null = null;
-  if (fragment !== "") {
+  if (fragment) {
     try {
       link = parseLink(`${location.origin}/r/${roomId}#${fragment}`);
     } catch {
@@ -220,10 +220,10 @@ async function openAndRender(
     view.cleanup?.(); // a stream that did not start (P2-REVIEW)
     if (!secondLink && errorCode(err) === "unauthorized") {
       // A sync can have given this device a link that works while the room was loading.
-      const now = opened === null ? null : getRoom(link.roomId);
-      const other = now !== null && now.link !== formatLink(link) ? parseLink(now.link) : await linkFromList(link);
+      const now = opened ? getRoom(link.roomId) : null;
+      const other = now && now.link !== formatLink(link) ? parseLink(now.link) : await linkFromList(link);
       if (view.left) return;
-      if (other !== null) return openAndRender(view, content, other, opened, true);
+      if (other) return openAndRender(view, content, other, opened, true);
     }
     closed(errorCode(err));
     return;
@@ -231,7 +231,7 @@ async function openAndRender(
   // The write and the end of the key in the address are one step: a tab that takes the key away before the
   // record is surely stored can lose the only way into the room (P3-REVIEW).
   const record = await inStorage(() => (view.left ? null : rememberRoom(view, link, session, opened)));
-  if (record === null || view.left) return;
+  if (!record || view.left) return;
   // The live stream runs already: the link can be reset, or the room can go, before the board is on
   // screen and while the name prompt is open. The page then says so instead of showing or joining a
   // board that saves nothing.
@@ -242,7 +242,7 @@ async function openAndRender(
   }
   // P2-05 join gate (FR-LINK-04): a view link goes straight to the read-only board; an edit/owner
   // link asks once for a display name — until the record is joined and the member is in the state.
-  if (canEdit(session) && !(record.joined && session.state.members[record.memberId] !== undefined)) {
+  if (canEdit(session) && !(record.joined && session.state.members[record.memberId])) {
     const unsubscribe = session.subscribe((e) => {
       if (e.kind === "fatal") closed(e.code, session.state.name);
     });
@@ -284,7 +284,7 @@ async function openAndRender(
 function stripFragment(view: View, roomId: string): void {
   history.replaceState(null, "", roomPath(roomId, pageOfPath(location.pathname)));
   countLayers();
-  if (view.room !== undefined) view.room.fragment = "";
+  if (view.room) view.room.fragment = "";
 }
 
 // checkStoredLink settles which link this device remembers when it opened a view link and its
@@ -296,7 +296,7 @@ function stripFragment(view: View, roomId: string): void {
 // tab): the answer is about a link this device does not remember any more.
 function checkStoredLink(view: View, link: Link, session: RoomSession, hadFragment: boolean): void {
   const record = getRoom(link.roomId);
-  if (!hadFragment || record === null || !mayBeDead(record, session.role)) return;
+  if (!hadFragment || !record || !mayBeDead(record, session.role)) return;
   const isCurrent = (): boolean => getRoom(link.roomId)?.link === record.link;
   const strip = (): void => {
     if (!view.left) stripFragment(view, link.roomId);
@@ -334,11 +334,11 @@ function rememberRoom(view: View, link: Link, session: RoomSession, opened: Devi
   const roomId = link.roomId;
   const hadFragment = opened === null;
   const existing = getRoom(roomId);
-  if (existing === null && opened !== null) {
+  if (!existing && opened) {
     session.setMemberId(opened.memberId);
     return opened;
   }
-  const legacy = existing === null ? adoptLegacyMemberId(roomId) : null;
+  const legacy = existing ? null : adoptLegacyMemberId(roomId);
   const memberId = existing?.memberId ?? legacy ?? newMemberId();
   session.setMemberId(memberId);
   const role = session.role;
@@ -349,7 +349,7 @@ function rememberRoom(view: View, link: Link, session: RoomSession, opened: Devi
   const name = session.state.name;
   let saved: boolean;
   let record: DeviceRoom;
-  if (existing === null) {
+  if (!existing) {
     record = {
       roomId,
       host: link.host,
@@ -372,13 +372,13 @@ function rememberRoom(view: View, link: Link, session: RoomSession, opened: Devi
       patch.link = formatLink(link);
       patch.role = role;
     }
-    if (memberName !== "") patch.memberName = memberName;
+    if (memberName) patch.memberName = memberName;
     saved = updateRoomNow(roomId, patch, hadFragment);
     if (saved) Object.assign(existing, patch);
   }
   if (hadFragment && saved) {
     const rec = getRoom(roomId);
-    if (rec !== null && roleRank(rec.role) >= roleRank(role) && !mayBeDead(rec, role)) stripFragment(view, roomId);
+    if (rec && roleRank(rec.role) >= roleRank(role) && !mayBeDead(rec, role)) stripFragment(view, roomId);
   }
   return record;
 }

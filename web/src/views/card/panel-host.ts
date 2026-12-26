@@ -39,7 +39,7 @@ export function onPanelClose(reset: () => void): () => void {
 export function setPanelHost(next: PanelHost | null): void {
   host = next;
   pendingFocus = null;
-  if (next !== null) return;
+  if (next) return;
   for (const reset of [...resets]) reset();
 }
 
@@ -74,10 +74,10 @@ export function focusAfterRender(...keys: string[]): void {
 // requested control when the panel shows it and reports whether it did.
 export function applyPendingFocus(panel: ParentNode): boolean {
   const want = pendingFocus;
-  if (want === null) return false;
+  if (!want) return false;
   for (const key of want.keys) {
     const el = byFocusKey(key, panel);
-    if (el !== null) {
+    if (el) {
       pendingFocus = null;
       el.focus({ preventScroll: true });
       return true;

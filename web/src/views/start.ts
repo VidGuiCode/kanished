@@ -83,18 +83,18 @@ export function renderStartView(root: HTMLElement): void {
     if (submit.disabled || passwordDialog !== null) return;
     const room = trimName(roomField.input.value);
     const name = trimName(nameField.input.value);
-    const noRoom = room === "" ? "Please enter a room name." : codePoints(room) > MAX_ROOM_NAME ? "The room name is too long." : "";
-    const noName = name === "" ? "Please enter your name." : codePoints(name) > MAX_DISPLAY_NAME ? "Your name is too long." : "";
+    const noRoom = !room ? "Please enter a room name." : codePoints(room) > MAX_ROOM_NAME ? "The room name is too long." : "";
+    const noName = !name ? "Please enter your name." : codePoints(name) > MAX_DISPLAY_NAME ? "Your name is too long." : "";
     roomField.show(noRoom);
     nameField.show(noName);
-    if (noRoom !== "" || noName !== "") {
-      (noRoom !== "" ? roomField : nameField).input.focus();
+    if (noRoom || noName) {
+      (noRoom ? roomField : nameField).input.focus();
       return;
     }
 
     say(formError, "");
     setBusy(true);
-    if (pending === null || pending.room !== room || pending.name !== name) {
+    if (!pending || pending.room !== room || pending.name !== name) {
       pending = { room, name, creator: new RoomCreator({ roomName: room, displayName: name, origin: location.origin }) };
     }
     await attempt(pending.creator);

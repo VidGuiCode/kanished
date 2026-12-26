@@ -34,7 +34,7 @@ export function keyboardMoveTarget(
   dir: MoveDirection,
 ): MovePosition | null {
   const colIndex = state.columns.findIndex((c) => c.columnId === from.columnId);
-  if (colIndex < 0 || getOwn(state.cards, cardId) === undefined) return null;
+  if (colIndex < 0 || !getOwn(state.cards, cardId)) return null;
   const step = dir === "up" || dir === "left" ? -1 : 1;
   if (dir === "up" || dir === "down") {
     const index = from.index + step;
@@ -53,7 +53,7 @@ export function positionToAfter(state: BoardState, cardId: string, pos: MovePosi
 // endOfColumn returns the position after the column's last card (the card itself not counted), or
 // null for an unknown column or card. A card dropped on a phone column tab goes here (P2-FIX-19).
 export function endOfColumn(state: BoardState, cardId: string, columnId: string): MovePosition | null {
-  if (getOwn(state.cards, cardId) === undefined || columnOf(state, columnId) === undefined) return null;
+  if (!getOwn(state.cards, cardId) || !columnOf(state, columnId)) return null;
   return { columnId, index: cardsWithout(state, columnId, cardId).length };
 }
 

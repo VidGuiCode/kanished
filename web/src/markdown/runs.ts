@@ -1,6 +1,4 @@
-// The small questions about characters and their runs that inline Markdown is read with: by the
-// renderer (markdown/render.ts), and by the activity lines, which show a checklist item without its
-// marks (activity.ts). Pure, no DOM.
+// The small questions about characters and their runs that inline Markdown is read with (render.ts). Pure, no DOM.
 
 // isPunct reports ASCII punctuation, which a backslash turns into text.
 export const isPunct = (c: string | undefined): boolean => c !== undefined && /[!-/:-@[-`{-~]/.test(c);

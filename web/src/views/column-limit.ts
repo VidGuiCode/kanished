@@ -15,7 +15,7 @@ import type { RoomSession } from "../room/session";
 // column never asks: a reorder adds no card, also in a column that is over its limit.
 export async function confirmColumnLimit(state: BoardState, columnId: string, movingCardId?: string): Promise<boolean> {
   const col = columnOf(state, columnId);
-  if (col === undefined || col.limit === null) return true;
+  if (!col || col.limit === null) return true;
   if (movingCardId !== undefined && col.cards.includes(movingCardId)) return true;
   const count = columnCount(state, columnId);
   if (count < col.limit) return true;
@@ -34,7 +34,7 @@ export async function confirmRestore(session: RoomSession, columnId: string): Pr
   const target = (): Column | undefined => columnOf(session.state, columnId) ?? session.state.columns[0];
   let asked: Column | undefined;
   for (let now = target(); now?.columnId !== asked?.columnId || now?.title !== asked?.title; now = target()) {
-    if (now === undefined) return false;
+    if (!now) return false;
     asked = now;
     if (!(await confirmColumnLimit(session.state, now.columnId))) return false;
   }
@@ -46,7 +46,7 @@ export async function confirmRestore(session: RoomSession, columnId: string): Pr
 export function saysOtherColumn(session: RoomSession, columnId: string, title: string, undone = "The card was not moved."): boolean {
   const now = columnOf(session.state, columnId);
   if (now?.title === title) return false;
-  showRefusal(now === undefined ? "That column was deleted." : `“${title}” is now “${now.title}”. ${undone}`);
+  showRefusal(now ? `“${title}” is now “${now.title}”. ${undone}` : "That column was deleted.");
   return true;
 }
 
@@ -62,7 +62,7 @@ export async function mayMove(session: RoomSession, cardId: string, columnId: st
 // column.updated when it changed. Nothing is sent when the dialog is cancelled or unchanged.
 export async function promptColumnLimit(session: RoomSession, columnId: string): Promise<void> {
   const col = columnOf(session.state, columnId);
-  if (col === undefined) return;
+  if (!col) return;
   const value = await promptDialog({
     title: `Card limit for “${col.title}”`,
     label: "Maximum number of cards (1–999). Leave empty for no limit.",
@@ -71,12 +71,12 @@ export async function promptColumnLimit(session: RoomSession, columnId: string):
     confirmLabel: "Save",
     allowEmpty: true,
     validate: (v) =>
-      v === "" || (/^[0-9]+$/.test(v) && Number(v) >= 1 && Number(v) <= 999)
+      !v || (/^[0-9]+$/.test(v) && Number(v) >= 1 && Number(v) <= 999)
         ? null
         : "Enter a whole number from 1 to 999, or leave it empty.",
   });
   if (value === null) return;
-  const limit = value === "" ? null : Number(value);
+  const limit = value ? Number(value) : null;
   if (limit === col.limit) return;
   // Someone else can have changed the column while the question was open (P2-FIX-58).
   if (saysOtherColumn(session, columnId, col.title, "The limit was not changed.")) return;

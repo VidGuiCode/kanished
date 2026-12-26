@@ -94,7 +94,7 @@ export function renderConsent(root: HTMLElement, o: ConsentOpts): void {
 
   // problem is the face of a request that leads nowhere, or, with onRetry, of one that could not be read yet.
   function problem(text: string, to?: string, onRetry?: () => void): void {
-    const head = onRetry === undefined ? "This sign-in link does not work" : "The sign-in could not start";
+    const head = onRetry ? "The sign-in could not start" : "This sign-in link does not work";
     page.replaceChildren(renderErrorPage({ title: head, text, onRetry, actions: back(to), onBack: to === undefined ? () => o.navigate("/") : undefined }));
   }
 
@@ -105,7 +105,7 @@ export function renderConsent(root: HTMLElement, o: ConsentOpts): void {
       "div",
       "consent-who",
       h("p", "consent-at", asker.at),
-      name === "" ? null : h("p", "consent-name", "calls itself “", h("bdi", {}, name), "”"),
+      name ? h("p", "consent-name", "calls itself “", h("bdi", {}, name), "”") : null,
       asker.isLocal && asker.isKnown ? h("p", {}, "It is a program on this device.") : null,
     ),
     asker.isKnown ? null : h("p", "ai-warning", isOdd(asker) ? consentOdd(asker.short) : CONSENT_UNKNOWN),
@@ -126,7 +126,7 @@ export function renderConsent(root: HTMLElement, o: ConsentOpts): void {
     const to = request.redirectTo;
     const found = askerOf(address);
     if (!page.isConnected) return;
-    if (found === null) return problem("This browser cannot open the address of the AI app.");
+    if (!found) return problem("This browser cannot open the address of the AI app.");
     asker = found;
     name = plainName(request.clientName, MAX_MEMBER_NAME);
     // A link alone must not make this browser send a request to a program on the device.
@@ -135,7 +135,7 @@ export function renderConsent(root: HTMLElement, o: ConsentOpts): void {
     const rooms = aiRooms();
     const apps = rooms.some(mayAllow) ? await earlier() : null;
     if (!page.isConnected) return;
-    if (apps === null) {
+    if (!apps) {
       const none = rooms.length === 0;
       show(
         title(none ? "This browser does not know your boards" : "You own no board here"),
@@ -174,7 +174,7 @@ export function renderConsent(root: HTMLElement, o: ConsentOpts): void {
       cancel: () => void cancel(),
     });
     show(...who(), form.el);
-    if (why !== "") announceAlert(why);
+    if (why) announceAlert(why);
   }
 
   // again offers the connections of this app that are there already.
@@ -227,10 +227,10 @@ export function renderConsent(root: HTMLElement, o: ConsentOpts): void {
 
   // signIn makes the connection or its new token, once, and sends the consent. null: the page went on by itself.
   async function signIn(isNew: boolean, make: () => Promise<AiResult<{ id: string; token: string }>>): Promise<(AiFailure & { keep?: boolean }) | null> {
-    if (made === null) {
+    if (!made) {
       const r = await make();
       if (!r.ok) {
-        if (r.unsure === true) ended = CONSENT_MAYBE_ENDED;
+        if (r.unsure) ended = CONSENT_MAYBE_ENDED;
         const left = leftHere();
         const more = [r.code === "ai_full" ? CONSENT_FULL : "", ended, left.length === 0 ? "" : `${boardNames(left)}: ${CONSENT_NOT_ENDED}`];
         return { ...r, message: [r.message, ...more].filter(Boolean).join(" ") };
@@ -249,7 +249,7 @@ export function renderConsent(root: HTMLElement, o: ConsentOpts): void {
         if (page.isConnected) problem(`${err.message} ${trouble}`.trim());
         return null;
       }
-      return { ok: false, code: errorCode(err), message: textOf(err) + (ended === "" ? "" : ` ${ended} Finish this one.`), keep: true };
+      return { ok: false, code: errorCode(err), message: textOf(err) + (ended ? ` ${ended} Finish this one.` : ""), keep: true };
     }
     if (!page.isConnected) return null;
     const { id } = made;
@@ -267,7 +267,7 @@ export function renderConsent(root: HTMLElement, o: ConsentOpts): void {
     const given = made;
     made = null;
     let open = false;
-    if (given?.isNew === true) {
+    if (given?.isNew) {
       const r = await disconnectAiApp(given.id, api);
       const now = listAiApps();
       // It is not in the list any more when the person disconnected it in another tab.
@@ -289,10 +289,10 @@ export function renderConsent(root: HTMLElement, o: ConsentOpts): void {
       if (!isRefused(err)) why = `The AI app does not know it yet. ${textOf(err)}`;
     }
     if (!page.isConnected) return;
-    const more = why === "" ? [] : [h("p", "field-error", why), textButton("Try again", "secondary-button", () => void cancel(said))];
-    end(said === "" ? "Nothing was connected" : "The sign-in was cancelled", said || "You can close this page.", to, ...more);
-    if (why !== "") announceAlert(why);
-    if (to !== undefined && said === "" && asker.isKnown) o.leave(to);
+    const more = why ? [h("p", "field-error", why), textButton("Try again", "secondary-button", () => void cancel(said))] : [];
+    end(said ? "The sign-in was cancelled" : "Nothing was connected", said || "You can close this page.", to, ...more);
+    if (why) announceAlert(why);
+    if (to !== undefined && !said && asker.isKnown) o.leave(to);
   }
 
   void load();

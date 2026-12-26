@@ -37,10 +37,10 @@ export function countLayers(): void {
 function sync(): void {
   path = location.pathname;
   at = mark();
-  if (waiting !== null) return;
+  if (waiting) return;
   if (at > open.length) {
     stepTo(open.length);
-  } else if (at < open.length && pressed && location.hash === "" && path !== "/oauth/authorize") {
+  } else if (at < open.length && pressed && !location.hash && path !== "/oauth/authorize") {
     history.scrollRestoration = "manual"; // the page behind stays where it is scrolled to when the layer closes
     while (at < open.length) history.pushState({ ...history.state, [MARK]: ++at }, "");
   }
@@ -59,12 +59,12 @@ function stepped(ev: Event): void {
   waiting = null;
   at = mark();
   if (at === 0) history.scrollRestoration = "auto";
-  if (location.pathname === path && location.hash === "" && from + at > 0) {
+  if (location.pathname === path && !location.hash && from + at > 0) {
     ev.stopImmediatePropagation();
     // The person pressed Back: the one on top goes first. A question that a close asks stays.
-    if (next === null) for (const close of open.slice(at).reverse()) close();
+    if (!next) for (const close of open.slice(at).reverse()) close();
   }
-  if (next === null) pressed = false;
+  if (!next) pressed = false;
   countLayers();
   next?.forEach((run) => run());
 }
@@ -96,7 +96,7 @@ export function addLayer(close: () => void): () => void {
 // onPage runs then when the history stands on the entry of the page itself, at once if it does. Everything that
 // changes the address goes through it, so that a new page takes the place of the layers' entries.
 export function onPage(then: () => void): void {
-  if (waiting === null) {
+  if (!waiting) {
     if (mark() === 0) return then();
     stepTo(0);
   }

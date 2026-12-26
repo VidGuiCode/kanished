@@ -26,7 +26,7 @@ export type LinkInUse = { role: DeviceRole; at: number; secret: string };
 export function linkInUse(board?: MyBoard): LinkInUse | null {
   for (const role of ROLES) {
     const link = board?.l[role];
-    if (link !== undefined && link[1] !== "") return { role, at: link[0], secret: link[1] };
+    if (link && link[1]) return { role, at: link[0], secret: link[1] };
   }
   return null;
 }
@@ -47,7 +47,7 @@ function isRemoved(list: MyBoards, r: string): boolean {
 // knownAt returns the largest time that a list has for a room, or 0.
 export function knownAt(list: MyBoards, r: string): number {
   const board = boardOf(list, r);
-  return Math.max(0, goneOf(list, r)?.at ?? 0, board === undefined ? 0 : latest(board));
+  return Math.max(0, goneOf(list, r)?.at ?? 0, board ? latest(board) : 0);
 }
 
 // stamp returns the time of a new value: later than everything the list has for the room.
@@ -71,8 +71,8 @@ export function pendingOf(room: DeviceRoom): MyBoard {
     r: room.roomId,
     k,
     l: { [room.role]: [0, secret] },
-    ...(room.joined && memberName !== "" ? { m: [0, room.memberId, memberName] } : {}),
-    ...(name !== "" ? { n: [0, name] } : {}), // "": this device does not know the name yet
+    ...(room.joined && memberName ? { m: [0, room.memberId, memberName] } : {}),
+    ...(name ? { n: [0, name] } : {}), // "": this device does not know the name yet
   };
 }
 
@@ -81,32 +81,32 @@ export function pendingOf(room: DeviceRoom): MyBoard {
 // opened the room by a link.
 export function noteInto(s: CodeStore, before: DeviceRoom | null, after: DeviceRoom | null, byLink: boolean): CodeStore {
   const room = after ?? before;
-  if (room === null) return s;
+  if (!room) return s;
   const { roomId } = room;
   let { only } = s;
   if (only.includes(roomId)) {
-    if (before !== null) return s; // also a removal: it writes no "gone", and the board does not come back
+    if (before) return s; // also a removal: it writes no "gone", and the board does not come back
     only = only.filter((id) => id !== roomId);
   }
   const boards = s.todo.boards.filter((b) => b.r !== roomId);
   const gone = s.todo.gone.filter((g) => g.r !== roomId);
-  if (after === null) {
+  if (!after) {
     return { ...s, only, todo: { ...s.todo, boards, gone: [...gone, { r: roomId, at: knownAt(s.list, roomId) }] } };
   }
   const listed = boardOf(s.list, roomId);
   const noted = boardOf(s.todo, roomId);
   const now = pendingOf(after);
-  const then = before === null ? null : pendingOf(before);
+  const then = before ? pendingOf(before) : null;
   const isLink = byLink || before === null || before.link !== after.link;
   // A link brings the name and the member too, for a list that has none: when another device removed the
   // board, they went with it. In a list that has them they change nothing (time 0).
   const next: MyBoard = { ...(isLink ? now : {}), ...noted, r: roomId, k: now.k, l: { ...noted?.l } };
-  if (then !== null && before !== null && ROLES.indexOf(after.role) > ROLES.indexOf(before.role) && before.role !== "owner") {
+  if (then && before && ROLES.indexOf(after.role) > ROLES.indexOf(before.role) && before.role !== "owner") {
     // The link of the higher role was refused.
     const old = then.l[before.role]?.[1];
     if (next.l[before.role]?.[1] === old) delete next.l[before.role];
     const inList = listed?.l[before.role];
-    if (inList !== undefined && inList[1] === old) next.l[before.role] = [inList[0], ""];
+    if (inList && inList[1] === old) next.l[before.role] = [inList[0], ""];
   }
   if (isLink) {
     const own = now.l[after.role]?.[1] ?? "";
@@ -116,10 +116,10 @@ export function noteInto(s: CodeStore, before: DeviceRoom | null, after: DeviceR
     const known = before?.link !== after.link || inList?.[1] === own;
     next.l[after.role] = [known ? (inList?.[0] ?? 0) : 0, own];
   }
-  if (now.m !== undefined && (now.m[1] !== then?.m?.[1] || now.m[2] !== then.m[2])) {
+  if (now.m && (now.m[1] !== then?.m?.[1] || now.m[2] !== then.m[2])) {
     next.m = [listed?.m?.[0] ?? 0, now.m[1], now.m[2]];
   }
-  if (now.n !== undefined && now.n[1] !== then?.n?.[1]) next.n = [listed?.n?.[0] ?? 0, now.n[1]];
+  if (now.n && now.n[1] !== then?.n?.[1]) next.n = [listed?.n?.[0] ?? 0, now.n[1]];
   if (latest(next) < 0) return s;
   return { ...s, only, todo: { ...s.todo, boards: [...boards, next], gone } };
 }
@@ -133,9 +133,9 @@ export function missing(list: MyBoards, rooms: readonly DeviceRoom[], s: CodeSto
       if (room.host !== location.origin || known.has(room.roomId)) return false;
       const board = boardOf(list, room.roomId);
       const inUse = linkInUse(board);
-      if (inUse === null && goneOf(list, room.roomId) !== undefined) return false;
-      if (board === undefined) return true;
-      if (board.k !== linkValues(room).k || board.l[room.role] !== undefined) return false;
+      if (!inUse && goneOf(list, room.roomId)) return false;
+      if (!board) return true;
+      if (board.k !== linkValues(room).k || board.l[room.role]) return false;
       return inUse === null || ROLES.indexOf(room.role) < ROLES.indexOf(inUse.role);
     })
     .map(pendingOf);
@@ -154,7 +154,7 @@ export function doubts(list: MyBoards, todo: MyBoards): { roomId: string; secret
     if (board?.k !== change.k) return [];
     return ROLES.flatMap((role) => {
       const link = change.l[role];
-      return link !== undefined && inDoubt(board.l[role], link) ? [{ roomId: change.r, secret: link[1] }] : [];
+      return link && inDoubt(board.l[role], link) ? [{ roomId: change.r, secret: link[1] }] : [];
     });
   });
 }
@@ -181,28 +181,28 @@ export function applyTodo(list: MyBoards, todo: MyBoards, works: Works, now: num
     for (const role of ROLES) {
       const link = change.l[role];
       const current = l[role];
-      if (link === undefined) continue;
-      if (link[1] === "") {
-        if (current !== undefined && current[1] !== "" && current[0] <= link[0]) l[role] = [at, ""];
+      if (!link) continue;
+      if (!link[1]) {
+        if (current && current[1] && current[0] <= link[0]) l[role] = [at, ""];
         continue;
       }
       const wins = inDoubt(current, link) ? works(r, link[1]) : true;
       if (wins === undefined) waits = true;
       // The same link gets a new time too: the person opened the board, and a removal on another device
       // that did not know that gives way.
-      if (wins === true) l[role] = [at, link[1]];
+      if (wins) l[role] = [at, link[1]];
     }
     if (waits) {
       left.push(r);
       continue;
     }
     const next: MyBoard = { ...board, l };
-    if (linkInUse(next) === null) continue; // a new name never brings back a board that was removed
+    if (!linkInUse(next)) continue; // a new name never brings back a board that was removed
     const { m, n } = change;
-    if (m !== undefined && (board.m === undefined || (board.m[1] === m[1] && board.m[2] !== m[2] && board.m[0] <= m[0]))) {
+    if (m && (!board.m || (board.m[1] === m[1] && board.m[2] !== m[2] && board.m[0] <= m[0]))) {
       next.m = [at, m[1], m[2]];
     }
-    if (n !== undefined && (board.n === undefined || (board.n[1] !== n[1] && board.n[0] <= n[0]))) next.n = [at, n[1]];
+    if (n && (!board.n || (board.n[1] !== n[1] && board.n[0] <= n[0]))) next.n = [at, n[1]];
     boards.set(r, next);
   }
   const changed = { ...list, boards: [...boards.values()], gone: [...gone.values()] };
@@ -259,7 +259,7 @@ export function settleRooms(
   const todo: MyBoards = {
     ...s.todo,
     boards: s.todo.boards
-      .filter((b) => waits(b, sent.boards) && !(linkInUse(b) === null && isRemoved(list, b.r)))
+      .filter((b) => waits(b, sent.boards) && !(!linkInUse(b) && isRemoved(list, b.r)))
       .map((b) => afterSent(b, done(b.r))),
     gone: s.todo.gone.filter((g) => waits(g, sent.gone)).map((g) => goneAfterSent(g, done(g.r), list)),
   };
@@ -273,8 +273,8 @@ export function settleRooms(
     const { roomId } = room;
     if (room.host !== location.origin || untouched.has(roomId)) return [only.includes(roomId) ? room : withWorking(room, list, works)];
     const board = boardOf(list, roomId);
-    if (linkInUse(board) !== null) return [board?.k === linkValues(room).k ? follow(withWorking(room, list, works), board) : room];
-    if (goneOf(list, roomId) === undefined) return [room];
+    if (linkInUse(board)) return [board?.k === linkValues(room).k ? follow(withWorking(room, list, works), board) : room];
+    if (!goneOf(list, roomId)) return [room];
     // It was removed on another device. When the list never had a link as good as this one, the board
     // could not be opened any more: then it stays on this device.
     if (isShared(s.list, room, works)) return [];
@@ -289,7 +289,7 @@ export function settleRooms(
   const inList = [...list.boards.filter((b) => linkInUse(b) !== null).map((b) => b.r), ...list.ai.filter((a) => a.off !== true).map((a) => a.c)];
   const needed = new Set([...kept.map((room) => room.roomId), ...(apps ?? []), ...inList]);
   return {
-    store: { ...s, list, todo, only: apps === null ? only : only.filter((id) => needed.has(id)) },
+    store: { ...s, list, todo, only: apps ? only.filter((id) => needed.has(id)) : only },
     rooms: [...kept, ...added],
   };
 }
@@ -297,8 +297,8 @@ export function settleRooms(
 // landed returns the values of a sent change that a list has, as they are there. from is 0 when their times
 // have to be the same, else 1: a change in todo has no time of its own.
 function landed(sent: MyBoard | undefined, list: MyBoards, from: 0 | 1): MyBoard | undefined {
-  const inList = sent === undefined ? undefined : boardOf(list, sent.r);
-  if (sent === undefined || inList === undefined) return undefined;
+  const inList = sent ? boardOf(list, sent.r) : undefined;
+  if (!sent || !inList) return undefined;
   const same = <T extends readonly unknown[]>(a?: T, b?: T): T | undefined =>
     JSON.stringify(a?.slice(from)) === JSON.stringify(b?.slice(from)) ? b : undefined;
   return buildBoard(sent.r, sent.k, (of) => same(of(sent), of(inList)));
@@ -325,7 +325,7 @@ export function afterLost({ list: copy, todo }: CodeStore, sending: MyBoards, li
 // has of that one. The person made the change after it, so its time is known now. Without this the newer
 // change would give way to the older one of the same device.
 function afterSent(change: MyBoard, done: MyBoard | undefined): MyBoard {
-  if (done === undefined) return change;
+  if (!done) return change;
   return {
     ...change,
     ...buildBoard(change.r, change.k, (of) => {
@@ -343,21 +343,21 @@ function goneAfterSent(gone: GoneBoard, done: MyBoard | undefined, list: MyBoard
     const link = links[role];
     return link !== undefined && link[1] !== "" && link[0] > gone.at && link !== done?.l[role];
   });
-  return done === undefined || unknown ? gone : { ...gone, at: Math.max(gone.at, knownAt(list, gone.r)) };
+  return !done || unknown ? gone : { ...gone, at: Math.max(gone.at, knownAt(list, gone.r)) };
 }
 
 // withWorking gives a room whose own link is refused the link of the list, when that may do no more. Else the
 // dead link would go into the list as the one of a higher role (missing).
 function withWorking(room: DeviceRoom, list: MyBoards, works: Works): DeviceRoom {
   const link = linkInUse(boardOf(list, room.roomId));
-  if (link === null || compareForCode(list, room) !== "ask" || works(room.roomId, linkValues(room).secret) !== false) return room;
+  if (!link || compareForCode(list, room) !== "ask" || works(room.roomId, linkValues(room).secret) !== false) return room;
   return { ...room, role: link.role, link: formatLink({ ...parseLink(room.link), secret: fromB64u(link.secret) }) };
 }
 
 // follow gives a room the name of the list, and the member too when nobody joined on this device yet.
 function follow(room: DeviceRoom, { m, n }: MyBoard): DeviceRoom {
-  const name = n === undefined || n[1] === "" ? room.name : n[1];
-  if (room.joined || m === undefined) return { ...room, name };
+  const name = n?.[1] || room.name;
+  if (room.joined || !m) return { ...room, name };
   // Nobody joins with a view link; the member is kept for a better link.
   return room.role === "view"
     ? { ...room, name, memberId: m[1] }
@@ -370,7 +370,7 @@ export function otherLink(list: MyBoards, room: DeviceRoom): { board: MyBoard; l
   const board = boardOf(list, room.roomId);
   const link = linkInUse(board);
   const { k, secret } = linkValues(room);
-  if (board?.k !== k || link === null || link.secret === secret || room.role === "owner" || room.host !== location.origin) return null;
+  if (board?.k !== k || !link || link.secret === secret || room.role === "owner" || room.host !== location.origin) return null;
   return { board, link };
 }
 
@@ -383,7 +383,7 @@ export function takeLink(room: DeviceRoom, board: MyBoard, { role, secret }: Lin
 // roomOf makes a board of the list a room of this device. One without a link opens nothing.
 function roomOf(board: MyBoard): DeviceRoom[] {
   const link = linkInUse(board);
-  if (link === null) return [];
+  if (!link) return [];
   const host = location.origin;
   const room: DeviceRoom = {
     roomId: board.r,
@@ -410,10 +410,10 @@ export function compareForCode(list: MyBoards, room: DeviceRoom): "shared" | "on
   const board = boardOf(list, room.roomId);
   const inUse = linkInUse(board);
   const { k, secret } = linkValues(room);
-  if (board === undefined || inUse === null || board.k !== k) return "only";
+  if (!board || !inUse || board.k !== k) return "only";
   const same = board.l[room.role];
   if (same?.[1] === secret || ROLES.indexOf(inUse.role) < ROLES.indexOf(room.role)) return "shared";
-  return same === undefined && room.role === "owner" ? "only" : "ask";
+  return !same && room.role === "owner" ? "only" : "ask";
 }
 
 // isShared reports whether a list opens a room at least as well as this device does, also because the link
@@ -432,7 +432,7 @@ export function ownDoubts(s: CodeStore, rooms: readonly DeviceRoom[], list: MyBo
     const { roomId, role } = room;
     const isNew = [list, s.todo].every((l) => boardOf(l, roomId)?.l[role] === undefined);
     const from = s.only.includes(roomId) ? list : isRemoved(list, roomId) ? s.list : isNew ? list : null;
-    if (from === null || room.host !== location.origin || compareForCode(from, room) !== "ask") return [];
+    if (!from || room.host !== location.origin || compareForCode(from, room) !== "ask") return [];
     return [{ roomId, secret: linkValues(room).secret, inList: linkInUse(boardOf(from, roomId))?.secret ?? "" }];
   });
 }

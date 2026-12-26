@@ -9,7 +9,7 @@ import type { AiAccess, AiAppBoard, AiFailure } from "../device/ai";
 import { listRooms } from "../device/rooms";
 import type { DeviceRoom } from "../device/rooms";
 import { announce, announceAlert } from "../ui/announce";
-import { h, textButton } from "../ui/dom";
+import { h, nextId, textButton } from "../ui/dom";
 import type { Child } from "../ui/dom";
 import { fieldError } from "../ui/field-error";
 import { nothingFocused } from "../ui/focus-keep";
@@ -30,9 +30,6 @@ export const CONNECTING = "Connecting…";
 
 // Trying the form again cannot help with these: the person has to change something first.
 const CHANGE_FIRST = ["ai_no_board", "ai_boards_full", "ai_full", "ai_not_owner"];
-
-// Each row gets its own ids.
-let rowSeq = 0;
 
 // aiRooms lists the boards of this browser on this server: the open board first, then those the person
 // owns, then the others, each group as it was last opened. here is the room id of the open board.
@@ -86,8 +83,8 @@ export interface Row {
 // boardRow is one board with its list box. A person who does not own the board can only take the
 // access away, when there is some.
 function boardRow(id: string, here: string | undefined, b: Board, mark: string, onPick: (row: Row) => void): Row {
-  const rowId = `${id}-${++rowSeq}`;
-  const shown = b.roomId === here ? "This board" : b.name === "" ? "Unnamed board" : b.name;
+  const rowId = nextId(id);
+  const shown = b.roomId === here ? "This board" : !b.name ? "Unnamed board" : b.name;
   const select = h("select", { id: rowId, class: "ai-access-select", "data-focus-key": `${id}:${b.roomId}` });
   const unknown = h("option", { value: "unknown", disabled: true, hidden: true }, "Not known");
   const options = new Map(Object.entries(RIGHTS).map(([value, text]) => [value, h("option", { value }, text)]));
@@ -118,8 +115,8 @@ function boardRow(id: string, here: string | undefined, b: Board, mark: string, 
     set: place,
     note: (text, error = false, retry, label = "Try again") => {
       note.classList.toggle("is-error", error);
-      note.replaceChildren(text === "" ? rest : text);
-      if (retry === undefined) return;
+      note.replaceChildren(text || rest);
+      if (!retry) return;
       // The key of the list box: when the rows are made new, the focus stays in this row.
       const button = textButton(label, "retry-button", () => {
         select.focus();
@@ -161,7 +158,7 @@ export function boardPicker(id: string, here: string | undefined, boards: Board[
   if (others.childElementCount > 0) el.append(fold);
   el.append(warning);
   const quiet = rows.length === 0 ? h("p", "ai-row-note", AI_OWNER_ONLY) : null;
-  if (quiet !== null) el.prepend(quiet);
+  if (quiet) el.prepend(quiet);
   warning.hidden = false; // the first look says nothing aloud
   update();
   return {
@@ -170,7 +167,7 @@ export function boardPicker(id: string, here: string | undefined, boards: Board[
     isOpen: () => fold.open,
     focus: () => {
       const row = rows.find((r) => !r.el.classList.contains("is-disabled")) ?? rows[0];
-      if (row !== undefined && row.el.closest("details") !== null) fold.open = true;
+      if (row?.el.closest("details")) fold.open = true;
       row?.focus();
     },
     chosen: () => rows.flatMap((r) => (r.choice() === "read" || r.choice() === "edit" ? [{ roomId: r.roomId, access: r.choice() as AiAccess }] : [])),
@@ -180,7 +177,7 @@ export function boardPicker(id: string, here: string | undefined, boards: Board[
     // showError puts a message at the row of a board and returns the row, if there is one.
     showError: (roomId: string | undefined, message: string): Row | undefined => {
       const row = rows.find((r) => r.roomId === roomId);
-      if (row !== undefined && row.el.closest("details") !== null) fold.open = true;
+      if (row?.el.closest("details")) fold.open = true;
       row?.note(message, true);
       return row;
     },
@@ -234,7 +231,7 @@ export function connectForm(o: {
       picker.focus();
       return;
     }
-    if (o.ask !== undefined && !(await o.ask())) return;
+    if (o.ask && !(await o.ask())) return;
     const lock = (on: boolean, keep = on): void => {
       busy = connect.disabled = cancel.disabled = on;
       fields.disabled = keep;
@@ -248,7 +245,7 @@ export function connectForm(o: {
     lock(false, failed.keep);
     connect.textContent = CHANGE_FIRST.includes(failed.code) ? "Connect" : "Try again";
     const row = picker.showError(failed.roomId, failed.message);
-    if (row === undefined) {
+    if (!row) {
       actions.before(error.el);
       error.show(failed.message);
     } else announceAlert(failed.message);

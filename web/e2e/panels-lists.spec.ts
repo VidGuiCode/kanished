@@ -3,7 +3,12 @@
 // a line that does not break exist only in a browser with the real stylesheet.
 import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
-import { addCard, boxOf, card, createRoom, labelMenu, mark, openWay, roomMenu, waitForStoredChanges } from "./helpers";
+import { importKey } from "../src/crypto/aead";
+import { b64u } from "../src/crypto/b64u";
+import { parseLink } from "../src/crypto/link";
+import { newId } from "../src/crypto/secrets";
+import { encryptPayload } from "../src/model/codec";
+import { addCard, baseUrl, boxOf, card, createRoom, expectOnTop, labelMenu, mark, openWay, ownerLinkFromDevice, roomMenu, waitForStoredChanges } from "./helpers";
 
 const T = 10_000;
 
@@ -243,5 +248,33 @@ test.describe("panels and lists (P2-FIX-36)", () => {
     // The card's name in the line opens the card.
     await ticked.locator(".activity-card").click();
     await expect(page.locator(".card-panel .card-panel-title")).toHaveText(title);
+  });
+
+  test("“Show more” of Activity is under no other text", async ({ page }) => {
+    await waitForStoredChanges(page);
+    const { roomId, key, secret } = parseLink(await ownerLinkFromDevice(page));
+    const imported = await importKey(key);
+    const by = await page.evaluate(() => (JSON.parse(localStorage.getItem("kanished.rooms.v1") ?? "[]") as { memberId: string }[])[0]!.memberId);
+    const events = await Promise.all(Array.from({ length: 60 }, async (_, i) => ({
+      id: newId(16),
+      blob: await encryptPayload(imported, roomId, { v: 1, type: "room.renamed", by, at: Date.now(), data: { name: `Name ${i} ${mark()}` } }),
+    })));
+    const res = await fetch(`${baseUrl()}/api/v1/rooms/${roomId}/events/batch`, {
+      method: "POST", headers: { Authorization: `Bearer ${b64u(secret)}`, "Content-Type": "application/json" }, body: JSON.stringify({ events }),
+    });
+    expect(res.status).toBe(201);
+    await expect(page.locator(".board-name")).toHaveText(`Name 59 ${mark()}`);
+    await roomMenu(page, "activity");
+    const more = page.locator(".activity-more");
+    const note = page.locator(".activity-note");
+    for (const width of [1280, 360]) {
+      await page.setViewportSize({ width, height: 800 });
+      await note.scrollIntoViewIfNeeded();
+      await expectOnTop(more);
+      const box = await boxOf(more);
+      expect((await boxOf(note)).y).toBeGreaterThanOrEqual(box.y + box.height);
+    }
+    await more.click();
+    await expect(page.locator(".activity-panel .activity-line")).toHaveCount(62);
   });
 });

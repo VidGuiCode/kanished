@@ -100,7 +100,7 @@ export class PendingQueue {
   renew(id: string, newId: string): void {
     const i = this.#items.findIndex((x) => x.id === id);
     const item = this.#items[i];
-    if (item === undefined) return;
+    if (!item) return;
     // A new object: a request with the old id that is still running answers for the old one.
     this.#items[i] = { ...item, id: newId, sentSeq: null, attempts: 0 };
     this.#pump();
@@ -168,7 +168,7 @@ export class PendingQueue {
   // pump starts sending the first item that has no server answer yet.
   #pump(): void {
     if (this.#running || this.#stopped || this.#held) return;
-    if (this.#nextItem() === undefined) return;
+    if (!this.#nextItem()) return;
     this.#running = true;
     void this.#sendNext();
   }
@@ -213,7 +213,7 @@ export class PendingQueue {
   async #sendNext(): Promise<void> {
     for (;;) {
       const item = this.#nextItem();
-      if (this.#stopped || item === undefined) {
+      if (this.#stopped || !item) {
         this.#running = false;
         return;
       }
@@ -237,7 +237,7 @@ export class PendingQueue {
           if (rejectedStatuses.has(err.status) && (err.status !== 403 || permanent !== null)) {
             this.#remove(item.id);
             // The room-size refusal includes the configured number of MB.
-            const message = err.code === "room_full" && err.message !== "" ? err.message : messageFor(err.code);
+            const message = err.code === "room_full" && err.message ? err.message : messageFor(err.code);
             this.#answered({ kind: "rejected", id: item.id, code: err.code, message }, item);
             return;
           }

@@ -46,13 +46,13 @@ function block(text: string): string {
   let isLoose = false;
   const lines = text.split(/\r\n?|\n/).map((line) => {
     const [, lead = "", mark = "", rest = ""] = /^([\s>*+\-\d.)]*)(`{3,}(?!.*`)|~{3,})(.*)/s.exec(line) ?? [];
-    if (fence !== "" && (!mark.startsWith(fence) || /[^ \t]/.test(rest))) return line;
-    if (mark === "") return clean(line);
+    if (fence && (!mark.startsWith(fence) || /[^ \t]/.test(rest))) return line;
+    if (!mark) return clean(line);
     isLoose ||= lead !== "" || rest.includes("|");
-    fence = fence === "" && !isLoose ? mark : "";
-    return fence === "" ? lead + mark + clean(rest) : line;
+    fence = !fence && !isLoose ? mark : "";
+    return fence ? line : lead + mark + clean(rest);
   });
-  return (fence === "" && !isLoose ? lines : lines.map((line) => `> ${line}`)).join("\n");
+  return (!fence && !isLoose ? lines : lines.map((line) => `> ${line}`)).join("\n");
 }
 
 // boardToMarkdown returns the board as a Markdown document that ends with one line break.
@@ -71,7 +71,7 @@ export function boardToMarkdown(state: BoardState, { exportedAt, includeArchived
 
   const addCard = (id: string): void => {
     const card = getOwn(state.cards, id);
-    if (card === undefined) return;
+    if (!card) return;
     const { priority, startDate, dueDate, history } = card;
     const facts: [name: string, value: string | null][] = [
       ["Id", id],
@@ -98,7 +98,7 @@ export function boardToMarkdown(state: BoardState, { exportedAt, includeArchived
     }));
     const [first] = history;
     const last = history.at(-1);
-    if (first === undefined || last === undefined) return;
+    if (!first || !last) return;
     // The board keeps the newest 100 entries of a card.
     const some = first.type === T_CARD_CREATED ? "" : "Last ";
     out.push("#### History", `${some}${countWords(history.length, "change")}. First: ${event(first)}. Last: ${event(last)}.`);

@@ -5,7 +5,7 @@
 // checked radio is a stop, as in the browser.
 export function tabStops(root: HTMLElement): HTMLElement[] {
   return Array.from(root.querySelectorAll<HTMLElement>("button, input, select, textarea, a[href], [tabindex]")).filter((el) => {
-    if (el.hasAttribute("disabled") || el.tabIndex < 0 || el.closest("[hidden]") !== null) return false;
+    if (el.hasAttribute("disabled") || el.tabIndex < 0 || el.closest("[hidden]")) return false;
     // jsdom has no layout and no checkVisibility; a browser also drops what CSS hides.
     if (el.checkVisibility?.({ visibilityProperty: true }) === false) return false;
     if (!(el instanceof HTMLInputElement) || el.type !== "radio" || el.checked) return true;
@@ -23,7 +23,7 @@ export function keepTab(ev: KeyboardEvent, root: HTMLElement, always: boolean): 
   if (ev.shiftKey) stops.reverse();
   const active = document.activeElement;
   const next = root.contains(active) ? stops.find((el) => (active?.compareDocumentPosition(el) ?? 0) & (ev.shiftKey ? 2 : 4)) : undefined;
-  if (next !== undefined && !always) return;
+  if (next && !always) return;
   ev.preventDefault();
   (next ?? stops[0])?.focus();
 }

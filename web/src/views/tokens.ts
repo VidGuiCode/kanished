@@ -27,7 +27,7 @@ import { codePoints, trimName } from "../model/validate";
 import type { RoomSession } from "../room/session";
 import { announce, announceAlert } from "../ui/announce";
 import { confirmDialog } from "../ui/dialog";
-import { clear, h, textButton } from "../ui/dom";
+import { clear, h, nextId, textButton } from "../ui/dom";
 import { fieldError } from "../ui/field-error";
 import { focusOr, nothingFocused } from "../ui/focus-keep";
 import { onEnter, onEscape } from "../ui/keys";
@@ -48,9 +48,6 @@ export const MEMBER_NOT_ADDED = "The token works, but it could not be added as a
 
 const RIGHTS_TEXT: Record<TokenInfo["rights"], string> = { read: "Read only", edit: "Read and edit" };
 
-// Each view gets its own id prefix, so two of them never repeat an id.
-let viewSeq = 0;
-
 // tokenName decrypts the name of a token (PROTOCOL.md §9: purpose token-name, plaintext
 // {"name":"…"}). Any failure — a blob that does not decrypt, text that is not JSON, a name that is
 // not a string — gives UNREADABLE_TOKEN_NAME; it never throws.
@@ -58,7 +55,7 @@ export async function tokenName(key: CryptoKey, roomId: string, nameBlob: string
   try {
     const plain = await open(key, roomId, "token-name", nameBlob);
     const parsed: unknown = JSON.parse(new TextDecoder().decode(plain));
-    if (isObject(parsed) && typeof parsed.name === "string" && parsed.name !== "") return parsed.name;
+    if (isObject(parsed) && typeof parsed.name === "string" && parsed.name) return parsed.name;
   } catch {
     // Not readable with this room key: the row still shows, with the fallback name.
   }
@@ -86,7 +83,7 @@ export async function createTokenFlow(
   origin: string = location.origin,
 ): Promise<CreateTokenResult> {
   const name = wellFormed(trimName(input.name)); // sealed here, not by session.send
-  if (name === "" || codePoints(name) > MAX_TOKEN_NAME) return { ok: false, field: "name", message: TOKEN_NAME_ERROR };
+  if (!name || codePoints(name) > MAX_TOKEN_NAME) return { ok: false, field: "name", message: TOKEN_NAME_ERROR };
   const secret = newSecret();
   let tokenId: string;
   try {
@@ -99,7 +96,7 @@ export async function createTokenFlow(
     const wait = rateLimitText(err);
     if (wait !== null) return { ok: false, field: "form", message: wait, retry: true };
     // Only these server sentences name the required role or the configured token limit.
-    const message = err instanceof ApiError && (err.code === "forbidden" || err.code === "token_limit_reached") && err.message !== ""
+    const message = err instanceof ApiError && (err.code === "forbidden" || err.code === "token_limit_reached") && err.message
       ? err.message
       : messageFor(errorCode(err));
     return { ok: false, field: "form", message };
@@ -146,7 +143,7 @@ export type TokensView = {
 // is "Back to board"; onCode opens the page of the personal code.
 export function renderTokensView(root: HTMLElement, session: RoomSession, api: ApiClient, onBack: () => void, onCode?: () => void): TokensView {
   clear(root);
-  const id = `tokens-${++viewSeq}`;
+  const id = nextId("tokens");
   let closed = false;
   // The room key as a WebCrypto key, imported once for the names in the list.
   let roomKey: Promise<CryptoKey> | null = null;
@@ -296,7 +293,7 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
 
   // endOnce hides the token and brings the form back.
   function endOnce(): void {
-    if (once === null) return;
+    if (!once) return;
     once.wipe();
     once = null;
     ai.lock(false);
@@ -402,7 +399,7 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
     );
     // A button that moved to its new row lost the focus. When it is gone, like Try again of the list, the heading has it.
     focused?.focus({ preventScroll: true });
-    if ((pressed || focused !== null) && nothingFocused()) title.focus();
+    if ((pressed || focused) && nothingFocused()) title.focus();
   }
 
   // revokeActions builds the Revoke button of a token and the line for its error.

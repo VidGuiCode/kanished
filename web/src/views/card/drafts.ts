@@ -34,7 +34,7 @@ export function getDraftBase(session: object, cardId: string, field: string): st
 // editor started (the stored title, "" for an add field): text equal to it is no draft, and
 // neither is a field without any text, because nothing typed would be lost.
 export function setDraft(session: object, cardId: string, field: string, text: string, base = ""): void {
-  if (text === base || text.trim() === "") return clearDraft(session, cardId, field);
+  if (text === base || !text.trim()) return clearDraft(session, cardId, field);
   const store = stores.get(session) ?? new Map<string, Map<string, Draft>>();
   stores.set(session, store);
   store.set(cardId, (store.get(cardId) ?? new Map<string, Draft>()).set(field, { text, base }));

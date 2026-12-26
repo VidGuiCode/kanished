@@ -5,7 +5,7 @@ import type { Attrs, Child } from "./dom";
 // say puts a text into a line that is hidden while it is empty.
 export function say(el: HTMLElement, text: string): void {
   el.textContent = text;
-  el.style.display = text === "" ? "none" : "";
+  el.style.display = text ? "" : "none";
 }
 
 // submitForm is a form that calls submit and never leaves the page.

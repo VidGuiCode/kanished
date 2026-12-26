@@ -29,7 +29,7 @@ const BOTTOM = "bottom";
 export function openMoveDialog(session: RoomSession, cardId: string): Promise<void> {
   return new Promise((resolve) => {
     const card = session.state.cards[cardId];
-    if (card === undefined || card.archived) {
+    if (!card || card.archived) {
       resolve();
       return;
     }
@@ -43,7 +43,7 @@ export function openMoveDialog(session: RoomSession, cardId: string): Promise<vo
 
     const fillColumns = (preselect: string): void => {
       colSelect.replaceChildren(...session.state.columns.map((col) => h("option", { value: col.columnId }, col.title)));
-      if (columnOf(session.state, preselect) !== undefined) colSelect.value = preselect;
+      if (columnOf(session.state, preselect)) colSelect.value = preselect;
     };
 
     // fillPositions rebuilds the position options for the chosen column: Top, "After “<card>”" for
@@ -73,7 +73,7 @@ export function openMoveDialog(session: RoomSession, cardId: string): Promise<vo
     // currentAfter is the card this card follows now, null at the top of its column.
     const currentAfter = (): string | null => {
       const now = positionOf(session.state, cardId);
-      return now === null || now.index === 0 ? null : (restOf(now.columnId)[now.index - 1] ?? null);
+      return !now || now.index === 0 ? null : (restOf(now.columnId)[now.index - 1] ?? null);
     };
 
     fillColumns(card.columnId);
@@ -85,7 +85,7 @@ export function openMoveDialog(session: RoomSession, cardId: string): Promise<vo
       const position = posSelect.value;
       const from = positionOf(session.state, cardId);
       // The chosen place is gone: the dialog stays, with the choices of now.
-      if (from !== null && columnOf(session.state, columnId) === undefined) {
+      if (from && !columnOf(session.state, columnId)) {
         fillColumns(from.columnId);
         fillPositions(TOP);
         err.show("That column was deleted. Choose another one.");
@@ -94,13 +94,13 @@ export function openMoveDialog(session: RoomSession, cardId: string): Promise<vo
       }
       const title = colSelect.selectedOptions[0]?.textContent ?? "";
       const now = columnOf(session.state, columnId)?.title ?? "";
-      if (from !== null && now !== title) {
+      if (from && now !== title) {
         fillColumns(columnId);
         err.show(`“${title}” is now “${now}”. Press Move to use it.`);
         colSelect.focus();
         return;
       }
-      if (from !== null && afterOf(columnId, position) === undefined) {
+      if (from && afterOf(columnId, position) === undefined) {
         const lost = goneText(session, position);
         fillPositions(TOP);
         err.show(`${lost} Choose the position again.`);
@@ -109,7 +109,7 @@ export function openMoveDialog(session: RoomSession, cardId: string): Promise<vo
       }
       dialog.close(); // before any confirm dialog, which needs the dialog slot
       void (async () => {
-        if (from === null) {
+        if (!from) {
           showRefusal("This card is no longer on the board.");
           return;
         }
@@ -150,7 +150,7 @@ export function openMoveDialog(session: RoomSession, cardId: string): Promise<vo
 // stop the board on its way to the column.
 function revealInList(tile: HTMLElement): void {
   const list = tile.closest<HTMLElement>(".cards");
-  if (list === null) return;
+  if (!list) return;
   const box = list.getBoundingClientRect();
   const at = tile.getBoundingClientRect();
   if (at.bottom > box.bottom) list.scrollTop += at.bottom - box.bottom + 8;
@@ -160,7 +160,7 @@ function revealInList(tile: HTMLElement): void {
 // goneText says that the card a position was chosen after has left the column.
 function goneText(session: RoomSession, cardId: string): string {
   const card = getOwn(session.state.cards, cardId);
-  return `${card === undefined ? "The card before that position" : quotedCardTitle(card.title)} is no longer in that column.`;
+  return `${card ? quotedCardTitle(card.title) : "The card before that position"} is no longer in that column.`;
 }
 
 // sayMoved shows "Moved to <column>" and speaks the exact position. A phone shows one column at a
@@ -183,7 +183,7 @@ export function sayMoved(session: RoomSession, cardId: string, columnId: string,
               tab?.click();
               // The button that had the focus is gone with the toast.
               const tile = byFocusKey(`card:${cardId}`);
-              if (tile !== null) revealInList(tile);
+              if (tile) revealInList(tile);
               (tile ?? tab)?.focus({ preventScroll: true });
             },
           },

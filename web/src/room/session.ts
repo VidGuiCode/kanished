@@ -122,7 +122,7 @@ function applyRecording(draft: BoardState, env: Envelope, payload: Payload, deta
   const before = entryBefore(draft, payload);
   if (!applyToDraft(draft, env, payload)) return false;
   const d = entryDetail(before, draft, payload);
-  if (d !== null) details.set(env.seq, d);
+  if (d) details.set(env.seq, d);
   return true;
 }
 
@@ -305,7 +305,7 @@ export class RoomSession {
     if ((info.formatVersion ?? 1) > FORMAT_VERSION) session.#markOutdated();
     // Newest snapshot first; null = none, the room loads from the first event.
     const restored = await session.#loadSnapshot();
-    if (restored !== null) {
+    if (restored) {
       session._confirmed = restored.state;
       session.#snapshotSeq = restored.upToSeq;
     }
@@ -493,7 +493,7 @@ export class RoomSession {
   // via the status events, presence via handlePresence. It also starts this tab's own encrypted
   // presence (P2-17). Idempotent.
   async start(): Promise<void> {
-    if (this.#stream !== null) return;
+    if (this.#stream) return;
     const makeStream = this.#streamFactory ?? ((o: EventStreamOptions) => new EventStream(o));
     this.#stream = makeStream({
       api: this.api,
@@ -566,7 +566,7 @@ export class RoomSession {
   // request leaves the names as they are — the mark is extra information, not a state the page
   // depends on — and the next check asks again. Calls that overlap share one request.
   checkTokens(): Promise<void> {
-    if (this.#tokenCheck !== null) return this.#tokenCheck;
+    if (this.#tokenCheck) return this.#tokenCheck;
     if (this.#stopped || this.#info.role === "view") return Promise.resolve();
     // Only agents that are members now are judged: a token is registered before its member joins,
     // so a member that joins while the list is on its way is never taken for revoked.
@@ -581,7 +581,7 @@ export class RoomSession {
         let added = false;
         for (const id of agents) {
           const token = active.get(id.slice(TOKEN_MEMBER_PREFIX_LENGTH));
-          if (token === undefined) this.#revoked.add(id);
+          if (!token) this.#revoked.add(id);
           else if (this.tokenOf.has(id)) continue;
           else this.tokenOf.set(id, token);
           added = true;
@@ -601,7 +601,7 @@ export class RoomSession {
   // startPresence posts one "I am here" blob now and every 20 s while the tab is visible. Presence
   // is best effort: it never queues, retries or reports an error (PROTOCOL.md §7).
   #startPresence(): void {
-    if (this.#presenceSender !== null) return;
+    if (this.#presenceSender) return;
     this.#presenceSender = new PresenceSender({
       post: async (blob) => {
         // A post cannot succeed while the stream is offline: skip it, the next tick tries again.
@@ -698,7 +698,7 @@ export class RoomSession {
       const start = b.state.lastSeq;
       const page = await this.api.getEvents(this.roomId, after, 500);
       const at = page.events.find((env) => env.seq === start);
-      const mark = at === undefined ? null : markOf(at);
+      const mark = at ? markOf(at) : null;
       if (page.lastSeq < start || (after < start && b.lastMark !== null && mark !== b.lastMark)) return null;
       b.lastMark = mark ?? b.lastMark;
       for (const env of page.events) {
@@ -724,7 +724,7 @@ export class RoomSession {
       // The log is in the order of the server, so what an own change finds here is what it replaces.
       const items = this.#queue.items();
       const own = items.find((x) => x.id === env.id);
-      if (own !== undefined) own.replaced = unseenTexts(replacedTexts(b.state, changeOf(own)), own.seen, items.map(changeOf));
+      if (own) own.replaced = unseenTexts(replacedTexts(b.state, changeOf(own)), own.seen, items.map(changeOf));
       if (!applyRecording(b.state, env, payload, b.details)) b.ignored.push(env.id);
     } catch (err) {
       b.state.lastSeq = Math.max(b.state.lastSeq, env.seq);
@@ -750,7 +750,7 @@ export class RoomSession {
   async #loadNow(): Promise<void> {
     const open = this.#opens;
     const b = await this.#fetchEvents(this._confirmed, this.#lastMark, this.#historyGapFrom);
-    if (b === null) return this.#reloadFromSnapshot(true);
+    if (!b) return this.#reloadFromSnapshot(true);
     this.#take(b);
     this.#checkedOpen = open;
     this.#settle(b.ignored);
@@ -835,7 +835,7 @@ export class RoomSession {
       // an older backup (resetNow). The second case is a backup that lacks only what this page has
       // not seen on the stream yet.
       const end = page.lastSeq;
-      const lastMark = at === undefined ? this.#lastMark : markOf(at);
+      const lastMark = at ? markOf(at) : this.#lastMark;
       const otherLast = this.#lastMark !== null && lastMark !== this.#lastMark;
       if (end < start || otherLast || answered.some((x) => (x.sentSeq ?? 0) > end) || newer.some((env) => this.#isReplaced(env))) {
         return this.#reloadFromSnapshot(true);
@@ -871,7 +871,7 @@ export class RoomSession {
     const restored = await this.#loadSnapshot();
     const upToSeq = restored?.upToSeq ?? 0;
     const b = await this.#fetchEvents(restored?.state ?? initialState(this.#info.limits), null, null);
-    if (b === null) throw new SessionError("log_replaced");
+    if (!b) throw new SessionError("log_replaced");
     const passed = await this.#stillStored(b.seen, upToSeq);
     // After a restored backup neither the old snapshot position nor the old details hold.
     const wentBack = restoredLog || b.state.lastSeq < this.lastSeq;
@@ -880,7 +880,7 @@ export class RoomSession {
       this.#restores += 1;
       this.#revoked.clear(); // a token that was revoked since the backup works again
     }
-    if (restored !== null || wentBack) this.#snapshotSeq = upToSeq;
+    if (restored || wentBack) this.#snapshotSeq = upToSeq;
     this.#unreadable = 0; // only the reloaded range counts
     this.#take(b);
     this.#checkedOpen = open;
@@ -923,7 +923,7 @@ export class RoomSession {
       const items = this.#queue.items();
       lost = items.filter((x) => ignored.includes(x.id) && !isDone(this._confirmed, x.payload));
       replaced = items.flatMap((x) =>
-        x.replaced !== undefined && seen.has(x.id) && !ignored.includes(x.id) ? [{ type: x.payload.type, data: { ...x.payload.data, ...x.replaced } }] : [],
+        x.replaced && seen.has(x.id) && !ignored.includes(x.id) ? [{ type: x.payload.type, data: { ...x.payload.data, ...x.replaced } }] : [],
       );
       for (const id of items.map((x) => x.id)) {
         if (!seen.has(id)) continue;
@@ -992,7 +992,7 @@ export class RoomSession {
     let before: number | undefined;
     for (let tries = 0; tries < 2; tries++) {
       const snap = await this.api.getSnapshot(this.roomId, before);
-      if (snap === null) return null;
+      if (!snap) return null;
       this.#snapshotSeen = true;
       if (snap.formatVersion > FORMAT_VERSION) {
         // A newer app wrote it: this page cannot read it and an older snapshot would not be better.
@@ -1000,7 +1000,7 @@ export class RoomSession {
         return null;
       }
       const state = await this.#readSnapshot(snap);
-      if (state !== null) return { state, upToSeq: snap.upToSeq };
+      if (state) return { state, upToSeq: snap.upToSeq };
       before = snap.upToSeq;
     }
     return null;
@@ -1165,7 +1165,7 @@ export class RoomSession {
       this.#clearConfirmTimer(o.id);
       this.#recompute();
       this.#emit({ kind: "state", rollback: true });
-      if (rejected !== undefined) this.#reject(rejected, o.code, o.message);
+      if (rejected) this.#reject(rejected, o.code, o.message);
       return;
     }
     this.#fatal(o.code);
@@ -1198,7 +1198,7 @@ export class RoomSession {
   // it still holds the last event: a page can wake up long after its last check.
   #maybeWriteSnapshot(): void {
     if (this.#info.role === "view") return;
-    if (this.#snapshotWrite !== null) return;
+    if (this.#snapshotWrite) return;
     if (this.#historyGapFrom !== null) return;
     // This page is out of date, or an event of an unknown kind is not resolved yet: the snapshot
     // could lack a change this page skipped (PROTOCOL.md §4.6).

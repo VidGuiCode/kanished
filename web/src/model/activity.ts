@@ -16,10 +16,10 @@ import {
   T_MEMBER_JOINED, T_MEMBER_RENAMED, T_ROOM_CREATED, T_ROOM_RENAMED,
 } from "./types";
 import type { AuditEntry, BoardState, CardField, ChecklistItem, EventData, HistoryEntry, Payload } from "./types";
+import { renderInline } from "../markdown/render";
 import { memberLabel } from "./derived";
 import type { RevokedLookup } from "./derived";
 import { linkHost } from "./links";
-import { findRun, inWord, isPunct, isWs, runLength } from "./runs";
 import { columnOf, emptyRecord, getOwn } from "./records";
 
 export type Scope = "card" | "room";
@@ -135,7 +135,7 @@ export function entryDetail(before: BoardState, after: BoardState, { type, data 
       return renamed(columnOf(before, columnId)?.title, columnOf(after, columnId)?.title);
     case T_COLUMN_UPDATED: {
       const now = columnOf(after, columnId);
-      return now === undefined ? null : { ...(has("done") && { done: now.done }), ...(has("limit") && { limit: now.limit }) };
+      return now ? { ...(has("done") && { done: now.done }), ...(has("limit") && { limit: now.limit }) } : null;
     }
     case T_LABEL_UPDATED: {
       const d = renamed(getOwn(before.labels, labelId)?.name, getOwn(after.labels, labelId)?.name);
@@ -153,7 +153,7 @@ export function entryDetail(before: BoardState, after: BoardState, { type, data 
     case T_CHECKLIST_UPDATED: {
       const old = item(before);
       const now = item(after);
-      if (old === undefined || now === undefined) return null;
+      if (!old || !now) return null;
       return { name: now.text, from: old.text === now.text ? undefined : old.text, ticked: has("done") ? now.done : undefined };
     }
     case T_LINK_ADDED:
@@ -161,7 +161,7 @@ export function entryDetail(before: BoardState, after: BoardState, { type, data 
       // A line calls a link by its title in quotes, or by its host when it has no title: the same two
       // forms the card shows.
       const link = getOwn(known.cards, cardId)?.links.find((l) => l.linkId === linkId);
-      return named(link && (link.title === "" ? cut(linkHost(link.url)) : quotedCardTitle(link.title)));
+      return named(link && (link.title ? quotedCardTitle(link.title) : cut(linkHost(link.url))));
     }
     default:
       return null;
@@ -229,7 +229,7 @@ export function describeEntry(
     case T_ROOM_CREATED:
       return "created the room";
     case T_ROOM_RENAMED:
-      return names === "" ? "renamed the room" : `renamed the room from ${names}`;
+      return names ? `renamed the room from ${names}` : "renamed the room";
     case T_MEMBER_JOINED:
       // Whoever makes the token of an AI agent writes this event for it. Whether it is a web app or a program
       // on a computer is not in the event. Without a detail nothing tells an agent from a person.
@@ -238,7 +238,7 @@ export function describeEntry(
         ? "joined the room or added an AI agent"
         : "joined the room";
     case T_MEMBER_RENAMED:
-      if (names === "") return "changed their name";
+      if (!names) return "changed their name";
       return d.memberId !== undefined && e.by !== undefined && d.memberId !== e.by
         ? `changed the name of ${names}`
         : `changed their name from ${names}`;
@@ -281,7 +281,7 @@ export function describeEntry(
     case T_LABEL_CREATED:
       return thing === undefined ? "created a label" : `created the label ${thing}`;
     case T_LABEL_UPDATED:
-      if (names !== "") return `renamed the label ${names}${d.colour ? " and changed its colour" : ""}`;
+      if (names) return `renamed the label ${names}${d.colour ? " and changed its colour" : ""}`;
       return d.to !== undefined && d.colour ? `changed the colour of the label ${quoted(d.to)}` : "changed a label";
     case T_LABEL_DELETED:
       return thing === undefined ? "deleted a label" : `deleted the label ${thing}`;
@@ -298,7 +298,7 @@ export function describeEntry(
       if (thing !== undefined && old !== undefined && d.from !== undefined && old !== plainItem(d.name ?? "")) {
         return `renamed the checklist item ${quoted(cut(old))} to ${thing}${tick && ` and marked it ${tick}`}${onCard("on")}`;
       }
-      return thing === undefined || tick === ""
+      return thing === undefined || !tick
         ? named("updated", "checklist item", "on")
         : `marked the checklist item ${thing} ${tick}${onCard("on")}`;
     }
@@ -317,64 +317,11 @@ export function describeEntry(
   }
 }
 
-const LINK = /\[([^[\]]+)\]\([^\s)]+\)/y;
-const AUTOLINK = /<((?:https?:\/\/|mailto:)[^\s<>]*)>/y;
-const BARE_URL = /https?:\/\/[^\s<]*[^\s<*_]/y;
-
 // plainItem is a checklist item's text without its inline Markdown marks (P2-FIX-54): the words the
-// card shows, as plain text ("Ask **Marta**" → "Ask Marta"). It follows markdown/render.ts, which
-// builds DOM nodes and so is not for the model. A mark without its partner is text and stays.
+// card shows, as plain text ("Ask **Marta**" → "Ask Marta"). Its lines are joined with spaces.
 function plainItem(src: string): string {
-  const out: string[] = [];
-  const open: { mark: string; length: number; at: number }[] = []; // runs of * or _ without a closer yet
-  let i = 0;
-  const match = (re: RegExp): RegExpExecArray | null => {
-    re.lastIndex = i;
-    return re.exec(src);
-  };
-  while (i < src.length) {
-    const c = src[i] ?? "";
-    if (c === "\\" && isPunct(src[i + 1])) {
-      out.push(src[i + 1] ?? "");
-      i += 2;
-      continue;
-    }
-    const link = c === "[" ? match(LINK) : null;
-    const url = c === "<" ? match(AUTOLINK) : c === "h" ? match(BARE_URL) : null;
-    if (link !== null || url !== null) {
-      out.push(link !== null ? plainItem(link[1] ?? "") : (url?.[1] ?? url?.[0] ?? ""));
-      i += (link ?? url)?.[0].length ?? 1;
-      continue;
-    }
-    if (c !== "`" && c !== "*" && c !== "_") {
-      out.push(c);
-      i += 1;
-      continue;
-    }
-    let length = runLength(src, i);
-    const end = i + length;
-    if (c === "`") {
-      const close = findRun(src, end, c, (_, n) => n === length);
-      out.push(close < 0 ? src.slice(i, end) : src.slice(end, close).replace(/^ (.*\S.*) $/s, "$1"));
-      i = close < 0 ? end : close + length;
-      continue;
-    }
-    const isText = inWord(src, i, length);
-    for (let k = open.length - 1; k >= 0 && length > 0 && !isText && !isWs(src[i - 1]); k--) {
-      const o = open[k];
-      if (o === undefined || o.mark !== c || o.length > length) continue;
-      // "x*y**2": two marks do not close one, unless the rest closes one further out ("**a *b***").
-      if (o.length === 1 && length > 1 && !open.some((p, at) => at < k && p.mark === c)) continue;
-      out[o.at] = "";
-      length -= o.length;
-      open.length = k; // what was opened inside and never closed stays as text
-    }
-    if (length > 0 && !isText && !isWs(src[end])) open.push({ mark: c, length, at: out.length });
-    out.push(c.repeat(length));
-    i = end;
-  }
-  const plain = out.join("");
-  return plain.trim() === "" ? src : plain;
+  const plain = renderInline(src.replace(/[\r\n]+/g, " ")).textContent;
+  return plain.trim() ? plain : src;
 }
 
 // cardStart is where the card's title stands in a line: text is the line, bare the same line
@@ -399,7 +346,7 @@ function activityLines(
   return entries.map((e) => {
     const d = details?.(e.seq);
     const text = describeEntry(state, e, scope, d, revoked);
-    const cardId = getOwn(state.cards, e.cardId ?? "") === undefined ? null : (e.cardId ?? null);
+    const cardId = getOwn(state.cards, e.cardId ?? "") ? (e.cardId ?? null) : null;
     return {
       seq: e.seq,
       at: e.at,
@@ -440,7 +387,7 @@ export function roomActivity(
 function cardText(state: BoardState, cardId: string | undefined, scope: Scope): string {
   if (scope === "card") return "this card";
   const card = getOwn(state.cards, cardId ?? "");
-  return card === undefined ? "a card" : quotedCardTitle(card.title);
+  return card ? quotedCardTitle(card.title) : "a card";
 }
 
 // quotedCardTitle is a card title in room-scope form: quoted, cut to MAX_TITLE code points with
@@ -464,5 +411,5 @@ const DELETED_COLUMN = "a deleted column";
 function columnText(state: BoardState, columnId: string | undefined): string | null {
   if (columnId === undefined) return null;
   const col = columnOf(state, columnId);
-  return col === undefined ? DELETED_COLUMN : quoted(col.title);
+  return col ? quoted(col.title) : DELETED_COLUMN;
 }

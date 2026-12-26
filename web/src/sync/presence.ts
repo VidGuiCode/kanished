@@ -70,7 +70,7 @@ export class OnlineList {
   seen(p: PresencePayload, now: number): boolean {
     if (now - p.at > MAX_PRESENCE_AGE_MS) return false;
     const existing = this.#entries.get(p.memberId);
-    if (existing !== undefined && existing.self) return false;
+    if (existing?.self) return false;
     this.#entries.set(p.memberId, { memberId: p.memberId, name: p.name, lastSeen: now, self: false });
     return existing === undefined;
   }
@@ -86,7 +86,7 @@ export class OnlineList {
     for (const [id, e] of this.#entries) {
       if (!e.self && now - e.lastSeen > this.#ttlMs) this.#entries.delete(id);
     }
-    const group = (e: OnlineEntry): number => (e.self ? 0 : e.name === "" ? 2 : 1);
+    const group = (e: OnlineEntry): number => (e.self ? 0 : !e.name ? 2 : 1);
     return [...this.#entries.values()].sort((a, b) =>
       group(a) - group(b) || compareTexts(a.name, b.name) || compareTexts(a.memberId, b.memberId));
   }

@@ -92,12 +92,12 @@ export function renderAddForm(
     }
     err.clear();
     addButton.disabled = true;
-    if (ready === undefined || (await ready())) {
+    if (!ready || (await ready())) {
       input.value = form.value = "";
       input.focus(); // the form stays open for the next one
       const ok = await add(c.value);
       const now = ctx.form(key);
-      if (!ok && now.value === "") {
+      if (!ok && !now.value) {
         now.value = raw;
         now.open = true; // it may be closed by now
         ctx.rerender();
@@ -108,7 +108,7 @@ export function renderAddForm(
   const addButton = textButton("Add", `add-${what}-submit`, () => void submit());
   // After the first card there is nothing left to cancel: the button says "Done". With a title
   // in the field it says "Cancel" again, because it throws that title away (P2-FIX-50).
-  const leaveWord = (): string => (addedIn === key && input.value.trim() === "" ? "Done" : "Cancel");
+  const leaveWord = (): string => (addedIn === key && !input.value.trim() ? "Done" : "Cancel");
   const cancel = textButton(leaveWord(), `add-${what}-cancel`, () => closeForm(ctx, key));
   input.addEventListener("input", () => {
     form.value = input.value;
@@ -212,7 +212,7 @@ export function openColumnMenu(ctx: ColumnCtx, col: Column, button: HTMLElement,
 // must not hit another one. The board calls it after every change (P2-FIX-50).
 export function closeStaleColumnMenu(columns: readonly Column[]): void {
   const shown = shownMenu;
-  if (shown === null) return;
+  if (!shown) return;
   if (!isMenuOpenFor(shown.focusKey)) {
     shownMenu = null;
     return;
@@ -222,7 +222,7 @@ export function closeStaleColumnMenu(columns: readonly Column[]): void {
   closeMenu();
   const now = columns.find((c) => c.columnId === shown.columnId);
   const text =
-    now === undefined
+    !now
       ? `“${shown.title}” was deleted.`
       : now.title !== shown.title
         ? `“${shown.title}” is now “${now.title}”.`
@@ -247,7 +247,7 @@ let addedIn: string | null = null;
 // filter hides would seem to be lost, so a line says where it is and how to see it.
 function showTile(ctx: ColumnCtx, cardId: string): void {
   const find = (): HTMLElement | null => byFocusKey(`card:${cardId}`);
-  if (find() === null && ctx.state.cards[cardId]?.archived === false) {
+  if (!find() && ctx.state.cards[cardId]?.archived === false) {
     const onSelect = (): void => {
       ctx.clearFilters();
       find()?.focus(); // which scrolls to it
@@ -265,7 +265,7 @@ async function deleteColumn(ctx: ColumnCtx, columnId: string): Promise<void> {
   let name: string | null = null;
   for (;;) {
     const col = columnOf(ctx.session.state, columnId);
-    if (col === undefined) return; // someone else deleted it
+    if (!col) return; // someone else deleted it
     if (col.cards.every((id) => agreed.includes(id)) && (name === null || name === col.title)) break;
     agreed = col.cards;
     name = col.title;
@@ -286,7 +286,7 @@ async function deleteColumn(ctx: ColumnCtx, columnId: string): Promise<void> {
   // The menu button that had the focus is gone with its column: go on with a neighbour.
   const left = ctx.session.state.columns;
   const next = left[Math.min(at, left.length - 1)];
-  if (next !== undefined && nothingFocused()) {
+  if (next && nothingFocused()) {
     refocus(null, isPhoneLayout() ? "column-tabs-menu" : `col-menu:${next.columnId}`);
   }
 }
@@ -484,7 +484,7 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
         returnFocus: () => {
           for (const key of focusKeys) {
             const el = byFocusKey(key);
-            if (el !== null) return el;
+            if (el) return el;
           }
           return null;
         },

@@ -14,7 +14,7 @@ export type LinkReplacedOpts = {
 
 // renderLinkReplaced renders the replaced-link state into root and returns its box.
 export function renderLinkReplaced(root: HTMLElement, o: LinkReplacedOpts): HTMLElement {
-  const name = o.roomName === "" ? "this room" : `“${o.roomName}”`;
+  const name = o.roomName ? `“${o.roomName}”` : "this room";
   const remove = textButton(o.removeLabel ?? "Remove from this device", "link-replaced-remove secondary-button", o.onRemove);
   const box = renderErrorPage({
     title: "This link was replaced",

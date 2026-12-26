@@ -90,6 +90,6 @@ export function renderWhen(kind: "history" | "activity", line: ActivityLine, now
     `${kind}-when line-when`,
     h("time", { class: `${kind}-time`, datetime: isoDateTime(line.at), title: formatDateTime(line.at) }, formatRelative(line.at, now)),
   );
-  if (line.via !== "") when.append(h("span", `${kind}-via`, ` ${line.via}`));
+  if (line.via) when.append(h("span", `${kind}-via`, ` ${line.via}`));
   return when;
 }

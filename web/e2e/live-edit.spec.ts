@@ -4,7 +4,7 @@
 // focus back on the card's tile, and a dialog or a menu returns it to its rebuilt button. Only
 // Playwright can show this: jsdom fires no blur when a focused node is removed.
 import { expect, test } from "@playwright/test";
-import type { Browser, Page } from "@playwright/test";
+import type { Browser, Locator, Page } from "@playwright/test";
 import { addCard, createRoom, joinRoom, linksOf, mark } from "./helpers";
 
 const T = 5000; // every wait is an expect with a timeout of 5 s or less
@@ -22,6 +22,13 @@ async function twoUsers(page: Page, browser: Browser) {
   await page2.goto(edit);
   await joinRoom(page2, `Bo ${mark()}`);
   return { page2, cardTitle, done: () => other.close() };
+}
+
+// setCaret puts the caret into the focused field. It asks the page for the field in the same step: the board can
+// draw itself again at any moment, for example when B's name arrives, and a field found before that is off the page.
+async function setCaret(field: Locator, at: number): Promise<void> {
+  await expect(field).toBeFocused({ timeout: T });
+  await field.page().evaluate((n) => (document.activeElement as HTMLInputElement).setSelectionRange(n, n), at);
 }
 
 // ping makes B add a card, so A's open panel rebuilds from a remote change; it waits until A
@@ -61,7 +68,7 @@ test.describe("live edits in the card panel (P2-FIX-04a)", () => {
       const input = page.locator(".card-panel-title-input");
       await expect(input).toBeVisible({ timeout: T });
       await input.fill("Alpha beta gamma");
-      await input.evaluate((el) => (el as HTMLInputElement).setSelectionRange(5, 5));
+      await setCaret(input, 5);
       await expect(input).toBeFocused({ timeout: T });
 
       const rebuilds = await watchRebuilds(page);
@@ -97,7 +104,7 @@ test.describe("live edits in the card panel (P2-FIX-04a)", () => {
       const ta = page.locator(".card-panel-desc-input");
       await expect(ta).toBeVisible({ timeout: T });
       await ta.fill("first line\nsecond line");
-      await ta.evaluate((el) => (el as HTMLTextAreaElement).setSelectionRange(3, 3));
+      await setCaret(ta, 3);
       await expect(ta).toBeFocused({ timeout: T });
 
       await ping(page, page2, 2);
@@ -118,7 +125,7 @@ test.describe("live edits in the card panel (P2-FIX-04a)", () => {
       const box = page.locator(".comment-add-input");
       await expect(box).toBeVisible({ timeout: T });
       await box.fill("Draft comment");
-      await box.evaluate((el) => (el as HTMLTextAreaElement).setSelectionRange(6, 6));
+      await setCaret(box, 6);
       await expect(box).toBeFocused({ timeout: T });
 
       // B opens the same card and posts a comment; A's panel rebuilds when it arrives.
@@ -172,7 +179,7 @@ test.describe("live edits on the board (P2-FIX-04b)", () => {
       await expect(input).toBeVisible({ timeout: T });
       await expect(input).toBeFocused({ timeout: T }); // the menu asked for the focus
       await input.fill("Backlog X");
-      await input.evaluate((el) => (el as HTMLInputElement).setSelectionRange(3, 3));
+      await setCaret(input, 3);
 
       await ping(page, page2, 1);
 
@@ -199,7 +206,7 @@ test.describe("live edits on the board (P2-FIX-04b)", () => {
       const box = doneColumn.locator(".add-card-input"); // the "To do" form may still be open
       await expect(box).toBeVisible({ timeout: T });
       await box.fill("New one");
-      await box.evaluate((el) => (el as HTMLTextAreaElement).setSelectionRange(2, 2));
+      await setCaret(box, 2);
       await expect(box).toBeFocused({ timeout: T });
 
       await ping(page, page2, 2);

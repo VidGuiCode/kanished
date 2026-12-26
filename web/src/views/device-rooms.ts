@@ -77,7 +77,7 @@ export function renderDeviceRooms(
   // code at once, the others lead to the page that explains them.
   function codeNews({ saved, changing, refused }: CodeState): HTMLElement | null {
     const text = !saved ? "Not saved" : changing ? "Your new code is not confirmed yet" : refused !== null ? "Your last new code does not work" : "";
-    if (text === "") return null;
+    if (!text) return null;
     // The mark is gone when the code was saved.
     const onClosed = (): void => {
       if (nothingFocused()) section.querySelector<HTMLElement>(".device-rooms-head button")?.focus();
@@ -99,11 +99,11 @@ export function renderDeviceRooms(
       );
       return [[codeNotice(listGone(), ...unsavedCode(), ways)], []];
     }
-    if (state === "on") return [[problem === null ? null : renderCodeProblem(problem)], []];
+    if (state === "on") return [[problem ? renderCodeProblem(problem) : null], []];
     if (problem?.code === "list_newer") return [[renderCodeProblem(problem)], []];
     const canSave = state === "off" && hasBoards;
     return [
-      [state === "pending" ? renderCodeSaving(problem) : problem === null ? null : codeNotice(problem.message)],
+      [state === "pending" ? renderCodeSaving(problem) : !problem ? null : codeNotice(problem.message)],
       [
         h("div", "code-actions", canSave ? save("Save one code for all your boards") : null, toCode("Enter my code", "code:enter")),
         canSave

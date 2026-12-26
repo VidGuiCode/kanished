@@ -165,7 +165,7 @@ function removeFromCards(s: BoardState, list: IdList, id: string): void {
 // editColumn gives a column new values; false when it does not exist.
 function editColumn(s: BoardState, columnId: string, change: (c: Column) => Partial<Column>): Applied {
   const col = columnOf(s, columnId);
-  if (col === undefined) return false;
+  if (!col) return false;
   Object.assign(col, change(col));
   return { columnId };
 }

@@ -34,7 +34,7 @@ export async function archiveCard(
       label: "Undo",
       onSelect: () => {
         void restoreCard(session, cardId, async (message) => {
-          if (message !== "") {
+          if (message) {
             showRefusal(message);
             return;
           }

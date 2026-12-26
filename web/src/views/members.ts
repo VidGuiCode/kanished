@@ -39,11 +39,11 @@ export function agentLabel(session: RoomSession, id: string): string {
   const label = memberLabel(session.state, id, session.isRevoked);
   const about = (member: string): string => {
     const token = session.tokenOf.get(member);
-    return token === undefined ? "" : `${KIND_TEXT[token.kind]}, since ${formatDateTime(token.createdAt)}`;
+    return token ? `${KIND_TEXT[token.kind]}, since ${formatDateTime(token.createdAt)}` : "";
   };
   const mine = about(id);
   const twins = Object.keys(session.state.members).filter((other) => memberLabel(session.state, other, session.isRevoked) === label).map(about);
-  if (mine === "" || session.isRevoked(id) || twins.length < 2) return label;
+  if (!mine || session.isRevoked(id) || twins.length < 2) return label;
   return `${label} (${mine}${twins.indexOf(mine) === twins.lastIndexOf(mine) ? "" : `, id ${id.slice(4, 8)}`})`;
 }
 
@@ -73,7 +73,7 @@ export function renderMembersPanel(session: RoomSession, o: { onClose: () => voi
       const ids = memberIdsSorted(session);
       for (const id of ids) {
         const m = session.state.members[id];
-        if (m === undefined) continue;
+        if (!m) continue;
         // An agent whose API token was revoked stays in the list — its name is on cards, comments
         // and in the history — with "(revoked)" after its name and in muted text (P2-FIX-36).
         const gone = session.isRevoked(id);

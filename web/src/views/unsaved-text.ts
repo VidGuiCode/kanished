@@ -54,7 +54,7 @@ function places(state: BoardState, change: Change): Place[] {
   const place = (key: string, label: string, form?: string, stored?: string): Place => ({ key, label, text: text(key), form, stored });
   // A comment is on its card, everything else is of it. A field without a name is gone.
   const ofCard = (key: string, name: string, field?: string, stored?: string): Place => ({
-    ...place(key, `${name} ${name === "Comment" ? "on" : "of"} ${card === undefined ? "a card that is gone" : `“${card.title}”`}`, undefined, stored),
+    ...place(key, `${name} ${name === "Comment" ? "on" : "of"} ${card ? `“${card.title}”` : "a card that is gone"}`, undefined, stored),
     cardId,
     field,
   });
@@ -102,7 +102,7 @@ export function cardDrafts(session: RoomSession): UnsavedText[] {
 // hasField says whether a card has the field of a draft. The field of a comment or a checklist item goes
 // with that entry.
 function hasField(card: Card | undefined, field: string): boolean {
-  if (card === undefined) return false;
+  if (!card) return false;
   const [kind, id] = field.split(":");
   if (kind === "comment-edit") return card.comments.some((c) => c.commentId === id);
   return kind !== "checklist-edit" || card.checklist.some((i) => i.itemId === id);
@@ -126,15 +126,15 @@ export function takeLostDrafts(session: RoomSession, before: BoardState): { gone
     if (gaveUpDrafts(session, cardId)) continue;
     const card = cardOf(state, cardId);
     const last = card ?? cardOf(before, cardId);
-    const title = last === undefined ? "a card that is gone" : `“${last.title}”`;
+    const title = last ? `“${last.title}”` : "a card that is gone";
     for (const field of draftFields(session, cardId, "")) {
       const key = `${cardId} ${field}`;
       if (hasField(card, field)) own.delete(key);
-      else if (card !== undefined && hasField(cardOf(confirmedState, cardId), field)) own.add(key);
+      else if (card && hasField(cardOf(confirmedState, cardId), field)) own.add(key);
       else {
         if (!own.delete(key)) {
           texts.push(draftOf(session, cardId, field, title));
-          gone = `${card !== undefined ? (field.startsWith("comment") ? "The comment" : "The checklist item") : last === undefined ? "The card" : title} is no longer on the board.`;
+          gone = `${card ? (field.startsWith("comment") ? "The comment" : "The checklist item") : !last ? "The card" : title} is no longer on the board.`;
         }
         clearDraft(session, cardId, field);
       }
@@ -175,7 +175,7 @@ export function placeBack(session: RoomSession, change: Change, forms: BoardForm
 // the field has to say so before it is replaced (views/card/overwrite.ts).
 function baseOf(p: Place, change: Change): string | undefined {
   const seen = change.seen?.[p.key];
-  if (p.stored === undefined || seen === undefined || seen.includes(p.stored)) return p.stored;
+  if (p.stored === undefined || !seen || seen.includes(p.stored)) return p.stored;
   return seen.find((text) => text !== p.text) ?? p.stored;
 }
 

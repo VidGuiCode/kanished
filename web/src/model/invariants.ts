@@ -25,7 +25,7 @@ export function checkInvariants(s: BoardState): string[] {
     if (codePoints(c.title) > 60) fail(`column ${c.columnId} title too long`);
     if (c.limit !== null && (c.limit < 1 || c.limit > 999)) fail(`column ${c.columnId} limit ${c.limit}`);
   }
-  if (s.name !== "" && s.columns.length === 0) fail("room exists but has no columns");
+  if (s.name && s.columns.length === 0) fail("room exists but has no columns");
 
   for (const [cardId, c] of Object.entries(s.cards)) {
     if (codePoints(c.title) > 200) fail(`card ${cardId} title too long`);
@@ -38,7 +38,7 @@ export function checkInvariants(s: BoardState): string[] {
   for (const col of s.columns) {
     for (const cardId of col.cards) {
       const c = getOwn(s.cards, cardId);
-      if (c === undefined) {
+      if (!c) {
         fail(`column ${col.columnId} lists unknown card ${cardId}`);
         continue;
       }

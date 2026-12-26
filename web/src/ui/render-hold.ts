@@ -95,7 +95,7 @@ export function renderHold(container: HTMLElement, render: () => void, o: { pres
     // A field that loses the focus has no conversion left, whether the browser said so or not.
     listen(container, "compositionend focusout", () => end(IME)),
   ];
-  if (o.press === true) {
+  if (o.press) {
     stops.push(
       listen(container, "pointerdown", onPointerDown),
       listen(window, "pointerup pointercancel contextmenu", onPointerEnd, true),

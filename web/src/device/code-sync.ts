@@ -70,22 +70,22 @@ export function syncList(api: ApiClient): Promise<Synced> {
 // syncOnce reads, merges and writes once. It throws Again when the write may be made once more.
 async function syncOnce(api: ApiClient): Promise<Synced> {
   const before = readCode();
-  if (before === null) return { aiFull: false };
+  if (!before) return { aiFull: false };
   const found = await findList(api, before);
-  if (found !== null && found.code !== before.code) await inStorage(() => adoptNext(found.code));
+  if (found && found.code !== before.code) await inStorage(() => adoptNext(found.code));
   const server = found?.list ?? EMPTY;
   const merged = mergeMyBoards(before.list, server);
   const own = ownDoubts(before, listRooms(), merged).filter((d) => !goodLinks.has(`${d.secret} ${d.inList}`));
   const works = await askLinks(api, [...doubts(merged, before.todo), ...own]);
-  for (const d of own) if (works(d.roomId, d.secret) === true) goodLinks.add(`${d.secret} ${d.inList}`);
+  for (const d of own) if (works(d.roomId, d.secret)) goodLinks.add(`${d.secret} ${d.inList}`);
   const inCopy = new Set(before.list.ai.map((a) => a.c));
   const alive = await aliveApps(api, server, activeHere().filter((a) => inCopy.has(a.c) && !before.only.includes(a.c)));
 
   // The store can have changed meanwhile: it is read again, and what is sent is made in one step.
   const ready = await inStorage(() => {
     const s = readCode();
-    if (s === null || s.code !== found?.code || useOf(s) !== (found === null ? "pending" : "on")) return null; // stopped, or another code
-    if (s.sending !== undefined) {
+    if (!s || s.code !== found?.code || useOf(s) !== (found ? "on" : "pending")) return null; // stopped, or another code
+    if (s.sending) {
       const known = afterLost(s, s.sending, server);
       Object.assign(s, known);
       changeCode((x) => {
@@ -121,28 +121,28 @@ async function syncOnce(api: ApiClient): Promise<Synced> {
     if (all.isNew || s.next !== undefined) void quietly(() => changeCode((x) => void (x.sending = sendingOf(sent, left, all.list))));
     return all;
   });
-  if (ready === null) return { aiFull: false };
+  if (!ready) return { aiFull: false };
   const { next, base, sent, left, apps, list } = ready;
   let waits: ApiError | undefined;
   try {
     if ("failed" in ready) throw ready.failed;
-    if (found === null) await sendFirst(api, next ?? "", list);
+    if (!found) await sendFirst(api, next ?? "", list);
     else {
       if (next !== undefined) waits = await sendUnderNew(api, found, next, list);
-      if ((next === undefined || waits !== undefined) && ready.isNew) {
+      if ((next === undefined || waits) && ready.isNew) {
         const { client, key, id } = await keysOf(api, found.code);
         await client.replaceMyBoards({ ifVersion: found.version, list: await sealMyBoards(key, id, list) });
       }
     }
   } catch (err) {
     // What other devices changed arrives here all the same.
-    if (found !== null) await quietly(() => inStorage(() => settle(found.code, base, EMPTY, [], apps.stay, works)));
+    if (found) await quietly(() => inStorage(() => settle(found.code, base, EMPTY, [], apps.stay, works)));
     if (!refused(err) || isGone(err)) throw new Again(err); // reading again shows whether it was done
-    if (next !== undefined && waits === undefined) await inStorage(() => refuseNext(next, codeOf(err)));
+    if (next !== undefined && !waits) await inStorage(() => refuseNext(next, codeOf(err)));
     throw err;
   }
   const full = await inStorage(() => {
-    const taken = waits === undefined ? next : undefined;
+    const taken = waits ? undefined : next;
     if (taken !== undefined) adoptNext(taken);
     return settle(taken ?? ready.code, list, sent, left, apps.stay, works);
   });
@@ -296,8 +296,8 @@ function adoptNext(next: string): void {
 // that should take the place of another is named in refused, because the person saved it.
 function refuseNext(next: string, why: string): void {
   const s = readCode();
-  if (s === null || s.next !== next) return;
-  if (s.code === undefined && s.ended !== true) {
+  if (!s || s.next !== next) return;
+  if (s.code === undefined && !s.ended) {
     forgetCode();
     return;
   }
@@ -327,7 +327,7 @@ export function settle(
   code: string | undefined, list: MyBoards, sent: MyBoards, left: string[], stay: readonly string[], works?: Works,
 ): boolean {
   const s = readCode();
-  if (s === null || s.code !== code) return false;
+  if (!s || s.code !== code) return false;
   const apps = orElse(null, () => activeApps().map((a) => a.c));
   let after = s;
   const written = changeRooms((rooms) => {
@@ -394,8 +394,8 @@ function withApps(s: CodeStore, list: MyBoards, ended: readonly MyAi[] = []): { 
     const { ai, known } = readAiStore();
     const listed = new Set(list.ai.map((a) => a.c));
     for (const { c, off } of ai) {
-      if (off === true || listed.has(c)) continue;
-      if (ended.some((a) => a.c === c) || known[c]?.some((b) => s.only.includes(b.r)) === true) stay.push(c);
+      if (off || listed.has(c)) continue;
+      if (ended.some((a) => a.c === c) || known[c]?.some((b) => s.only.includes(b.r))) stay.push(c);
     }
     const only = new Set([...s.only, ...stay]);
     return { ...joinAi(list.ai, ai.filter((a) => !only.has(a.c))), stay };
@@ -478,7 +478,7 @@ async function takeBetterLinks(api: ApiClient): Promise<boolean> {
   try {
     for (const room of listRooms()) {
       const other = otherLink(s.list, room);
-      if (other === null || waits.has(room.roomId)) continue;
+      if (!other || waits.has(room.roomId)) continue;
       const { board, link } = other;
       if (roleRank(link.role) < roleRank(room.role) || refusedLinks.has(link.secret)) continue;
       const role = await askLink(api, room.roomId, link.secret);
@@ -521,7 +521,7 @@ export async function isBetter(api: ApiClient, room: DeviceRoom, { role, secret 
 export function hasApp(api: ApiClient, c: string): Promise<boolean> {
   return withCode(async () => {
     const s = readCode();
-    const found = s === null ? null : await findList(api, s);
+    const found = s ? await findList(api, s) : null;
     return found?.list.ai.some((a) => a.c === c) === true;
   });
 }
@@ -542,11 +542,11 @@ export async function linkFromList(failed: Link, api = new ApiClient()): Promise
       const s = readCode();
       return useOf(s) === "on" && s?.id === id && !s?.only.includes(roomId) ? s : null;
     };
-    if (useOf(readCode()) !== "on" || room === null || room.role === "owner" || !isFailed(room.link)) return null;
+    if (useOf(readCode()) !== "on" || !room || room.role === "owner" || !isFailed(room.link)) return null;
     for (const good of goodLinks) if (good.startsWith(`${b64u(failed.secret)} `)) goodLinks.delete(good); // not any more
     await syncList(api).catch(() => undefined); // the copy of this browser may have one too
     const now = getRoom(roomId);
-    if (now === null) return null; // removed on another device
+    if (!now) return null; // removed on another device
     if (!isFailed(now.link)) {
       const given = parseLink(now.link);
       const secret = b64u(given.secret);
@@ -557,14 +557,14 @@ export async function linkFromList(failed: Link, api = new ApiClient()): Promise
     if (board?.k !== b64u(failed.key)) return null;
     for (const role of ROLES) {
       const secret = board.l[role]?.[1] ?? "";
-      if (secret === "" || dead.has(secret)) continue;
+      if (!secret || dead.has(secret)) continue;
       if ((await askLink(api, roomId, secret)) !== role) continue;
       return await inStorage(() => {
         // The person can have opened the board by a better link meanwhile.
         const latest = getRoom(roomId);
-        if (latest === null) return null;
+        if (!latest) return null;
         if (!isFailed(latest.link)) return parseLink(latest.link);
-        if (inUse() === null) return null;
+        if (!inUse()) return null;
         const link = { ...failed, secret: fromB64u(secret) };
         // The change is noted, and with it that the link of the higher role was refused.
         updateRoomNow(roomId, { link: formatLink(link), role });
@@ -587,7 +587,7 @@ export function removeFailed(failed: Link): Promise<boolean> {
   return inStorage(() => {
     const { roomId } = failed;
     const room = getRoom(roomId);
-    if (room === null) return true;
+    if (!room) return true;
     if (secretOf(room) !== b64u(failed.secret)) return false;
     if (!hasOtherLink(failed)) removeRoomNow(roomId);
     else if (changeRooms((rooms) => rooms.filter((r) => r.roomId !== roomId))) {
@@ -608,5 +608,5 @@ export function hasOtherLink(failed: Link): boolean {
   const secret = b64u(failed.secret);
   const l = orElse(null, readCode)?.list.boards.find((b) => b.r === failed.roomId)?.l ?? {};
   if (l.owner?.[1] === secret) return false;
-  return ROLES.map((role) => l[role]?.[1] ?? "").some((link) => link !== "" && link !== secret && !deadLinks.has(link));
+  return ROLES.map((role) => l[role]?.[1] ?? "").some((link) => link && link !== secret && !deadLinks.has(link));
 }

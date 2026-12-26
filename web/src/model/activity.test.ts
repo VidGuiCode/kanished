@@ -1,4 +1,3 @@
-// @vitest-environment node
 // P2-15: describeEntry for every event type (FR-CARD-07/FR-SYNC-05), actorText, cardHistory and
 // roomActivity paging. The expected strings are the phrase table of the task file.
 // P2-FIX-25: the lines that say who and what changed. Every expected line below is written by

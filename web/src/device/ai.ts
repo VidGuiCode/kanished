@@ -154,7 +154,7 @@ export function appTokens(): Set<string> {
 // freeName is a name that no other app has: “Claude”, then “Claude 2”.
 export function freeName(name: string, taken: string[]): string {
   let free = name;
-  for (let n = 2; name !== "" && taken.includes(free); n++) free = `${cut(name, MAX_MEMBER_NAME - 4)} ${n}`;
+  for (let n = 2; name && taken.includes(free); n++) free = `${cut(name, MAX_MEMBER_NAME - 4)} ${n}`;
   return free;
 }
 
@@ -199,16 +199,16 @@ export async function readAiApp(id: string, api = new ApiClient()): Promise<{ ok
 
 function boardOf(b: { r: string; n: string }, status: AiAppBoard["status"]): AiAppBoard {
   const room = getRoom(b.r);
-  const name = room !== null && room.name !== "" ? room.name : b.n;
+  const name = room?.name || b.n;
   return { roomId: b.r, name, status, access: null, lastUsedAt: null, mayChange: room !== null && mayAllow(room) };
 }
 
 async function checkBoard(api: ApiClient, b: KnownBoard): Promise<AiAppBoard> {
   const link = linkOf(b.r, "edit");
-  if (link === null) return boardOf(b, (await isGone(api, b)) ? "gone" : "unknown");
+  if (!link) return boardOf(b, (await isGone(api, b)) ? "gone" : "unknown");
   try {
     const token = (await api.withSecret(link.secret).listTokens(b.r)).find((t) => t.tokenId === b.t);
-    if (token === undefined) return boardOf(b, "closed");
+    if (!token) return boardOf(b, "closed");
     return { ...boardOf(b, "open"), access: token.rights, lastUsedAt: token.lastUsedAt };
   } catch (err) {
     if (codeOf(err) === "room_not_found") return boardOf(b, "gone");
@@ -301,7 +301,7 @@ export function setAiBoard(id: string, roomId: string, access: AiAccess, api = n
     try {
       await changeList(api, id, roomId, async (boards) => {
         const now = boards.find((b) => b.r === roomId);
-        if (now !== undefined) {
+        if (now) {
           if (now.t === add.board?.t) return null; // written, only the answer got lost
           // The board is in the list: by this browser before, or by another device a moment ago. When
           // its token still works, that one stays and only its rights change.
@@ -316,7 +316,7 @@ export function setAiBoard(id: string, roomId: string, access: AiAccess, api = n
         }
         const board = (add.board ??= await openBoard(api, id, own, access, entry.n, made));
         add.sent = true;
-        return now === undefined ? [...boards, board] : boards.map((b) => (b === now ? { ...b, ...board } : b));
+        return now ? boards.map((b) => (b === now ? { ...b, ...board } : b)) : [...boards, board];
       });
     } catch (err) {
       // What cannot be closed now is left to the next visit: when the list has the token after all, the
@@ -324,7 +324,7 @@ export function setAiBoard(id: string, roomId: string, access: AiAccess, api = n
       const closed = await settle(made, (s) => takeBack(api, s));
       throw add.sent && !closed ? unsure(err, roomId) : err;
     }
-    if (add.board !== null) for (const s of made) await quietly(() => dropStep(s));
+    if (add.board) for (const s of made) await quietly(() => dropStep(s));
     return {};
   });
 }
@@ -336,7 +336,7 @@ export function setAiRights(id: string, roomId: string, access: AiAccess, api = 
     const own = ownBoard(roomId);
     const { list } = await openForChange(api, id);
     const board = list.boards.find((b) => b.r === roomId);
-    if (board === undefined || !(await setRights(api, own, board.t, access))) throw new DeviceError("ai_board_closed", { roomId });
+    if (!board || !(await setRights(api, own, board.t, access))) throw new DeviceError("ai_board_closed", { roomId });
     await keepToken(id, board);
     return {};
   });
@@ -348,16 +348,16 @@ export function removeAiBoard(id: string, roomId: string, api = new ApiClient())
   return run(async () => {
     const { list } = await openForChange(api, id);
     const found = { board: list.boards.find((b) => b.r === roomId) };
-    if (found.board === undefined) {
+    if (!found.board) {
       // An addition whose answer got lost, here or in another browser, can still be on its way. The list is
       // written once more as it is: a write for the older version is refused then.
       await changeList(api, id, roomId, async (boards) => {
         found.board = boards.find((b) => b.r === roomId);
-        return found.board === undefined ? boards : null;
+        return found.board ? null : boards;
       });
     }
     const { board } = found;
-    if (board === undefined) return { later: false };
+    if (!board) return { later: false };
     const step: StepOf<"remove"> = { id: newId(8), do: "remove", c: id, at: Date.now(), r: roomId, n: board.n, t: board.t };
     await quietly(() => changeApps((store) => { // a browser that cannot save can still end access
       // Another token that was made for this board and is not in the list has to end too.
@@ -370,7 +370,7 @@ export function removeAiBoard(id: string, roomId: string, api = new ApiClient())
       closed = await closeToken(api, board);
       reopened = await takeFromList(api, step, closed);
     } catch (err) {
-      if (closed === true) return { later: true };
+      if (closed) return { later: true };
       if (closed === undefined) {
         await quietly(() => dropStep(step)); // the board is still open, and the person is told so
         throw err;
@@ -490,7 +490,7 @@ async function finishSteps(api: ApiClient, steps: AiStep[]): Promise<boolean> {
 export async function finishForList(api: ApiClient): Promise<boolean> {
   const open = (): AiStep[] => {
     const s = readCode();
-    if (s === null || useOf(s) !== "on") return [];
+    if (!s || useOf(s) !== "on") return [];
     // While a new code waits, the list is under the old one: a new secret in it would be no secret.
     return stepsForList(s.only).filter((x) => x.do === "disconnect" || s.next === undefined);
   };
@@ -518,7 +518,7 @@ type Opened = Found & { list: AiList; listKey: CryptoKey; raw: Uint8Array }; // 
 // connection returns the stored entry of a connected AI app.
 function connection(id: string): MyAi {
   const entry = readAiStore().ai.find((a) => a.c === id && isOn(a));
-  if (entry === undefined) throw new DeviceError("ai_gone");
+  if (!entry) throw new DeviceError("ai_gone");
   return entry;
 }
 
@@ -536,9 +536,9 @@ function isListed(id: string): boolean {
 async function findConnection(api: ApiClient, id: string): Promise<Found> {
   const [, stored] = connection(id).x;
   let found = await findWith(api, stored);
-  if (found !== null) return found;
+  if (found) return found;
   const planned = readAiStore().steps.find((s) => s.do === "new-secret" && s.c === id);
-  if (planned?.do === "new-secret" && (found = await findWith(api, planned.x)) !== null) {
+  if (planned?.do === "new-secret" && (found = await findWith(api, planned.x))) {
     const { mine } = found.info;
     const { x } = planned;
     await quietly(() => inStorage(() => takeSecret(id, x, mine)));
@@ -550,7 +550,7 @@ async function findConnection(api: ApiClient, id: string): Promise<Found> {
     const [, newest] = connection(id).x; // throws ai_gone when another browser disconnected it
     if (newest !== stored) found = await findWith(api, newest);
   }
-  if (found === null) throw new DeviceError("ai_gone");
+  if (!found) throw new DeviceError("ai_gone");
   return found;
 }
 
@@ -579,7 +579,7 @@ export async function openToApps(api: ApiClient, ai: readonly MyAi[], here: read
     let boards: KnownBoard[] = known[a.c] ?? [];
     try {
       const found = await findWith(api, a.x[1]);
-      if (found !== null) {
+      if (found) {
         boards = (await openList(a.c, found)).list.boards;
         read.push(a);
       }
@@ -636,7 +636,7 @@ async function changeList(
     const { info, list, listKey, client } = await openForChange(api, id);
     const over = await Promise.all(list.boards.map(async (b) => b.r !== roomId && isOver(await checkBoard(api, b))));
     const boards = await change(list.boards.filter((_, i) => !over[i]));
-    if (boards === null) return;
+    if (!boards) return;
     const blob = await sealList(listKey, id, { ...list, boards });
     await write(client.replaceAiList({ ifVersion: info.version, list: blob }));
     await quietly(() => saveKnown(id, boards));
@@ -700,7 +700,7 @@ type OwnBoard = { link: Link; room: DeviceRoom };
 // that role may see and close the tokens of the board.
 function linkOf(roomId: string, role: "edit" | "owner"): Link | null {
   const room = getRoom(roomId);
-  if (room === null || room.host !== location.origin) return null;
+  if (!room || room.host !== location.origin) return null;
   return room.role === "owner" || room.role === role ? parseLink(room.link) : null;
 }
 
@@ -708,7 +708,7 @@ function linkOf(roomId: string, role: "edit" | "owner"): Link | null {
 function ownBoard(roomId: string): OwnBoard {
   const room = getRoom(roomId);
   const link = linkOf(roomId, "owner");
-  if (room === null || link === null) throw new DeviceError("ai_not_owner", { roomId });
+  if (!room || !link) throw new DeviceError("ai_not_owner", { roomId });
   return { link, room };
 }
 
@@ -794,7 +794,7 @@ async function isGone(api: ApiClient, { r, s }: { r: string; s?: string }): Prom
 // false: this browser cannot do it, because it has no link of the board that may.
 async function closeToken(api: ApiClient, b: { r: string; t: string }): Promise<boolean> {
   const link = linkOf(b.r, "edit");
-  if (link === null) return isGone(api, b);
+  if (!link) return isGone(api, b);
   try {
     await onBoard(b.r, api.withSecret(link.secret).revokeToken(b.r, b.t), true);
     return true;
@@ -866,7 +866,7 @@ async function finishStep(api: ApiClient, step: AiStep): Promise<boolean> {
 async function hasToken(api: ApiClient, step: StepOf<"token">): Promise<boolean> {
   const entry = readAiStore().ai.find((a) => a.c === step.c && isOn(a));
   // Its id was never known, or this browser never finished the connection or ended it: no list has it.
-  if (step.t === "" || entry === undefined) return false;
+  if (!step.t || !entry) return false;
   const { list } = await openForChange(api, step.c);
   return list.boards.some((b) => b.r === step.r && b.t === step.t);
 }
@@ -877,10 +877,10 @@ async function hasToken(api: ApiClient, step: StepOf<"token">): Promise<boolean>
 async function takeBack(api: ApiClient, step: AiStep): Promise<boolean> {
   const age = Date.now() - step.at;
   if (step.do === "token") {
-    if (step.t === "" && !(await findToken(api, step))) return step.none === true && age > LANDED_MS;
+    if (!step.t && !(await findToken(api, step))) return step.none === true && age > LANDED_MS;
     return step.t === "" || closeToken(api, step);
   }
-  if (step.do !== "connect" || step.sent !== true) return true;
+  if (step.do !== "connect" || !step.sent) return true;
   try {
     await inRecord(api.withSecret(await aiAuth(fromB64u(step.x))).deleteAiConnection());
     return true;
@@ -895,14 +895,14 @@ async function takeBack(api: ApiClient, step: AiStep): Promise<boolean> {
 // was found (step.t) or its board is gone.
 async function findToken(api: ApiClient, step: StepOf<"token">): Promise<boolean> {
   const link = linkOf(step.r, "edit");
-  if (link === null) {
+  if (!link) {
     delete step.none; // an earlier look says nothing about now
     return isGone(api, step);
   }
   try {
     const tokens = await onBoard(step.r, api.withSecret(link.secret).listTokens(step.r));
     step.t = tokens.find((t) => t.nameBlob === step.b)?.tokenId ?? "";
-    if (step.t === "") step.none = true;
+    if (!step.t) step.none = true;
     else delete step.none;
     return step.t !== "";
   } catch (err) {
@@ -948,7 +948,7 @@ function openToken(c: string, { r, t, n }: { r: string; t: string; n: string }):
 
 // addOpen adds the steps of tokens that could not be closed, but none that an earlier try left already.
 function addOpen(store: AiStore, open: StepOf<"token">[]): void {
-  const isNew = (s: StepOf<"token">): boolean => !store.steps.some((x) => x.do === "token" && x.end === true && isStepOf(x, s.c, s));
+  const isNew = (s: StepOf<"token">): boolean => !store.steps.some((x) => x.do === "token" && x.end && isStepOf(x, s.c, s));
   store.steps.push(...open.filter(isNew));
 }
 
@@ -983,7 +983,7 @@ async function renewSecret(api: ApiClient, step: StepOf<"new-secret">): Promise<
 // secret, it does not know the secret any more, and the person's list has no newer one.
 async function disconnect(api: ApiClient, step: StepOf<"disconnect">, remove = false): Promise<"done" | "later" | "gone"> {
   const { c } = step;
-  const isActive = (): boolean => readAiStore().ai.some((a) => a.c === c && a.off !== true);
+  const isActive = (): boolean => readAiStore().ai.some((a) => a.c === c && !a.off);
   const tried = new Set<string>();
   const open: StepOf<"token">[] = [];
   let offline = false;
@@ -1002,7 +1002,7 @@ async function disconnect(api: ApiClient, step: StepOf<"disconnect">, remove = f
         if (gone && !remove) return;
       }
       let boards: KnownBoard[] = readAiStore().known[c] ?? [];
-      if (found !== null) {
+      if (found) {
         try {
           const { list } = await openList(c, found);
           boards = list.boards;
@@ -1021,7 +1021,7 @@ async function disconnect(api: ApiClient, step: StepOf<"disconnect">, remove = f
         if (!closed) open.push(openToken(c, b));
       }
       allTried = true;
-      if (found === null) return;
+      if (!found) return;
       step.x = b64u(found.x);
       await quietly(() => saveStep(step));
       await inRecord(found.client.deleteAiConnection(found.info.version)).catch(async (err: unknown) => {
@@ -1045,7 +1045,7 @@ async function disconnect(api: ApiClient, step: StepOf<"disconnect">, remove = f
     }));
   }
   await changeApps((store) => {
-    if (!gone) store.ai = store.ai.map((a) => (a.c === c && a.off !== true ? { ...a, off: true, at: nextAt(a) } : a));
+    if (!gone) store.ai = store.ai.map((a) => (a.c === c && !a.off ? { ...a, off: true, at: nextAt(a) } : a));
     else if (remove) store.ai = store.ai.filter((a) => a.c !== c);
     else store.steps = store.steps.filter((s) => s.do !== "disconnect" || s.c !== c);
     addOpen(store, open);
@@ -1058,7 +1058,7 @@ export function leftOpen(): AiLeft[] {
   const left = new Map<string, AiLeft>();
   void quietly(() => {
     for (const s of readAiStore().steps) {
-      if (s.do !== "token" || s.none === true) continue;
+      if (s.do !== "token" || s.none) continue;
       const { name } = boardOf(s, "unknown");
       left.set(`${s.c} ${s.r}`, { connectionId: s.c, roomId: s.r, name });
     }

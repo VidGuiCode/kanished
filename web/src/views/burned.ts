@@ -44,7 +44,7 @@ export function renderBurned(root: HTMLElement, { reason, roomId, onBack }: Burn
   const page = renderErrorPage({
     title: "This room no longer exists",
     text: TEXTS[reason],
-    actions: record === null ? [] : [button],
+    actions: record ? [button] : [],
     onBack,
   });
   root.append(page);

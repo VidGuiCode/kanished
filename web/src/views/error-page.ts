@@ -39,14 +39,14 @@ export function renderErrorPage(o: ErrorPageOpts): HTMLElement {
     h("p", {}, o.text),
   );
   const actions = h("div", "problem-actions");
-  if (o.onRetry !== undefined) actions.append(textButton("Try again", "problem-retry secondary-button", o.onRetry));
+  if (o.onRetry) actions.append(textButton("Try again", "problem-retry secondary-button", o.onRetry));
   for (const action of o.actions ?? []) actions.append(action);
-  if (o.onBack !== undefined) {
+  if (o.onBack) {
     actions.append(textButton("Back to start", "problem-back secondary-button", o.onBack));
   }
   if (actions.childElementCount > 0) box.append(actions);
   const first = actions.querySelector<HTMLElement>("button:not(.link-replaced-remove)");
-  if (o.keepFocus !== true) queueMicrotask(() => first?.focus());
+  if (!o.keepFocus) queueMicrotask(() => first?.focus());
   return box;
 }
 
@@ -68,7 +68,7 @@ const PERMANENT: Record<string, { title: string; text: string }> = {
 // code's plain-words message and the page offers "Try again".
 export function roomProblem(code: string): RoomProblem {
   const permanent = PERMANENT[code];
-  if (permanent !== undefined && Object.hasOwn(PERMANENT, code)) return { ...permanent, retry: false };
+  if (permanent && Object.hasOwn(PERMANENT, code)) return { ...permanent, retry: false };
   return { title: "The room could not be opened", text: messageFor(code), retry: true };
 }
 

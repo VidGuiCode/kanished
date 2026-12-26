@@ -33,7 +33,7 @@ export function fieldError(slot: FieldErrorSlot, ...fields: HTMLElement[]): Fiel
   const show = (message: string): void => {
     slot.message = message;
     paint();
-    if (message !== "") announceAlert(message);
+    if (message) announceAlert(message);
   };
   const clear = (): void => show("");
   for (const f of fields) f.addEventListener("input", clear);

@@ -14,7 +14,7 @@ export function checkText(
   long = `Too long — ${max} characters max.`,
 ): TextCheck {
   const v = required ? trimName(value) : trimAscii(value);
-  if (required && v === "") return { ok: false, message: empty };
+  if (required && !v) return { ok: false, message: empty };
   if (codePoints(v) > max) return { ok: false, message: long };
   return { ok: true, value: v };
 }

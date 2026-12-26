@@ -186,7 +186,7 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
     // The column in view is the one whose left edge is nearest to the board's left edge.
     const { left } = board.getBoundingClientRect();
     alignX = columns.map((c) => c.left).sort((a, b) => Math.abs(a - left) - Math.abs(b - left))[0] ?? left;
-    if (src.cardId !== "") aimAt(src.columnId);
+    if (src.cardId) aimAt(src.columnId);
     navigator.vibrate?.(10);
     stopFollowing = [
       // While dragging on touch, stop the page from scrolling.
@@ -197,7 +197,7 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
   };
 
   const moveGhost = () => {
-    if (ghost !== null) ghost.style.transform = `translate(${pointerX - grabX}px, ${pointerY - grabY}px) rotate(var(--ghost-turn))`;
+    if (ghost) ghost.style.transform = `translate(${pointerX - grabX}px, ${pointerY - grabY}px) rotate(var(--ghost-turn))`;
   };
 
   // othersIn lists the cards of a column without the one that is dragged.
@@ -297,10 +297,10 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
     const src = source;
     let send: (() => void) | undefined;
     let show = "";
-    if (drop && active && src !== null) {
+    if (drop && active && src) {
       const { cardId, columnId: from } = src;
       const to = targetColumnId;
-      if (cardId === "") {
+      if (!cardId) {
         const ids = columns.map((c) => c.id);
         const after = afterFor(ids.filter((id) => id !== from), targetIndex);
         if (!isNoop(ids, from, true, after)) send = () => opts.onColumnDrop(from, after);
@@ -322,7 +322,7 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
     // end of the drag builds the board again, so the column is looked up only now.
     const column = columnEl(show);
     if (column) board.scrollLeft += column.getBoundingClientRect().left - alignX;
-    if (send === undefined) return;
+    if (!send) return;
     swallowClick = true;
     send();
   };
@@ -339,8 +339,8 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
     // A card, or the header of a column beside its buttons.
     const target = e.target as HTMLElement;
     const card = target.closest<HTMLElement>("button.card");
-    const el = card ?? (target.closest("button, input, textarea, .menu") === null ? target.closest<HTMLElement>("section.column > header") : null);
-    if (el === null) return;
+    const el = card ?? (target.closest("button, input, textarea, .menu") ? null : target.closest<HTMLElement>("section.column > header"));
+    if (!el) return;
     const src = { cardId: cardIdOf(card), columnId: columnIdOf(el), el };
     source = src;
     pointerId = e.pointerId;
@@ -350,7 +350,7 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
   };
 
   const onPointerMove = (e: PointerEvent) => {
-    if (e.pointerId !== pointerId || source === null) return; // another finger: not this gesture
+    if (e.pointerId !== pointerId || !source) return; // another finger: not this gesture
     // A mouse that moves without its button was released where this page could not see it. The
     // gesture is over: a card must not stick to the pointer.
     if (e.pointerType === "mouse" && (e.buttons & 1) === 0) {
@@ -364,7 +364,7 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
   };
 
   const onPointerUp = (e: PointerEvent) => {
-    if (e.pointerId !== pointerId || source === null) return; // the other finger let go
+    if (e.pointerId !== pointerId || !source) return; // the other finger let go
     if (active) {
       // The last move may still wait for its frame: the drop goes where the pointer is now.
       pointerX = e.clientX;

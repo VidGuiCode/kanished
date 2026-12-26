@@ -42,9 +42,9 @@ export function captureFocus(container: ParentNode): FocusSnapshot | null {
 // restoreFocus focuses the rebuilt element with the snapshot's key and gives back its caret and
 // scroll position. No-op for a null snapshot or a key that is no longer in the container.
 export function restoreFocus(container: ParentNode, snap: FocusSnapshot | null): void {
-  if (snap === null) return;
+  if (!snap) return;
   const el = byFocusKey(snap.key, container);
-  if (el === null) return;
+  if (!el) return;
   // preventScroll: the new element is already where the user looks; the browser must not jump.
   el.focus({ preventScroll: true });
   if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
@@ -90,7 +90,7 @@ export function isRebuilding(): boolean {
 // when the kept one is detached (the board rebuilds its tiles on every change). False when neither
 // exists.
 export function refocus(el: HTMLElement | null, key: string | null): boolean {
-  const target = el?.isConnected === true ? el : key === null ? null : byFocusKey(key);
+  const target = el?.isConnected ? el : key === null ? null : byFocusKey(key);
   target?.focus();
   return target !== null;
 }
@@ -104,7 +104,7 @@ export function nothingFocused(): boolean {
 // focusOr gives the focus to el, or to fallback() when el cannot take it: it left the page, or the
 // layout changed since and hides it (P2-FIX-53).
 export function focusOr(el: HTMLElement | null, fallback: () => HTMLElement): void {
-  if (el !== null && el.isConnected && el.closest("[hidden]") === null) {
+  if (el?.isConnected && !el.closest("[hidden]")) {
     el.focus();
     if (document.activeElement === el) return;
   }

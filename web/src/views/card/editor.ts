@@ -81,7 +81,7 @@ export function textEditor(edit: CardEdit, input: HTMLInputElement | HTMLTextAre
     const c: TextCheck = edit.value === edit.base ? { ok: true, value: edit.base } : o.check(edit.value);
     if (!c.ok) {
       error.show(c.message);
-      if (o.keepFocus === true) input.focus();
+      if (o.keepFocus) input.focus();
       return;
     }
     const stored = o.stored();
@@ -200,7 +200,7 @@ export function entryEditor(o: EntryEditorOpts): EntryEditor {
       // Escape anywhere in the editor (the text box, Save, Cancel) only leaves the editor.
       onEscape(li, () => leave(false));
       li.append(input, error);
-      if (note !== null) li.append(note);
+      if (note) li.append(note);
       li.append(
         h(
           "div",

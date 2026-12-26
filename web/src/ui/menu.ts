@@ -67,20 +67,20 @@ let current: {
 // closeMenu closes the open menu, if any (a view that is replaced calls it, P2-FIX-05).
 export function closeMenu(): void {
   const c = current;
-  if (c === null) return;
+  if (!c) return;
   current = null;
   c.anchor.setAttribute("aria-expanded", "false");
   const key = c.anchor.getAttribute("data-focus-key");
   if (key !== null) byFocusKey(key)?.setAttribute("aria-expanded", "false"); // the anchor that was built meanwhile
   // A sheet goes down the way it came (P2-FIX-50); a small menu is just gone.
-  if (c.scrim !== null) {
+  if (c.scrim) {
     leave(c.scrim, "fade");
     leave(c.menu, "down");
   } else c.menu.remove();
   c.stop();
   // The anchor may have been rebuilt while the menu was open: fall back to its focus key
   // (P2-FIX-04b).
-  if (c.fallbackFocus !== undefined) focusOr(c.anchor, c.fallbackFocus);
+  if (c.fallbackFocus) focusOr(c.anchor, c.fallbackFocus);
   else refocus(c.anchor, key);
 }
 
@@ -148,7 +148,7 @@ export function watchMenu(
     "pointerdown",
     (ev) => {
       const t = ev.target as Node | null;
-      if (t === null || ![menu, ...beside].some((el) => el?.contains(t))) close();
+      if (!t || ![menu, ...beside].some((el) => el?.contains(t))) close();
     },
     true,
   );
@@ -156,7 +156,7 @@ export function watchMenu(
     document,
     "keydown",
     (ev) => {
-      if (asleep?.() === true) return;
+      if (asleep?.()) return;
       if (ev.key === "Escape") ev.preventDefault();
       // Tab: the focus is on the anchor again and moves on from there, into the page behind (P2-REVIEW).
       if (ev.key === "Escape" || ev.key === "Tab") close();
@@ -197,15 +197,15 @@ export function openMenu(anchor: HTMLElement, items: MenuItem[], o: MenuOptions 
   };
   for (const item of items) {
     const { checked, side } = item;
-    if (item.separator === true) menu.append(h("div", { class: "menu-separator", role: "separator" }));
+    if (item.separator) menu.append(h("div", { class: "menu-separator", role: "separator" }));
     const row = button(
       item.onSelect,
       {
-        role: checked === undefined ? "menuitem" : item.radio === true ? "menuitemradio" : "menuitemcheckbox",
+        role: checked === undefined ? "menuitem" : item.radio ? "menuitemradio" : "menuitemcheckbox",
         class: classes("menu-item", item.danger && "danger", item.className),
         disabled: item.disabled,
         "aria-checked": checked === undefined ? null : String(checked),
-        "aria-current": item.current === true ? "page" : null,
+        "aria-current": item.current ? "page" : null,
       },
       item.icon && renderIcon(item.icon, "menu-icon"),
       // The words of an item stand in one block, so a row with an icon or a meta text keeps the
@@ -214,7 +214,7 @@ export function openMenu(anchor: HTMLElement, items: MenuItem[], o: MenuOptions 
       item.meta && h("span", "menu-meta", item.dot && renderDot(item.dot), item.meta),
     );
     // Its second action is a menu item of its own.
-    menu.append(side === undefined ? row : h("div", { class: "menu-row", role: "none" }, row, button(side.onSelect, { role: "menuitem", class: classes("menu-side", side.className) }, side.label)));
+    menu.append(side ? h("div", { class: "menu-row", role: "none" }, row, button(side.onSelect, { role: "menuitem", class: classes("menu-side", side.className) }, side.label)) : row);
   }
   // A sheet dims the page behind it, and the dim takes every press that misses the sheet. It
   // closes on the click, not on the press: a finger's click arrives after the press, and with the

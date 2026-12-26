@@ -64,7 +64,7 @@ function renderLine(session: RoomSession, line: ActivityLine, o: ActivityPanelOp
   // The line says where its card stands (cardAt): a checklist item or a label with the same text
   // as the card's title, earlier in the line, is not the card (P2-FIX-36).
   const words =
-    cardId === null || quoted === "" || at < 0 || !text.startsWith(quoted, at)
+    cardId === null || !quoted || at < 0 || !text.startsWith(quoted, at)
       ? [text]
       : [text.slice(0, at), textButton(quoted, "activity-card", () => o.openCard(cardId), undefined, `Open ${quoted}`), text.slice(at + quoted.length)];
   return h("li", "activity-line", h("strong", {}, line.who), " ", ...words, h("span", "line-sep", " · "), renderWhen("activity", line, o.now()));

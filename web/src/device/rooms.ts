@@ -82,7 +82,7 @@ const entry: Fields<Omit<DeviceRoom, "ownerKeySaved" | "ownerKeyReminderOff">> =
 // written before P2-04). Returns null for anything invalid — such entries are skipped on read.
 function parseEntry(r: unknown): DeviceRoom | null {
   const room = pick(r, entry);
-  if (room === null) return null;
+  if (!room) return null;
   try {
     const { roomId, host } = parseLink(room.link);
     if (roomId !== room.roomId || host !== room.host) return null;
@@ -122,7 +122,7 @@ export function listRooms(): DeviceRoom[] {
 
 // lastName is the name of the person in the room that was opened last, or "" when this browser knows none.
 export function lastName(): string {
-  return listRooms().find((r) => r.memberName !== "")?.memberName ?? "";
+  return listRooms().find((r) => r.memberName)?.memberName ?? "";
 }
 
 // getRoom returns the stored record of roomId, or null.
@@ -142,11 +142,11 @@ function changeRoom(roomId: string, change: (before: DeviceRoom | null) => Devic
     const all = readAll();
     const before = all.find((r) => r.roomId === roomId) ?? null;
     const after = change(before);
-    if (after === undefined || (after !== null && parseEntry(after) === null)) return false;
+    if (after === undefined || (after && !parseEntry(after))) return false;
     const undo = noteRoom(before, after, byLink);
-    if (undo === null) return false;
+    if (!undo) return false;
     const others = all.filter((r) => r.roomId !== roomId); // a damaged list can hold a room twice
-    if (after !== null) others.splice(before === null ? others.length : all.indexOf(before), 0, after);
+    if (after) others.splice(before ? all.indexOf(before) : others.length, 0, after);
     if (writeRaw(JSON.stringify(others))) return true;
     undo();
   } catch {
@@ -180,7 +180,7 @@ export const updateRoom = (roomId: string, patch: RoomPatch, byLink?: boolean): 
   inStorage(() => updateRoomNow(roomId, patch, byLink));
 
 export const updateRoomNow = (roomId: string, patch: RoomPatch, byLink?: boolean): boolean =>
-  changeRoom(roomId, (before) => (before === null ? undefined : wellFormed({ ...before, ...patch, roomId })), byLink);
+  changeRoom(roomId, (before) => (before ? wellFormed({ ...before, ...patch, roomId }) : undefined), byLink);
 
 // removeRoom deletes the record of roomId. The answer is false when storage fails.
 export const removeRoom = (roomId: string): Promise<boolean> => inStorage(() => removeRoomNow(roomId));

@@ -1,6 +1,6 @@
 // P2-FIX-54: a checklist item is Markdown on the card; History and Activity say its words without
 // the marks. The expected words are written by hand; the second check holds them against what the
-// card itself shows (markdown/render.ts), which needs a DOM and so has this file of its own.
+// card itself shows (markdown/render.ts).
 import { describe, expect, it } from "vitest";
 import { renderInline } from "../markdown/render";
 import { describeEntry } from "./activity";
@@ -37,6 +37,11 @@ describe("checklist items in History and Activity have no raw Markdown (P2-FIX-5
   it("a rename has both texts plain; a change of the marks alone names the item once", () => {
     expect(line("checklist.updated", { from: "Ask **Bo**", name: "Ask **Marta**" })).toBe("renamed the checklist item “Ask Bo” to “Ask Marta”");
     expect(line("checklist.updated", { from: "Ask Marta", name: "Ask **Marta**" })).toBe("updated the checklist item “Ask Marta”");
+  });
+
+  it("an item of several lines is one line, and one of nothing but marks stays as it was typed", () => {
+    expect(line("checklist.added", { name: "Ask **Marta**\nand _Bo_" })).toBe("added the checklist item “Ask Marta and Bo”");
+    expect(line("checklist.added", { name: "` `" })).toBe("added the checklist item “` `”");
   });
 
   it("the 60 characters are counted after the marks are gone", () => {

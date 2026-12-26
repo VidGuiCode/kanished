@@ -3060,10 +3060,6 @@ button.card-panel-column {
   text-align: left;
 }
 
-.activity-more-row {
-  min-height: 1px;
-}
-
 /* A card's name inside an Activity line is a button. Where every button is 44 px tall (a phone, a
    coarse pointer) it keeps that height for the finger, but takes only the height of its text in
    the line: the padding that makes it tall is taken back by the margin, so a line with a card

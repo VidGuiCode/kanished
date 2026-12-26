@@ -3,7 +3,7 @@
 // counter how far they are, and at the end whether the code has a typing mistake (its check bits, crypto/code.ts;
 // nothing is sent). The code stays in this field: it is in no name, address or log.
 import { announce } from "../ui/announce";
-import { h } from "../ui/dom";
+import { h, nextId } from "../ui/dom";
 import { fieldError } from "../ui/field-error";
 import type { FieldError } from "../ui/field-error";
 import { isPersonalCode, LENGTH, readLoose, readTyped } from "./code-text";
@@ -26,12 +26,10 @@ export interface CodeField {
   error: FieldError;
 }
 
-let fieldSeq = 0;
-
 // renderCodeField builds the label, the field, the code as it is read, the counter and the error line. It
 // sends nothing and checks nothing by itself: the form asks read() when the person goes on.
 export function renderCodeField(): CodeField {
-  const id = `code-field-${++fieldSeq}`;
+  const id = nextId("code-field");
   // It starts as a password field, so that a browser knows it as one and a password manager can fill the saved
   // code, and shows its text before it is on the page: the person compares it with another screen.
   const input = h("input", {

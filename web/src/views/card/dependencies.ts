@@ -40,13 +40,13 @@ export function renderDependenciesSection(ctx: CardSectionContext): HTMLElement 
   const list = h("ul", "dep-list");
   for (const b of blockers(ctx.state, ctx.cardId)) {
     const card = ctx.state.cards[b.cardId];
-    if (card !== undefined) list.append(renderBlockerRow(ctx, card, b));
+    if (card) list.append(renderBlockerRow(ctx, card, b));
   }
   body.push(list);
 
   if (ctx.editable) {
     const click = (): void => {
-      if (picker !== null) {
+      if (picker) {
         closePicker();
         return;
       }
@@ -56,7 +56,7 @@ export function renderDependenciesSection(ctx: CardSectionContext): HTMLElement 
     };
     const attrs = { class: "dep-add quiet-button", "aria-expanded": String(picker !== null), "data-focus-key": "deps:toggle", on: { click } };
     action = h("button", attrs, "Add blocker");
-    if (picker !== null) body.push(renderPicker(ctx, picker));
+    if (picker) body.push(renderPicker(ctx, picker));
   }
 
   // "Blocks": the cards this card blocks, read-only, hidden when empty.

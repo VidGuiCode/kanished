@@ -85,7 +85,7 @@ export function renderChecklistSection(ctx: CardSectionContext): HTMLElement {
     });
     const err = fieldError(changes.form, input);
     const submit = (): void => {
-      if (add.disabled || trimAscii(input.value) === "") return;
+      if (add.disabled || !trimAscii(input.value)) return;
       const c = checkItem(input.value);
       if (!c.ok) {
         err.show(c.message);
@@ -102,7 +102,7 @@ export function renderChecklistSection(ctx: CardSectionContext): HTMLElement {
     onEnter(input, submit);
     const row = h("div", "checklist-add-row", input, add);
     body.push(row);
-    if (changes.form.message !== "") body.push(err.el); // the line is on the page only while it says something
+    if (changes.form.message) body.push(err.el); // the line is on the page only while it says something
   }
 
   return renderSection("Checklist", ...body, changes.errorLine());
@@ -158,7 +158,7 @@ function renderItem(ctx: CardSectionContext, item: ChecklistItem, index: number,
     };
     const move = (by: -1 | 1): void => {
       const now = place();
-      if (now === null) return;
+      if (!now) return;
       const to = now.index + by;
       if (to < 0 || to >= now.ids.length) return;
       // The menu gave the focus back to its button; the item moves and its button keeps it.
@@ -166,7 +166,7 @@ function renderItem(ctx: CardSectionContext, item: ChecklistItem, index: number,
     };
     const remove = (): void => {
       const now = place();
-      if (now === null) return;
+      if (!now) return;
       const next = now.ids[now.index + 1];
       void changes.send(ctx, T_CHECKLIST_DELETED, { itemId: item.itemId }).then((ok) => {
         if (!ok) return;
