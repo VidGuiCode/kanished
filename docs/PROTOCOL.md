@@ -408,7 +408,13 @@ whose column no longer exists is not in a `done` column; an unknown card is neit
 Base path `/api/v1`. JSON in and out. Every `/api/v1` request with a body must send
 `Content-Type: application/json`: parameters such as `; charset=utf-8` are allowed, any other type
 and a missing header are `400 bad_request` "Content-Type must be application/json". Errors:
-`{"error":{"code","message"}}` (§10). Request body limit 128 KiB unless stated.
+`{"error":{"code","message"}}` (§10). Request body limit 128 KiB unless stated. An unknown field, or
+anything after the one JSON value, is `400 bad_request`. The server never unpacks a body: where it reads one, a
+`Content-Encoding` other than `identity` is `400 bad_request` "Compressed request bodies are not supported.",
+also on `/mcp`; the endpoints of §12 say it in their own form. That comes after the check of the credential, and a request
+that has no use for a body (`GET`, `DELETE`) ignores it with its encoding. A path of the API with a method it does not take is
+`405 method_not_allowed` with `Allow`, also for `OPTIONS`: no answer has a CORS header. A path with `.` or `..` as a
+segment is `404 not_found`.
 
 **Room activity (inactivity timer, §8).** Only these reset a room's last-activity time:
 `POST /rooms/{id}/events`, `POST /rooms/{id}/events/batch`, `PUT /rooms/{id}/snapshot`,
@@ -441,8 +447,8 @@ kept in memory in between).
 | `POST /rooms/{id}/links/{role}` | owner | `{secretHash, version}` → `204`: a reset. `{role}` is `view` or `edit` (anything else, `owner` included, → `400 bad_request` "only the view or join link can be reset"); `secretHash` 64 lowercase hex chars, `version` 1 … 1 000 000 (`400` otherwise). `version` must be the stored version + 1 → else `409 conflict` "This link was reset on another device. Reload and try again."; the same reset sent again (the stored version with the stored hash) is `409` as well, because every owner device derives the same secret for a version and the server cannot tell a repeat from a reset by a device that missed one. A client whose answer got lost repeats the request and, on `409`, reads the room: when it had read the version before it asked and the stored version is the one it sent, the reset is done; a hash another credential already uses → `409`. On success the stored hash and version are replaced in one transaction and every stream of that link role is closed (§7) |
 | `GET /rooms/{id}/tokens` | edit link or owner link (never a token) | → `{tokens:[{tokenId, kind, rights, nameBlob, createdAt, lastUsedAt}]}`, active tokens only, ordered by `createdAt`; `lastUsedAt` ms or `null` (never used; written at most once a minute). **Only for the owner link** each item also has `createdBy:{role:"edit"\|"owner", linkVersion}`: the link that created the token (OQ-19) |
 | `POST /rooms/{id}/tokens` | edit link or owner link (never a token) | `{secretHash, kind, rights, nameBlob}` (body ≤ 8 KiB; `nameBlob` 1–1 024 base64url characters; any other field, `burn` included, → `400`) → `201 {tokenId}` (11 base64url characters). `kind: web` needs the owner link → else `403 forbidden` "Only the owner can create a web connector token."; `403 token_limit_reached` at `KANISHED_MAX_TOKENS_PER_ROOM` active tokens; a `secretHash` any credential already uses (also one of the 200 tokens revoked last, which the server keeps for this) → `409 conflict`; `507 room_full` or `storage_full` at the room size or total storage limit |
-| `DELETE /rooms/{id}/tokens/{tokenId}` | edit link or owner link (never a token) | → `204`; any kind. The token stops working at once (`401`), its open streams end and the server deletes its `nameBlob`; unknown → `404 not_found` |
-| `PATCH /rooms/{id}/tokens/{tokenId}` | owner link only | `{rights}` (`read` or `edit`) → `204`. `web` tokens only, else `400 bad_request`. Rights and role of the token change in one transaction and count from its next call; unknown or revoked → `404 not_found`. No `room` message is sent (§7): it says nothing about rights |
+| `DELETE /rooms/{id}/tokens/{tokenId}` | edit link or owner link (never a token) | → `204`; any kind. The token stops working at once (`401`), its open streams end and the server deletes its `nameBlob`; unknown or malformed → `404 not_found` |
+| `PATCH /rooms/{id}/tokens/{tokenId}` | owner link only | `{rights}` (`read` or `edit`) → `204`. `web` tokens only, else `400 bad_request`. Rights and role of the token change in one transaction and count from its next call; unknown, revoked or malformed → `404 not_found`. No `room` message is sent (§7): it says nothing about rights |
 | `GET /healthz` | none | → `{status:"ok"}`, or `503 storage_unavailable` when the data folder is not writable; the folder is tested at most once a second |
 
 `kind`: `local` or `web`. `rights`: `read` or `edit`. `nameBlob` is encrypted (purpose
@@ -1294,9 +1300,9 @@ idempotent: browsers that merge the same lists in any order end with the same on
 | 403 | `room_limit_reached` | `KANISHED_MAX_ROOMS` reached |
 | 403 | `token_limit_reached` | `KANISHED_MAX_TOKENS_PER_ROOM` reached |
 | 403 | `record_limit_reached` | `KANISHED_MAX_RECORDS` sealed records of this kind exist (§6.6) |
-| 404 | `room_not_found` | unknown, burned or expired room |
+| 404 | `room_not_found` | unknown, burned or expired room, or a room id that is none (§1) |
 | 404 | `not_found` | other resources, also a sealed record that is unknown, deleted or expired (§6.6) (`no_snapshot` is not used: a missing snapshot is `200` with `blob: null`, §6.1) |
-| 405 | `method_not_allowed` | `HEAD` on the stream (§7); any method but `POST` on `/mcp`, with a valid token (§11.2); the wrong method for an address of §12 |
+| 405 | `method_not_allowed` | a method that a path of the API or a file of the web app does not take, with `Allow` (§6); `HEAD` on the stream (§7); any method but `POST` on `/mcp`, with a valid token (§11.2); the wrong method for an address of §12 |
 | 409 | `conflict` | e.g. snapshot `upToSeq` greater than `lastSeq` or below the newest stored snapshot; a burn with `ifLastSeq` of a room with a newer event (§6.1); a link reset whose `version` is not the stored one + 1; a sealed record whose `ifVersion` is not the stored version, or a hash or connection id in use (§6.6; the message tells the two apart) |
 | 409 | `outdated_client` | a snapshot from an older format version (§4.6); message "This page is out of date. Reload to continue." |
 | 410 | `gone` | a personal code that was replaced or deleted (§6.5) |

@@ -6,6 +6,7 @@ import { validShortId } from "../crypto/secrets";
 import { compareTexts, encodeUtf8, isStr, wellFormed } from "../model/json";
 import { isNum, oneOf, shape } from "../model/shape";
 import { codePoints, trimAscii } from "../model/validate";
+import { cryptoRandom } from "./backoff";
 
 export interface PresencePayload {
   v: 1;
@@ -181,7 +182,7 @@ export class PresenceSender {
   // One post answers everybody who came meanwhile. The random part spreads the answers of a full room.
   answer(people: number): void {
     if (!this.#started || this.#answer !== undefined) return;
-    const wait = Math.max(this.#last + people * SHARE_MS - Date.now(), 250 + Math.random() * 150 * people);
+    const wait = Math.max(this.#last + people * SHARE_MS - Date.now(), 250 + cryptoRandom() * 150 * people);
     this.#answer = setTimeout(this.#sendIfVisible, wait);
   }
 }

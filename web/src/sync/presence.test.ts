@@ -218,7 +218,11 @@ describe("people answer somebody who comes (P3-FIX-11)", () => {
   function room() {
     vi.useFakeTimers();
     let seed = 7; // the same "random" numbers in every run
-    vi.spyOn(Math, "random").mockImplementation(() => (seed = (seed * 16807) % 2147483647) / 2147483647);
+    vi.spyOn(crypto, "getRandomValues").mockImplementation((buf) => {
+      seed = (seed * 16807) % 2147483647;
+      if (buf instanceof Uint32Array) buf[0] = (seed / 2147483647) * 2 ** 32;
+      return buf;
+    });
     const people: Person[] = [];
     const posts: { id: string; at: number }[] = [];
     function relay(id: string): void {

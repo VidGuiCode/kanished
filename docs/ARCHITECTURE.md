@@ -536,13 +536,17 @@ func (r *Room) Identity(ctx context.Context) (mcp.Identity, error) // rights fro
   `stream.go`, `listener.go`, `internal/room`, `internal/store/openrooms.go`).
 - The web app's files carry an ETag (`304` when unchanged) and are sent gzipped when the browser
   accepts it; both are prepared at start (`internal/server/static.go`).
-- The server makes no outgoing connections.
+- The routes of the API are registered with `Server.api` (`internal/server/routes.go`), which knows the methods
+  of every path and answers `405` for the others.
+- The server makes no outgoing connections (`scripts/check.sh` looks for them).
 
 ## 8. Security and privacy
 
 - Secrets at runtime: access-secret hashes in room files; room keys never readable on the server (except
   in memory while it answers a call of an AI connection).
-- Security headers on every response (CSP `default-src 'self'`, no referrer, no framing).
+- Security headers on every response (CSP `default-src 'self'`, no referrer, no framing, no use by other sites), and
+  `Strict-Transport-Security` when a trusted proxy says that the client came over https
+  (`internal/server/headers.go`, D-040).
 - Logs: CONVENTIONS.md §Logging.
 
 ## 9. Concurrency

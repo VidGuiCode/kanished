@@ -32,16 +32,30 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, limit int64, v any) bool
 		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "Content-Type must be application/json")
 		return false
 	}
+	if isCompressed(r) {
+		httpx.WriteError(w, http.StatusBadRequest, "bad_request", compressedBody)
+		return false
+	}
 	body := limitBody(w, r, limit)
 	dec := json.NewDecoder(body)
 	dec.DisallowUnknownFields()
 	err = dec.Decode(v)
-	var trailing error
+	trailing := false
 	if err == nil {
-		trailing = dec.Decode(new(any)) // io.EOF: nothing after the one JSON value
+		// Only one token of what follows: a list that is decoded needs up to 50 times the memory of its text.
+		var syntax *json.SyntaxError
+		if _, err = dec.Token(); err == io.EOF { // nothing after the one JSON value
+			err = nil
+		} else {
+			trailing = err == nil || errors.As(err, &syntax)
+		}
 	}
 	if body.arrived() {
 		writeBusy(w)
+		return false
+	}
+	if trailing {
+		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "unexpected data after JSON body")
 		return false
 	}
 	if err != nil {
@@ -55,10 +69,6 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, limit int64, v any) bool
 			return false
 		}
 		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "malformed JSON body")
-		return false
-	}
-	if trailing != io.EOF {
-		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "unexpected data after JSON body")
 		return false
 	}
 	return true
@@ -167,17 +177,12 @@ func (s *Server) writeStoreError(w http.ResponseWriter, err error) {
 	}
 }
 
-// apiNotFound answers unknown GET paths under /api/ with a JSON 404 instead of the web app shell.
-func (s *Server) apiNotFound(w http.ResponseWriter, r *http.Request) {
-	httpx.WriteError(w, http.StatusNotFound, "not_found", "not found")
-}
-
-// noStoreAPI sets Cache-Control: no-store on every /api/, /mcp and /oauth/ response. The MCP SDK replaces
-// it with "no-cache, no-transform" in the answers it writes, serveFile with "no-cache" for the page
-// /oauth/authorize.
+// noStoreAPI sets Cache-Control: no-store on every /api/, /mcp, /oauth/ and /.well-known/ response. Three
+// answers replace it (PROTOCOL.md §7, §12): the page /oauth/authorize and a stream with "no-cache", the
+// metadata with "max-age=300".
 func noStoreAPI(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, oauthPrefix) || r.URL.Path == mcpPath {
+		if strings.HasPrefix(r.URL.Path, "/api/") || isOAuthPath(r.URL.Path) || r.URL.Path == mcpPath {
 			w.Header().Set("Cache-Control", "no-store")
 		}
 		next.ServeHTTP(w, r)

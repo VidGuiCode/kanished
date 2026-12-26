@@ -470,6 +470,33 @@ compaction to delete old events and reclaim space. New events must fit the room 
   the clock was far ahead lives until its limit after that time, or until its owner burns it. Activity on a full disk is
   lost when the server ends before there is space again.
 
+### D-040 Hardening limits
+- **Date:** 2026-12-26 · **Task:** P5-02a · **Status:** accepted
+- **Decision:**
+  - request headers: at most 16 KiB (`maxHeaderBytes`; `net/http` adds 4 KiB before it answers `431`), and they have 5 s
+    to arrive (`Server.httpServer`);
+  - open streams: the numbers of D-030 stay, 350 on a server, 150 per client address, 200 per credential of a room. When a
+    stream is refused, the log says which limit it was, at most once an hour for each, without an address or a room. For
+    the limit per address it always names `KANISHED_TRUSTED_PROXIES`: also behind a known proxy the address can be that of
+    another one in front of it;
+  - `Strict-Transport-Security: max-age=31536000` only when a trusted proxy sends one `X-Forwarded-Proto: https`, without
+    `includeSubDomains` and `preload`;
+  - compressed request bodies are refused, not unpacked;
+  - a path with `.` or `..` as a segment is `404`; the mux of Go would redirect to the cleaned path;
+  - a known path with another method is `405` with `Allow`.
+- **Reason:** a team behind one office address, and everybody behind a proxy that the server does not know, share one
+  client address. With 50 streams per address the 51st open board would get no live changes, so 150. A page that is
+  refused waits as long as `Retry-After` says and longer after every further refusal, up to 30 s, so it recovers by itself
+  when a place gets free; the operator would never learn why without the line in the log. The header for https binds a
+  browser for a year to what the operator set up, so it must not come from a header that anybody can send, and it must
+  not speak for the names below this one.
+- **Rejected:** a limit of streams per room (one per credential does the same and keeps a view link from taking the places
+  of the owner).
+- **Consequences:** an operator who goes back from https to http has to clear this in the browsers, or wait a year. The
+  header has no port: a browser that opened Kanished once asks every port of this host name for https, and a service on
+  plain http under the same name (`http://home.example:3000`) does not open in it any more. Kanished needs a host name of
+  its own next to such services (README).
+
 ## Workflow
 
 ### D-010 One worktree per task, autonomous merge

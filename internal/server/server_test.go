@@ -151,14 +151,14 @@ func TestHealthzLooksOnceASecond(t *testing.T) {
 }
 
 func TestUnknownAssetPath404(t *testing.T) {
-	// Extension-less paths serve the app shell (client routing, P0-02); a missing asset or a
-	// non-GET method gets the JSON 404.
+	// Extension-less paths serve the app shell (client routing, P0-02); a missing asset or another
+	// method for a path of the web app gets the JSON 404.
 	s := testServer(t, t.TempDir())
 	for _, tc := range []struct {
 		method, path string
 	}{
 		{"GET", "/missing.js"},
-		{"POST", "/healthz"},
+		{"POST", "/a/b/c"},
 		{"GET", "/a/b/c.txt"},
 	} {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {

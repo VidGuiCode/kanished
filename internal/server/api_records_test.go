@@ -365,12 +365,10 @@ func TestRecordCredentials(t *testing.T) {
 			}
 		})
 	}
-	// Other methods and paths have no route.
+	// Other methods have no route.
 	auth, _ := newAuth(t)
 	for _, r := range [][2]string{{"PATCH", aiPath}, {"PATCH", listPath}, {"PUT", aiPath + "/token"}, {"DELETE", listPath + "/code"}} {
-		if rec := doReq(t, s, r[0], r[1], nil, auth); rec.Code != 404 {
-			t.Errorf("%v: %d, want 404", r, rec.Code)
-		}
+		wantError(t, r[0]+" "+r[1], doReq(t, s, r[0], r[1], nil, auth), 405, "method_not_allowed")
 	}
 }
 

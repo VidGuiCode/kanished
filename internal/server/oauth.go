@@ -68,8 +68,7 @@ func (s *Server) handleOAuth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !slices.Contains(methods, r.Method) {
-		w.Header().Set("Allow", strings.Join(methods, ", "))
-		httpx.WriteError(w, http.StatusMethodNotAllowed, "method_not_allowed", "This address does not take this kind of request.")
+		writeMethodNotAllowed(w, methods)
 		return
 	}
 	handle(w, r)
@@ -160,6 +159,10 @@ type registration struct {
 // it. Errors name the place of an address, never the address.
 func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	const badMetadata = "invalid_client_metadata"
+	if isCompressed(r) {
+		writeOAuthError(w, http.StatusBadRequest, badMetadata, compressedBody)
+		return
+	}
 	upload := limitBody(w, r, registerBodyLimit)
 	body, err := io.ReadAll(upload)
 	if upload.arrived() {

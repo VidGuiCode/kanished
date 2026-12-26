@@ -3,11 +3,12 @@ package bridge
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"math/rand/v2"
 	"net"
 	"net/http"
 	"strconv"
@@ -167,8 +168,10 @@ func (a *API) backoff(n int) time.Duration {
 	if d <= 0 || d > maxBackoff {
 		d = maxBackoff
 	}
-	if half := int64(d / 2); half > 0 {
-		d += time.Duration(rand.Int64N(half))
+	if half := uint64(d / 2); half > 0 {
+		var b [8]byte
+		_, _ = rand.Read(b[:]) // it never fails (crypto/rand)
+		d += time.Duration(binary.NativeEndian.Uint64(b[:]) % half)
 	}
 	return min(d, maxBackoff)
 }

@@ -52,13 +52,18 @@ the port to localhost only.
 HTTPS is required everywhere but on localhost: browsers offer the encryption Kanished uses only on
 a secure page, so `http://` with a LAN name or address does not work.
 
+**Give Kanished a host name of its own**, for example `board.example.com`. Behind the proxy it tells browsers to use
+only HTTPS for its name, for a year and on every port, so another service on `http://` under the same name would not
+open in them any more. Other names, also `other.board.example.com`, are not affected.
+
 **Behind the proxy, set two values** in `docker-compose.yml`, then run `docker compose up -d` again:
 
 1. `KANISHED_PUBLIC_URL`: the address people open, for example `https://board.example.com`. Web AI apps
    are told to sign in there.
 2. `KANISHED_TRUSTED_PROXIES`: the address the proxy's requests come from. Until you set it, the server
    sees every visitor at the proxy's address, and all of them share one set of limits: ten new rooms use
-   up the day for everybody, and one busy person can lock out the rest.
+   up the day for everybody, and one busy person can lock out the rest. With a CDN or a tunnel in front of your
+   proxy, add the addresses it uses too, separated by commas.
 
 For a proxy on the same host the second one is the gateway of the compose network:
 

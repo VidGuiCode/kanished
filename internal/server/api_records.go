@@ -111,18 +111,18 @@ func (s *Server) SetInstance(in *store.Instance) {
 }
 
 // registerRecords adds the routes of both kinds.
-func (s *Server) registerRecords(mux *http.ServeMux) {
+func (s *Server) registerRecords() {
 	for path, rt := range map[string]recordRoute{"/api/v1/ai-connection": aiConnectionRoute, "/api/v1/my-boards": myBoardsRoute} {
-		mux.HandleFunc("PUT "+path, func(w http.ResponseWriter, r *http.Request) { s.handleReplaceList(w, r, rt) })
-		mux.HandleFunc("DELETE "+path, func(w http.ResponseWriter, r *http.Request) { s.handleDeleteRecord(w, r, rt) })
+		s.api.HandleFunc("PUT "+path, func(w http.ResponseWriter, r *http.Request) { s.handleReplaceList(w, r, rt) })
+		s.api.HandleFunc("DELETE "+path, func(w http.ResponseWriter, r *http.Request) { s.handleDeleteRecord(w, r, rt) })
 	}
-	mux.HandleFunc("POST /api/v1/ai-connection", s.handleCreateAIConnection)
-	mux.HandleFunc("GET /api/v1/ai-connection", s.handleGetAIConnection)
-	mux.HandleFunc("POST /api/v1/ai-connection/token", s.handleReplaceAIToken)
-	mux.HandleFunc("POST /api/v1/ai-connection/secret", s.handleReplaceAISecret)
-	mux.HandleFunc("POST /api/v1/my-boards", s.handleCreateMyBoards)
-	mux.HandleFunc("GET /api/v1/my-boards", s.handleGetMyBoards)
-	mux.HandleFunc("POST /api/v1/my-boards/code", s.handleReplaceCode)
+	s.api.HandleFunc("POST /api/v1/ai-connection", s.handleCreateAIConnection)
+	s.api.HandleFunc("GET /api/v1/ai-connection", s.handleGetAIConnection)
+	s.api.HandleFunc("POST /api/v1/ai-connection/token", s.handleReplaceAIToken)
+	s.api.HandleFunc("POST /api/v1/ai-connection/secret", s.handleReplaceAISecret)
+	s.api.HandleFunc("POST /api/v1/my-boards", s.handleCreateMyBoards)
+	s.api.HandleFunc("GET /api/v1/my-boards", s.handleGetMyBoards)
+	s.api.HandleFunc("POST /api/v1/my-boards/code", s.handleReplaceCode)
 }
 
 // recordBearer returns the hash of the request's bearer secret. It writes the error response itself.

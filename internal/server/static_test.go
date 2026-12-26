@@ -15,14 +15,15 @@ import (
 	"github.com/VidGuiCode/kanished/internal/store"
 )
 
-// wantHeaders are the six security headers every response must carry.
+// wantHeaders are the security headers every response must carry.
 var wantHeaders = map[string]string{
-	"Content-Security-Policy":    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
-	"X-Content-Type-Options":     "nosniff",
-	"Referrer-Policy":            "no-referrer",
-	"X-Frame-Options":            "DENY",
-	"Permissions-Policy":         "camera=(), microphone=(), geolocation=()",
-	"Cross-Origin-Opener-Policy": "same-origin",
+	"Content-Security-Policy":      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+	"X-Content-Type-Options":       "nosniff",
+	"Referrer-Policy":              "no-referrer",
+	"X-Frame-Options":              "DENY",
+	"Permissions-Policy":           "camera=(), microphone=(), geolocation=()",
+	"Cross-Origin-Opener-Policy":   "same-origin",
+	"Cross-Origin-Resource-Policy": "same-origin",
 }
 
 func checkHeaders(t *testing.T, res *http.Response) {

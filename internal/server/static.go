@@ -28,7 +28,7 @@ var contentTypes = map[string]string{
 
 // registerStatic wires the embedded web app into the mux: GET / and asset paths serve files from
 // the web FS, extension-less paths serve index.html (client-side routing later), anything else is
-// the JSON 404. The web FS is injected (cmd passes web.Dist, tests pass an fstest.MapFS). mcp answers
+// the JSON 404, or 405 for the wrong method (routes.go). The web FS is injected (cmd passes web.Dist, tests pass an fstest.MapFS). mcp answers
 // /mcp for the methods that have no route of their own. The addresses of handleOAuth are taken out here
 // by the same path that the rate limit looks at; as routes for every method they would conflict with
 // "GET /".
@@ -46,8 +46,10 @@ func (s *Server) registerStatic(mux *http.ServeMux, mcp http.HandlerFunc) {
 			mcp(w, r)
 		case isOAuthPath(r.URL.Path):
 			s.handleOAuth(w, r)
+		case r.URL.Path == "/" || s.assets["dist"+r.URL.Path] != nil:
+			writeMethodNotAllowed(w, []string{http.MethodGet, http.MethodHead})
 		default:
-			httpx.WriteError(w, http.StatusNotFound, "not_found", "not found")
+			s.api.refuse(w, r)
 		}
 	})
 }
@@ -55,6 +57,10 @@ func (s *Server) registerStatic(mux *http.ServeMux, mcp http.HandlerFunc) {
 // serveWeb serves one GET request from the embedded web FS.
 func (s *Server) serveWeb(w http.ResponseWriter, r *http.Request) {
 	p := strings.TrimPrefix(r.URL.Path, "/")
+	if hasDotSegment(p) { // written as %2e%2e
+		httpx.WriteError(w, http.StatusNotFound, "not_found", "not found")
+		return
+	}
 	if p == "" || !strings.Contains(path.Base(p), ".") {
 		// "/" and client-side routes (no file extension) get the app shell.
 		s.serveFile(w, r, "dist/index.html", "text/html; charset=utf-8", "no-cache")

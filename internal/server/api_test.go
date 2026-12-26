@@ -812,8 +812,8 @@ func TestAPINotFoundIsJSON(t *testing.T) {
 	roomID, secrets := newTestRoom(t, s)
 	for _, c := range []struct{ method, path string }{
 		{"GET", "/api/v1/x"},
-		{"POST", "/api/v1/rooms/" + roomID},
-		{"PUT", "/api/v1/rooms/" + roomID},
+		{"POST", "/api/v1/x"},
+		{"PUT", "/api/v1/rooms/" + roomID + "/x"},
 	} {
 		rec := doReq(t, s, c.method, c.path, nil, bearer(secrets[store.RoleOwner]))
 		ct := rec.Header().Get("Content-Type")

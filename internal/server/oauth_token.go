@@ -2,6 +2,7 @@ package server
 
 import (
 	"crypto/sha256"
+	"crypto/subtle"
 	"errors"
 	"mime"
 	"net/http"
@@ -98,6 +99,9 @@ func readForm(w http.ResponseWriter, r *http.Request) (url.Values, error) {
 	bad := func(text string) error { return &tokenError{code: "invalid_request", text: text} }
 	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/x-www-form-urlencoded" {
 		return nil, bad("Content-Type must be application/x-www-form-urlencoded.")
+	}
+	if isCompressed(r) {
+		return nil, bad(compressedBody)
 	}
 	body, err := readSecret(w, r, tokenFormLimit)
 	var tooLarge *http.MaxBytesError
@@ -200,7 +204,7 @@ func (s *Server) exchangeCode(r *http.Request, form url.Values) (tokenPair, erro
 		return tokenPair{}, grantError("invalid_grant", "redirect_uri is not the one of the authorization request.")
 	case !codeVerifier.MatchString(verifier):
 		return tokenPair{}, grantError("invalid_request", "code_verifier must have 43 to 128 characters of A-Z, a-z, 0-9, -, ., _ and ~.")
-	case crypto.B64U(sum[:]) != p.challenge:
+	case subtle.ConstantTimeCompare([]byte(crypto.B64U(sum[:])), []byte(p.challenge)) != 1:
 		return tokenPair{}, grantError("invalid_grant", "code_verifier does not match the code_challenge.")
 	}
 	var at store.SignIn

@@ -15,7 +15,8 @@ Code style and working conventions for Kanished. Architecture lives in
 | Run locally (Go) | `(cd web && npm ci && npm run build)` once and after every change in `web/`, then `KANISHED_DATA_DIR=./data go run ./cmd/kanished serve` | development |
 | Run locally (Docker) | `docker compose up -d --build` | owner, manual tests |
 
-`scripts/check.sh` is created in P0-01 and extended in P0-02 and P0-04. Final order: web checks
+`scripts/check.sh` is created in P0-01 and extended in P0-02, P0-04 and P5-02a. Final order: rules that a search
+proves (no outgoing connections, random sources, no DOM from text) → web checks
 (`npm ci`, typecheck, lint, test, build) → e2e (Playwright against a real server) → `gofmt` →
 `go vet` → `staticcheck` → `go test` → `govulncheck` → `actionlint`. CI also runs `go test -race` on the same package list as
 `scripts/check.sh` (`go list ./...` minus `web/node_modules`). If a tool upgrade renames a
@@ -173,6 +174,8 @@ adds one line here with the task ID, in the right group. Delete lines that are n
 - Requests that hold a part of a shared amount and wait for the rest can all wait for each other. `uploads` (`memory.go`) therefore decides who gives way and never ends the last one; its tests run on a fake clock (`testing/synctest`), many speeds and sizes in a second (D-030).
 - Many messages for a stream at once drop subscribers that read at a normal speed: a buffer has 256 places. What is stored goes out as one `room.Stored` message, and each stream reads the log (P4-09a).
 - The memory of a JSON list is not bounded by its body limit: `0,` is two bytes and one entry of a slice is 32 or more. A list in a large body is decoded into an array of fixed size, which drops the rest (`postBatchRequest`, P4-09a).
+- Never decode what follows a JSON value only to see that nothing does: `dec.Decode(new(any))` turned 8 MiB of `[],[],…` after a small body into 400 MB. One `dec.Token()` is enough (`decodeJSON`, P5-02a).
+- A new route with a body needs a line in `bodyRoutes` (`hardening_test.go`), which checks its limit, unknown fields and compressed bodies. Who reads a body without `decodeJSON` asks `isCompressed` first (P5-02a).
 - Test writers embed the interface `roomWriter`. After a method of it got another name they still compile, but nothing calls theirs any more: look for them with `grep` (P4-09a).
 - A transaction larger than the page cache (128 KiB) is written to the `-wal` file before its commit, and a rollback does not make that file smaller. On a full disk this takes the last free bytes from all rooms. A large write starts with `emptyWAL` and ends with `dropFailedWrite` when it fails (P4-09a).
 - A credential is checked twice for a stream: before, and again after `hub.Subscribe`. A revoke commits first and then ends the subscriptions it finds, so only the second check sees one that ran in between.

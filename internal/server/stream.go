@@ -25,13 +25,26 @@ const (
 	maxStreamsPerCredential = 200
 )
 
+// streamPath is the route of the streams.
+const streamPath = "/api/v1/rooms/{id}/stream"
+
 // streamRetryAfter is the Retry-After of a stream refused because too many are open.
 const streamRetryAfter = 10
 
 // streamLimits counts the open streams.
 type streamLimits struct {
 	address, credential *limits.Budget
+	warned              [3]warnTime // by fullLimit
 }
+
+// fullLimit is the limit that refuses a stream.
+type fullLimit int
+
+const (
+	fullServer fullLimit = iota
+	fullAddress
+	fullCredential
+)
 
 func newStreamLimits(total, perAddress, perCredential int64) *streamLimits {
 	return &streamLimits{
@@ -40,18 +53,41 @@ func newStreamLimits(total, perAddress, perCredential int64) *streamLimits {
 	}
 }
 
-// open takes a slot for one stream. release is nil when there is none.
-func (l *streamLimits) open(address, credential string) (release func()) {
+// open takes a slot for one stream. release is nil when there is none, and full says why.
+func (l *streamLimits) open(address, credential string) (release func(), full fullLimit) {
 	if !l.address.TryAcquire(address, 1) {
-		return nil
+		if _, own := l.address.Missing(address, 1); own {
+			return nil, fullAddress
+		}
+		return nil, fullServer
 	}
 	if !l.credential.TryAcquire(credential, 1) {
 		l.address.Release(address, 1)
-		return nil
+		return nil, fullCredential // the total is that of address
 	}
 	return func() {
 		l.credential.Release(credential, 1)
 		l.address.Release(address, 1)
+	}, 0
+}
+
+// warnStreamRefused tells the operator, at most once per warnEvery and limit, that a page got no live
+// stream. The line names no address and no room.
+func (s *Server) warnStreamRefused(full fullLimit) {
+	if !s.streamLimits.warned[full].due(s.now()) {
+		return
+	}
+	open := s.streams.Load()
+	switch full {
+	case fullServer:
+		s.log.Warn("live stream refused: the server has as many open as it allows. The page tries again by itself.", "limit", maxStreams, "open", open)
+	case fullCredential:
+		s.log.Warn("live stream refused: one link or token of a room has as many open as it may. The page tries again by itself.", "limit", maxStreamsPerCredential, "open", open)
+	case fullAddress:
+		// The peer can be a known proxy and the address still that of another one in front of it.
+		s.log.Warn("live stream refused: one client address has as many open as it may. The page tries again by itself. "+
+			"If visitors from many places share one address, it is that of a proxy: every proxy between them and this server "+
+			"has to be in KANISHED_TRUSTED_PROXIES and to send X-Forwarded-For.", "limit", maxStreamsPerAddress, "open", open)
 	}
 }
 
@@ -93,8 +129,9 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		}
 		after = n
 	}
-	release := s.streamLimits.open(s.clientKey(r), "cred:"+roomID+":"+cred.ID)
+	release, full := s.streamLimits.open(s.clientKey(r), "cred:"+roomID+":"+cred.ID)
 	if release == nil {
+		s.warnStreamRefused(full)
 		w.Header().Set("Retry-After", strconv.Itoa(streamRetryAfter))
 		httpx.WriteError(w, http.StatusTooManyRequests, "rate_limited",
 			fmt.Sprintf("Too many open connections. Try again in %d seconds.", streamRetryAfter))

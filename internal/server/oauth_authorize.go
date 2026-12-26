@@ -224,6 +224,10 @@ type decision struct {
 
 // readDecision reads the body. It writes the error response itself.
 func readDecision(w http.ResponseWriter, r *http.Request) (d decision, ok bool) {
+	if isCompressed(r) {
+		httpx.WriteError(w, http.StatusBadRequest, "bad_request", compressedBody)
+		return d, false
+	}
 	body, err := readSecret(w, r, consentBodyLimit)
 	var tooLarge *http.MaxBytesError
 	switch {

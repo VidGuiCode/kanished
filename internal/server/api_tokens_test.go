@@ -105,13 +105,13 @@ func TestTokensEndpointsRoles(t *testing.T) {
 			t.Errorf("%s link DELETE: %d %s", role, rec.Code, rec.Body.String())
 		}
 	}
-	// Unknown token → 404; malformed id → 400.
+	// Unknown token or malformed id → 404.
 	rec := doReq(t, s, "DELETE", "/api/v1/rooms/"+roomID+"/tokens/AAAAAAAAAAA", nil, bearer(secrets[store.RoleEdit]))
 	if code, errCode, _ := errorBody(t, rec); code != 404 || errCode != "not_found" {
 		t.Errorf("unknown token: %d %s", code, errCode)
 	}
 	rec = doReq(t, s, "DELETE", "/api/v1/rooms/"+roomID+"/tokens/short", nil, bearer(secrets[store.RoleEdit]))
-	if code, errCode, _ := errorBody(t, rec); code != 400 || errCode != "bad_request" {
+	if code, errCode, _ := errorBody(t, rec); code != 404 || errCode != "not_found" {
 		t.Errorf("bad token id: %d %s", code, errCode)
 	}
 }
@@ -672,7 +672,7 @@ func TestTokenRights(t *testing.T) {
 		{"wrong secret", webID, edit, make([]byte, 32), 401, "unauthorized"},
 		{"local token", localID, edit, owner, 400, "bad_request"},
 		{"unknown token", "AAAAAAAAAAA", edit, owner, 404, "not_found"},
-		{"malformed id", "x", edit, owner, 400, "bad_request"},
+		{"malformed id", "x", edit, owner, 404, "not_found"},
 		{"no rights", webID, `{}`, owner, 400, "bad_request"},
 		{"other rights", webID, `{"rights":"owner"}`, owner, 400, "bad_request"},
 		{"unknown field", webID, `{"rights":"edit","kind":"local"}`, owner, 400, "bad_request"},

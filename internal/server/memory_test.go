@@ -425,7 +425,7 @@ func TestRefusedBodyIsNotAwaited(t *testing.T) {
 func TestRequestHeaderLimit(t *testing.T) {
 	s := newTestServerWithLog(t, &bytes.Buffer{})
 	addr := runServer(t, s)
-	for size, want := range map[int]int{64 << 10: http.StatusRequestHeaderFieldsTooLarge, 8 << 10: http.StatusOK} {
+	for size, want := range map[int]int{32 << 10: http.StatusRequestHeaderFieldsTooLarge, 8 << 10: http.StatusOK} {
 		c := rawRequest(t, addr, "GET /healthz HTTP/1.1\r\nHost: x\r\nX-Pad: "+strings.Repeat("a", size)+"\r\n\r\n")
 		res, err := http.ReadResponse(bufio.NewReader(c), nil)
 		if err != nil || res.StatusCode != want {

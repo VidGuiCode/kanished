@@ -238,7 +238,7 @@ func TestUntrustedXFFWarnRepeats(t *testing.T) {
 	for range 3 {
 		reqFrom(s, "GET", "/", "172.18.0.1:4000", "", "X-Forwarded-For: 1.2.3.4")
 	}
-	clock.add(proxyWarnEvery)
+	clock.add(warnEvery)
 	reqFrom(s, "GET", "/", "172.18.0.1:4000", "", "X-Forwarded-For: 1.2.3.4")
 	if n := strings.Count(buf.String(), "all visitors behind this proxy share one address and its limits"); n != 2 {
 		t.Fatalf("warn lines: %d, want 2\n%s", n, buf.String())

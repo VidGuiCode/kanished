@@ -185,7 +185,7 @@ func (s *Server) handleRevokeToken(w http.ResponseWriter, r *http.Request) {
 	}
 	tokenID := r.PathValue("tokenId")
 	if !validTokenID(tokenID) {
-		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "tokenId must be 11 base64url characters")
+		httpx.WriteError(w, http.StatusNotFound, "not_found", "token not found")
 		return
 	}
 	// The kind decides whether the room message goes out; an unknown id is answered by RevokeToken.
@@ -236,7 +236,7 @@ func (s *Server) handleTokenRights(w http.ResponseWriter, r *http.Request) {
 	}
 	tokenID := r.PathValue("tokenId")
 	if !validTokenID(tokenID) {
-		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "tokenId must be 11 base64url characters")
+		httpx.WriteError(w, http.StatusNotFound, "not_found", "token not found")
 		return
 	}
 	var req tokenRightsRequest

@@ -2,8 +2,10 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -191,11 +193,39 @@ func TestStreamLimits(t *testing.T) {
 	}
 }
 
+// TestStreamLimitNumbers takes streams until none is left, with the numbers of PROTOCOL.md §7.
+func TestStreamLimitNumbers(t *testing.T) {
+	for name, tc := range map[string]struct {
+		address, credential string // empty: another one for each stream
+		streams             int
+		full                fullLimit
+	}{
+		"one address":    {"a", "", 150, fullAddress},
+		"one credential": {"", "c", 200, fullCredential},
+		"the server":     {"", "", 350, fullServer},
+	} {
+		l := testServer(t, t.TempDir()).streamLimits
+		n := 0
+		for ; n < 1000; n++ {
+			release, full := l.open(cmp.Or(tc.address, fmt.Sprint(n)), cmp.Or(tc.credential, fmt.Sprint(n)))
+			if release == nil {
+				if full != tc.full {
+					t.Errorf("%s: limit %d is full, want %d", name, full, tc.full)
+				}
+				break
+			}
+		}
+		if n != tc.streams {
+			t.Errorf("%s: %d streams, want %d", name, n, tc.streams)
+		}
+	}
+}
+
 // TestStreamLimitsRelease checks that a refused stream leaves no slot behind.
 func TestStreamLimitsRelease(t *testing.T) {
 	l := newStreamLimits(10, 10, 1)
-	release := l.open("a", "c")
-	if release == nil || l.open("a", "c") != nil {
+	release, _ := l.open("a", "c")
+	if again, _ := l.open("a", "c"); release == nil || again != nil {
 		t.Fatal("want one stream, then a refusal")
 	}
 	release()

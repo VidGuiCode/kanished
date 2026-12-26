@@ -99,6 +99,7 @@ type Server struct {
 	version        string                                           // what /mcp tells AI apps (SetVersion)
 	health         healthProbe                                      // the last look at the data directory (/healthz)
 	mcpDone        func(*mcpCall)                                   // nil; tests look at a /mcp call that is over
+	api            *apiRoutes
 	handler        http.Handler
 
 	// How long the clock has to run steadily before Run trusts it and deletes for the first time what is too
@@ -164,30 +165,31 @@ func New(cfg config.Config, log *slog.Logger, webFS fs.FS, st *store.Store) *Ser
 	}
 	s.storage = newStorageCache(storageCacheTTL, func() time.Time { return s.now() }, st.TotalSize)
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", s.handleHealthz)
+	s.api = newAPIRoutes(mux)
+	s.api.HandleFunc("GET /healthz", s.handleHealthz)
 	// API routes (PROTOCOL.md §6.1, Phase 1; stream and presence are Phase 2). "GET /api/" is more
 	// specific than "GET /" and answers unknown GET API paths with a JSON 404 instead of index.html.
-	mux.HandleFunc("POST /api/v1/rooms", s.handleCreateRoom)
-	mux.HandleFunc("GET /api/v1/rooms/{id}", s.handleRoomInfo)
-	mux.HandleFunc("PATCH /api/v1/rooms/{id}", s.handlePatchRoom)
-	mux.HandleFunc("DELETE /api/v1/rooms/{id}", s.handleDeleteRoom)
-	mux.HandleFunc("POST /api/v1/rooms/{id}/events", s.handlePostEvent)
-	mux.HandleFunc("POST /api/v1/rooms/{id}/events/batch", s.handlePostEventsBatch)
-	mux.HandleFunc("GET /api/v1/rooms/{id}/events", s.handleListEvents)
-	mux.HandleFunc("GET /api/v1/rooms/{id}/snapshot", s.handleGetSnapshot)
-	mux.HandleFunc("PUT /api/v1/rooms/{id}/snapshot", s.handlePutSnapshot)
-	mux.HandleFunc("POST /api/v1/rooms/{id}/links/{role}", s.handleReplaceLink)
-	mux.HandleFunc("GET /api/v1/rooms/{id}/stream", s.handleStream)
-	mux.HandleFunc("POST /api/v1/rooms/{id}/presence", s.handlePresence)
-	mux.HandleFunc("GET /api/v1/rooms/{id}/tokens", s.handleListTokens)
-	mux.HandleFunc("POST /api/v1/rooms/{id}/tokens", s.handleCreateToken)
-	mux.HandleFunc("PATCH /api/v1/rooms/{id}/tokens/{tokenId}", s.handleTokenRights)
-	mux.HandleFunc("DELETE /api/v1/rooms/{id}/tokens/{tokenId}", s.handleRevokeToken)
-	s.registerRecords(mux)
+	s.api.HandleFunc("POST /api/v1/rooms", s.handleCreateRoom)
+	s.api.HandleFunc("GET /api/v1/rooms/{id}", s.handleRoomInfo)
+	s.api.HandleFunc("PATCH /api/v1/rooms/{id}", s.handlePatchRoom)
+	s.api.HandleFunc("DELETE /api/v1/rooms/{id}", s.handleDeleteRoom)
+	s.api.HandleFunc("POST /api/v1/rooms/{id}/events", s.handlePostEvent)
+	s.api.HandleFunc("POST /api/v1/rooms/{id}/events/batch", s.handlePostEventsBatch)
+	s.api.HandleFunc("GET /api/v1/rooms/{id}/events", s.handleListEvents)
+	s.api.HandleFunc("GET /api/v1/rooms/{id}/snapshot", s.handleGetSnapshot)
+	s.api.HandleFunc("PUT /api/v1/rooms/{id}/snapshot", s.handlePutSnapshot)
+	s.api.HandleFunc("POST /api/v1/rooms/{id}/links/{role}", s.handleReplaceLink)
+	s.api.HandleFunc("GET "+streamPath, s.handleStream)
+	s.api.HandleFunc("POST /api/v1/rooms/{id}/presence", s.handlePresence)
+	s.api.HandleFunc("GET /api/v1/rooms/{id}/tokens", s.handleListTokens)
+	s.api.HandleFunc("POST /api/v1/rooms/{id}/tokens", s.handleCreateToken)
+	s.api.HandleFunc("PATCH /api/v1/rooms/{id}/tokens/{tokenId}", s.handleTokenRights)
+	s.api.HandleFunc("DELETE /api/v1/rooms/{id}/tokens/{tokenId}", s.handleRevokeToken)
+	s.registerRecords()
 	mcp := s.registerMCP(mux)
-	mux.HandleFunc("GET /api/", s.apiNotFound)
+	mux.HandleFunc("GET /api/", s.api.refuse)
 	s.registerStatic(mux, mcp)
-	s.handler = securityHeaders(s.requestLog(s.recover(closeAfterSecret(noStoreAPI(s.rateLimitIP(s.shareMemory(mux)))))))
+	s.handler = s.securityHeaders(s.requestLog(s.recover(closeAfterSecret(noStoreAPI(s.rateLimitIP(refuseDotSegments(s.shareMemory(mux))))))))
 	return s
 }
 
@@ -383,12 +385,9 @@ func (s *Server) newSweeper() *room.Sweeper {
 	return room.NewSweeper(s.lifecycle, s.st, s.sweepEvery, s.clockTrusted, s.log, s.now)
 }
 
-// Run listens on cfg.Addr and serves until ctx is cancelled, then shuts down gracefully with a
-// 10 s timeout. It returns nil on a clean shutdown. Open SSE streams are ended by Shutdown via
-// RegisterOnShutdown(hub.CloseAll), so shutdown does not wait out the timeout on them.
-func (s *Server) Run(ctx context.Context) error {
-	s.startClock()
-	srv := &http.Server{
+// httpServer returns the HTTP server of Run with its timeouts and limits.
+func (s *Server) httpServer() *http.Server {
+	return &http.Server{
 		Addr:              s.cfg.Addr,
 		Handler:           s.handler,
 		ReadHeaderTimeout: 5 * time.Second,
@@ -396,9 +395,19 @@ func (s *Server) Run(ctx context.Context) error {
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    maxHeaderBytes,
 		ConnContext:       connContext,
+		// net/http would answer "OPTIONS *" by itself, without our headers.
+		DisableGeneralOptionsHandler: true,
 		// No WriteTimeout: Server-Sent Events (Phase 2) need long-lived responses. statusWriter
 		// sets a deadline for every write instead.
 	}
+}
+
+// Run listens on cfg.Addr and serves until ctx is cancelled, then shuts down gracefully with a
+// 10 s timeout. It returns nil on a clean shutdown. Open SSE streams are ended by Shutdown via
+// RegisterOnShutdown(hub.CloseAll), so shutdown does not wait out the timeout on them.
+func (s *Server) Run(ctx context.Context) error {
+	s.startClock()
+	srv := s.httpServer()
 	srv.RegisterOnShutdown(s.hub.CloseAll)
 	srv.RegisterOnShutdown(s.stopCalls)
 	listen := s.runListener

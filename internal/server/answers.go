@@ -125,6 +125,7 @@ func (a *answer) send(w http.ResponseWriter) {
 	for name, values := range a.header {
 		w.Header()[name] = values
 	}
+	w.Header().Set("Cache-Control", "no-store") // the library says only "no-cache"
 	if a.body.Len() > 0 {
 		w.Header().Set("Content-Length", strconv.Itoa(a.body.Len()))
 	}

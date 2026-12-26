@@ -306,6 +306,10 @@ func (s *Server) writeMCPUnauthorized(w http.ResponseWriter, r *http.Request, me
 // response itself. A list of messages is refused here: each one could be a tool call, and the budgets
 // count requests.
 func readMessage(w http.ResponseWriter, r *http.Request) (body []byte, ok bool) {
+	if isCompressed(r) {
+		httpx.WriteError(w, http.StatusBadRequest, "bad_request", compressedBody)
+		return nil, false
+	}
 	upload := limitBody(w, r, mcpBodyLimit)
 	body, err := io.ReadAll(upload)
 	if upload.arrived() {
