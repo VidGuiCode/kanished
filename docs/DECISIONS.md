@@ -497,6 +497,30 @@ compaction to delete old events and reclaim space. New events must fit the room 
   plain http under the same name (`http://home.example:3000`) does not open in it any more. Kanished needs a host name of
   its own next to such services (README).
 
+### D-041 Release workflow: pinned actions, nothing public before everything is built
+- **Date:** 2026-12-26 · **Task:** P5-05 · **Status:** accepted
+- **Decision:** `.github/workflows/release.yml` uses the actions of D-008 for checkout, Go, Node and uploads, and
+  `actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2`,
+  `docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1`,
+  `docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0`,
+  `docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0`. All are pinned to full commit SHAs.
+  The GitHub release is made with `gh`, which the runner has. The only secret is `GITHUB_TOKEN`; the job that pushes
+  the image can write packages, the job that makes the release can write contents, the last job can write both to move
+  `latest`, and no other job can write anything. The image job waits for all six binaries. A release needs a commit of
+  `main` and a version without a published release; this is checked at the start and again right before the push
+  (`scripts/release-guard.sh`). `latest` moves in a job of its own after the GitHub release exists, to the highest full
+  release published at that moment, whichever release the run is for (`scripts/release-latest.sh`).
+  The Dockerfile compiles for other platforms on the build machine's own platform.
+- **Reason:** a moved action tag must not be able to publish something else under our name. `check.sh` compiles for one
+  platform only, so without the wait a version that does not build for Windows would have a public image and no release.
+  "Run the failed jobs again" keeps the answers of the earlier jobs, so an answer from the start of a run could move
+  `latest` back to an old version days later. Go without CGO compiles for every platform, and emulating arm64 takes
+  many times longer.
+- **Rejected:** a third-party release action (`gh` does the same); attestations (`provenance`), which add entries of the
+  platform "unknown" to the list of platforms on ghcr.io.
+- **Consequences:** a new version of an action is a change of this entry and of the workflow. Building the image needs
+  BuildKit, the default of Docker since version 23.
+
 ## Workflow
 
 ### D-010 One worktree per task, autonomous merge

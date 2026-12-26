@@ -1,0 +1,222 @@
+# A pushed tag vX.Y.Z publishes the image and the binaries and creates the GitHub release
+# (docs/CONVENTIONS.md §Releases). Nothing is published before all checks and builds passed, and "latest" moves last.
+name: release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # The same steps as the check job of ci.yml.
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install Playwright browser
+        run: cd web && npm ci --no-audit --no-fund && npx playwright install --with-deps chromium
+      - name: Quality checks (web + Go + e2e + coverage gate + actionlint)
+        run: bash scripts/check.sh
+      - name: Go tests with race detector
+        # Same package list as scripts/check.sh: go list ./... also walks web/node_modules.
+        run: |
+          # shellcheck disable=SC2046  # one argument for each package
+          go test -race $(go list ./... | grep -v '/node_modules/')
+
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # release-guard.sh looks for the commit in the history of main
+      - name: Read the version from the tag
+        id: version
+        run: bash scripts/release-version.sh "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+      - name: The commit must be on main and the version not released yet
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/release-guard.sh "$GITHUB_REF_NAME"
+      - name: The changelog must have a section for this version
+        run: bash scripts/release-notes.sh "$GITHUB_REF_NAME"
+
+  binaries:
+    needs: [check, version]
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - {goos: linux, goarch: amd64}
+          - {goos: linux, goarch: arm64}
+          - {goos: darwin, goarch: amd64}
+          - {goos: darwin, goarch: arm64}
+          - {goos: windows, goarch: amd64}
+          - {goos: windows, goarch: arm64}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # What people download is built without a cache that other runs can write to.
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: Build the web app
+        run: cd web && npm ci --no-audit --no-fund && npm run build
+      - name: Build the binary
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: bash scripts/build-binary.sh "${{ matrix.goos }}" "${{ matrix.goarch }}" "$VERSION" dist
+      - name: Keep the binary for the release job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bin-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/kanished_*
+          if-no-files-found: error
+          retention-days: 7
+
+  image:
+    # After the binaries, so that a target that does not build stops the release before the image is public.
+    needs: [check, version, binaries]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/vidguicode/kanished
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # release-guard.sh looks for the commit in the history of main
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the amd64 image for the checks
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          provenance: false
+          build-args: VERSION=${{ needs.version.outputs.version }}
+          tags: kanished:release
+      - name: Image must be under 20 MB and know its version
+        run: |
+          size=$(docker image inspect kanished:release --format '{{.Size}}')
+          echo "kanished:release is ${size} bytes (limit 20971520)"
+          test "$size" -lt 20971520
+          test "$(docker run --rm kanished:release version)" = "kanished ${VERSION}"
+      - name: Log in to ghcr.io
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: The version must still be free
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/release-guard.sh "$GITHUB_REF_NAME"
+      - name: Build and push the image for amd64 and arm64
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          build-args: VERSION=${{ needs.version.outputs.version }}
+          tags: ${{ env.IMAGE }}:${{ needs.version.outputs.version }}
+      - name: The published image must have both platforms
+        run: |
+          published="$(docker buildx imagetools inspect "${IMAGE}:${VERSION}")"
+          echo "$published"
+          for platform in linux/amd64 linux/arm64; do
+            grep -Eq "Platform: +${platform}\$" <<<"$published"
+          done
+
+  release:
+    needs: [version, binaries, image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Get the binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bin-*
+          merge-multiple: true
+          path: dist
+      - name: Write the checksums
+        run: |
+          cd dist
+          sha256sum kanished_* > SHA256SUMS
+          cat SHA256SUMS
+          test "$(wc -l < SHA256SUMS)" -eq 6
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.version.outputs.version }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          bash scripts/release-notes.sh "$VERSION" > notes.md
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "Kanished ${VERSION}" \
+            --notes-file notes.md --prerelease="$PRERELEASE" --latest=false
+
+  # Last, when the release is complete. The job reads the published releases itself, so a repeated run of an old
+  # release changes nothing. One at a time: when several wait, GitHub keeps only the last one, and that is enough.
+  latest:
+    needs: [version, release]
+    if: needs.version.outputs.prerelease == 'false'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    concurrency:
+      group: release-latest
+      cancel-in-progress: false
+    env:
+      IMAGE: ghcr.io/vidguicode/kanished
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Log in to ghcr.io
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Move latest to the highest published release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="$(bash scripts/release-latest.sh "$GITHUB_REF_NAME")"
+          echo "latest is ${tag}"
+          docker buildx imagetools create --tag "${IMAGE}:latest" "${IMAGE}:${tag#v}"
+          gh release edit "$tag" --latest

@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
+- Release workflow: multi-arch image on ghcr.io, `kanished` binaries for Windows, macOS and Linux with checksums, release notes from the changelog (P5-05)
 - Load test tool `kanished-load`: it measures the speed of `/mcp` and of the local bridge, and how fast a change reaches the open boards of others (docs/TESTING.md §6.1) (P5-01).
 - Optional metrics for Prometheus on an address of their own (`KANISHED_METRICS_ADDR`, off by default): rooms, storage, open streams, requests, refusals and events, never content, ids or addresses. The public address answers 404 for `/metrics` (P5-03).
 - Move to a fresh room: the owner copies the board into a new room with a new key and new links, then the old room is burned (P4-09c).

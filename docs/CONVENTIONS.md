@@ -16,10 +16,11 @@ Code style and working conventions for Kanished. Architecture lives in
 | Run locally (Docker) | `docker compose up -d --build` | owner, manual tests |
 | Load test (P5-01) with the profiles | `mkdir -p build && go test -tags load -run TestLoad -count=1 -timeout 10m -o build/load.test -cpuprofile build/load-cpu.pprof -memprofile build/load-mem.pprof ./internal/loadtest -v`, then `go tool pprof -top -nodecount 30 build/load-cpu.pprof`. The numbers that count come from `cmd/kanished-load` ([TESTING.md §6.1](TESTING.md#61-load-test)) | when performance matters |
 
-`scripts/check.sh` is created in P0-01 and extended in P0-02, P0-04 and P5-02a. Final order: rules that a search
+`scripts/check.sh` is created in P0-01 and extended in P0-02, P0-04, P5-02a and P5-05. Final order: rules that a search
 proves (no outgoing connections, random sources, no DOM from text) → web checks
 (`npm ci`, typecheck, lint, test, build) → e2e (Playwright against a real server) → `gofmt` →
-`go vet` → `staticcheck` → `go test` → `govulncheck` → `actionlint`. CI also runs `go test -race` on the same package list as
+`go vet` → `staticcheck` → `go test` → `govulncheck` → the tests of the release scripts
+(`scripts/*.test.sh`) → `actionlint`. CI also runs `go test -race` on the same package list as
 `scripts/check.sh` (`go list ./...` minus `web/node_modules`). If a tool upgrade renames a
 command, fix this table.
 
@@ -352,3 +353,21 @@ unticked:
 4. Commit as `chore(release): vX.Y.Z`, tag `git tag -a vX.Y.Z -m "Kanished X.Y.Z"`. Pushing the
    commit and the tag needs the owner's yes. Release notes contain no attribution.
 5. Report where the release artifact is. Stop.
+
+**Release pipeline.** After the owner pushes the tag, `.github/workflows/release.yml` builds and
+publishes the image and the binaries and creates the GitHub release. First release only: the owner
+makes the ghcr.io package public (GitHub → Packages → kanished → Package settings → Change
+visibility).
+
+- It runs for every version, also below 1.0. The tagged commit must contain the workflow and a
+  CHANGELOG section for exactly this version, also for a candidate like `1.0.0-rc.1`:
+  `bash scripts/release-notes.sh X.Y.Z` prints the notes and fails when the section is missing, or
+  longer than the 125,000 characters GitHub takes.
+- Push `main` before the tag and wait until its CI run is green: the release runs the same checks.
+  The workflow refuses a tag on a commit that is not on `main`, a tag that was moved while it ran,
+  and a version that already has a published release (`scripts/release-guard.sh`).
+- Push one tag at a time: GitHub starts no workflow when more than three tags are pushed at once.
+- The last job moves `latest` to the highest full release that is published at that moment. A
+  candidate is a prerelease and never becomes `latest`.
+- When a job fails, run the failed jobs again, also after a newer version came out. A published
+  version never changes: repair the problem and release the next patch version.
