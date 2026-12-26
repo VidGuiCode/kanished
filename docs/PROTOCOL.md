@@ -309,7 +309,7 @@ Binding for both reducers (Go `internal/events`, TypeScript `web/src/model`). Th
     `comment.edited` only when the payload `by` equals the comment's `by` (sets `edited: true`, `at`
     unchanged); `comment.deleted` when the payload `by` equals the comment's `by` or the envelope
     actor is `link:owner`. The author check relies on the client-set `by`: every edit credential is
-    trusted not to forge it (DESIGN.md threat model).
+    trusted not to forge it (SECURITY.md "Editors are trusted").
 13. **Labels:** names unique per room (§4.3); `label.deleted` removes the label from all cards.
 14. **Dependencies:** `dependency.added` is ignored when `cardId == blockedBy`, either card is
     missing, the pair exists already, or `cardId` is reachable from `blockedBy` along `blockedBy`
