@@ -3136,7 +3136,7 @@ describe("P2-FIX-36 — agents whose API token was revoked", () => {
     expect(s.isRevoked(NEW)).toBe(false);
   });
 
-  it("a room message and the start of the stream both check the tokens", async () => {
+  it("a room message checks the tokens; one comes each time the stream opens", async () => {
     const { s, listTokens } = await roomWithAgents("edit", ["BBBBBBBBBBB", "CCCCCCCCCCC"]);
     s.handleRoom({ expiresAt: 1, inactivityDays: 30, webConnectorActive: false, webConnectorSince: null } as never);
     await flushMicrotasks();
@@ -3148,5 +3148,149 @@ describe("P2-FIX-36 — agents whose API token was revoked", () => {
     s.stop();
     await s.checkTokens(); // a stopped session asks nothing
     expect(listTokens).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("the timer of the room (P4-02)", () => {
+  const T0 = 1_800_000_000_000; // the server's clock when the room is opened
+  const DAY = 86_400_000;
+
+  // roomAt opens a room with n stored events on a device whose clock is off by skew. The answer to GET is made as the
+  // server makes it: the request itself was activity at T0.
+  async function roomAt(n: number, o: { days?: number; skew?: number } = {}) {
+    const { days = 30, skew = 0 } = o;
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("owner");
+    const info = (at: number, d: number, seq: number): RoomInfo =>
+      ({ ...roomInfo("owner"), lastActivityAt: at, inactivityDays: d, expiresAt: at + (seq <= 2 ? DAY : d * DAY) });
+    fake.mocks.getRoom.mockImplementation(async () => info(T0, days, n));
+    const add = async (ts: number): Promise<Envelope> => {
+      await pushEvent(key, fake.events, payload("room.renamed", MEMBER, { name: `Name ${fake.events.length}` }));
+      const env = fake.events[fake.events.length - 1]!;
+      env.ts = ts;
+      return env;
+    };
+    await pushEvent(key, fake.events, payload("room.created", MEMBER, { name: "T", columns: [{ columnId: "AAAAAAAAAAA", title: "Todo", done: false }] }));
+    while (fake.events.length < n) await add(T0 - 20 * DAY);
+    const clock = { ms: T0 + skew };
+    const patchRoom = vi.fn(async (_id: string, d: number) => info(clock.ms - skew, d, fake.events.length));
+    Object.assign(fake.api, { patchRoom });
+    const s = await RoomSession.open(makeLink(keyBytes, newSecret()), { api: fake.api, now: () => clock.ms });
+    const left = (): number => (s.expiresAt - s.serverNow()) / DAY;
+    return { s, fake, clock, add, left, patchRoom, info };
+  }
+  const room = (expiresAt: number, inactivityDays: number) =>
+    ({ expiresAt, inactivityDays, webConnectorActive: false, webConnectorSince: null });
+
+  it("counts from the visit, then from the time of the newest change, whoever made it", async () => {
+    const { s, clock, add, left } = await roomAt(3);
+    expect(left()).toBe(30);
+    clock.ms += 25 * DAY;
+    expect(left()).toBe(5);
+    await s.receive(await add(T0 + 24 * DAY));
+    expect(s.expiresAt).toBe(T0 + 54 * DAY);
+    expect(left()).toBe(29);
+  });
+
+  it.each([-400 * DAY, 400 * DAY])("a device clock that is wrong by %d ms changes nothing", async (skew) => {
+    const { clock, left, s } = await roomAt(3, { skew });
+    expect(left()).toBe(30);
+    clock.ms += 10 * DAY;
+    expect(left()).toBe(20);
+    expect(s.expiresAt).toBe(T0 + 30 * DAY);
+  });
+
+  it("a change the server stored a moment later than this page counts never shows more than the limit", async () => {
+    const { s, add, left } = await roomAt(3);
+    await s.receive(await add(T0 + 40)); // the answer to GET came with a delay
+    expect(left()).toBe(30);
+    s.handleRoom(room(T0 + 90 + 7 * DAY, 7));
+    expect(left()).toBe(7); // not 8 days after rounding up
+  });
+
+  it("a shorter limit from a room message counts at once, and later changes count with it", async () => {
+    const { s, clock, add, left } = await roomAt(3, { days: 90 });
+    await s.receive(await add(T0 + DAY));
+    clock.ms += 2 * DAY;
+    s.handleRoom(room(T0 + 2 * DAY + 7 * DAY, 7));
+    expect(left()).toBe(7);
+    clock.ms += 3 * DAY;
+    await s.receive(await add(T0 + 5 * DAY));
+    expect(left()).toBe(7);
+  });
+
+  it("an unused room keeps the server's short time until the first change after the setup", async () => {
+    const { s, add, left } = await roomAt(2);
+    expect(s.isUnused).toBe(true);
+    expect(left()).toBe(1); // not the 30 days of its limit
+    await s.receive(await add(T0));
+    expect(s.isUnused).toBe(false);
+    expect(left()).toBe(30);
+  });
+
+  it("keepFor sends the limit, takes the answer and tells the subscribers; a refusal changes nothing", async () => {
+    const { s, clock, left, patchRoom } = await roomAt(3);
+    const kinds: string[] = [];
+    s.subscribe((e) => kinds.push(e.kind));
+    clock.ms += 25 * DAY;
+    await s.keepFor(180);
+    expect(patchRoom).toHaveBeenCalledWith(ROOM, 180);
+    expect(s.info.inactivityDays).toBe(180);
+    expect(left()).toBe(180);
+    expect(kinds).toEqual(["room"]);
+    patchRoom.mockRejectedValueOnce(new ApiError(403, "forbidden", ""));
+    await expect(s.keepFor(7)).rejects.toMatchObject({ code: "forbidden" });
+    expect(left()).toBe(180);
+    expect(kinds).toEqual(["room"]);
+  });
+
+  it.each([
+    ["keepFor", 3],
+    ["keepFor", 2], // an unused room: the time does not depend on the limit
+    ["refreshInfo", 3],
+  ] as const)("a slow answer to %s with %d events leaves what a newer room message said", async (request, n) => {
+    const { s, fake, clock, patchRoom, info } = await roomAt(n);
+    const end = (at: number, days: number): number => at + (n <= 2 ? 1 : days) * DAY;
+    clock.ms += 2 * DAY;
+    let answer!: (i: RoomInfo) => void;
+    const slow = new Promise<RoomInfo>((resolve) => (answer = resolve));
+    patchRoom.mockReturnValueOnce(slow);
+    fake.mocks.getRoom.mockReturnValueOnce(slow);
+    const sent = request === "keepFor" ? s.keepFor(180) : s.refreshInfo();
+    // Another page of the owner chose 7 days after the server had answered this one.
+    s.handleRoom({ ...room(end(clock.ms + 500, 7), 7), webConnectorActive: true, webConnectorSince: 5 });
+    answer({ ...info(clock.ms, 180, n), sizeBytes: 4321 });
+    await sent;
+    expect(s.expiresAt).toBe(end(clock.ms + 500, 7));
+    expect(s.info).toMatchObject({ inactivityDays: 7, webConnectorActive: true, webConnectorSince: 5, sizeBytes: 4321 });
+  });
+
+  it.each([3, 2])("an answer that is newer than the room message counts, with %d events", async (n) => {
+    const { s, clock, patchRoom, info } = await roomAt(n, { days: 7 });
+    clock.ms += 2 * DAY;
+    let answer!: (i: RoomInfo) => void;
+    patchRoom.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const sent = s.keepFor(180);
+    // What a stream says that opens meanwhile: the room as it was before the request.
+    s.handleRoom(room(T0 + (n <= 2 ? 1 : 7) * DAY, 7));
+    answer(info(clock.ms, 180, n));
+    await sent;
+    expect(s.info.inactivityDays).toBe(180);
+    expect(s.expiresAt).toBe(clock.ms + (n <= 2 ? 1 : 180) * DAY);
+  });
+
+  it("refreshInfo takes the new room info and says whether it came", async () => {
+    const { s, fake, clock, left, info } = await roomAt(3);
+    const kinds: string[] = [];
+    s.subscribe((e) => kinds.push(e.kind));
+    clock.ms += 25 * DAY;
+    fake.mocks.getRoom.mockRejectedValueOnce(new Error("offline"));
+    expect(await s.refreshInfo()).toBe(false);
+    expect(left()).toBe(5);
+    fake.mocks.getRoom.mockResolvedValueOnce(info(T0 + 25 * DAY, 90, 3));
+    expect(await s.refreshInfo()).toBe(true);
+    expect(left()).toBe(90);
+    expect(kinds).toEqual(["room"]);
   });
 });

@@ -223,20 +223,26 @@ export function aiRow(within: Locator, board: string): Locator {
 }
 
 // withConnectorNote makes the page believe, from its next load on, that an AI app had access to the board and
-// lost it: the server takes only a few new AI connections a day from one address (P3-FIX-13).
+// lost it: the server takes only a few new AI connections a day from one address (P3-FIX-13). The room info and
+// the "room" message of the stream both say it.
 export async function withConnectorNote(page: Page): Promise<void> {
-  await page.route(/\/api\/v1\/rooms\/[^/]+$/, async (route) => {
-    if (route.request().method() !== "GET") return route.fallback();
-    const response = await route.fetch();
-    const json = { ...((await response.json()) as object), webConnectorActive: false, webConnectorSince: Date.UTC(2026, 11, 25, 12) };
-    return route.fulfill({ response, json });
-  });
+  await page.addInitScript((since) => {
+    const real = window.fetch;
+    window.fetch = async (...args) => {
+      const res = await real(...args);
+      if (!/\/api\/v1\/rooms\/[^/]+(\/stream\?.*)?$/.test(res.url) || res.body === null) return res;
+      const words = new TransformStream<string, string>({
+        transform: (text, out) => out.enqueue(text.replace('"webConnectorSince":null', `"webConnectorSince":${since}`)),
+      });
+      return new Response(res.body.pipeThrough(new TextDecoderStream()).pipeThrough(words).pipeThrough(new TextEncoderStream()), res);
+    };
+  }, Date.UTC(2026, 11, 25, 12));
 }
 
 // The Room menu of the board header (P2-FIX-39): People, Labels, Archived, Activity, API tokens,
-// Rename room and Save owner key are its items; on a phone also Filters and Sort. The button that
+// Rename room, Save owner key and Keep this room… are its items; on a phone also Filters and Sort. The button that
 // opens it is "Room" on the desktop layout and the three-line button on a phone.
-export type RoomMenuItem = "people" | "labels" | "archived" | "activity" | "tokens" | "filters" | "sort" | "rename" | "owner-key";
+export type RoomMenuItem = "people" | "labels" | "archived" | "activity" | "tokens" | "filters" | "sort" | "rename" | "owner-key" | "keep";
 
 // isPhone says whether the page has the phone layout (ui/media.ts PHONE_QUERY: at most 640 px).
 export function isPhone(page: Page): boolean {
@@ -445,7 +451,7 @@ export function card(page: Page, title: string): Locator {
 
 // Accept names the request whose answer means "the server accepted the change": its method and the
 // pattern of its URL path (P3-FIX-02).
-export type Accept = { method: "POST" | "DELETE"; path: RegExp };
+export type Accept = { method: "POST" | "PATCH" | "DELETE"; path: RegExp };
 
 // EVENT_POST is POST /api/v1/rooms/{id}/events, the request that stores one board change.
 export const EVENT_POST: Accept = { method: "POST", path: /^\/api\/v1\/rooms\/[^/]+\/events$/ };

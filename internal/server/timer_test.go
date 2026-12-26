@@ -371,3 +371,34 @@ func TestStreamBurnedWhileCatchingUp(t *testing.T) {
 		t.Errorf("sent %q", got)
 	}
 }
+
+// TestStreamStartsWithRoom: a page that had no stream while the owner changed the limit learns of it when its stream
+// opens again (PROTOCOL.md §7): after the stored events and before the live ones. The stream is no room activity.
+func TestStreamStartsWithRoom(t *testing.T) {
+	s, ts, roomID, secrets := newStreamTestServer(t)
+	now := time.UnixMilli(1_900_000_000_000)
+	s.now = func() time.Time { return now }
+	fillRoom(t, s, roomID, secrets, 3, 100)
+	infoOf(t, doReq(t, s, "PATCH", "/api/v1/rooms/"+roomID, []byte(`{"inactivityDays":7}`), bearer(secrets[store.RoleOwner])))
+	now = now.Add(time.Hour)
+	_, c := openStream(t, ts, roomID, secrets[store.RoleView], "2")
+	want := `{"expiresAt":1900604800000,"inactivityDays":7,"webConnectorActive":false,"webConnectorSince":null}`
+	select {
+	case m := <-c.opening:
+		if m != (sseMsg{event: "room", data: want}) {
+			t.Errorf("message %+v, want room %s", m, want)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no room message at the start of the stream")
+	}
+	// The reader hands the messages on in their order, so the stored event must be there already.
+	select {
+	case m := <-c.msgs:
+		if env := envOf(t, m); env.Seq != 3 {
+			t.Errorf("seq %d before the room message, want 3", env.Seq)
+		}
+	default:
+		t.Error("the room message came before the stored event")
+	}
+	c.expectNone(t, 50*time.Millisecond) // one message, and no second one without a change
+}

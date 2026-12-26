@@ -413,7 +413,8 @@ and a missing header are `400 bad_request` "Content-Type must be application/jso
 
 **Room activity (inactivity timer, §8).** Only these reset a room's last-activity time:
 `POST /rooms/{id}/events`, `POST /rooms/{id}/events/batch`, `PUT /rooms/{id}/snapshot`,
-`GET /rooms/{id}` (the web app calls it once per page open), a change of the timer
+`GET /rooms/{id}` (the web app calls it when a person opens the board, and once more when they come back to a tab
+that was hidden for an hour or longer; never on a timer), a change of the timer
 (`PATCH /rooms/{id}`), token create, change and revoke
 (`POST`/`PATCH`/`DELETE /rooms/{id}/tokens…`), and every MCP tool call that opens the board (bridge
 or `/mcp`, §11.2). **Not** the stream, presence, `GET events`, `GET snapshot`, a link reset
@@ -657,7 +658,7 @@ data: {}
 
 - The stream starts with the comment `: ok`, right after the headers: a browser may hand the
   response to the page only when the first body byte arrives. Clients ignore comments.
-- First the server sends every stored event with `seq > after`, then live ones.
+- First the server sends every stored event with `seq > after`, then one `room` message, then live ones.
 - `after` missing = 0; an invalid `after` returns `400 bad_request`.
 - **Reset** (`event: reset`): sent first when `after` is above the room's `lastSeq`. The room was
   restored from an older backup, so what the client has after `lastSeq` is gone and those numbers
@@ -732,8 +733,10 @@ data: {}
   opened (`401`) or still sends stored events: nothing stored afterwards reaches it.
 - A link reset (§6.1) closes every stream of that link role; its client reconnects, gets `401`,
   stops and shows "This link was replaced". Every other role's streams stay open and get a `room` message.
-- **Room** (`event: room`): what the room info (§6.1) says about the timer and the web apps, sent when a `web`
-  token is created or revoked, after a link reset and after a change of the timer. The message itself does not name the reset: a page of the
+- **Room** (`event: room`): what the room info (§6.1) says about the timer and the web apps, sent once when a stream
+  opens, right after the stored events, and when a `web`
+  token is created or revoked, after a link reset and after a change of the timer. So a client that had no stream
+  while something changed learns of it when it is back. The message itself does not name the reset: a page of the
   owner that shows the links reads their versions again.
 - Reconnect: exponential backoff 1 s → 30 s with jitter, resume with `after=lastSeq`.
 
@@ -750,6 +753,21 @@ The server deletes expired rooms by itself. The burn by the owner (`DELETE /room
   `KANISHED_UNUSED_ROOM_TTL` (24 hours) after its last activity instead of after `inactivityDays`. The
   server cannot read events, so every further one makes the room a used one, whoever stored it: also the
   join of a second person or of an agent.
+- **What the web app shows:** it works the time out by itself, because asking would be room activity and an idle
+  tab would keep its room for ever. `expiresAt` of the room info or of the newest `room` message (§7) counts, or
+  the `ts` of the newest event in the log + `inactivityDays` when that is later. While `lastSeq ≤ 2` only
+  `expiresAt` counts: the time of an unused room is a setting of the server.
+  - It counts on the server's clock, not on the one of the device: the answer to `GET` and `PATCH /rooms/{id}` is
+    room activity itself, so its `lastActivityAt` is the time on the server at that moment. The time left is
+    never shown as more than `inactivityDays`.
+  - A visit of somebody else who changes nothing, and a call of an AI agent that only reads, are not known to an
+    open page. The room then lives longer than the page says, never shorter. A change of the timer that the
+    page misses while its stream is away shows when the stream opens again (§7).
+  - An answer to `GET` or `PATCH` can arrive after a `room` message that is newer. A change of the timer is room
+    activity, so the one that counts from the later activity is the newer one: `expiresAt - inactivityDays`, or
+    `expiresAt` in an unused room.
+  - Around 24 hours it says "24 hours", never "1 day": a page knows the server's clock only roughly.
+  - With fewer than 7 whole days left the board shows a warning, except in an unused room.
 - **Sweep:** every 10 minutes the server looks at all rooms and deletes those with `expiresAt` at or
   before now. Right before it deletes one it reads the room's times again, and requests for the room wait
   from that look on until the room is gone (`404 room_not_found`) or stays. So a room is never deleted after

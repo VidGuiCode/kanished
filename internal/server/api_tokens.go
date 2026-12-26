@@ -263,18 +263,25 @@ func (s *Server) handleTokenRights(w http.ResponseWriter, r *http.Request) {
 }
 
 // publishRoomInfo sends the room's timer and web-connector state to its open streams as a "room"
-// message (PROTOCOL.md §7), with the values of the room info. An error is logged with the room id and
-// sends nothing.
+// message (PROTOCOL.md §7).
 func (s *Server) publishRoomInfo(ctx context.Context, roomID string) {
+	if ev, ok := s.roomEvent(ctx, roomID); ok {
+		s.hub.PublishRoom(roomID, ev)
+	}
+}
+
+// roomEvent returns the data of a "room" message, with the values of the room info. An error is logged
+// with the room id; there is nothing to send then.
+func (s *Server) roomEvent(ctx context.Context, roomID string) (room.RoomEvent, bool) {
 	m, err := s.lifecycle.Meta(ctx, roomID)
 	if err != nil {
-		s.log.Warn("publish room info", "room", roomID, "error", err)
-		return
+		s.log.Warn("read room info for the streams", "room", roomID, "error", err)
+		return room.RoomEvent{}, false
 	}
-	s.hub.PublishRoom(roomID, room.RoomEvent{
+	return room.RoomEvent{
 		ExpiresAt:          s.lifecycle.ExpiresAt(m),
 		InactivityDays:     room.InactivityDays(m),
 		WebConnectorActive: m.WebConnectorActive,
 		WebConnectorSince:  m.WebConnectorSince,
-	})
+	}, true
 }

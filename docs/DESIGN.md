@@ -155,8 +155,8 @@ token of one room (`kan_web_...`) is gone: no server accepts it.
 
 ## Timer & persistence
 
-Rooms are deleted by themselves from v0.4 on. The control for the owner and the warning on the board are
-not there yet; they come with P4-02.
+Rooms are deleted by themselves from v0.4 on. The board says when: in its header, or in the Room menu where the
+header has no room for it. The owner changes the time with **Keep this room…** in the Room menu.
 
 - **Sliding inactivity timer.** Default: a room is deleted after **30 days without activity**.
   Activity = opening the board, a change, a token change, or an agent's tool call (exact list:

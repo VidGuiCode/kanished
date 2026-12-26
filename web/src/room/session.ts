@@ -24,6 +24,7 @@ import { parseSnapshotState, serializeState } from "../model/snapshot";
 import { T_CARD_CREATED, T_COLUMN_CREATED, T_MEMBER_JOINED } from "../model/types";
 import type { BoardState, Envelope, Payload } from "../model/types";
 import { TOKEN_MEMBER_ID_RE } from "../model/validate";
+import { DAY_MS } from "./timer";
 import { EventStream } from "../sync/stream";
 import type { EventStreamOptions, RoomMessage, StreamStatus } from "../sync/stream";
 import { PendingQueue } from "../sync/queue";
@@ -53,6 +54,10 @@ export const MAX_EVENT_BLOB = 64 * 1024;
 // confirmTimeoutMs: after a stored outcome, if the event is not confirmed on the stream within
 // this time, the session catches up (the stream may be down or slow).
 const confirmTimeoutMs = 3000;
+
+// SETUP_EVENTS are the events the app itself puts into a new room. A room without another one is unused and
+// has a shorter time (PROTOCOL.md §8).
+const SETUP_EVENTS = 2;
 
 // An API token's member id is "tok_" + the token id (PROTOCOL.md §1).
 const TOKEN_MEMBER_PREFIX_LENGTH = "tok_".length;
@@ -157,6 +162,10 @@ export type SessionDeps = {
 // PassedChange is an own change that came to the log, with its place there.
 type PassedChange = { id: string; payload: Payload; seq: number };
 
+// roomFields are the parts of the room info that a "room" message has too.
+const roomFields = ({ expiresAt, inactivityDays, webConnectorActive, webConnectorSince }: RoomMessage | RoomInfo) =>
+  ({ expiresAt, inactivityDays, webConnectorActive, webConnectorSince });
+
 // RoomSession is one opened room. Create it with RoomSession.open, then start() the live stream.
 // Private members are #private: esbuild shortens those names, it cannot shorten "private" ones. The
 // four with "private" are read or set by session.test.ts.
@@ -166,7 +175,8 @@ export class RoomSession {
   readonly #key: CryptoKey;
   readonly #api: ApiClient;
   readonly #now: () => number;
-  #info: RoomInfo;
+  #info!: RoomInfo; // takeInfo
+  #clockAhead = 0; // how far the server's clock is before the one of this device
   private _confirmed: BoardState; // events applied from the server, in seq order
   #displayed: BoardState; // confirmed + pending re-applied (what the UI shows)
   // The EntryDetail of each applied event, by seq (P2-FIX-25): confirmed events and the pending
@@ -245,7 +255,7 @@ export class RoomSession {
     this.#key = key;
     this.#api = api;
     this.#now = now;
-    this.#info = info;
+    this.#takeInfo(info);
     this.#streamFactory = deps.stream ?? null;
     this.#presenceDoc = deps.doc;
     this._confirmed = initialState(info.limits);
@@ -311,6 +321,57 @@ export class RoomSession {
   // the next dialog of this page starts from them and not from the versions of the page load.
   setLinkVersions(versions: { view: number; edit: number }): void {
     this.#info = { ...this.#info, linkVersions: versions };
+  }
+
+  // takeInfo keeps an answer with the room info. The request was room activity, so lastActivityAt is the time
+  // on the server right now. A slow answer can be older than a "room" message that came meanwhile: what the
+  // message said stays then.
+  #takeInfo(info: RoomInfo): void {
+    const last = this.#info as RoomInfo | undefined;
+    this.#info = last && this.#usedAt(last) > this.#usedAt(info) ? { ...info, ...roomFields(last) } : info;
+    this.#clockAhead = info.lastActivityAt - this.#now();
+    this.#emit({ kind: "room" });
+  }
+
+  // usedAt orders what the server said about the timer by the last activity it counts from. A change of the limit is
+  // activity too. The time of an unused room does not depend on the limit.
+  #usedAt({ expiresAt, inactivityDays }: RoomInfo): number {
+    return this.isUnused ? expiresAt : expiresAt - inactivityDays * DAY_MS;
+  }
+
+  // refreshInfo asks for the room info again and says whether it came. It is room activity: only for a person
+  // who comes back to the board (views/board.ts), never on a timer (FR-TTL-01).
+  async refreshInfo(): Promise<boolean> {
+    try {
+      this.#takeInfo(await this.#api.getRoom(this.roomId));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // keepFor sets after how many days without activity the room is deleted (owner only).
+  async keepFor(days: number): Promise<void> {
+    this.#takeInfo(await this.#api.patchRoom(this.roomId, days));
+  }
+
+  // isUnused says that nobody changed anything since the room was made.
+  get isUnused(): boolean {
+    return this.lastSeq <= SETUP_EVENTS;
+  }
+
+  // expiresAt is when the server deletes the room if nobody uses it any more, as far as this page knows: the
+  // newest change in the log counts from its time on the server. The time of an unused room is the server's setting.
+  get expiresAt(): number {
+    const { expiresAt, inactivityDays } = this.#info;
+    const changedAt = Number(this.#lastMark?.split("@")[1] ?? 0);
+    return this.isUnused ? expiresAt : Math.max(expiresAt, changedAt + inactivityDays * DAY_MS);
+  }
+
+  // serverNow is the time on the server, whatever the clock of this device says. The time left is never more
+  // than the limit.
+  serverNow(): number {
+    return Math.max(this.#now() + this.#clockAhead, this.expiresAt - this.#info.inactivityDays * DAY_MS);
   }
 
   // Use the latest room info, including a refresh after an unknown event.
@@ -459,7 +520,6 @@ export class RoomSession {
     });
     this.#stream.start();
     this.#startPresence();
-    void this.checkTokens();
   }
 
   // sendWaiting sends the queued changes when the connection is back: they do not wait out the backoff
@@ -477,16 +537,10 @@ export class RoomSession {
     this.#emit({ kind: "presence", actor: msg.actor, blob: msg.blob });
   }
 
-  // handleRoom takes one "room" stream message (PROTOCOL.md §7): the room info follows the server
-  // and the subscribers are told, so the header's AI connector badge changes at once (P3-02).
+  // handleRoom takes one "room" stream message (PROTOCOL.md §7), of a change or of a stream that just opened: the
+  // room info follows the server and the subscribers are told, so the header's AI connector badge changes at once (P3-02).
   handleRoom(msg: RoomMessage): void {
-    this.#info = {
-      ...this.#info,
-      expiresAt: msg.expiresAt,
-      inactivityDays: msg.inactivityDays,
-      webConnectorActive: msg.webConnectorActive,
-      webConnectorSince: msg.webConnectorSince,
-    };
+    this.#info = { ...this.#info, ...roomFields(msg) };
     this.#emit({ kind: "room" });
     void this.checkTokens(); // a web connector token that came or went changes the token list
   }
@@ -497,7 +551,7 @@ export class RoomSession {
 
   // checkTokens asks the server for the room's active API tokens and marks every agent member
   // whose token is not among them as revoked. Subscribers get a "state" event when a mark was
-  // added or a token got known, so every open view shows it. It runs when the stream starts, on a "room" message and
+  // added or a token got known, so every open view shows it. It runs on a "room" message (one comes when the stream opens) and
   // when a view that shows or offers agents opens (People, Assign, Activity, the tokens page).
   // No request is made in a room without agent members, and none with a view link: the server
   // gives the list to edit and owner links only, so a view link never shows the mark. A failed
@@ -975,12 +1029,10 @@ export class RoomSession {
   async #checkFormat(): Promise<void> {
     if (this.#checksFormat) return;
     this.#checksFormat = true;
-    try {
-      this.#info = await this.#api.getRoom(this.roomId);
+    // Without an answer futureSeen stays set, so no snapshot is written meanwhile.
+    if (await this.refreshInfo()) {
       if ((this.#info.formatVersion ?? 1) > FORMAT_VERSION) this.#markOutdated();
       else this.#futureSeen = false;
-    } catch {
-      // Unreachable server: futureSeen stays set, so no snapshot is written meanwhile.
     }
     this.#checksFormat = false;
   }

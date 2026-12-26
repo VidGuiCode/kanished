@@ -292,6 +292,12 @@ export class ApiClient {
     return this.#get(inRoom(roomId), the(isRoomInfo));
   }
 
+  // patchRoom sets after how many days without activity the room is deleted (7, 30, 90 or 180). Only the
+  // owner link may do it. The answer is the new room info.
+  async patchRoom(roomId: string, inactivityDays: number): Promise<RoomInfo> {
+    return this.#request("PATCH", inRoom(roomId), { inactivityDays }, 200, the(isRoomInfo));
+  }
+
   // postEvent appends one event. A 200 answer means the same event id was already stored. The post
   // is keepalive so a change already on its way still reaches the server while the tab closes
   // (P2-FIX-03b); the browser refuses keepalive bodies above 64 KiB, so request drops it above

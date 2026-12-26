@@ -270,7 +270,7 @@ test.describe("phone touch layout (P2-19b)", () => {
     expect(await measure()).toEqual([]);
 
     // The header's Menu holds the actions in order instead of a row of buttons (P2-FIX-39: the
-    // Room menu's items, then Filters and Sort, then Rename room and Save owner key; Share is a
+    // Room menu's items, then Filters and Sort, then what only the owner has; Share is a
     // button of the bar). Its rows and "Not now" are touch targets too.
     const sheet = await openRoomMenu(page);
     expect(await sheet.locator(".menu-item .menu-label").allTextContents()).toEqual([
@@ -283,6 +283,7 @@ test.describe("phone touch layout (P2-19b)", () => {
       "Sort",
       "Rename room",
       "Save owner key",
+      "Keep this room…",
     ]);
     await expect(sheet).toHaveAttribute("aria-label", "Room");
     expect(await measure()).toEqual([]);
@@ -941,8 +942,8 @@ test.describe("the same rules everywhere (P2-FIX-28)", () => {
       await expect(page.locator(p.panel)).toHaveCount(0);
     }
     // No panel was left out of the loop: the menu has these four, API tokens, which is a page
-    // (P3-02), Filters and Sort, which are sheets, and Rename room and Save owner key, which are
-    // dialogs.
+    // (P3-02), Filters and Sort, which are sheets, and Rename room, Save owner key and Keep this
+    // room…, which are dialogs.
     expect(await roomMenuLabels(page)).toEqual([
       "People",
       "Labels",
@@ -953,6 +954,7 @@ test.describe("the same rules everywhere (P2-FIX-28)", () => {
       "Sort",
       "Rename room",
       "Save owner key",
+      "Keep this room…",
     ]);
 
     const title = `Sheet ${mark()}`;

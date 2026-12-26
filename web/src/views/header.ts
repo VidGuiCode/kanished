@@ -5,7 +5,8 @@
 //
 // The Room menu holds what the old header showed as a row of buttons: a line that says who you
 // are, People, Labels, Archived, Activity (owner), API tokens (the page for AI agents, edit and owner
-// links), and for the owner Rename room and Save owner key.
+// links), and for the owner Rename room, Save owner key and Keep this room. Its head line also says when the
+// room is deleted (P4-02), which the bar shows where it has the width for it.
 //
 // On a phone the bar is one row — back, the name with the save status under it, Share and the menu
 // button — and the column tabs are the second row of the same bar. The menu is a sheet at the
@@ -65,6 +66,7 @@ export interface HeaderActions {
   // personal code keeps it too.
   // unkept: this browser does not keep the room at all.
   ownerKey?: { unkept(): boolean; reminder(): boolean; saved(): boolean; open: () => void; dismiss: () => void };
+  keep?: () => void; // the question how long the room stays without activity (P4-02): owner only
 }
 
 export interface BoardHeader {
@@ -97,6 +99,7 @@ export function renderBoardHeader(
     device: DeviceRoom | null;
     presence: Presence;
     actions: HeaderActions;
+    timer?: HTMLElement; // when the room is deleted (views/room-timer.ts)
     onOwnerKeySaved?: () => void;
   },
 ): BoardHeader {
@@ -137,6 +140,7 @@ export function renderBoardHeader(
     chip.append(chipOpen, dismiss);
     left.append(chip);
   }
+  if (o.timer) left.append(o.timer);
 
   const right = h("div", "board-header-right");
   const saveSlot = h("span", "header-save");
@@ -199,7 +203,7 @@ export function renderBoardHeader(
       "div",
       "menu-head",
       name !== "" && renderAvatar(name, memberId ?? ""),
-      h("span", "menu-head-words", h("strong", "menu-head-name", words), name !== "" && h("span", "menu-head-you", "You")),
+      h("span", "menu-head-words", h("strong", "menu-head-name", words), name !== "" && h("span", "menu-head-you", "You"), o.timer && h("span", "menu-head-timer", o.timer.textContent)),
       // A phone has no room for the role badge in the bar, so the head line carries it.
       phone && roleBadge(),
     );
@@ -214,7 +218,7 @@ export function renderBoardHeader(
     // add puts an item into the menu; name is the end of its class.
     const add = (name: string, icon: IconName, label: string, onSelect: () => void, more?: Partial<MenuItem>): void =>
       void items.push({ label, icon, className: `menu-${name}`, onSelect, ...more });
-    const { people, labels, archived, activity, tokens, filters } = o.actions;
+    const { people, labels, archived, activity, tokens, filters, keep } = o.actions;
     // The bar of a phone has no avatar stack, so the menu says how many are online.
     const meta = phone && !o.presence.offline() ? `${online} online` : String(members);
     add("people", "people", "People", people, { meta, dot: phone && online > 0 ? "live" : undefined });
@@ -249,6 +253,7 @@ export function renderBoardHeader(
         side: phone && ownerKey.reminder() ? { label: "Not now", className: "menu-owner-key-dismiss", onSelect: dismiss } : undefined,
       });
     }
+    if (keep) add("keep", "clock", "Keep this room…", keep);
     return items;
   };
 

@@ -34,19 +34,26 @@ type sseMsg struct {
 // sseConn reads SSE messages from a live stream response on one goroutine, so reads can be
 // selected with a timeout without racing.
 type sseConn struct {
-	msgs chan sseMsg
-	errs chan error
+	msgs    chan sseMsg
+	errs    chan error
+	opening chan sseMsg // the one "room" message that every stream sends before the live ones
 }
 
 func newSSEConn(resp *http.Response) *sseConn {
-	c := &sseConn{msgs: make(chan sseMsg, 64), errs: make(chan error, 1)}
+	c := &sseConn{msgs: make(chan sseMsg, 64), errs: make(chan error, 1), opening: make(chan sseMsg, 1)}
 	go func() {
 		br := bufio.NewReader(resp.Body)
+		opened := false
 		for {
 			m, err := readSSE(br)
 			if err != nil {
 				c.errs <- err
 				return
+			}
+			if m.event == "room" && !opened {
+				opened = true
+				c.opening <- m
+				continue
 			}
 			c.msgs <- m
 		}

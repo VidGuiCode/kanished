@@ -7,7 +7,7 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
 import { addCard, boxOf, createRoom, mark, waitForStoredChanges } from "./helpers";
 
-const OWNER_ITEMS = ["People", "Labels", "Archived", "Activity", "API tokens", "Rename room", "Save owner key"];
+const OWNER_ITEMS = ["People", "Labels", "Archived", "Activity", "API tokens", "Rename room", "Save owner key", "Keep this room…"];
 
 // openWithKeyboard puts the focus on the Room button and opens its menu with Enter.
 async function openWithKeyboard(page: Page): Promise<void> {
@@ -97,11 +97,11 @@ test.describe("the top bar and the Room menu (P2-FIX-39)", () => {
     await page.keyboard.press("ArrowDown");
     await expect(menu.locator(".menu-labels")).toBeFocused();
     await page.keyboard.press("End");
-    await expect(menu.locator(".menu-owner-key")).toBeFocused();
+    await expect(menu.locator(".menu-keep")).toBeFocused();
     await page.keyboard.press("ArrowDown");
     await expect(menu.locator(".menu-people")).toBeFocused();
     await page.keyboard.press("ArrowUp");
-    await expect(menu.locator(".menu-owner-key")).toBeFocused();
+    await expect(menu.locator(".menu-keep")).toBeFocused();
     await page.keyboard.press("Home");
     await expect(menu.locator(".menu-people")).toBeFocused();
 

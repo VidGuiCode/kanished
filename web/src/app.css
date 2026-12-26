@@ -689,7 +689,8 @@ ol {
   font-size: 0.9em;
 }
 
-.banner-sync {
+.banner-sync,
+.timer-banner {
   background: var(--warning-bg);
   color: var(--warning-fg);
   border-radius: var(--radius-lg);
@@ -700,6 +701,17 @@ ol {
 
 .banner-sync-retry {
   margin-top: 0.75rem;
+}
+
+.timer-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.timer-banner > div {
+  flex: 1 1 18rem;
 }
 
 .msg-bar {
@@ -4415,7 +4427,7 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
 }
 
 .board-name {
-  flex: 1 1 8rem;
+  flex: 9999 1 8rem; /* before the line of the timer */
   min-width: 0;
   max-width: max-content;
   margin: 0;
@@ -4517,6 +4529,35 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
   padding: 0 0.375rem 0 0.25rem;
   font-size: var(--text-md);
   line-height: 1;
+}
+
+/* When the room is deleted (P4-02): only in the part of the bar that the name leaves free, and only as a whole. A line
+   that does not fit wraps under the empty first item and is cut off with the box. The Room menu always says it. The
+   negative margin takes the gap back, so the name has the width it has without the line. */
+.room-timer {
+  display: none;
+}
+
+@media (min-width: 72em) {
+  .room-timer {
+    display: flex;
+    flex: 1 1 0;
+    flex-wrap: wrap;
+    height: 1.5em;
+    line-height: 1.5;
+    margin-left: -0.625rem;
+    overflow: hidden;
+    white-space: nowrap;
+    color: var(--muted);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .room-timer::before {
+    content: "";
+    width: 0.625rem;
+    height: 1.5em;
+  }
 }
 
 /* The save status has a fixed place (views/header.ts): the first item of the header's right
@@ -4634,7 +4675,8 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
   font-weight: 600;
 }
 
-.menu-head-you {
+.menu-head-you,
+.menu-head-timer {
   color: var(--muted);
   font-size: var(--text-sm);
 }
@@ -5119,7 +5161,7 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
   }
 
   :has(.badge-ai-used) .board-name {
-    flex: 1 1 6rem;
+    flex-basis: 6rem;
   }
 }
 

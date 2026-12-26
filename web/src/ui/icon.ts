@@ -25,6 +25,7 @@ export type IconName =
   | "menu"
   | "filters"
   | "sort"
+  | "clock"
   | "check"
   // The card drawer (P2-FIX-40).
   | "up"
@@ -81,6 +82,7 @@ const ICONS: Record<IconName, readonly Shape[]> = {
   filters: ["M2.5 5h6M11.5 5h2M2.5 11h2M7.5 11h6", [10, 5, 1.5], [6, 11, 1.5]],
   // An arrow down and an arrow up.
   sort: ["M4.5 3v10M2.5 11l2 2 2-2M11.5 13V3M9.5 5l2-2 2 2"],
+  clock: [[8, 8, 5.5], "M8 5v3l2 1.5"],
   check: ["M3.5 8.5l3 3 6-7"],
   // An arrow up, an arrow down: the place of a checklist item.
   up: ["M8 13V3M4 7l4-4 4 4"],

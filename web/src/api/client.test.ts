@@ -392,6 +392,27 @@ describe("ApiClient API tokens (P3-02)", () => {
   });
 });
 
+describe("ApiClient patchRoom (P4-02)", () => {
+  const info = { roomId: ROOM, role: "owner", createdAt: 1, lastActivityAt: 2, expiresAt: 3, inactivityDays: 90, webConnectorActive: false, sizeBytes: 1 };
+
+  it("sends the limit with the owner's secret and returns the new room info", async () => {
+    const { calls, fetchFn } = fakeFetch(() => jsonResponse(200, info));
+    await expect(new ApiClient({ secret: SECRET, fetchFn }).patchRoom(ROOM, 90)).resolves.toEqual(info);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe(`/api/v1/rooms/${ROOM}`);
+    expect(calls[0]?.init.method).toBe("PATCH");
+    expect((calls[0]?.init.headers as Record<string, string>).Authorization).toBe(`Bearer ${b64u(SECRET)}`);
+    expect(JSON.parse(String(calls[0]?.init.body))).toEqual({ inactivityDays: 90 });
+  });
+
+  it("maps a refusal to an ApiError and refuses an answer that is no room info", async () => {
+    const refused = new ApiClient({ secret: SECRET, fetchFn: fakeFetch(() => errorResponse(400, "bad_request")).fetchFn });
+    await expect(refused.patchRoom(ROOM, 8)).rejects.toMatchObject({ status: 400, code: "bad_request" });
+    const odd = new ApiClient({ secret: SECRET, fetchFn: fakeFetch(() => jsonResponse(200, { ...info, expiresAt: "soon" })).fetchFn });
+    await expect(odd.patchRoom(ROOM, 90)).rejects.toMatchObject({ code: "bad_response" });
+  });
+});
+
 describe("ApiClient AI connection and list of boards", () => {
   const HASH = "a".repeat(64);
   const sealed = { wrapped: "AQw", mine: "AQm", list: "AQl" };

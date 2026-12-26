@@ -3,6 +3,7 @@ package server
 import (
 	"bufio"
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -66,8 +67,8 @@ type stream struct {
 }
 
 // handleStream answers GET /api/v1/rooms/{id}/stream?after=<seq> (view role and up,
-// PROTOCOL.md §7): first every stored event with seq > after, then live ones, with a keep-alive
-// comment every s.keepAlive. The stream is not room activity (PROTOCOL.md §6): an idle open tab
+// PROTOCOL.md §7): first every stored event with seq > after, then one "room" message, then live ones,
+// with a keep-alive comment every s.keepAlive. The stream is not room activity (PROTOCOL.md §6): an idle open tab
 // must not keep a room alive. The handler starts no goroutine of its own; it ends when the
 // request context ends, the subscription ends (slow client, revoked credential, burned room or shutdown) or a
 // write fails. Every write and flush has a deadline (statusWriter), so a client that stops
@@ -126,7 +127,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	defer conn.setReadBuffer(socketBuffer) // the connection can take other requests afterwards
 
 	st := &stream{s: s, w: w, rc: rc, r: r, roomID: roomID, sub: sub, lastSent: after}
-	if st.start() && st.catchUp() {
+	if st.start() && st.catchUp() && st.sendRoom() {
 		st.live()
 	}
 }
@@ -196,6 +197,17 @@ func (st *stream) catchUp() bool {
 func (st *stream) reset(lastSeq int64) bool {
 	st.lastSent = lastSeq
 	return writeSSE(st.w, "reset", fmt.Appendf(nil, `{"lastSeq":%d}`, lastSeq)) == nil
+}
+
+// sendRoom tells the client the room's timer and web-connector state: it can have missed a "room" message
+// while it had no stream. A later change waits in the subscription and is sent after this one.
+func (st *stream) sendRoom() bool {
+	ev, ok := st.s.roomEvent(st.r.Context(), st.roomID)
+	if !ok {
+		return true // logged; the stream is of use without it, and live ends it when the room is gone
+	}
+	data, err := json.Marshal(ev)
+	return err == nil && st.send(room.Message{Event: "room", Data: data})
 }
 
 // live sends what the hub publishes until the stream ends.

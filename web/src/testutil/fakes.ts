@@ -6,6 +6,7 @@ import type { BoardState, Card } from "../model/types";
 import type { TokenInfo } from "../api/client";
 import type { Change } from "../room/change";
 import type { RoomSession, SessionEvent } from "../room/session";
+import { DAY_MS } from "../room/timer";
 import type { StreamStatus } from "../sync/stream";
 import type { PresencePayload } from "../sync/presence";
 import type { PageAddress, RoomPage } from "../views/page-address";
@@ -137,6 +138,12 @@ export function makeFakeSession(state: BoardState, role: "owner" | "edit" | "vie
     revokedIds: new Set<string>(),
     isRevoked: (id: string): boolean => session.revokedIds.has(id),
     checkTokens: vi.fn(async () => {}),
+    // The timer (P4-02): a used room with its 30 days, on the clock of the test.
+    isUnused: false,
+    expiresAt: Date.now() + 30 * DAY_MS,
+    serverNow: () => Date.now(),
+    refreshInfo: vi.fn(async () => true),
+    keepFor: vi.fn<(days: number) => Promise<void>>(async () => {}),
     // When the tokens of agents were created: a test puts member ids into it.
     tokenOf: new Map<string, TokenInfo>(),
   };
@@ -148,5 +155,9 @@ export function makeFakeSession(state: BoardState, role: "owner" | "edit" | "vie
     readPresence: (blob: string) => Promise<PresencePayload | null>;
     revokedIds: Set<string>;
     checkTokens: ReturnType<typeof vi.fn>;
+    isUnused: boolean;
+    expiresAt: number;
+    refreshInfo: ReturnType<typeof vi.fn>;
+    keepFor: ReturnType<typeof vi.fn>;
   };
 }

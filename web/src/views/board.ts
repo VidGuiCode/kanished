@@ -4,6 +4,7 @@
 // inline-form drafts, focus and scroll positions are kept across re-renders, and an offline banner
 // disables editing while the connection is down (FR-SYNC-03).
 import { listen } from "../listen";
+import { HOUR_MS } from "../room/timer";
 import { columnOf } from "../model/records";
 import { errorCode, messageFor } from "../api/messages";
 import { ApiClient } from "../api/client";
@@ -42,6 +43,7 @@ import { ADD_PAGE, renderColumnTabs } from "./column-tabs";
 import type { ColumnTabs } from "./column-tabs";
 import { isPhoneLayout, onLayoutChange } from "../ui/media";
 import { renderBoardHeader } from "./header";
+import { openKeepDialog, renderRoomTimer } from "./room-timer";
 import { watchPresence } from "./online";
 import type { Presence } from "./online";
 import { renderMembersPanel } from "./members";
@@ -151,7 +153,11 @@ export function renderBoard(
   };
   // What opened the dialog, the chip or the banner, goes when the key or the code is saved.
   const openKey = (): void => openKeyOf(session, markOwnerKeySaved, () => (nothingFocused() ? boardHeader.menuButton().focus() : undefined));
+  // The question can take the banner away whose button opened it.
+  const keep = session.role === "owner" ? () => openKeepDialog(session, () => (nothingFocused() ? boardHeader.menuButton().focus() : undefined)) : undefined;
+  const timer = renderRoomTimer(session, keep);
   const boardHeader = renderBoardHeader(session, {
+    timer: timer.label,
     navigate: (url) => guard.leave(() => navigate(url)),
     device,
     presence,
@@ -191,6 +197,7 @@ export function renderBoard(
               },
             }
           : undefined,
+      keep,
     },
   });
   // The header follows a layout change before everything else on the board: what closes on the same
@@ -224,7 +231,7 @@ export function renderBoard(
   // returns to the board; the room key stays in the fragment and the session.
   const tokensSlot = h("div", "tokens-slot");
   tokensSlot.hidden = true;
-  root.append(skipLink, bannerSlot, msgSlot, boardHeader.el, filterSlot, noteSlot, pickupHint, main, tokensSlot);
+  root.append(skipLink, bannerSlot, timer.banner, msgSlot, boardHeader.el, filterSlot, noteSlot, pickupHint, main, tokensSlot);
 
   // While the tokens page is open the board's own parts are hidden, not removed: the board keeps
   // following the room, so "Back to board" shows the current state at once.
@@ -411,6 +418,7 @@ export function renderBoard(
   // day changes — the badges then flip without any event arriving.
   let today = localToday();
   const todayTimer = setInterval(() => {
+    timer.update();
     const next = localToday();
     if (next !== today) {
       today = next;
@@ -1196,10 +1204,29 @@ export function renderBoard(
     closeAllPanels();
     closeToast();
   };
+  // A person who comes back to a tab after an hour or more opens the board again, and that keeps the room (PROTOCOL.md
+  // §6). An open tab alone asks for nothing. A computer that wakes up has no network yet: then it counts as soon
+  // as the connection is back.
+  let hiddenAt = Date.now();
+  let returned = false;
+  const countReturn = async (): Promise<void> => {
+    if (!returned) return;
+    returned = false;
+    if (!(await session.refreshInfo())) returned = true;
+  };
+  stops.push(listen(document, "visibilitychange", () => {
+    if (document.hidden) hiddenAt = Date.now();
+    else if (Date.now() - hiddenAt >= HOUR_MS) {
+      returned = true;
+      void countReturn();
+    }
+  }));
   stops.push(listen(window, "beforeunload", onBeforeUnload), onPanelClose(updateRefusal), session.subscribe((e) => {
     // A rejection rolls back the optimistic state before its error is shown.
     syncPending();
+    if (e.kind === "room") timer.update();
     if (e.kind === "state") {
+      timer.update();
       if (awaitingSave && session.pendingCount === 0 && status.line === SAVING && !e.rollback) showSaved();
       updateRefusal();
       followRefusal(e.rollback === true);
@@ -1224,6 +1251,7 @@ export function renderBoard(
       renderContent();
     } else if (e.kind === "status") {
       setOffline(e.status === "offline");
+      if (!offline) void countReturn();
     } else if (e.kind === "sync") {
       renderBanner();
     } else if (e.kind === "outdated" || e.kind === "size") {
