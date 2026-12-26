@@ -442,7 +442,7 @@ func TestMCPClosedBoards(t *testing.T) {
 	if rec := doReq(t, s, "DELETE", path, nil, bearer(revoked.secrets[store.RoleEdit])); rec.Code != 204 {
 		t.Fatalf("revoke: %d", rec.Code)
 	}
-	if err := s.st.DeleteRoom(t.Context(), gone.entry.RoomID); err != nil {
+	if err := s.lifecycle.Burn(t.Context(), gone.entry.RoomID); err != nil {
 		t.Fatal(err)
 	}
 	for name, b := range map[string]*webBoard{"revoked": revoked, "deleted": gone, "a link": link, "a local token": local, "another token id": wrongID} {

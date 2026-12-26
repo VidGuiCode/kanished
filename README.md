@@ -30,10 +30,9 @@ cannot read your boards — unless the owner opens a room to a web AI app, and t
   claude.ai signs in on a page of Kanished, other apps get one address and one token. You choose the
   boards (the server decrypts in memory while it answers; the room shows "AI connector active"). Agents
   can list boards, create/move/update cards, comment, and read a full card as one Markdown document.
-- **Burns when done (comes with v0.4, not there yet).** The owner exports (Markdown + JSON, decrypted
-  in the browser) and burns the room. Or it deletes itself after 30 days without activity — every
-  visit or edit resets the timer. The owner can extend the limit up to 6 months. Until then a room
-  stays on the server until the operator deletes its file.
+- **Burns when done.** A room deletes itself after 30 days without activity — every visit or edit resets
+  the timer — and a new one that nobody used after 24 hours. Still to come with v0.4: the owner exports
+  (Markdown + JSON, decrypted in the browser) and burns the room, or extends the limit up to 6 months.
 - **Lightweight self-host.** One static Go binary in a tiny container, one port, one data volume,
   one SQLite file per room. Put it behind your reverse proxy and you are done.
 

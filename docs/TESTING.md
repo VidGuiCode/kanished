@@ -417,7 +417,8 @@ For items 9–14, restart the container with the small limits shown, then put th
 - [ ] 3. Open the join link and the view link. → Neither shows "Keep this room…" or any way to
       change the timer.
 - [ ] 4. Create a room, add nothing, close every tab. Run the server with
-      `KANISHED_UNUSED_ROOM_TTL=5m` and wait 20 minutes. → Opening that room's link shows "This
+      `KANISHED_UNUSED_ROOM_TTL=5m` and wait 75 minutes without a restart (the server deletes nothing in
+      its first hour). → Opening that room's link shows "This
       room no longer exists".
 - [ ] 5. In any room, as the view link, click "Export" → "Download both". → Two files are saved.
       The `.md` file shows every column, every card with its description, checklist, links,

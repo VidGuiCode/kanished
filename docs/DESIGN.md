@@ -155,13 +155,18 @@ token of one room (`kan_web_...`) is gone: no server accepts it.
 
 ## Timer & persistence
 
-The timer, extending it and the warning come with Phase 4 (v0.4). Until then no room is deleted by itself.
+Rooms are deleted by themselves from v0.4 on. The control for the owner and the warning on the board are
+not there yet; they come with P4-02.
 
 - **Sliding inactivity timer.** Default: a room is deleted after **30 days without activity**.
   Activity = opening the board, a change, a token change, or an agent's tool call (exact list:
   PROTOCOL.md §6 "Room activity"). An idle open tab does not count.
 - **Extend:** the owner can set the inactivity limit to 7 days, 30 days, 90 days or **6 months
   (maximum)**.
+- **Unused rooms:** a room to which nobody added anything after it was created is deleted 24 hours after it
+  was last opened (`KANISHED_UNUSED_ROOM_TTL`).
+- **Wrong clock:** nothing is deleted in the first hour after the server started, and for an hour after its
+  clock was set (PROTOCOL.md §8).
 - **Warning:** when fewer than 7 days are left, the room shows a banner with "Export now" and
   "Extend".
 - **Storage:** one SQLite file per room (WAL mode) on a mounted volume. Survives restarts and
@@ -172,11 +177,12 @@ The timer, extending it and the warning come with Phase 4 (v0.4). Until then no 
   link in **Share**, revoke the token under **API tokens** on each board (also the token of an AI app that was
   disconnected, because the app is not in the list of the page any more), give an AI app whose token was
   replaced a new one or sign it in again, and enter an old personal code once more to replace it or to delete
-  its list.
+  its list. The timers are those of the backup too: a room whose time is over by now is deleted about an hour
+  after the server starts, unless somebody opens it before. So keep the backup until you looked at the boards.
 
 ## Burn & export
 
-All of this comes with Phase 4 (v0.4).
+Expiry is there. The export and the owner's burn come with P4-03 and P4-04 (v0.4).
 
 - **Export runs in the browser** (or the bridge), because only clients can decrypt: Markdown + JSON
   archive, saved on the user's device.
@@ -202,7 +208,7 @@ server. All are environment variables in `docker-compose.yml`.
 | `KANISHED_MAX_COLUMNS_PER_BOARD` | 20 | Same (enforced by the app) |
 | `KANISHED_MAX_TOKENS_PER_ROOM` | 20 | API token spam |
 | `KANISHED_MAX_RECORDS` | 1000 of each kind | AI connections and personal lists filling the server. New ones are also limited to 10 a day per address and 5 a day per board (lists made with a view link are counted on their own, also 5 a day), and new codes for a list to 20 a day per address |
-| `KANISHED_UNUSED_ROOM_TTL` | 24h | Rooms created and never opened again. Not there yet: comes with P4-01 |
+| `KANISHED_UNUSED_ROOM_TTL` | 24h | Rooms created and never used: they are deleted this long after they were last opened |
 | `KANISHED_RATE_LIMIT` | 60/min per address | Strict budget for creating rooms, AI connections and personal lists, the page where AI apps sign in, and failed authentication (wrong links, wrong tokens) |
 | `KANISHED_RATE_LIMIT_LINK` | 600/min per link and room | Edits from people sharing a link |
 | `KANISHED_RATE_LIMIT_ADDRESS` | 600/min per address | Floods from one network. AI apps that register or ask where to sign in have a second budget of this size |

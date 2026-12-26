@@ -258,7 +258,7 @@ func TestDiskFullStoreWrites(t *testing.T) {
 		t.Fatalf("room after the failed writes: %d events, lastSeq %d, err %v", len(evs), lastSeq, err)
 	}
 	// An idempotent retry of the stored event still answers without a write.
-	seq, _, found, err := st.EventByID(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), "EEEEEEEEEEEEEEEEEEEEEA")
+	seq, _, found, err := st.EventByID(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), "EEEEEEEEEEEEEEEEEEEEEA", 1)
 	if err != nil || !found || seq != 1 {
 		t.Errorf("EventByID = %d %v %v", seq, found, err)
 	}
@@ -271,17 +271,17 @@ func TestEventByID(t *testing.T) {
 	if _, _, _, err := st.AppendEvent(ctx, testRoomID, "EEEEEEEEEEEEEEEEEEEEEA", linkCred(st, testRoomID, RoleEdit), "b", 42); err != nil {
 		t.Fatal(err)
 	}
-	seq, ts, found, err := st.EventByID(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), "EEEEEEEEEEEEEEEEEEEEEA")
+	seq, ts, found, err := st.EventByID(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), "EEEEEEEEEEEEEEEEEEEEEA", 1)
 	if err != nil || !found || seq != 1 || ts != 42 {
 		t.Errorf("stored id: %d %d %v %v", seq, ts, found, err)
 	}
-	if _, _, found, err := st.EventByID(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), "GGGGGGGGGGGGGGGGGGGGGA"); err != nil || found {
+	if _, _, found, err := st.EventByID(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), "GGGGGGGGGGGGGGGGGGGGGA", 1); err != nil || found {
 		t.Errorf("unknown id: found %v err %v", found, err)
 	}
-	if _, _, _, err := st.EventByID(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), "short"); !errors.Is(err, ErrBadInput) {
+	if _, _, _, err := st.EventByID(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), "short", 1); !errors.Is(err, ErrBadInput) {
 		t.Errorf("bad id: %v, want ErrBadInput", err)
 	}
-	if _, _, _, err := st.EventByID(ctx, "HHHHHHHHHHHHHHHHHHHHHA", linkCred(st, "HHHHHHHHHHHHHHHHHHHHHA", RoleEdit), "EEEEEEEEEEEEEEEEEEEEEA"); !errors.Is(err, ErrRoomNotFound) {
+	if _, _, _, err := st.EventByID(ctx, "HHHHHHHHHHHHHHHHHHHHHA", linkCred(st, "HHHHHHHHHHHHHHHHHHHHHA", RoleEdit), "EEEEEEEEEEEEEEEEEEEEEA", 1); !errors.Is(err, ErrRoomNotFound) {
 		t.Errorf("unknown room: %v, want ErrRoomNotFound", err)
 	}
 }
@@ -346,7 +346,7 @@ func TestStoreRoomSize(t *testing.T) {
 		if err != nil || last != int64(i-1) || len(rows) != i-1 || len(rows) == 0 {
 			t.Fatalf("reading full room: seq %d, rows %d, err %v", last, len(rows), err)
 		}
-		if _, _, found, err := st.EventByID(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), id); err != nil || found {
+		if _, _, found, err := st.EventByID(ctx, testRoomID, linkCred(st, testRoomID, RoleEdit), id, 1); err != nil || found {
 			t.Fatalf("refused event found %t, err %v", found, err)
 		}
 		seq, ts, existed, err := st.AppendEvent(ctx, testRoomID, rows[0].ID, linkCred(st, testRoomID, RoleEdit), blob, 999)

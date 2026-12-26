@@ -69,7 +69,7 @@ type stream struct {
 // PROTOCOL.md §7): first every stored event with seq > after, then live ones, with a keep-alive
 // comment every s.keepAlive. The stream is not room activity (PROTOCOL.md §6): an idle open tab
 // must not keep a room alive. The handler starts no goroutine of its own; it ends when the
-// request context ends, the subscription ends (slow client, revoked credential or shutdown) or a
+// request context ends, the subscription ends (slow client, revoked credential, burned room or shutdown) or a
 // write fails. Every write and flush has a deadline (statusWriter), so a client that stops
 // reading ends the handler.
 func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
@@ -157,6 +157,10 @@ func (st *stream) catchUp() bool {
 	bw := bufio.NewWriterSize(st.w, sendBuffer)
 	for first := true; ; first = false {
 		evs, lastSeq, err := st.s.st.EventsPage(st.r.Context(), st.roomID, st.lastSent, eventChunk, eventChunkBytes)
+		if errors.Is(err, store.ErrRoomNotFound) {
+			_ = st.send(room.BurnedMessage) // burned meanwhile; the stream ends either way
+			return false
+		}
 		if err != nil {
 			// Headers are already sent; the client reconnects and catches up.
 			st.s.log.Warn("stream catch-up failed", "room", st.roomID, "error", err)
@@ -204,7 +208,7 @@ func (st *stream) live() {
 			return
 		case m, ok := <-st.sub.C():
 			if !ok {
-				return // dropped as slow, credential revoked, or shutdown
+				return // dropped as slow, credential revoked, room burned, or shutdown
 			}
 			sent := st.send(m)
 			st.sub.Done(m)

@@ -427,7 +427,8 @@ func TestWebTokenPublishesRoomEvent(t *testing.T) {
 	s, ts, roomID, secrets := newStreamTestServer(t)
 	clock := time.UnixMilli(1_900_000_000_000)
 	s.now = func() time.Time { return clock }
-	_, c := openStream(t, ts, roomID, secrets[store.RoleView], "")
+	fillRoom(t, s, roomID, secrets, 3, 100)
+	_, c := openStream(t, ts, roomID, secrets[store.RoleView], "3")
 	waitFor(t, 2*time.Second, func() bool { return s.hub.Subscribers(roomID) == 1 }, "stream subscribed")
 	// A local token sends no room message.
 	mustToken(t, s, roomID, secrets[store.RoleOwner], "local", "read")

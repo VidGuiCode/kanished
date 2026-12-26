@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/VidGuiCode/kanished/internal/crypto"
 	"github.com/VidGuiCode/kanished/internal/httpx"
+	"github.com/VidGuiCode/kanished/internal/room"
 	"github.com/VidGuiCode/kanished/internal/store"
 )
 
@@ -178,10 +180,61 @@ func (s *Server) handleRoomInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.touch(r.Context(), roomID)
-	m, err := s.st.Room(r.Context(), roomID)
+	info, err := s.roomInfo(r.Context(), roomID, cred)
 	if err != nil {
 		s.writeStoreError(w, err)
 		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, info)
+}
+
+// patchRoomRequest is the body of PATCH /api/v1/rooms/{id}. The field stays raw, so that every wrong value
+// gets the answer that names the allowed ones.
+type patchRoomRequest struct {
+	InactivityDays json.RawMessage `json:"inactivityDays"`
+}
+
+// handlePatchRoom answers PATCH /api/v1/rooms/{id} (owner role) with the room info: it sets after how many
+// days without activity the room is deleted, and tells the open streams. It is room activity.
+func (s *Server) handlePatchRoom(w http.ResponseWriter, r *http.Request) {
+	roomID, cred, ok := s.authenticate(w, r, store.RoleOwner)
+	if !ok {
+		return
+	}
+	var req patchRoomRequest
+	if !decodeJSON(w, r, apiBodyLimit, &req) {
+		return
+	}
+	var days int
+	err := json.Unmarshal(req.InactivityDays, &days)
+	if err != nil {
+		err = store.ErrBadInactivity
+	} else {
+		err = s.writer.SetInactivity(r.Context(), roomID, cred, days, s.nowMillis())
+	}
+	if errors.Is(err, store.ErrBadInactivity) {
+		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "inactivityDays must be 7, 30, 90 or 180")
+		return
+	}
+	if err != nil {
+		s.writeStoreError(w, err)
+		return
+	}
+	s.touch(r.Context(), roomID)
+	s.publishRoomInfo(r.Context(), roomID)
+	info, err := s.roomInfo(r.Context(), roomID, cred)
+	if err != nil {
+		s.writeStoreError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, info)
+}
+
+// roomInfo returns the room info of PROTOCOL.md §6.1 as cred may see it.
+func (s *Server) roomInfo(ctx context.Context, roomID string, cred store.Credential) (roomInfoResponse, error) {
+	m, err := s.lifecycle.Meta(ctx, roomID)
+	if err != nil {
+		return roomInfoResponse{}, err
 	}
 	// linkVersions only for the owner: the join/view link versions let the owner rebuild the
 	// links from the owner secret (PROTOCOL.md §2, §6.1); other roles get no such field.
@@ -197,18 +250,17 @@ func (s *Server) handleRoomInfo(w http.ResponseWriter, r *http.Request) {
 	var active []string
 	if cred.TokenID != "" {
 		rights = cred.Rights
-		if active, err = s.activeTokens(r.Context(), roomID); err != nil {
-			s.writeStoreError(w, err)
-			return
+		if active, err = s.activeTokens(ctx, roomID); err != nil {
+			return roomInfoResponse{}, err
 		}
 	}
-	httpx.WriteJSON(w, http.StatusOK, roomInfoResponse{
+	return roomInfoResponse{
 		RoomID:             m.ID,
 		Role:               string(cred.Role),
 		CreatedAt:          m.CreatedAt,
 		LastActivityAt:     m.LastActivityAt,
-		ExpiresAt:          m.LastActivityAt + int64(m.InactivityDays)*86_400_000,
-		InactivityDays:     m.InactivityDays,
+		ExpiresAt:          s.lifecycle.ExpiresAt(m),
+		InactivityDays:     room.InactivityDays(m),
 		WebConnectorActive: m.WebConnectorActive,
 		WebConnectorSince:  since,
 		Limits: limitsJSON{
@@ -221,7 +273,7 @@ func (s *Server) handleRoomInfo(w http.ResponseWriter, r *http.Request) {
 		LinkVersions:  lvs,
 		Rights:        rights,
 		ActiveTokens:  active,
-	})
+	}, nil
 }
 
 // activeTokens returns the ids of the room's active API tokens, never nil. The tools of an agent use them

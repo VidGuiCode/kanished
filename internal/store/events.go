@@ -12,8 +12,8 @@ import (
 
 // EventByID returns the seq and ts of the stored event with eventID, found=false when the room
 // has no such event. The server uses it to answer an idempotent retry before the storage check
-// (P3-15), so it checks by like AppendEvent does.
-func (st *Store) EventByID(ctx context.Context, roomID string, by Credential, eventID string) (seq, ts int64, found bool, err error) {
+// (P3-15), so it checks by like AppendEvent does, and an event that is there is room activity at now.
+func (st *Store) EventByID(ctx context.Context, roomID string, by Credential, eventID string, now int64) (seq, ts int64, found bool, err error) {
 	if !crypto.ValidRoomID(eventID) {
 		return 0, 0, false, ErrBadInput
 	}
@@ -37,6 +37,7 @@ func (st *Store) EventByID(ctx context.Context, roomID string, by Credential, ev
 	if err != nil {
 		return 0, 0, false, fmt.Errorf("lookup event id: %w", err)
 	}
+	r.noteActivity(now)
 	return seq, ts, true, nil
 }
 
@@ -77,6 +78,7 @@ func (st *Store) AppendEvent(ctx context.Context, roomID, eventID string, by Cre
 		if err := tx.Commit(); err != nil {
 			return 0, 0, false, fmt.Errorf("commit: %w", err)
 		}
+		r.noteActivity(now)
 		return existingSeq, existingTS, true, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -104,6 +106,7 @@ func (st *Store) AppendEvent(ctx context.Context, roomID, eventID string, by Cre
 	if err := tx.Commit(); err != nil {
 		return 0, 0, false, fmt.Errorf("commit: %w", err)
 	}
+	r.noteActivity(now)
 	st.refreshSize(ctx, r, roomID)
 	return seq, now, false, nil
 }
@@ -210,6 +213,7 @@ func (st *Store) PutSnapshot(ctx context.Context, roomID string, by Credential, 
 		// Older than the stored snapshot → refused. At the same position → the stored snapshot
 		// stays and nothing is written (a second writer at the same point may be wrong).
 		if upToSeq == newest {
+			r.noteActivity(now)
 			return false, nil
 		}
 		return false, ErrConflict
@@ -239,6 +243,7 @@ func (st *Store) PutSnapshot(ctx context.Context, roomID string, by Credential, 
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("commit snapshot tx: %w", err)
 	}
+	r.noteActivity(now)
 
 	if _, err := r.db.ExecContext(ctx, `PRAGMA incremental_vacuum`); err != nil {
 		st.log.Warn("incremental_vacuum after snapshot", "room", roomID, "err", err)

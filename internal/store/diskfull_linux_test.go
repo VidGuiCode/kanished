@@ -354,3 +354,138 @@ func TestInstanceUpgradeOnFullDisk(t *testing.T) {
 		wantOldRecords(t, in, recs, false)
 	})
 }
+
+// TestRoomTimerOnFullDisk: an expired room can be found and deleted when the disk is full, which makes space.
+func TestRoomTimerOnFullDisk(t *testing.T) {
+	onFullDisk(t, func(t *testing.T, dir string) {
+		st, err := Open(dir, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+		createTestRoom(t, st, testRoomID)
+		closeAll(st)
+		fillDisk(t, dir)
+		if ids := listed(t, st); len(ids) != 1 || ids[0] != testRoomID {
+			t.Errorf("listed %v, want the room", ids)
+		}
+		if err := st.DeleteRoom(t.Context(), testRoomID); err != nil {
+			t.Error(err)
+		}
+		wantDeleted(t, st)
+	})
+}
+
+// TestActivityOnFullDisk: activity that cannot be written counts all the same, also when the room is closed
+// and opened again, and it is written once there is space.
+func TestActivityOnFullDisk(t *testing.T) {
+	onFullDisk(t, func(t *testing.T, dir string) {
+		st, err := Open(dir, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+		const goneID = "BBBBBBBBBBBBBBBBBBBBBA"
+		for _, id := range []string{testRoomID, goneID} {
+			createTestRoom(t, st, id)
+			appendEventsAt(t, st, id, 3, roomMade)
+		}
+		closeAll(st)
+		want := func(what string, activity int64) {
+			t.Helper()
+			m, err := st.RoomTimer(t.Context(), testRoomID)
+			if err != nil || m.LastActivityAt != activity {
+				t.Errorf("%s: last activity %d, %v; want %d", what, m.LastActivityAt, err, activity)
+			}
+		}
+		unsaved := func() int {
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			return len(st.unsaved)
+		}
+		touch := func(at int64) {
+			t.Helper()
+			for _, id := range []string{testRoomID, goneID} {
+				if err := mapDiskFull(st.Touch(t.Context(), id, at)); !errors.Is(err, ErrStorageFull) {
+					t.Errorf("Touch on a full disk: %v, want ErrStorageFull", err)
+				}
+			}
+		}
+
+		filler := fillDisk(t, dir)
+		touch(roomUsed)
+		want("the open room", roomUsed)
+		closeAll(st)
+		want("the closed room", roomUsed)
+		st.saveActivity() // still no space
+		want("after a try in vain", roomUsed)
+		if m, err := st.Room(t.Context(), testRoomID); err != nil || m.LastActivityAt != roomUsed {
+			t.Errorf("opened again: last activity %d, %v", m.LastActivityAt, err)
+		}
+		st.saveActivity() // leaves an open room alone
+		if n, open := unsaved(), openRooms(st); n != 1 || open != 1 {
+			t.Errorf("with one of two rooms open: %d open, %d with activity to write; want 1 and 1", open, n)
+		}
+		closeAll(st)
+		want("closed again", roomUsed)
+		if deleted, err := st.DeleteRoomIf(t.Context(), testRoomID, func(m RoomMeta) bool { return m.LastActivityAt < roomUsed }); deleted || err != nil {
+			t.Errorf("DeleteRoomIf = %t, %v; want no", deleted, err)
+		}
+		if n := unsaved(); n != 2 {
+			t.Errorf("%d rooms have activity to write, want 2", n)
+		}
+		if err := st.DeleteRoom(t.Context(), goneID); err != nil {
+			t.Error(err)
+		}
+		if n := unsaved(); n != 1 {
+			t.Errorf("%d rooms have activity to write after one was deleted, want 1", n)
+		}
+
+		if err := os.Remove(filler); err != nil {
+			t.Fatal(err)
+		}
+		st.saveActivity()
+		if n := unsaved(); n != 0 {
+			t.Errorf("with space again %d rooms have activity to write", n)
+		}
+		want("with space again", roomUsed)
+
+		// Close is the last chance to write it.
+		createTestRoom(t, st, goneID)
+		closeAll(st)
+		filler = fillDisk(t, dir)
+		touch(roomUsed + 86_400_000)
+		closeAll(st)
+		if err := os.Remove(filler); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if st, err = Open(dir, slog.New(slog.DiscardHandler)); err != nil {
+			t.Fatal(err)
+		}
+		want("after a restart", roomUsed+86_400_000)
+	})
+}
+
+// TestSetInactivityOnFullDisk: the change is refused with the reason, and the old limit stays.
+func TestSetInactivityOnFullDisk(t *testing.T) {
+	onFullDisk(t, func(t *testing.T, dir string) {
+		st, err := Open(dir, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+		createTestRoom(t, st, testRoomID)
+		owner := linkCred(st, testRoomID, RoleOwner)
+		closeAll(st)
+		fillDisk(t, dir)
+		if err := st.SetInactivity(t.Context(), testRoomID, owner, 7, 1); !errors.Is(err, ErrStorageFull) {
+			t.Errorf("SetInactivity on a full disk: %v, want ErrStorageFull", err)
+		}
+		if m, err := st.Room(t.Context(), testRoomID); err != nil || m.InactivityDays != 30 {
+			t.Errorf("%d days, %v; want 30", m.InactivityDays, err)
+		}
+	})
+}

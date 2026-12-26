@@ -279,7 +279,7 @@ export class EventStream {
     } else if (m.event === "reset") {
       if (isReset(raw)) return this.#o.onReset?.(raw.lastSeq);
     } else {
-      return; // other names are ignored (Phase 4 adds burned)
+      return; // other names are ignored (after "burned" the stream ends, and the next answer is 404)
     }
     this.#dropped += 1;
   }

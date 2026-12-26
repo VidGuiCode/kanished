@@ -120,6 +120,7 @@ type Store struct {
 	rooms   map[string]*roomDB
 	closing map[string]chan struct{} // rooms out of the cache whose file is still in use (openrooms.go)
 	deleted map[string]*roomDB       // deleted rooms that still have files; nil when not open (finishDelete)
+	unsaved map[string]int64         // last activity of rooms that are not open, where it could not be written (saveActivity)
 	closed  bool
 
 	maxOpen int // rooms kept open at once; tests set it
@@ -156,6 +157,7 @@ func Open(dataDir string, log *slog.Logger) (*Store, error) {
 		rooms:   map[string]*roomDB{},
 		closing: map[string]chan struct{}{},
 		deleted: map[string]*roomDB{},
+		unsaved: map[string]int64{},
 		maxOpen: defaultMaxOpenRooms,
 		stop:    make(chan struct{}),
 	}
@@ -220,11 +222,13 @@ func (st *Store) Close() error {
 		}
 		r.mu.Unlock()
 	}
+	st.saveActivity()
 	st.finishDeletes(true)
 	return firstErr
 }
 
-// janitor closes idle rooms every minute and tries again to remove files of deleted rooms.
+// janitor closes idle rooms every minute and tries again what a full or broken disk refused: to write the
+// activity of closed rooms and to remove the files of deleted ones.
 func (st *Store) janitor() {
 	defer st.wg.Done()
 	ticker := time.NewTicker(time.Minute)
@@ -235,6 +239,7 @@ func (st *Store) janitor() {
 			return
 		case now := <-ticker.C:
 			st.closeIdle(now, 5*time.Minute)
+			st.saveActivity()
 			st.finishDeletes(false)
 		}
 	}
@@ -310,6 +315,8 @@ func (st *Store) acquire(ctx context.Context, roomID string) (*roomDB, error) {
 	if err := st.loadSize(ctx, r, roomID, db); err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
+	r.noteActivity(st.unsaved[roomID]) // written when the room is closed, at the latest
+	delete(st.unsaved, roomID)
 	evicted = st.evictLocked()
 	st.rooms[roomID] = r
 	return r, nil

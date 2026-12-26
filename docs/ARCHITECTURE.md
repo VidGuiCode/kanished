@@ -37,7 +37,7 @@ stable (add, do not renumber).
 | `internal/ailist` (P3-16) | the list of boards of an AI connection: strict reader, writer for tests | `crypto` |
 | `internal/events` (Phase 1) | event types, envelope, (de)serialisation, board state from events | `crypto` |
 | `internal/store` (Phase 1) | room files (SQLite), event log, snapshots, token hashes; `instance.db` (Phase 3) | `config`, `events`, `crypto` (types and id checks only — the store never decrypts) |
-| `internal/room` (Phase 1+) | room lifecycle: create, open, touch timer, burn | `store`, `config` |
+| `internal/room` | the inactivity timer and the sweeper, the one way to delete a room, the live streams of a room (`Hub`) | `store` |
 | `internal/limits` (P3-12; Phase 4 adds more) | quotas and rate limits | `config` |
 | `internal/mcp` (Phase 3) | MCP tool definitions shared by bridge and `/mcp` | `events`, `crypto`, `store` (types only: `RoomMeta`) |
 | `internal/bridge` (Phase 3) | local stdio MCP server talking HTTPS to an instance | `mcp`, `crypto`, `events`, `store` (types only: `RoomMeta`) |
@@ -157,7 +157,7 @@ type Store struct{ … }
 func Open(dataDir string, log *slog.Logger) (*Store, error) // also removes unfinished rooms (*.db.new*, §6)
 func (st *Store) SetLimits(maxRoomSize int64)
 func (st *Store) SetClock(now func() time.Time) // decides when a web token ends, 90 days after its last use; server.New passes its clock
-func (st *Store) DoubtClock(on bool) // while on, a new token ends no web token for its age (D-033); Run sets it for the first hour
+func (st *Store) DoubtClock(on bool) // while on, a new token ends no web token for its age (D-033, D-039); the server sets it, for the first hour and after a step of the clock
 func (st *Store) CreateRoom(ctx context.Context, roomID string, hashes map[Role]string, linkVersion int, now int64) error
 func (st *Store) Room(ctx context.Context, roomID string) (RoomMeta, error)
 func (st *Store) Authenticate(ctx context.Context, roomID, secretHash string) (Credential, error)
@@ -173,14 +173,18 @@ func (st *Store) Touch(ctx context.Context, roomID string, now int64) error
 func (st *Store) CreateToken(ctx context.Context, roomID string, by Credential, t NewToken, maxTokens int, now int64) (tokenID string, err error) // ErrTokenLimit, ErrConflict (P3-01), ErrRoomFull
 func (st *Store) Tokens(ctx context.Context, roomID string) ([]TokenMeta, error)    // active tokens, never a hash
 func (st *Store) RevokeToken(ctx context.Context, roomID string, by Credential, tokenID string, now int64) error // ErrTokenNotFound; name_blob is cleared, the 200 last revoked rows stay
-func (st *Store) SetTokenRights(ctx context.Context, roomID string, by Credential, tokenID, rights string) error // web tokens only, else ErrTokenKind; owner link only
+func (st *Store) SetTokenRights(ctx context.Context, roomID string, by Credential, tokenID, rights string, now int64) error // web tokens only, else ErrTokenKind; owner link only
 func (st *Store) TouchToken(ctx context.Context, roomID, tokenID string, now int64) error  // last_used_at, at most once a minute
-func (st *Store) DeleteRoom(ctx context.Context, roomID string) error // unreachable at once; the last operation in progress removes the files (P4-10)
-func (st *Store) EventByID(ctx context.Context, roomID string, by Credential, eventID string) (seq, ts int64, found bool, err error) // idempotent retry when storage is full (P3-15)
+func (st *Store) DeleteRoom(ctx context.Context, roomID string) error // unreachable at once; the last operation in progress removes the files (P4-10); called only by room.Lifecycle.Burn
+func (st *Store) DeleteRoomIf(ctx context.Context, roomID string, over func(RoomMeta) bool) (deleted bool, err error) // the look at the timer and the deletion as one step; a room in use stays (P4-01)
+func (st *Store) ListRooms(ctx context.Context) ([]RoomMeta, error) // RoomTimer of every room; leaves out files it cannot read, opens no room for requests, changes no file (P4-01)
+func (st *Store) RoomTimer(ctx context.Context, roomID string) (RoomMeta, error) // only ID, CreatedAt, LastActivityAt, InactivityDays and LastSeq
+func (st *Store) SetInactivity(ctx context.Context, roomID string, by Credential, days int, now int64) error // 7, 30, 90 or 180, else ErrBadInactivity; owner link only
+func (st *Store) EventByID(ctx context.Context, roomID string, by Credential, eventID string, now int64) (seq, ts int64, found bool, err error) // idempotent retry when storage is full (P3-15)
 func (st *Store) TotalSize(ctx context.Context) (int64, error) // bytes of rooms/*.db, *.db-wal, *.db-shm and instance.db*; opens no database (P3-15)
 func (st *Store) CountRooms(ctx context.Context) (int, error)  // number of rooms/<roomId>.db files (P3-15)
 func (st *Store) Close() error
-var ErrRoomNotFound, ErrUnauthorized, ErrForbidden, ErrConflict, ErrRoomFull, ErrStorageFull, ErrTokenNotFound, ErrTokenKind, ErrTokenLimit error
+var ErrRoomNotFound, ErrUnauthorized, ErrForbidden, ErrConflict, ErrRoomFull, ErrStorageFull, ErrTokenNotFound, ErrTokenKind, ErrTokenLimit, ErrBadInactivity error
 // ErrStorageFull: CreateRoom, AppendEvent, PutSnapshot, ReplaceLink and the changes of tokens map SQLITE_FULL, "database or disk is full"
 // and ENOSPC to it (mapDiskFull); the transaction is rolled back and the room stays readable (P3-15). A room that
 // is not open is then opened with exclusive locking, which needs no -shm file (dsnFullDisk).
@@ -210,10 +214,10 @@ func (in *Instance) SignedInConnection(ctx context.Context, connectionID string,
 func (in *Instance) SignInReady() error // why the file cannot hold a sign-in (ErrClosed, ErrInstanceOld), or nil; asked before a code is made or used up
 func (in *Instance) NoteSignInUse(ctx context.Context, rec Record, at SignIn, step, now int64) (ok bool) // sets LastUsedDay and a newer step; a failure is only logged, and ok is false
 func (in *Instance) ChangeSignIn(ctx context.Context, connectionID string, now int64, decide func(SignInState) (SignIn, error)) error // one transaction; the same state again writes nothing
-func (in *Instance) DeleteExpired(ctx context.Context, now int64) (deleted int64, err error) // the server runs it one hour after the start, then once a day
+func (in *Instance) DeleteExpired(ctx context.Context, now int64) (deleted int64, err error) // the server runs it one hour after the start, then once a day (clock.go)
 func (in *Instance) Close() error
 var ErrRecordNotFound, ErrRecordExpired, ErrRecordRetired, ErrRecordExists, ErrRecordInUse, ErrRecordLimit, ErrInstanceDamaged, ErrInstanceNewer, ErrInstanceOld error
-// Phase 4 adds: AppendEvents (P4-09), ListRooms, SetInactivity (P4-01).
+// Phase 4 adds: AppendEvents (P4-09).
 
 // internal/limits — per-key token bucket and the client address rule (P3-12; P4-05/P4-06 add more)
 type Limiter struct{ … }                                   // capacity N, refilled N per Per; bounded keys, fail closed when full
@@ -235,8 +239,8 @@ func IPKey(a netip.Addr) string                           // IPv4 full address, 
 // limitedConn (requestBody, statusWriter), so that a full server can close the connection it waited for longest;
 // at most 150 may stall in the middle of a request.
 // internal/room — Hub (P2-01): per-room SSE subscribers and fan-out (PROTOCOL.md §7). Data arrives as
-// ready JSON, so the package imports only the standard library.
-type Message struct{ Event string; Seq int64; Data []byte } // Event: "event" | "presence" | "room" (P3-01; Phase 4 adds "burned")
+// ready JSON.
+type Message struct{ Event string; Seq int64; Data []byte } // Event: "event" | "presence" | "room" | "burned"
 const DefaultBuffer = 256                                    // per-subscriber channel size; overflow drops the client
 type Hub struct{ … }
 type Subscription struct{ … }
@@ -250,11 +254,30 @@ func (s *Subscription) Done(m Message)                        // the reader fini
 func (h *Hub) DisconnectActor(roomID, actor string) int       // closes every subscription of that actor in that room (P2-18 link reset)
 func (h *Hub) Publish(roomID string, m Message)               // never blocks; a full buffer drops the subscriber
 type RoomEvent struct{ ExpiresAt int64; InactivityDays int; WebConnectorActive bool; WebConnectorSince int64 } // "room" message data (P3-01)
-func (h *Hub) PublishRoom(roomID string, info RoomEvent)      // event: room, after a web token is created or revoked and after a link reset
+func (h *Hub) PublishRoom(roomID string, info RoomEvent)      // event: room, after a web token is created or revoked, after a link reset and after a change of the timer
+func (h *Hub) Burned(roomID string)                           // ends every stream of the room with event: burned (BurnedMessage)
 func (h *Hub) WithRoomLock(roomID string, fn func() error) error // per-room lock: append + publish in seq order; free again after a panic
 func (h *Hub) Subscribers(roomID string) int
 func (h *Hub) CloseAll()                                      // shutdown: closes every subscription
-// Phase 4 adds: Lifecycle (P4-01: NewLifecycle, Burn — the only delete path —, Touch, Meta, ExpiresAt) and the sweeper (P4-01).
+// internal/room — timer and burn (P4-01, PROTOCOL.md §8). timer.go has the rules, lifecycle.go and sweeper.go use them.
+const SetupEventCount = 2                                     // events the web app stores for a new room; a room with no more is unused
+func IsUnused(m store.RoomMeta) bool
+func InactivityDays(m store.RoomMeta) int                     // 30 when none is stored
+func ExpiresAt(m store.RoomMeta, unusedTTL time.Duration) int64
+type BurnNotifier interface{ Burned(roomID string) }          // *Hub
+func NewLifecycle(st *store.Store, notify BurnNotifier, unusedTTL time.Duration, log *slog.Logger, now func() time.Time) *Lifecycle
+func (l *Lifecycle) Touch(ctx context.Context, roomID string) error // room activity
+func (l *Lifecycle) Meta(ctx context.Context, roomID string) (store.RoomMeta, error)
+func (l *Lifecycle) ExpiresAt(m store.RoomMeta) int64
+func (l *Lifecycle) Burn(ctx context.Context, roomID string) error  // the only delete path, with BurnIf: Store.DeleteRoom, then Burned
+func (l *Lifecycle) BurnIf(ctx context.Context, roomID string, over func(store.RoomMeta) bool) (burned bool, err error) // Store.DeleteRoomIf; the sweeper
+const DefaultSweepInterval = 10 * time.Minute
+func NewSweeper(lc *Lifecycle, st *store.Store, interval time.Duration, trusted func() bool, log *slog.Logger, now func() time.Time) *Sweeper
+func (s *Sweeper) SweepOnce(ctx context.Context) (checked, burned int, err error) // burns nothing while trusted says no
+func (s *Sweeper) Run(ctx context.Context)                    // Server.Run starts it and waits for its end
+// internal/server/clock.go (P4-01, D-039): clockTrusted compares the clock with the time that passed; startClock, watchClock and
+// doubtClock tell the stores. The sweeper and expireRecords ask it before they delete, and a request before it
+// makes a token or a record or says that a record is gone.
 // internal/server — handlers in api_rooms.go, api_events.go, stream.go + presence.go (P2), api_links.go (P2-18), api_tokens.go (P3), api_records.go (P3-17), mcp.go + mcp_room.go (P3-07), oauth.go + oauth_client.go (P3-08a), oauth_authorize.go + oauth_codes.go + oauth_token.go (P3-08b)
 // oauth.go: handleOAuth answers everything under /oauth/ and /.well-known/, also what does not exist there; writeOAuthError
 // has the error format of OAuth (D-017). oauth_client.go: oauthClient.id and parseClientID write and read a client id, which
@@ -264,7 +287,7 @@ func (h *Hub) CloseAll()                                      // shutdown: close
 // oauth_token.go: exchangeCode and refreshPair decide inside Instance.ChangeSignIn; stepTimes remembers in memory when the step in the file and the next one were first used and when the last one was given out.
 // mcp.go: openBearer finds the connection and W for both kinds of token, before the body and again after it.
 // Server.SetInstance(in *store.Instance) (P3-17): cmd/kanished opens instance.db and hands it over; without one the routes
-// of the sealed records answer 503. Run deletes expired records one hour after the start and then once a day, and ends that before it returns.
+// of the sealed records answer 503. Run deletes expired records one hour after the start and then once a day, never while the clock is in doubt, and ends that before it returns.
 // api_records.go: recordRoute holds what differs between the two kinds; authenticateRecord checks the bearer before the
 // body, createRecord checks proof, daily limits and storage, sendList sends a person's list in pieces. authenticate (api.go) refuses tokens of kind web.
 // Server.storeSnapshot(ctx, roomID, cred, upToSeq, blob) (api_events.go, P3-11): stores a checked snapshot and records
@@ -511,3 +534,10 @@ func (r *Room) Identity(ctx context.Context) (mcp.Identity, error) // rights fro
   last one closes it and removes `.db`, `-wal` and `-shm` (`finishDelete`). A file that cannot be removed
   is logged and tried again every minute and when the server stops; the room stays unreachable until the
   server ends. A start removes `-wal` and `-shm` files whose `.db` file is gone (P4-10).
+- The sweeper reads the times of a room that is not open on a connection of its own, and the store marks the
+  room as closing for that moment: requests for it wait as in `lockRoom`, and no file has two connections.
+- `DeleteRoomIf` holds the same mark, also for an open room, from its look at the times until the room is
+  deleted or stays. A method whose success is room activity records it before it releases the room
+  (`noteActivity`), because the server's `Touch` comes later.
+- Activity that cannot be written when a room is closed (a full disk) stays in the store: `RoomTimer` counts it,
+  the next opening takes it over, and the janitor tries every minute to write it (`saveActivity`).

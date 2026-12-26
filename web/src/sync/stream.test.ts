@@ -355,6 +355,23 @@ describe("EventStream", () => {
     stream.stop();
   });
 
+  it("a burned room: the stream ends, and one more request gets the final 404", async () => {
+    let requests = 0;
+    const api = fakeApiWith(async () => {
+      if (++requests > 1) throw new ApiError(404, "room_not_found", "x");
+      return res200(sseBody([`: ok\n\n`, `event: burned\ndata: {}\n\n`]));
+    });
+    const { stream, fatals } = makeStream({ api });
+    stream.start();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(requests).toBe(1); // it waits before it connects again
+    expect(stream.droppedMessages).toBe(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(requests).toBe(2);
+    expect(fatals).toEqual(["room_not_found"]);
+    stream.stop();
+  });
+
   it("404 → room_not_found; 403 → forbidden", async () => {
     const api404 = fakeApiWith(async () => {
       throw new ApiError(404, "room_not_found", "x");

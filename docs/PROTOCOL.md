@@ -413,10 +413,12 @@ and a missing header are `400 bad_request` "Content-Type must be application/jso
 
 **Room activity (inactivity timer, §8).** Only these reset a room's last-activity time:
 `POST /rooms/{id}/events`, `POST /rooms/{id}/events/batch`, `PUT /rooms/{id}/snapshot`,
-`GET /rooms/{id}` (the web app calls it once per page open), token create, change and revoke
+`GET /rooms/{id}` (the web app calls it once per page open), a change of the timer
+(`PATCH /rooms/{id}`), token create, change and revoke
 (`POST`/`PATCH`/`DELETE /rooms/{id}/tokens…`), and every MCP tool call that opens the board (bridge
 or `/mcp`, §11.2). **Not** the stream, presence, `GET events`, `GET snapshot`, a link reset
-(`POST /rooms/{id}/links/{role}`) or the proof of a new sealed record (§6.6) — so an idle open tab does
+(`POST /rooms/{id}/links/{role}`) or the proof of a new
+sealed record (§6.6) — so an idle open tab does
 not keep a room alive, and a reset changes a hash, not the board.
 The server writes the activity time to disk at most once per minute per room (newer activity is
 kept in memory in between).
@@ -427,7 +429,7 @@ kept in memory in between).
 |---|---|---|
 | `POST /rooms` | none (open) | `{secretHashes:{view,edit,owner}, linkVersion?, createPassword?}` → `201 {roomId}`; `linkVersion` omitted → 0, `1` → 1, anything else → `400 bad_request` "linkVersion must be 0 or 1". `linkVersion` is stored on the `view` and `edit` credentials (the owner row keeps 0). `createPassword`: any string, compared byte for byte (no normalization), at most 256 bytes; required when the server has a create password, else ignored. Missing or wrong → `403 create_password_required` ("This server needs a password to create rooms. Ask the server's operator for it." / "The room creation password is not correct."), checked before every other field |
 | `GET /rooms/{id}` | view | → `{roomId, role, createdAt, lastActivityAt, expiresAt, inactivityDays, webConnectorActive, webConnectorSince, limits:{maxCardsPerRoom,maxColumnsPerBoard,maxRoomSize}, sizeBytes, formatVersion}` (`formatVersion` is the server's format version, §4.6, for every role; `webConnectorSince` is ms or `null`: the time of the room's first `web` token, never cleared; the request itself is room activity, so `lastActivityAt` and `expiresAt` already count it); **only when the caller's role is owner** the response additionally has `linkVersions:{view, edit}` (the stored link versions; other roles never see the field); `rights` (`read` or `edit`) and `activeTokens` (the ids of the active API tokens of the room, the same tokens as in `GET …/tokens`; an older server leaves it out) are present only when the caller is an API token |
-| `PATCH /rooms/{id}` (added by P4-01) | owner | `{inactivityDays}` (7, 30, 90, 180) → `200` room info |
+| `PATCH /rooms/{id}` | owner | `{inactivityDays}` (7, 30, 90, 180; anything else → `400 bad_request` "inactivityDays must be 7, 30, 90 or 180") → `200` room info. Every open stream gets a `room` message. It is room activity, so the new time counts from now |
 | `DELETE /rooms/{id}` (added by P4-04) | owner | → `204` (burn, §8) |
 | `POST /rooms/{id}/events` | edit | `{id, blob}` → `201 {seq, ts}` (or `200` same if `id` exists) |
 | `POST /rooms/{id}/events/batch` (added by P4-09) | edit | `{events:[{id, blob}]}` (1–500 events, body limit 4 MiB) → `201 {results:[{seq, ts}]}` (one result per event, in order) |
@@ -613,10 +615,11 @@ meantime, the answer ends before that length; the client then reads it again.
   has the day of its last authenticated request and is deleted after 365 days without one. A day is
   written at most once a day; a write that fails is logged and does not fail the request. Expiry runs one
   hour after the start, so that a clock that is wrong at the start can be set right first, and then once
-  a day. An expired record is refused before that too: `404 not_found`, but in that first hour
+  a day, but never while the clock is in doubt (§8). An expired record is refused before that too:
+  `404 not_found`, but while the clock is in doubt
   `503 storage_unavailable` on every route of §6.4 and §6.5, because a browser takes `404` as final. Such a `503`
   also answers the `POST` that would replace the record, and it is charged like a request that succeeds. A new AI
-  connection with the connection id or the token hash of an expired one is `409 conflict` in that hour.
+  connection with the connection id or the token hash of an expired one is `409 conflict` in that time.
   `/mcp` answers `401` for such a connection as always.
 - When the server cannot use `instance.db` (damaged, or written by a newer version), it leaves the file as
   it is and logs why. Every request of §6.4 and §6.5 with a well-formed
@@ -716,8 +719,12 @@ data: {}
   `HEAD` is `405 method_not_allowed`.
 - Keep-alive comment every 25 s. Headers: `Content-Type: text/event-stream`, `Cache-Control:
   no-cache`, `X-Accel-Buffering: no`; flush after each message.
-- On `burned` (added by P4-04; until then no server sends it and clients ignore it) or
-  `404 room_not_found`, the client stops reconnecting and shows the burned/expired page. `401`, `403` and `404` are final only with the server's own error code (`unauthorized`,
+- **Burned** (`event: burned`): the room was deleted (§8). It is the last message; the stream ends after it.
+  Messages that waited for a slow client are dropped for it. A stream that is still sending stored events
+  can end without it.
+- On `burned` or `404 room_not_found`, the client stops reconnecting and shows the burned/expired page.
+  The web app does not read `burned` yet (P4-04): its stream ends, it connects once more after about a
+  second, and the `404` is final. `401`, `403` and `404` are final only with the server's own error code (`unauthorized`,
   `forbidden`, `room_not_found`, §10). Any other body with that status comes from a proxy in front
   of the server, and the client reconnects with backoff.
 - A link reset or a token revoke ends the credential's streams at once, also one that is just being
@@ -725,22 +732,36 @@ data: {}
 - A link reset (§6.1) closes every stream of that link role; its client reconnects, gets `401`,
   stops and shows "This link was replaced". Every other role's streams stay open and get a `room` message.
 - **Room** (`event: room`): what the room info (§6.1) says about the timer and the web apps, sent when a `web`
-  token is created or revoked and after a link reset. The message itself does not name the reset: a page of the
+  token is created or revoked, after a link reset and after a change of the timer. The message itself does not name the reset: a page of the
   owner that shows the links reads their versions again.
 - Reconnect: exponential backoff 1 s → 30 s with jitter, resume with `after=lastSeq`.
 
 ## 8. Timer and burn
 
-The server deletes no room yet: the expiry, the change of `inactivityDays` and the unused room are added by
-P4-01, the burn by P4-04. `GET /rooms/{id}` already gives `expiresAt`, counted with 30 days.
+The server deletes expired rooms by itself. The burn by the owner (`DELETE /rooms/{id}`) is added by P4-04.
 
 - `expiresAt = lastActivityAt + inactivityDays` (default 30; allowed 7, 30, 90, 180).
   `lastActivityAt` changes only on the activities listed in §6 ("Room activity"), written at most
   once per minute per room.
 - **Unused room:** a room counts as unused while `lastSeq ≤ SetupEventCount` — the number of
   events the web app posts when it creates a room (`room.created` and the creator's
-  `member.joined`; Go constant `room.SetupEventCount`). An unused room expires
-  `KANISHED_UNUSED_ROOM_TTL` after its last activity instead of after `inactivityDays`.
+  `member.joined`; Go constant `room.SetupEventCount`, 2). An unused room expires
+  `KANISHED_UNUSED_ROOM_TTL` (24 hours) after its last activity instead of after `inactivityDays`. The
+  server cannot read events, so every further one makes the room a used one, whoever stored it: also the
+  join of a second person or of an agent.
+- **Sweep:** every 10 minutes the server looks at all rooms and deletes those with `expiresAt` at or
+  before now. Right before it deletes one it reads the room's times again, and requests for the room wait
+  from that look on until the room is gone (`404 room_not_found`) or stays. So a room is never deleted after
+  the server answered a room activity (§6) in it with success, and one that a request uses at that moment
+  waits for the next sweep. A file that it cannot read, or that a newer version wrote, is never deleted.
+  Looking at a room changes nothing in its file.
+- **Clock in doubt:** the clock of a machine can be wrong after its start, and it can be set while the
+  server runs. In the first hour after the start, and for one hour after the clock moved by more than a
+  minute against the time that passed, the server deletes nothing for its age: no room, no sealed record
+  (§6.6) and no old `web` token (§9.1). A machine that slept looks the same. So a room lives up to about
+  an hour longer than `expiresAt` says after a start, and else up to about 10 minutes. `lastActivityAt` never
+  goes back: use while the clock is behind it does not count, and one visit while the clock is far ahead keeps
+  the room for that much longer.
 - Burn and expiry use one path: close the room, delete its file (and `-wal`, `-shm`), drop all
   credentials, send `burned` to open streams. Afterwards every request for the room returns
   `404 room_not_found`.
@@ -775,9 +796,9 @@ still know it, only to say what to do instead. Nothing makes one any more.
   revoke them. Tokens have no burn right (OQ-10).
 - **A `web` token ends 90 days after its last use**, or after its creation when it was never used.
   From then on it counts as revoked everywhere: authentication, token list, token limit and
-  `webConnectorActive`. Nothing brings it back; its name is deleted when the next token is created. In the
-  first hour after the server started a new token ends no other one for its age: the clock can be wrong then
-  (§6.6), and the old token works again when it is right.
+  `webConnectorActive`. Nothing brings it back; its name is deleted when the next token is created. While
+  the clock is in doubt (§8), as in the first hour after the start, a new token ends no other one for its age,
+  and the old token works again when it is right.
 - `webConnectorActive` is `true` while the room has at least one active `web` token.
 - `webConnectorSince` stays set after the last `web` token ended (OQ-09). Creating or revoking a
   `web` token sends a `room` message (§7) to the room's open streams.
@@ -1259,7 +1280,7 @@ idempotent: browsers that merge the same lists in any order end with the same on
 | 429 | `rate_limited` | any rate or daily creation limit in DESIGN.md §Limits, new sealed records and new codes (§6.6), too many open streams (§7), or an upload over 8 KiB that finds no free memory, arrives too slowly while others need it, or gives way to an older one. `Retry-After` gives the seconds to wait. `POST /oauth/register` and `POST /oauth/token` have a form of their own (§12) |
 | 507 | `room_full` / `storage_full` | room size or total storage limit |
 | 500 | `internal` | anything else (message never contains details) |
-| 503 | `storage_unavailable` / `web_not_built` | the data folder, or `instance.db` (§6.6), cannot be used, or a sealed record is over its time in the first hour after the start (§6.6) (`POST /oauth/token` has a form of its own, §12) / the web app is missing in this build |
+| 503 | `storage_unavailable` / `web_not_built` | the data folder, or `instance.db` (§6.6), cannot be used, or a sealed record is over its time while the clock is in doubt (§6.6, §8) (`POST /oauth/token` has a form of its own, §12) / the web app is missing in this build |
 
 ## 11. MCP tools
 

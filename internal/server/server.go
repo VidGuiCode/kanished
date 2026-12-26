@@ -47,6 +47,7 @@ type roomWriter interface {
 	CreateRoom(ctx context.Context, roomID string, hashes map[store.Role]string, linkVersion int, now int64) error
 	AppendEvent(ctx context.Context, roomID, eventID string, by store.Credential, blob string, now int64) (seq, ts int64, existed bool, err error)
 	PutSnapshot(ctx context.Context, roomID string, by store.Credential, upToSeq int64, blob string, formatVersion int, now int64) (stored bool, err error)
+	SetInactivity(ctx context.Context, roomID string, by store.Credential, days int, now int64) error
 }
 
 // Server is the HTTP server. Build it with New, get the handler with Handler, run it with Run.
@@ -58,7 +59,12 @@ type Server struct {
 	st             *store.Store
 	writer         roomWriter                                       // st, or a test wrapper
 	instance       *store.Instance                                  // instance.db; nil: it could not be opened (SetInstance)
-	clockDoubt     atomic.Bool                                      // the clock may be wrong: until expireFirst after the start (doubtClock)
+	clockDoubt     atomic.Bool                                      // the clock may be wrong: doubtClock, clock.go
+	clockMu        sync.Mutex                                       // guards clockSeen and steadySince
+	clockSeen      time.Time                                        // the clock at the last look
+	steadySince    time.Time                                        // the start, or when the clock was set last
+	clockStep      func(from, to time.Time) time.Duration           // clockStep; tests set another
+	lifecycle      *room.Lifecycle                                  // the inactivity timer, and the only way to delete a room
 	storage        *storageCache                                    // cached total size of the data folder (P3-15)
 	createMu       sync.Mutex                                       // serialises the limit checks and the creation of rooms and records (P3-15)
 	records        *recordLimits                                    // new sealed records and replaced codes per day
@@ -95,9 +101,9 @@ type Server struct {
 	mcpDone        func(*mcpCall)                                   // nil; tests look at a /mcp call that is over
 	handler        http.Handler
 
-	// When Run trusts the clock and deletes expired records for the first time, and how often then; tests set
-	// shorter values.
-	expireFirst, expireEvery time.Duration
+	// How long the clock has to run steadily before Run trusts it and deletes for the first time what is too
+	// old, and how often it then deletes expired records and expired rooms; tests set shorter values.
+	expireFirst, expireEvery, sweepEvery time.Duration
 }
 
 // New builds the Server and its handler. webFS is the embedded web app (cmd passes web.Dist,
@@ -115,6 +121,8 @@ func New(cfg config.Config, log *slog.Logger, webFS fs.FS, st *store.Store) *Ser
 		keepAlive:      keepAliveInterval,
 		expireFirst:    expireFirst,
 		expireEvery:    expireInterval,
+		sweepEvery:     room.DefaultSweepInterval,
+		clockStep:      clockStep,
 		writeTimeout:   writeTimeout,
 		apiBodies:      newUploads(apiBodyMemory, apiBodyMemoryPerClient),
 		snapshotBodies: newUploads(snapshotBodyMemory, snapshotBodyMemory),
@@ -140,6 +148,7 @@ func New(cfg config.Config, log *slog.Logger, webFS fs.FS, st *store.Store) *Ser
 		st.SetLimits(cfg.MaxRoomSize)
 		st.SetClock(func() time.Time { return s.now() })
 	}
+	s.lifecycle = room.NewLifecycle(st, s.hub, cfg.UnusedRoomTTL, log, func() time.Time { return s.now() })
 	s.daily = limits.NewDailyCounter(cfg.RoomsPerIPPerDay, 24*time.Hour, func() time.Time { return s.now() })
 	s.records = newRecordLimits(func() time.Time { return s.now() })
 	s.rl = &rateLimits{
@@ -160,6 +169,7 @@ func New(cfg config.Config, log *slog.Logger, webFS fs.FS, st *store.Store) *Ser
 	// specific than "GET /" and answers unknown GET API paths with a JSON 404 instead of index.html.
 	mux.HandleFunc("POST /api/v1/rooms", s.handleCreateRoom)
 	mux.HandleFunc("GET /api/v1/rooms/{id}", s.handleRoomInfo)
+	mux.HandleFunc("PATCH /api/v1/rooms/{id}", s.handlePatchRoom)
 	mux.HandleFunc("POST /api/v1/rooms/{id}/events", s.handlePostEvent)
 	mux.HandleFunc("GET /api/v1/rooms/{id}/events", s.handleListEvents)
 	mux.HandleFunc("GET /api/v1/rooms/{id}/snapshot", s.handleGetSnapshot)
@@ -366,13 +376,16 @@ func (s *Server) recover(next http.Handler) http.Handler {
 	})
 }
 
+// newSweeper returns what burns the expired rooms, once the clock can be trusted.
+func (s *Server) newSweeper() *room.Sweeper {
+	return room.NewSweeper(s.lifecycle, s.st, s.sweepEvery, s.clockTrusted, s.log, s.now)
+}
+
 // Run listens on cfg.Addr and serves until ctx is cancelled, then shuts down gracefully with a
 // 10 s timeout. It returns nil on a clean shutdown. Open SSE streams are ended by Shutdown via
 // RegisterOnShutdown(hub.CloseAll), so shutdown does not wait out the timeout on them.
 func (s *Server) Run(ctx context.Context) error {
-	s.doubtClock(true)
-	trust := time.AfterFunc(s.expireFirst, func() { s.doubtClock(false) })
-	defer trust.Stop()
+	s.startClock()
 	srv := &http.Server{
 		Addr:              s.cfg.Addr,
 		Handler:           s.handler,
@@ -407,7 +420,9 @@ func (s *Server) Run(ctx context.Context) error {
 		background.Wait()
 	}()
 	background.Go(func() { s.pruneLimits(backgroundCtx, pruneInterval) })
+	background.Go(func() { s.watchClock(backgroundCtx) })
 	background.Go(func() { s.expireRecords(backgroundCtx) })
+	background.Go(func() { s.newSweeper().Run(backgroundCtx) })
 	select {
 	case err := <-errCh:
 		if errors.Is(err, http.ErrServerClosed) {

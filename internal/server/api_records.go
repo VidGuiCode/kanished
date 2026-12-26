@@ -34,10 +34,10 @@ const (
 	// codesPerAddress is how many codes one address may replace within recordWindow. Every change adds
 	// a retired code, and the server remembers only so many of them for everybody.
 	codesPerAddress = 20
-	// expireFirst is how long after the start the server deletes expired records for the first time: a
-	// clock that is wrong at the start is set right by then, and what is deleted does not come back.
+	// expireFirst is how long after the start, and after a step of the clock, the server deletes nothing for
+	// its age: a clock that is wrong is set right by then, and what is deleted does not come back.
 	expireFirst = time.Hour
-	// expireInterval is how often it does so after that.
+	// expireInterval is how often it deletes expired records after that.
 	expireInterval = 24 * time.Hour
 	// listPiece is the largest part of a person's list that is held while it is sent.
 	listPiece = 64 << 10
@@ -169,19 +169,10 @@ func (s *Server) authenticateRecord(w http.ResponseWriter, r *http.Request, rt r
 }
 
 // tooEarly reports whether err is about a record that is only too old by a clock that may be wrong. A
-// browser that hears "not found" forgets its secret for good, so for that time the answer is 503.
+// browser that hears "not found" forgets its secret for good, so for that time the answer is 503. It looks at
+// the clock itself: watchClock can be up to a minute late.
 func (s *Server) tooEarly(err error) bool {
-	return errors.Is(err, store.ErrRecordExpired) && s.clockDoubt.Load()
-}
-
-// doubtClock says whether the clock may be wrong. While it is in doubt, nothing ends for its age that
-// could not come back (DECISIONS.md D-033).
-func (s *Server) doubtClock(on bool) {
-	s.clockDoubt.Store(on)
-	s.st.DoubtClock(on)
-	if s.instance != nil {
-		s.instance.DoubtClock(on)
-	}
+	return errors.Is(err, store.ErrRecordExpired) && !s.clockTrusted()
 }
 
 // allowRecord charges a request to the budget of its record, which id names, and to that of its
@@ -372,6 +363,7 @@ func (s *Server) createRecord(w http.ResponseWriter, r *http.Request, rt recordR
 		httpx.WriteError(w, http.StatusInsufficientStorage, "storage_full", storageFullMessage)
 		return
 	}
+	s.clockTrusted() // the new record can take the place of an expired one
 	err = s.instance.CreateRecord(r.Context(), rt.kind, authHash, rec, s.nowMillis())
 	if errors.Is(err, store.ErrRecordLimit) {
 		httpx.WriteError(w, http.StatusForbidden, "record_limit_reached",
@@ -648,7 +640,7 @@ func (s *Server) handleReplaceCode(w http.ResponseWriter, r *http.Request) {
 }
 
 // expireRecords deletes expired records after s.expireFirst and then every s.expireEvery until ctx
-// ends.
+// ends. While the clock is in doubt it waits.
 func (s *Server) expireRecords(ctx context.Context) {
 	if s.instance == nil {
 		return
@@ -660,6 +652,10 @@ func (s *Server) expireRecords(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			if left := s.clockDoubtLeft(); left > 0 {
+				t.Reset(left)
+				continue
+			}
 			t.Reset(s.expireEvery)
 			n, err := s.instance.DeleteExpired(ctx, s.nowMillis())
 			if err != nil && ctx.Err() == nil {

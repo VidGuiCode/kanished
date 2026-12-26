@@ -111,6 +111,7 @@ func (st *Store) CreateToken(ctx context.Context, roomID string, by Credential, 
 			continue // a random id clash: one more try with a fresh id
 		}
 		if err == nil {
+			r.noteActivity(now)
 			st.refreshSize(ctx, r, roomID)
 		}
 		return tokenID, err
@@ -238,7 +239,7 @@ func (st *Store) Tokens(ctx context.Context, roomID string) ([]TokenMeta, error)
 // for a new token, until revokedKept other tokens were revoked after it. web_connector_since is not changed
 // (OQ-09). by is the caller's credential, the edit or the owner link. An unknown, revoked or ended
 // token → ErrTokenNotFound.
-func (st *Store) RevokeToken(ctx context.Context, roomID string, by Credential, tokenID string, _ int64) (err error) {
+func (st *Store) RevokeToken(ctx context.Context, roomID string, by Credential, tokenID string, now int64) (err error) {
 	defer func() { err = mapDiskFull(err) }()
 	r, err := st.acquire(ctx, roomID)
 	if err != nil {
@@ -274,6 +275,7 @@ func (st *Store) RevokeToken(ctx context.Context, roomID string, by Credential, 
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit: %w", err)
 	}
+	r.noteActivity(now)
 	st.refreshSize(ctx, r, roomID)
 	return nil
 }
@@ -282,7 +284,7 @@ func (st *Store) RevokeToken(ctx context.Context, roomID string, by Credential, 
 // count from the token's next request, also for one that is already on its way. by is the caller's
 // credential, the owner link. Rights other than read and edit → ErrBadInput; an unknown, revoked or
 // ended token → ErrTokenNotFound; a local token → ErrTokenKind.
-func (st *Store) SetTokenRights(ctx context.Context, roomID string, by Credential, tokenID, rights string) (err error) {
+func (st *Store) SetTokenRights(ctx context.Context, roomID string, by Credential, tokenID, rights string, now int64) (err error) {
 	defer func() { err = mapDiskFull(err) }()
 	role, ok := tokenRoles[rights]
 	if !ok {
@@ -322,6 +324,7 @@ func (st *Store) SetTokenRights(ctx context.Context, roomID string, by Credentia
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit: %w", err)
 	}
+	r.noteActivity(now)
 	st.refreshSize(ctx, r, roomID)
 	return nil
 }

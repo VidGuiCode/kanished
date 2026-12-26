@@ -249,9 +249,7 @@ func (st *Store) Touch(ctx context.Context, roomID string, now int64) error {
 	defer st.release(r)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if now > r.memAct.Load() {
-		r.memAct.Store(now)
-	}
+	r.noteActivity(now)
 	var stored int64
 	if err := r.db.QueryRowContext(ctx, `SELECT last_activity_at FROM room WHERE id = 1`).Scan(&stored); err != nil {
 		return fmt.Errorf("read last_activity_at: %w", err)
@@ -263,6 +261,14 @@ func (st *Store) Touch(ctx context.Context, roomID string, now int64) error {
 		st.refreshSize(ctx, r, roomID)
 	}
 	return nil
+}
+
+// noteActivity keeps the newest activity time in memory. A method whose success counts as room activity
+// (PROTOCOL.md §6) calls it before it lets go of the room: DeleteRoomIf then sees the activity from the
+// moment of the change on, and not only after the Touch that follows.
+func (r *roomDB) noteActivity(now int64) {
+	for old := r.memAct.Load(); now > old && !r.memAct.CompareAndSwap(old, now); old = r.memAct.Load() {
+	}
 }
 
 // flushActivity writes the in-memory activity time to disk when it is newer than the stored
@@ -298,9 +304,56 @@ func (st *Store) DeleteRoom(ctx context.Context, roomID string) error {
 			return ErrRoomNotFound
 		}
 	}
-	delete(st.rooms, roomID)
-	st.deleted[roomID] = r
+	st.markDeletedLocked(roomID, r)
 	st.mu.Unlock()
 	st.finishDelete(roomID, false)
 	return nil
+}
+
+// markDeletedLocked makes the room unknown to every method. r is nil when it is not open. The caller holds
+// st.mu and calls finishDelete after it let the lock go.
+func (st *Store) markDeletedLocked(roomID string, r *roomDB) {
+	delete(st.rooms, roomID)
+	delete(st.unsaved, roomID)
+	st.deleted[roomID] = r
+}
+
+// DeleteRoomIf is DeleteRoom for a room of which over says that its time is over; over gets what RoomTimer
+// returns. From that look until the room is deleted nobody can use it: a request waits, and then the room is
+// gone or stays. So a room is never deleted after somebody got the answer that a change is stored. A room that
+// an operation uses at the moment stays, without a question to over. over must not call the store.
+func (st *Store) DeleteRoomIf(ctx context.Context, roomID string, over func(RoomMeta) bool) (deleted bool, err error) {
+	if !crypto.ValidRoomID(roomID) {
+		return false, ErrRoomNotFound
+	}
+	if err := st.lockRoom(ctx, roomID); err != nil {
+		return false, err
+	}
+	r := st.rooms[roomID]
+	if r != nil && r.refs > 0 {
+		st.mu.Unlock()
+		return false, nil
+	}
+	st.takeOutLocked(roomID)
+	st.mu.Unlock()
+	m, err := st.timerAlone(ctx, roomID, r)
+	deleted = err == nil && over(m)
+
+	st.mu.Lock()
+	if !deleted && r != nil && st.closed { // Close did not see the room
+		st.mu.Unlock()
+		st.closeRoom(idleRoom{roomID, r})
+		return false, err
+	}
+	if deleted {
+		st.markDeletedLocked(roomID, r)
+	} else if r != nil {
+		st.rooms[roomID] = r
+	}
+	st.mu.Unlock()
+	st.doneClosing(roomID)
+	if deleted {
+		st.finishDelete(roomID, false)
+	}
+	return deleted, err
 }

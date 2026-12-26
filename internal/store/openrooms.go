@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -94,8 +95,8 @@ func (st *Store) closeRooms(rooms []idleRoom) {
 	}
 }
 
-// closeRoom first writes the activity that Touch kept only in memory, so the room does not expire
-// early (P2-FIX-07).
+// closeRoom first writes the activity that is only in memory, so the room does not expire early
+// (P2-FIX-07). When that fails, on a full disk for example, the store remembers it.
 func (st *Store) closeRoom(e idleRoom) {
 	defer st.doneClosing(e.id)
 	e.r.mu.Lock()
@@ -104,10 +105,55 @@ func (st *Store) closeRoom(e idleRoom) {
 	defer cancel()
 	if err := e.r.flushActivity(flushCtx); err != nil {
 		st.log.Warn("flush activity", "room", e.id, "err", err)
+		st.mu.Lock()
+		st.unsaved[e.id] = e.r.memAct.Load()
+		st.mu.Unlock()
 	}
 	if err := e.r.db.Close(); err != nil {
 		st.log.Warn("close idle room", "room", e.id, "err", err)
 	}
+}
+
+// saveActivity writes the activity that closeRoom could not write. After an answer that the disk is still full
+// the other rooms wait for the next call. A failure is not logged: closeRoom did that.
+func (st *Store) saveActivity() {
+	st.mu.Lock()
+	ids := slices.Collect(maps.Keys(st.unsaved))
+	st.mu.Unlock()
+	for _, id := range ids {
+		st.mu.Lock()
+		at, unsaved := st.unsaved[id]
+		_, busy := st.closing[id]
+		if !unsaved || busy { // opened or deleted meanwhile, or about to be
+			st.mu.Unlock()
+			continue
+		}
+		st.takeOutLocked(id)
+		st.mu.Unlock()
+		err := mapDiskFull(writeActivity(st.roomPath(id), at))
+		if err == nil {
+			st.mu.Lock()
+			delete(st.unsaved, id)
+			st.mu.Unlock()
+		}
+		st.doneClosing(id)
+		if errors.Is(err, ErrStorageFull) {
+			return
+		}
+	}
+}
+
+// writeActivity writes the last activity of a room that is not open.
+func writeActivity(path string, at int64) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	db, err := openRoomFile(ctx, dsn(path, false))
+	if err != nil {
+		return err
+	}
+	r := &roomDB{db: db}
+	r.noteActivity(at)
+	return errors.Join(r.flushActivity(ctx), db.Close())
 }
 
 // finishDelete ends what DeleteRoom began, when no operation uses the room any more or evenInUse is set:

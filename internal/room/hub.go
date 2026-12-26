@@ -1,6 +1,6 @@
-// Package room holds room lifecycle helpers; in Phase 2 the Hub that fans out live messages to
-// a room's open streams (docs/PROTOCOL.md §7). It knows nothing about events or encryption: data
-// arrives as ready JSON, so this package imports only the standard library.
+// Package room holds the inactivity timer of the rooms, the one way to delete a room (Lifecycle, Sweeper;
+// docs/PROTOCOL.md §8) and the Hub that fans out live messages to a room's open streams (§7). It knows
+// nothing about events or encryption: data arrives as ready JSON.
 package room
 
 import (
@@ -13,7 +13,7 @@ import (
 
 // Message is one Server-Sent Events message for a room (PROTOCOL.md §7).
 type Message struct {
-	Event string // "event" | "presence" | "room" (P3-01; Phase 4 adds "burned")
+	Event string // "event" | "presence" | "room" | "burned"
 	Seq   int64  // the envelope seq when Event == "event"; 0 otherwise
 	Data  []byte // one line of JSON, no newline
 
@@ -26,6 +26,9 @@ type queuedData struct {
 	size int64
 	refs int
 }
+
+// BurnedMessage is the last message of a stream whose room was deleted.
+var BurnedMessage = Message{Event: "burned", Data: []byte("{}")}
 
 // DefaultBuffer is the per-subscriber channel size used by the server (PROTOCOL.md §7: more than
 // 256 queued messages disconnect the client, which reconnects with after=lastSeq).
@@ -55,7 +58,7 @@ type roomLock struct {
 }
 
 // Subscription is one open stream of a room. Its channel is closed exactly once, by whoever
-// removes it from the hub's map while holding h.mu (Unsubscribe, the slow-drop in Publish,
+// removes it from the hub's map while holding h.mu (Unsubscribe, the slow-drop in Publish, Burned,
 // CloseAll); a subscription that was never added (Subscribe after CloseAll) is closed at
 // creation. Readers must treat a closed channel as "stream ended".
 //
@@ -164,12 +167,17 @@ func (h *Hub) removeLocked(s *Subscription) {
 // has taken s out of the map.
 func (h *Hub) endLocked(s *Subscription) {
 	s.ended.Store(true)
+	h.emptyLocked(s)
+	close(s.ch)
+}
+
+// emptyLocked drops the messages that s did not read yet. The caller holds h.mu.
+func (h *Hub) emptyLocked(s *Subscription) {
 	for {
 		select {
 		case m := <-s.ch:
 			h.doneLocked(s, m)
 		default:
-			close(s.ch)
 			return
 		}
 	}
@@ -300,6 +308,20 @@ func (h *Hub) DisconnectActor(roomID, actor string) int {
 		n++
 	}
 	return n
+}
+
+// Burned ends every stream of roomID after the room was deleted: the last message of each is
+// "event: burned" (PROTOCOL.md §7). What it did not read yet is dropped, so there is space for that one.
+func (h *Hub) Burned(roomID string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for s := range h.subs[roomID] {
+		h.emptyLocked(s)
+		s.ch <- BurnedMessage // only the hub sends, under h.mu
+		s.ended.Store(true)
+		close(s.ch)
+	}
+	delete(h.subs, roomID)
 }
 
 // Subscribers returns the number of open subscriptions of roomID.

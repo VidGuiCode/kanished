@@ -377,6 +377,7 @@ func TestRoles(t *testing.T) {
 		{"PUT", "/api/v1/rooms/" + roomID + "/snapshot", func() string {
 			return `{"upToSeq":1,"blob":"` + blob + `"}`
 		}, 403, 204, 204},
+		{"PATCH", "/api/v1/rooms/" + roomID, func() string { return `{"inactivityDays":90}` }, 403, 403, 200},
 	}
 	for _, c := range cases {
 		for role, want := range map[store.Role]int{store.RoleView: c.view, store.RoleEdit: c.edit, store.RoleOwner: c.owner} {
@@ -396,6 +397,7 @@ func TestRoomInfo(t *testing.T) {
 	var buf bytes.Buffer
 	s := newTestServerWithLog(t, &buf)
 	roomID, secrets := newTestRoom(t, s)
+	fillRoom(t, s, roomID, secrets, 3, 100) // a used room
 
 	fake := time.UnixMilli(1_800_000_000_000)
 	s.now = func() time.Time { return fake }
@@ -812,7 +814,6 @@ func TestAPINotFoundIsJSON(t *testing.T) {
 		{"GET", "/api/v1/x"},
 		{"POST", "/api/v1/rooms/" + roomID},
 		{"DELETE", "/api/v1/rooms/" + roomID},
-		{"PATCH", "/api/v1/rooms/" + roomID},
 	} {
 		rec := doReq(t, s, c.method, c.path, nil, bearer(secrets[store.RoleOwner]))
 		ct := rec.Header().Get("Content-Type")
@@ -879,6 +880,7 @@ func TestTouchOnRequest(t *testing.T) {
 func TestRoomInfoCountsItsOwnVisit(t *testing.T) {
 	s, clock := newCapServer(t, 500, config.Default().MaxTotalStorage)
 	roomID, secrets := newTestRoom(t, s)
+	fillRoom(t, s, roomID, secrets, 3, 100)
 	clock.add(29 * 24 * time.Hour)
 	rec := doReq(t, s, "GET", "/api/v1/rooms/"+roomID, nil, bearer(secrets[store.RoleView]))
 	var info roomInfoResponse

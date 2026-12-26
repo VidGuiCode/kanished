@@ -246,7 +246,7 @@ func (s *Server) appendEvent(ctx context.Context, roomID string, cred store.Cred
 	}
 	if used >= s.cfg.MaxTotalStorage {
 		// A retry has no new data, so it gets its answer all the same.
-		seq, ts, existed, err = s.st.EventByID(ctx, roomID, cred, eventID)
+		seq, ts, existed, err = s.st.EventByID(ctx, roomID, cred, eventID, s.nowMillis())
 		if err != nil {
 			return 0, 0, false, err
 		}

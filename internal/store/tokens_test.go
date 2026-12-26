@@ -360,7 +360,7 @@ func TestWritesNeedCurrentCredential(t *testing.T) {
 		_, createErr := st.CreateToken(ctx, testRoomID, by, nt, 20, 3)
 		_, _, _, appendErr := st.AppendEvent(ctx, testRoomID, "FFFFFFFFFFFFFFFFFFFFFA", by, "b", 3)
 		_, _, _, retryErr := st.AppendEvent(ctx, testRoomID, eventID, by, "b", 3)
-		_, _, _, byIDErr := st.EventByID(ctx, testRoomID, by, eventID)
+		_, _, _, byIDErr := st.EventByID(ctx, testRoomID, by, eventID, 1)
 		_, snapshotErr := st.PutSnapshot(ctx, testRoomID, by, 1, "s", 1, 3)
 		for call, err := range map[string]error{
 			"CreateToken": createErr, "AppendEvent": appendErr, "AppendEvent again": retryErr, "EventByID": byIDErr,

@@ -140,6 +140,7 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusInsufficientStorage, "storage_full", storageFullMessage)
 		return
 	}
+	s.clockTrusted() // a new token ends the old web tokens for good
 	tokenID, err := s.st.CreateToken(r.Context(), roomID, cred, store.NewToken{
 		SecretHash:           req.SecretHash,
 		Kind:                 req.Kind,
@@ -245,7 +246,7 @@ func (s *Server) handleTokenRights(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "rights must be read or edit")
 		return
 	}
-	err := s.st.SetTokenRights(r.Context(), roomID, cred, tokenID, req.Rights)
+	err := s.st.SetTokenRights(r.Context(), roomID, cred, tokenID, req.Rights, s.nowMillis())
 	switch {
 	case errors.Is(err, store.ErrTokenNotFound):
 		httpx.WriteError(w, http.StatusNotFound, "not_found", "token not found")
@@ -262,17 +263,17 @@ func (s *Server) handleTokenRights(w http.ResponseWriter, r *http.Request) {
 }
 
 // publishRoomInfo sends the room's timer and web-connector state to its open streams as a "room"
-// message (PROTOCOL.md §7). expiresAt is lastActivityAt + inactivityDays, as in the room info. An
-// error is logged with the room id and sends nothing.
+// message (PROTOCOL.md §7), with the values of the room info. An error is logged with the room id and
+// sends nothing.
 func (s *Server) publishRoomInfo(ctx context.Context, roomID string) {
-	m, err := s.st.Room(ctx, roomID)
+	m, err := s.lifecycle.Meta(ctx, roomID)
 	if err != nil {
 		s.log.Warn("publish room info", "room", roomID, "error", err)
 		return
 	}
 	s.hub.PublishRoom(roomID, room.RoomEvent{
-		ExpiresAt:          m.LastActivityAt + int64(m.InactivityDays)*86_400_000,
-		InactivityDays:     m.InactivityDays,
+		ExpiresAt:          s.lifecycle.ExpiresAt(m),
+		InactivityDays:     room.InactivityDays(m),
 		WebConnectorActive: m.WebConnectorActive,
 		WebConnectorSince:  m.WebConnectorSince,
 	})

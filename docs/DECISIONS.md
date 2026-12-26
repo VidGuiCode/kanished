@@ -445,6 +445,30 @@ compaction to delete old events and reclaim space. New events must fit the room 
   up gets its entry with the next press, so a second Back without any press leaves the page. The sign-in
   page makes none: after "Connect" nothing of it may stay in the history.
 
+### D-039 Nothing is deleted for its age while the clock is in doubt
+- **Date:** 2026-12-26 · **Task:** P4-01 · **Status:** accepted
+- **Decision:** what D-033 says for the first hour after the start holds for expired rooms too, and for an hour after
+  every step of the clock while the server runs. The server compares the clock with the time that passed (Go's
+  monotonic reading) every minute, right before each deletion of a room, and before a request that could end something
+  for its age; a difference of more than a minute is a step (`internal/server/clock.go`). The look at a room's times and
+  its deletion are one step (`Store.DeleteRoomIf`): no request can use the room in between, and one that is in use waits
+  for the next sweep. A room that is not open is read with a read-only connection of its own (`Store.RoomTimer`), never
+  through the open rooms. The last activity of a room never goes back, and what cannot be written of it, on a full disk,
+  stays in memory until it can.
+- **Reason:** a room is deleted for good. A clock that is far ahead for a minute would delete every board on the server.
+  Opening a room the normal way can migrate its file and takes the place of a room that is in use; with 500 rooms every
+  sweep would close all others. SQLite can read a closed room without making a file beside it only when it takes the file
+  as unchangeable, so a room with a `-wal` file, which a killed server leaves, is read the normal way, read-only.
+- **Rejected:** a list of the expiry times in one more file (it can differ from the rooms); a setting for the hour (nobody
+  would know when to change it); to ask a time server (Kanished makes no outgoing connections).
+- **Consequences:** a server that never runs for an hour without a restart or a sleep deletes nothing. A clock that is wrong
+  for longer than an hour is believed. The server cannot tell a clock that was ahead before from one that is behind now,
+  and to take the smaller time could delete a board in use, so a wrong clock has two effects. Use while it is far behind
+  counts late or not at all: once it is set right, a room that was made or used only then counts as unused for that whole
+  time, and is deleted an hour later when it is over its limit and nobody opens it before. And a room that was used while
+  the clock was far ahead lives until its limit after that time, or until its owner burns it. Activity on a full disk is
+  lost when the server ends before there is space again.
+
 ## Workflow
 
 ### D-010 One worktree per task, autonomous merge

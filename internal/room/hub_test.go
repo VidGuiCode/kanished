@@ -413,3 +413,36 @@ func TestHubWithRoomLockPanic(t *testing.T) {
 		t.Errorf("%d room locks are left", len(h.locks))
 	}
 }
+
+// TestHubBurned: every stream of the room gets "burned" as its last message, also one that is far behind, and
+// ends. Other rooms go on, and the room can have streams again (a new one gets 404 before that).
+func TestHubBurned(t *testing.T) {
+	h := NewHub(2)
+	a, b := h.Subscribe("A", "link:edit"), h.Subscribe("A", "link:view")
+	other := h.Subscribe("B", "link:edit")
+	h.Publish("A", msg(1))
+	h.Publish("A", msg(2))
+	b.Done(recv(t, b))
+	h.Burned("A")
+	h.Burned("no such room")
+	for name, s := range map[string]*Subscription{"with a full buffer": a, "with space": b} {
+		if m := recv(t, s); m.Event != "burned" || string(m.Data) != "{}" {
+			t.Errorf("%s: got %+v, want burned", name, m)
+		}
+		if _, ok := <-s.C(); ok || !s.Ended() {
+			t.Errorf("%s: the stream goes on", name)
+		}
+		h.Unsubscribe(s) // as the handler does; nothing closes twice
+	}
+	if n := h.Subscribers("A"); n != 0 {
+		t.Errorf("%d streams left", n)
+	}
+	if h.queued != 0 {
+		t.Errorf("%d bytes of the burned room are still counted", h.queued)
+	}
+	h.Publish("B", msg(3))
+	if m := recv(t, other); m.Seq != 3 {
+		t.Errorf("the other room got %+v", m)
+	}
+	h.Unsubscribe(other)
+}

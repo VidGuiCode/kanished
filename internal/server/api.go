@@ -134,9 +134,9 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, need store
 }
 
 // touch records room activity (PROTOCOL.md §6 "Room activity"); an error is logged with the room
-// id and a fixed text and does not fail the request.
+// id and a fixed text and does not fail the request. A room that is gone meanwhile needs no timer.
 func (s *Server) touch(ctx context.Context, roomID string) {
-	if err := s.st.Touch(ctx, roomID, s.now().UnixMilli()); err != nil {
+	if err := s.lifecycle.Touch(ctx, roomID); err != nil && !errors.Is(err, store.ErrRoomNotFound) {
 		s.log.Warn("touch room", "room", roomID, "error", err)
 	}
 }

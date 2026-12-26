@@ -94,7 +94,7 @@ func TestWebTokenEnds(t *testing.T) {
 			if err := st.RevokeToken(ctx, testRoomID, owner, webID, c.end); !errors.Is(err, ErrTokenNotFound) {
 				t.Errorf("RevokeToken at the end: %v, want ErrTokenNotFound", err)
 			}
-			if err := st.SetTokenRights(ctx, testRoomID, owner, webID, "read"); !errors.Is(err, ErrTokenNotFound) {
+			if err := st.SetTokenRights(ctx, testRoomID, owner, webID, "read", 1); !errors.Is(err, ErrTokenNotFound) {
 				t.Errorf("SetTokenRights at the end: %v, want ErrTokenNotFound", err)
 			}
 			// A use that was on its way does not bring it back.
@@ -145,7 +145,7 @@ func TestSetTokenRights(t *testing.T) {
 		rights string
 		role   Role
 	}{{"edit", RoleEdit}, {"edit", RoleEdit}, {"read", RoleView}} {
-		if err := st.SetTokenRights(ctx, testRoomID, owner, webID, c.rights); err != nil {
+		if err := st.SetTokenRights(ctx, testRoomID, owner, webID, c.rights, 1); err != nil {
 			t.Fatalf("to %s: %v", c.rights, err)
 		}
 		cred, err := st.Authenticate(ctx, testRoomID, webHash)
@@ -181,7 +181,7 @@ func TestSetTokenRights(t *testing.T) {
 		"stale owner":     {testRoomID, Credential{ID: "link:owner", Role: RoleOwner}, webID, "edit", ErrUnauthorized},
 		"unknown room":    {"BBBBBBBBBBBBBBBBBBBBBA", owner, webID, "edit", ErrRoomNotFound},
 	} {
-		if err := st.SetTokenRights(ctx, c.room, c.by, c.id, c.rights); !errors.Is(err, c.want) {
+		if err := st.SetTokenRights(ctx, c.room, c.by, c.id, c.rights, 1); !errors.Is(err, c.want) {
 			t.Errorf("%s: %v, want %v", name, err, c.want)
 		}
 	}
@@ -207,7 +207,7 @@ func TestStoredRoleCounts(t *testing.T) {
 	if err != nil || lowered.Role != RoleEdit {
 		t.Fatalf("Authenticate: %+v, %v", lowered.Role, err)
 	}
-	if err := st.SetTokenRights(ctx, testRoomID, owner, webID, "read"); err != nil {
+	if err := st.SetTokenRights(ctx, testRoomID, owner, webID, "read", 1); err != nil {
 		t.Fatal(err)
 	}
 	// The role in the credential is not believed.
@@ -225,7 +225,7 @@ func TestStoredRoleCounts(t *testing.T) {
 			return err
 		},
 		"EventByID": func(by Credential) error {
-			_, _, _, err := st.EventByID(ctx, testRoomID, by, eventID)
+			_, _, _, err := st.EventByID(ctx, testRoomID, by, eventID, 1)
 			return err
 		},
 		"PutSnapshot": func(by Credential) error {
@@ -244,7 +244,7 @@ func TestStoredRoleCounts(t *testing.T) {
 		"ReplaceLink": func(by Credential) error {
 			return st.ReplaceLink(ctx, testRoomID, by, RoleView, crypto.HashSecret([]byte("next")), 1)
 		},
-		"SetTokenRights": func(by Credential) error { return st.SetTokenRights(ctx, testRoomID, by, webID, "edit") },
+		"SetTokenRights": func(by Credential) error { return st.SetTokenRights(ctx, testRoomID, by, webID, "edit", 1) },
 	}
 	for name, write := range writes {
 		for who, by := range map[string]Credential{"lowered token": lowered, "view link": view, "view link that claims more": claimed} {
@@ -270,7 +270,7 @@ func TestStoredRoleCounts(t *testing.T) {
 		t.Errorf("the view link: %v", err)
 	}
 	// With the right back, the credential from before works again.
-	if err := st.SetTokenRights(ctx, testRoomID, owner, webID, "edit"); err != nil {
+	if err := st.SetTokenRights(ctx, testRoomID, owner, webID, "edit", 1); err != nil {
 		t.Fatal(err)
 	}
 	if err := writes["AppendEvent"](lowered); err != nil {
@@ -310,7 +310,7 @@ func TestRightsRace(t *testing.T) {
 		})
 	}
 	<-first
-	if err := st.SetTokenRights(ctx, testRoomID, owner, webID, "read"); err != nil {
+	if err := st.SetTokenRights(ctx, testRoomID, owner, webID, "read", 1); err != nil {
 		t.Error(err)
 	}
 	before, err := st.Room(ctx, testRoomID)
@@ -422,7 +422,7 @@ func TestRoomOfEarlierVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SetTokenRights(ctx, testRoomID, owner, "web_usedAAA", "read"); err != nil {
+	if err := st.SetTokenRights(ctx, testRoomID, owner, "web_usedAAA", "read", 1); err != nil {
 		t.Errorf("SetTokenRights: %v", err)
 	}
 	if cred, err := st.Authenticate(ctx, testRoomID, hash("web_usedAAA")); err != nil || cred.Role != RoleView {

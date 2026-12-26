@@ -228,6 +228,10 @@ func (fullWriter) PutSnapshot(context.Context, string, store.Credential, int64, 
 	return false, fmt.Errorf("write snapshot: %w", store.ErrStorageFull)
 }
 
+func (fullWriter) SetInactivity(context.Context, string, store.Credential, int, int64) error {
+	return fmt.Errorf("set inactivity days: %w", store.ErrStorageFull)
+}
+
 func TestDiskFullIs507(t *testing.T) {
 	s, _ := newCapServer(t, 500, config.Default().MaxTotalStorage)
 	roomID, secrets := newTestRoom(t, s)

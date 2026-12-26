@@ -517,7 +517,7 @@ func TestWebRoomRefusedWrites(t *testing.T) {
 		{"rights lowered", func(b *webBoard) { owner(b, "PATCH", []byte(`{"rights":"read"}`)) }, errReadOnlyNow, ""},
 		{"token revoked", func(b *webBoard) { owner(b, "DELETE", nil) }, mcp.ErrTokenInvalid, ""},
 		{"room gone", func(b *webBoard) {
-			if err := s.st.DeleteRoom(t.Context(), b.entry.RoomID); err != nil {
+			if err := s.lifecycle.Burn(t.Context(), b.entry.RoomID); err != nil {
 				t.Fatal(err)
 			}
 		}, mcp.ErrRoomNotFound, ""},
@@ -803,7 +803,7 @@ func TestToolCallsGiveBackPlaces(t *testing.T) {
 		t.Errorf("get_board with a wrong key: %v %q", failed, text)
 	}
 	b.entry.Key = right
-	if err := s.st.DeleteRoom(t.Context(), b.entry.RoomID); err != nil {
+	if err := s.lifecycle.Burn(t.Context(), b.entry.RoomID); err != nil {
 		t.Fatal(err)
 	}
 	for _, word := range []string{webName, "Card 1", "hello", crypto.B64U(right[:]), crypto.B64U(b.entry.Secret)} {
