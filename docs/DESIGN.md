@@ -271,8 +271,8 @@ size of their answers (DECISIONS.md D-030).
 
 ## Security & deployment
 
-- **One static Go binary** in a `scratch`/distroless image (target: under 20 MB). No shell, no
-  package manager, no runtime dependencies.
+- **One static Go binary** in a `scratch`/distroless image (target: under 20 MB), with the list of
+  certificate authorities for the bridge. No shell, no package manager, no runtime dependencies.
 - Runs as a non-root user, read-only root filesystem, one port (`8080`), one data volume
   (`/data`), a `/healthz` endpoint.
 - **TLS at the reverse proxy** (Caddy, Traefik, nginx). The app speaks plain HTTP inside the

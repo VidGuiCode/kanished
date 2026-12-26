@@ -1,0 +1,7 @@
+# Kanished behind Caddy. The domain comes from KANISHED_SITE; without it, write yours over the example.
+{$KANISHED_SITE:board.example.com} {
+	# Caddy on the host, not in a container: 127.0.0.1:8080
+	reverse_proxy kanished:8080 {
+		flush_interval -1 # Server-Sent Events
+	}
+}

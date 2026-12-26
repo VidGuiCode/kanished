@@ -1,0 +1,103 @@
+# Kanished with Traefik, which gets the certificate by itself (README.md "Deploy on a VPS").
+# Needs your domain, and an e-mail address for Let's Encrypt, in the file .env:
+#   KANISHED_HOST=board.example.com
+#   KANISHED_ACME_EMAIL=you@example.com
+name: kanished
+
+services:
+  kanished:
+    image: ${KANISHED_IMAGE:-ghcr.io/vidguicode/kanished:latest}
+    restart: unless-stopped
+    labels:
+      - traefik.enable=true
+      - "traefik.http.routers.kanished.rule=Host(`${KANISHED_HOST:?write your domain into the file .env, for example KANISHED_HOST=board.example.com}`)"
+      - traefik.http.routers.kanished.entrypoints=websecure
+      - traefik.http.routers.kanished.tls.certresolver=le
+      - traefik.http.services.kanished.loadbalancer.server.port=8080
+      # http:// goes to https://
+      - "traefik.http.routers.kanished-http.rule=Host(`${KANISHED_HOST}`)"
+      - traefik.http.routers.kanished-http.entrypoints=web
+      - traefik.http.routers.kanished-http.middlewares=kanished-https
+      - traefik.http.middlewares.kanished-https.redirectscheme.scheme=https
+      - traefik.http.middlewares.kanished-https.redirectscheme.permanent=true
+    volumes:
+      - kanished-data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=16m"]
+    environment:
+      # The only addresses that may say who a visitor is. This is the network at the end of this file, and
+      # every proxy that README.md describes comes from it: do not change it.
+      KANISHED_TRUSTED_PROXIES: "172.30.89.0/24"
+      # The address people open. Web AI apps such as claude.ai sign in there.
+      #KANISHED_PUBLIC_URL: "https://board.example.com"
+      # Go frees memory before the limit below is reached: half of it. Raise both together.
+      GOMEMLIMIT: 64MiB
+      # Every other setting with its default. README.md "Configuration" says what each one does.
+      #KANISHED_CREATE_PASSWORD: ""
+      #KANISHED_METRICS_ADDR: ""      # ":9090" turns the metrics on; never publish that port
+      #KANISHED_LOG_LEVEL: info
+      #KANISHED_MAX_ROOMS: "500"
+      #KANISHED_ROOMS_PER_IP_PER_DAY: "10"
+      #KANISHED_MAX_ROOM_SIZE: 50MB
+      #KANISHED_MAX_TOTAL_STORAGE: 5GB
+      #KANISHED_MAX_CARDS_PER_ROOM: "1000"
+      #KANISHED_MAX_COLUMNS_PER_BOARD: "20"
+      #KANISHED_MAX_TOKENS_PER_ROOM: "20"
+      #KANISHED_MAX_RECORDS: "1000"
+      #KANISHED_UNUSED_ROOM_TTL: 24h
+      #KANISHED_RATE_LIMIT: 60/min
+      #KANISHED_RATE_LIMIT_LINK: 600/min
+      #KANISHED_RATE_LIMIT_ADDRESS: 600/min
+      #KANISHED_RATE_LIMIT_PRESENCE: 120/min
+      #KANISHED_RATE_LIMIT_TOKEN: 300/min
+      #KANISHED_ADDR: ":8080"         # inside the container; the proxy expects this port
+      #KANISHED_DATA_DIR: /data       # inside the container; the volume is mounted there
+    networks: [kanished]
+    deploy:
+      resources:
+        limits:
+          memory: 128m
+    logging: &logging
+      # Without this Docker keeps every line for ever.
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  traefik:
+    image: traefik:v3.8.3
+    restart: unless-stopped
+    command:
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false
+      - --providers.docker.network=kanished
+      - --entrypoints.web.address=:80
+      - --entrypoints.websecure.address=:443
+      - --certificatesresolvers.le.acme.tlschallenge=true
+      - --certificatesresolvers.le.acme.storage=/letsencrypt/acme.json
+      - "--certificatesresolvers.le.acme.email=${KANISHED_ACME_EMAIL:?write your e-mail address into the file .env, for example KANISHED_ACME_EMAIL=you@example.com}"
+    ports:
+      # IPv4 only: Docker hides who a visitor is when they come over IPv6, and all of them would share one limit.
+      - "0.0.0.0:80:80"
+      - "0.0.0.0:443:443"
+    volumes:
+      # Traefik reads the labels above from here. Whoever controls this container controls Docker, also with ":ro".
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - traefik-certificates:/letsencrypt
+    networks: [kanished]
+    logging: *logging
+
+networks:
+  kanished:
+    name: kanished
+    ipam:
+      config:
+        - subnet: 172.30.89.0/24
+          gateway: 172.30.89.1
+
+volumes:
+  kanished-data:
+    name: kanished-data
+  traefik-certificates:

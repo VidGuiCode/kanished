@@ -203,6 +203,25 @@ compaction to delete old events and reclaim space. New events must fit the room 
 - **Consequences:** Since P3-08a OAuth and metadata have a loose address budget of their own instead of
   the strict one (D-017). Since P3-08b the consent page and `/oauth/token` are exceptions (D-020).
 
+### D-024 Examples for operators in `deploy/`
+- **Date:** 2026-12-26 · **Task:** P5-04 · **Status:** accepted
+- **Decision:**
+  - images: `caddy:2.11.9`, `traefik:v3.8.3`, `nginx:1.30.9-alpine`, and `busybox:1.38.0` for backups. They are not part of
+    Kanished; operators update them;
+  - one network with a fixed range, `172.30.89.0/24`, and `KANISHED_TRUSTED_PROXIES` set to it in every file. A proxy in
+    the network has an address of the range, and a proxy on the host comes from its gateway, `172.30.89.1`;
+  - the examples with a proxy publish 80 and 443 on `0.0.0.0` only, and the README asks for no `AAAA` record;
+  - the project, the network and the volume have fixed names (`kanished`, `kanished-data`);
+  - the nginx in a container looks the address of Kanished up again every 5 seconds, and nginx passes on `$http_host`.
+- **Reason:** with a wrong `KANISHED_TRUSTED_PROXIES` all visitors share one limit, so nobody should have to find the value.
+  Docker forwards IPv6 to a network without IPv6 through a program of its own, and then every IPv6 visitor has the address of the
+  gateway: they share one limit, and the server sees nothing wrong. Without a fixed name the volume is called after the
+  folder, and the backup command of the README would save a new, empty one. nginx otherwise keeps the address it
+  found at its start, and an update can change it. `$host` has no port, so without `KANISHED_PUBLIC_URL` an AI app
+  would be sent to the wrong address on another port than 443.
+- **Consequences:** visitors who have only IPv6 need a proxy on the host. `scripts/test-proxies.sh` runs the examples in Docker
+  and checks them; `internal/config/deploy_test.go` keeps them, the README and the defaults in step.
+
 ### D-026 Event data decoded with encoding/json/v2
 - **Date:** 2026-12-03 · **Task:** P2-FIX-01 · **Status:** accepted
 - **Decision:** Go decodes event payload data with the standard library `encoding/json/v2`

@@ -327,6 +327,10 @@ adds one line here with the task ID, in the right group. Delete lines that are n
   the executable alone can both miss an oversized local image. Recheck after Go upgrades
   and test both `serve` and `mcp` in the image. Only the Docker build disables standard
   library inlining to save space, so normal Go tests use different compiler flags (P2-FIX-46).
+- The image is `scratch`: a file that Go reads from the system is there only when the Dockerfile copies it. The bridge
+  needs the certificate list for `https://` servers (P5-04).
+- In a compose file a setting that is turned off is `#NAME: value`, without a space after the `#`. With a space, taking
+  away the `#` leaves it one column too far to the right, and Compose cannot read the file (P5-04).
 
 ## Changelog
 

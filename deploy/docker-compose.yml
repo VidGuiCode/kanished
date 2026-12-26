@@ -1,0 +1,70 @@
+# Kanished for a reverse proxy that you already have (README.md "Deploy on a VPS").
+# A proxy on this host sends to 127.0.0.1:8080. A proxy in a container joins the network "kanished" and sends to
+# kanished:8080. Both come from the addresses of that network, so KANISHED_TRUSTED_PROXIES is right for both.
+name: kanished
+
+services:
+  kanished:
+    image: ${KANISHED_IMAGE:-ghcr.io/vidguicode/kanished:latest}
+    restart: unless-stopped
+    ports:
+      # Keep the 127.0.0.1: without it everybody can go around the proxy, without https.
+      # Remove these lines when the proxy runs in a container.
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - kanished-data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=16m"]
+    environment:
+      # The only addresses that may say who a visitor is. This is the network at the end of this file, and
+      # every proxy that README.md describes comes from it: do not change it.
+      KANISHED_TRUSTED_PROXIES: "172.30.89.0/24"
+      # The address people open. Web AI apps such as claude.ai sign in there.
+      #KANISHED_PUBLIC_URL: "https://board.example.com"
+      # Go frees memory before the limit below is reached: half of it. Raise both together.
+      GOMEMLIMIT: 64MiB
+      # Every other setting with its default. README.md "Configuration" says what each one does.
+      #KANISHED_CREATE_PASSWORD: ""
+      #KANISHED_METRICS_ADDR: ""      # ":9090" turns the metrics on; never publish that port
+      #KANISHED_LOG_LEVEL: info
+      #KANISHED_MAX_ROOMS: "500"
+      #KANISHED_ROOMS_PER_IP_PER_DAY: "10"
+      #KANISHED_MAX_ROOM_SIZE: 50MB
+      #KANISHED_MAX_TOTAL_STORAGE: 5GB
+      #KANISHED_MAX_CARDS_PER_ROOM: "1000"
+      #KANISHED_MAX_COLUMNS_PER_BOARD: "20"
+      #KANISHED_MAX_TOKENS_PER_ROOM: "20"
+      #KANISHED_MAX_RECORDS: "1000"
+      #KANISHED_UNUSED_ROOM_TTL: 24h
+      #KANISHED_RATE_LIMIT: 60/min
+      #KANISHED_RATE_LIMIT_LINK: 600/min
+      #KANISHED_RATE_LIMIT_ADDRESS: 600/min
+      #KANISHED_RATE_LIMIT_PRESENCE: 120/min
+      #KANISHED_RATE_LIMIT_TOKEN: 300/min
+      #KANISHED_ADDR: ":8080"         # inside the container; the proxy expects this port
+      #KANISHED_DATA_DIR: /data       # inside the container; the volume is mounted there
+    networks: [kanished]
+    deploy:
+      resources:
+        limits:
+          memory: 128m
+    logging: &logging
+      # Without this Docker keeps every line for ever.
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+networks:
+  kanished:
+    name: kanished
+    ipam:
+      config:
+        - subnet: 172.30.89.0/24
+          gateway: 172.30.89.1
+
+volumes:
+  kanished-data:
+    name: kanished-data

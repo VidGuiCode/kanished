@@ -257,7 +257,7 @@ Checked on 2026-12-26. The tests are in `internal/server` unless a file is named
 | H17 | AI apps that register | At most 5 return addresses with 2 000 characters together, https or an app on the person's own device. The server stores nothing | `TestOAuthRegisterCaps`, `TestRegisterRateLimited`, `TestRegisterStoresNothing` |
 | H18 | Methods | 405 for a method that an address does not take. No answer allows other websites to read it (CORS) | `TestMethodNotAllowed`, `TestMCPMethods`, `TestOAuthOtherAddresses`, `TestStreamHead` |
 | H19 | Connections to the outside | The server makes none. Only the bridge, the load test and the health check of the container connect to a server | `scripts/check.sh` "rules" |
-| H20 | Container | Nothing in the image but the program and an empty data folder: no shell. No root, read-only, no extra rights. Checked in the files, not in a running container | `TestDeploymentFiles` in `internal/config` |
+| H20 | Container | Nothing in the image but the program, the list of certificate authorities and an empty data folder: no shell. No root, read-only, no extra rights. Checked in the files, not in a running container | `TestDeploymentFiles` in `internal/config` |
 | H21 | Dependencies | All licences in the program fit MIT, and the web app has no dependencies: [list](#dependencies) | govulncheck in `scripts/check.sh` |
 | H22 | Random numbers | Only from the system's secure source, in Go and in the browser. The load test is the one exception | `scripts/check.sh` "rules" |
 | H23 | Text that becomes code | The web app never builds a page from text (`innerHTML` and the like) | `scripts/check.sh` "rules", ESLint |

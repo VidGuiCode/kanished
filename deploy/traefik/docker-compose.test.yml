@@ -1,0 +1,11 @@
+# Local test only (scripts/test-proxies.sh). Not for production.
+# Traefik also answers http://localhost on its entrypoint "web", and asks nobody for a certificate.
+services:
+  kanished:
+    labels:
+      - traefik.http.routers.kanished-local.rule=Host(`localhost`)
+      - traefik.http.routers.kanished-local.entrypoints=web
+      - traefik.http.routers.kanished.tls.certresolver=
+  traefik:
+    ports: !override
+      - "127.0.0.1:8081:80"

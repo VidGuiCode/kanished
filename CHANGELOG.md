@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
+- Operator guide in the README and tested reverse-proxy examples for Caddy, Traefik and nginx (P5-04)
 - Security model and vulnerability reporting policy: what the server and its operator can and cannot see, the limits, the hardening results and the dependencies with their licences (P5-02b)
 - Release workflow: multi-arch image on ghcr.io, `kanished` binaries for Windows, macOS and Linux with checksums, release notes from the changelog (P5-05)
 - Load test tool `kanished-load`: it measures the speed of `/mcp` and of the local bridge, and how fast a change reaches the open boards of others (docs/TESTING.md §6.1) (P5-01).
@@ -256,6 +257,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The join page is one calm column that says what Kanished is, your last name in this browser is filled in there and on the start page, and a board that opens slowly says so in the middle of the window (P3-FIX-11).
 
 ### Fixed
+- The bridge in the Docker image (`docker run … kanished mcp`) reaches a server on https: the image now has the list of certificate authorities (P5-04)
 - The move to a fresh room never deletes a new room in which somebody works already. When the old room or the new one is burned by somebody else meanwhile, it never ends without the newest changes: the page finishes the copy or makes another one, also after a lost connection (P4-09c).
 - “Cancel” and “Done” of the forms for a new card and a new column give the keyboard focus back to the button that opened them (P2-FIX-04b).
 - The move takes over a timer that changes meanwhile, keeps the colours of the columns, copies comments that begin with very many spaces, and says how it ended also when you left the board (P4-09c).

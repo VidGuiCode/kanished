@@ -35,6 +35,8 @@ owner tests behaviour only and does not review code. Commands:
 
 - Local: `docker compose up -d --build`, http://localhost:8080.
 - VPS (from Phase 1): the image built from `main`, behind the owner's reverse proxy and domain.
+- Reverse-proxy examples (`deploy/`): `docker build -t kanished:dev .`, then `bash scripts/test-proxies.sh`. It
+  prints `ok` for Caddy, Traefik and nginx, and `warning found, ok` for nginx without the trusted address. Not part of `verify.sh`.
 - Browsers: a desktop browser and a phone browser. AI clients (Phase 3): Claude Code, claude.ai Connectors.
 
 ## 3. Prerequisites (owner)
@@ -511,7 +513,7 @@ OWNER box.
 - [ ] 10. Burn a room with the owner link. → All its links and tokens say the room no longer
       exists; open tabs switch to that page.
 - [ ] 11. On the VPS, search the data volume for a card title you just typed in a room that is
-      not open to a web AI app: `docker run --rm -v kanished_kanished-data:/data busybox grep -r "<title>" /data`
+      not open to a web AI app: `docker run --rm -v kanished-data:/data busybox grep -r "<title>" /data`
       (volume name from `docker volume ls`). → No match.
 - [ ] 12. Open docs/TESTING.md §6 on GitHub. → Every PRD success criterion has a measured value
       and ✓; any ✗ has a reason you accept.

@@ -21,38 +21,38 @@ services:
       # Behind a reverse proxy set this, or all visitors share one address and its limits: one
       # person can then use up the rate limits and the daily new rooms of everybody. It is the
       # address the proxy's requests come from: for a proxy on this host the gateway of the
-      # network below, for a proxy in Docker its container network. See README.md "Quickstart".
-      # KANISHED_TRUSTED_PROXIES: 172.30.80.1     # comma-separated CIDRs/IPs allowed to send X-Forwarded-For
+      # network below, for a proxy in Docker its container network. The files in deploy/, for a server, have it set.
+      #KANISHED_TRUSTED_PROXIES: 172.30.80.1     # comma-separated CIDRs/IPs allowed to send X-Forwarded-For
       # The address people open in the browser. Set it behind a reverse proxy: web AI apps are told to
       # sign in at this address, and without it the server has to guess it from each request.
-      # KANISHED_PUBLIC_URL: https://board.example.com
+      #KANISHED_PUBLIC_URL: https://board.example.com
       # Counters for Prometheus, off by default: rooms, storage, requests, never content or addresses.
       # This port has no password: never publish it to the internet. Containers of the same network reach
       # ":9090". For a program on this host also add "127.0.0.1:9090:9090" to the ports above.
-      # KANISHED_METRICS_ADDR: ":9090"
+      #KANISHED_METRICS_ADDR: ":9090"
       # Every setting with its default — see docs/DESIGN.md "Limits & anti-spam".
-      # KANISHED_ADDR: ":8080"
-      # KANISHED_DATA_DIR: /data
-      # KANISHED_MAX_ROOMS: "500"
-      # KANISHED_ROOMS_PER_IP_PER_DAY: "10"
+      #KANISHED_ADDR: ":8080"
+      #KANISHED_DATA_DIR: /data
+      #KANISHED_MAX_ROOMS: "500"
+      #KANISHED_ROOMS_PER_IP_PER_DAY: "10"
       # counted in memory; resets when the container restarts
-      # KANISHED_MAX_ROOM_SIZE: 50MB
-      # KANISHED_MAX_TOTAL_STORAGE: 5GB
-      # KANISHED_MAX_CARDS_PER_ROOM: "1000"
-      # KANISHED_MAX_COLUMNS_PER_BOARD: "20"
-      # KANISHED_MAX_TOKENS_PER_ROOM: "20"
-      # KANISHED_MAX_RECORDS: "1000"
+      #KANISHED_MAX_ROOM_SIZE: 50MB
+      #KANISHED_MAX_TOTAL_STORAGE: 5GB
+      #KANISHED_MAX_CARDS_PER_ROOM: "1000"
+      #KANISHED_MAX_COLUMNS_PER_BOARD: "20"
+      #KANISHED_MAX_TOKENS_PER_ROOM: "20"
+      #KANISHED_MAX_RECORDS: "1000"
       # most AI connections, and most personal lists of boards, on this server
-      # KANISHED_UNUSED_ROOM_TTL: 24h
+      #KANISHED_UNUSED_ROOM_TTL: 24h
       # deletes rooms that were created and never used, this long after they were last opened
-      # KANISHED_RATE_LIMIT: 60/min
+      #KANISHED_RATE_LIMIT: 60/min
       # strict per-address budget: room creation, failed logins, the sign-in page for AI apps
-      # KANISHED_RATE_LIMIT_TOKEN: 300/min
-      # KANISHED_RATE_LIMIT_LINK: 600/min
-      # KANISHED_RATE_LIMIT_ADDRESS: 600/min
+      #KANISHED_RATE_LIMIT_TOKEN: 300/min
+      #KANISHED_RATE_LIMIT_LINK: 600/min
+      #KANISHED_RATE_LIMIT_ADDRESS: 600/min
       # wide per-address budget: all use of links; the same again for AI apps that register to sign in
-      # KANISHED_RATE_LIMIT_PRESENCE: 120/min
-      # KANISHED_CREATE_PASSWORD: ""     # optional room-creation password (any letters, at most 256 bytes); never logged; joining rooms stays link-only; use a long password
+      #KANISHED_RATE_LIMIT_PRESENCE: 120/min
+      #KANISHED_CREATE_PASSWORD: ""     # optional room-creation password (any letters, at most 256 bytes); never logged; joining rooms stays link-only; use a long password
     deploy:
       resources:
         limits:
@@ -66,12 +66,12 @@ services:
 
 # Optional: a fixed network, so the gateway address above never changes. Pick a free subnet, then
 # run "docker compose down" once before "up".
-# networks:
-#   default:
-#     ipam:
-#       config:
-#         - subnet: 172.30.80.0/24
-#           gateway: 172.30.80.1
+#networks:
+#  default:
+#    ipam:
+#      config:
+#        - subnet: 172.30.80.0/24
+#          gateway: 172.30.80.1
 
 volumes:
   kanished-data:
