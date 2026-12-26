@@ -420,7 +420,7 @@ For items 9–14, restart the container with the small limits shown, then put th
       `KANISHED_UNUSED_ROOM_TTL=5m` and wait 75 minutes without a restart (the server deletes nothing in
       its first hour). → Opening that room's link shows "This
       room no longer exists".
-- [ ] 5. In any room, as the view link, click "Export" → "Download both". → Two files are saved.
+- [ ] 5. In any room, as the view link, open "Export…" in the Room menu → "Download Markdown", then "Download JSON". → Each press saves one file.
       The `.md` file shows every column, every card with its description, checklist, links,
       comments and history summary. The `.json` file starts with `"kanished": 1`.
 - [ ] 6. As owner, "Burn room…" → "Export first" → save → close → type the room name with a

@@ -1118,6 +1118,12 @@ form input {
   width: 100%;
 }
 
+.export-actions {
+  display: grid;
+  gap: 0.5rem;
+  margin-top: 1rem;
+}
+
 /* Between the one code for all boards and the key of this one. */
 .owner-key-or {
   margin: 1.25rem 0 0;
@@ -1127,6 +1133,7 @@ form input {
 }
 
 .share-actions .icon,
+.export-actions .icon,
 .token-copy .icon {
   margin-right: 0.375rem;
   vertical-align: -1px;

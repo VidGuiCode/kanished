@@ -796,7 +796,7 @@ describe("renderBoard header + device record (P2-04)", () => {
     renderBoard(root, makeFakeSession(makeState(), "edit"));
     expect(root.querySelector(".key-chip")).toBeNull();
     // Rename room and Save owner key are the owner's: an edit link's menu has neither.
-    expect(roomMenuLabels(root)).toEqual(["People", "Labels", "Archived", "API tokens"]);
+    expect(roomMenuLabels(root)).toEqual(["People", "Labels", "Archived", "API tokens", "Export…"]);
   });
 
   describe("with a personal code (P3-21)", () => {
@@ -3098,13 +3098,13 @@ describe("renderBoard: the API tokens page (P3-02)", () => {
 
   it("the Room menu has “API tokens” after the board's own panels; Share stays in the bar (P2-FIX-39)", () => {
     const { root } = mountBoard("edit");
-    expect(roomMenuLabels(root)).toEqual(["People", "Labels", "Archived", "API tokens"]);
+    expect(roomMenuLabels(root)).toEqual(["People", "Labels", "Archived", "API tokens", "Export…"]);
     expect(root.querySelector(".board-header-right .share-button")?.textContent).toBe("Share");
   });
 
   it("a view link has no “API tokens” item", () => {
     const { root } = mountBoard("view");
-    expect(roomMenuLabels(root)).toEqual(["People", "Labels", "Archived"]);
+    expect(roomMenuLabels(root)).toEqual(["People", "Labels", "Archived", "Export…"]);
     expect(root.querySelector(".tokens-page")).toBeNull();
   });
 

@@ -284,6 +284,7 @@ test.describe("phone touch layout (P2-19b)", () => {
       "Rename room",
       "Save owner key",
       "Keep this room…",
+      "Export…",
     ]);
     await expect(sheet).toHaveAttribute("aria-label", "Room");
     expect(await measure()).toEqual([]);
@@ -722,7 +723,7 @@ test.describe("phone layout polish (P2-FIX-24)", () => {
       expect(Math.abs(box.x - name.x)).toBeLessThan(2);
       expect(await viewer.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
       // Its menu has no editing item, and no column menu stands beside the tabs.
-      expect(await roomMenuLabels(viewer)).toEqual(["People", "Labels", "Archived", "Filters", "Sort"]);
+      expect(await roomMenuLabels(viewer)).toEqual(["People", "Labels", "Archived", "Filters", "Sort", "Export…"]);
       await expect(viewer.locator(".column-tabs-menu")).toHaveCount(0);
     } finally {
       await ctx.close();
@@ -942,8 +943,8 @@ test.describe("the same rules everywhere (P2-FIX-28)", () => {
       await expect(page.locator(p.panel)).toHaveCount(0);
     }
     // No panel was left out of the loop: the menu has these four, API tokens, which is a page
-    // (P3-02), Filters and Sort, which are sheets, and Rename room, Save owner key and Keep this
-    // room…, which are dialogs.
+    // (P3-02), Filters and Sort, which are sheets, and Rename room, Save owner key, Keep this
+    // room… and Export…, which are dialogs.
     expect(await roomMenuLabels(page)).toEqual([
       "People",
       "Labels",
@@ -955,6 +956,7 @@ test.describe("the same rules everywhere (P2-FIX-28)", () => {
       "Rename room",
       "Save owner key",
       "Keep this room…",
+      "Export…",
     ]);
 
     const title = `Sheet ${mark()}`;

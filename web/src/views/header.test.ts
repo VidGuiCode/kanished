@@ -43,6 +43,8 @@ function actionsFor(role: "owner" | "edit" | "view") {
       filter.sort = sort;
     }),
     keyOpen: vi.fn(),
+    keep: vi.fn(),
+    export: vi.fn(),
     keyDismiss: vi.fn(() => {
       key.off = true;
     }),
@@ -54,6 +56,8 @@ function actionsFor(role: "owner" | "edit" | "view") {
     activity: role === "owner" ? spies.activity : undefined,
     tokens: role === "view" ? undefined : spies.tokens,
     tokensOpen: () => page.tokensOpen,
+    export: spies.export,
+    keep: role === "owner" ? spies.keep : undefined,
     filters: { open: spies.filtersOpen, count: () => filter.count, sort: () => filter.sort, setSort: spies.setSort },
     ownerKey:
       role === "owner"
@@ -325,7 +329,7 @@ describe("the Room menu (P2-FIX-39)", () => {
     expect(menu.classList.contains("room-menu")).toBe(true);
     expect(menu.classList.contains("menu-sheet")).toBe(false);
     // Filters and Sort are in the filter row on the desktop layout, not here.
-    expect(menuLabels()).toEqual(["People", "Labels", "Archived", "Activity", "API tokens", "Rename room", "Save owner key"]);
+    expect(menuLabels()).toEqual(["People", "Labels", "Archived", "Activity", "API tokens", "Rename room", "Save owner key", "Keep this room…", "Export…"]);
     // One line, before the owner's own items.
     const lines = Array.from(menu.querySelectorAll(".menu-separator"));
     expect(lines.map((el) => el.nextElementSibling?.classList.contains("menu-rename"))).toEqual([true]);
@@ -339,13 +343,14 @@ describe("the Room menu (P2-FIX-39)", () => {
 
     const edit = mount("edit");
     q(edit.root, ".room-menu-button").click();
-    expect(menuLabels()).toEqual(["People", "Labels", "Archived", "API tokens"]);
-    expect(document.querySelector(".menu .menu-separator")).toBeNull();
+    expect(menuLabels()).toEqual(["People", "Labels", "Archived", "API tokens", "Export…"]);
+    // The export is about the whole room too, so the line stands before it.
+    expect(Array.from(document.querySelectorAll(".menu .menu-separator")).map((el) => el.nextElementSibling?.classList.contains("menu-export"))).toEqual([true]);
     cleanup();
 
     const view = mount("view");
     q(view.root, ".room-menu-button").click();
-    expect(menuLabels()).toEqual(["People", "Labels", "Archived"]);
+    expect(menuLabels()).toEqual(["People", "Labels", "Archived", "Export…"]);
   });
 
   it("each item calls its action once and closes the menu", () => {
@@ -358,6 +363,8 @@ describe("the Room menu (P2-FIX-39)", () => {
       ["menu-activity", m.spies.activity],
       ["menu-tokens", m.spies.tokens],
       ["menu-owner-key", m.spies.keyOpen],
+      ["menu-keep", m.spies.keep],
+      ["menu-export", m.spies.export],
     ];
     for (const [cls, spy] of cases) {
       button.click();
@@ -383,11 +390,11 @@ describe("the Room menu (P2-FIX-39)", () => {
     expect(document.activeElement).toBe(menuItem("menu-labels"));
     key("ArrowUp");
     key("ArrowUp"); // from the first item to the last
-    expect(document.activeElement).toBe(menuItem("menu-owner-key"));
+    expect(document.activeElement).toBe(menuItem("menu-export"));
     key("Home");
     expect(document.activeElement).toBe(menuItem("menu-people"));
     key("End");
-    expect(document.activeElement).toBe(menuItem("menu-owner-key"));
+    expect(document.activeElement).toBe(menuItem("menu-export"));
     key("Escape");
     expect(document.querySelector(".menu")).toBeNull();
     expect(document.activeElement).toBe(button);
@@ -533,7 +540,7 @@ describe("the owner-key chip (FR-ROOM-03, OQ-34)", () => {
     const m = mount("owner", device(), { actions: (a) => ({ ...a, ownerKey: undefined }) });
     expect(m.root.querySelector(".key-chip")).toBeNull();
     q(m.root, ".room-menu-button").click();
-    expect(menuLabels()).toEqual(["People", "Labels", "Archived", "Activity", "API tokens", "Rename room"]);
+    expect(menuLabels()).toEqual(["People", "Labels", "Archived", "Activity", "API tokens", "Rename room", "Keep this room…", "Export…"]);
   });
 });
 
@@ -561,6 +568,8 @@ describe("the phone's menu sheet (P2-19b, P2-FIX-39)", () => {
       "Sort",
       "Rename room",
       "Save owner key",
+      "Keep this room…",
+      "Export…",
     ]);
     // Two lines: before Filters and before the owner's own items.
     expect(Array.from(menu.querySelectorAll(".menu-separator")).map((el) => el.nextElementSibling?.className)).toEqual([
@@ -650,9 +659,9 @@ describe("the phone's menu sheet (P2-19b, P2-FIX-39)", () => {
 
   it("a header without filter actions has no Filters and no Sort", () => {
     stubMediaQuery(true);
-    const m = mount("view", null, { actions: (a) => ({ people: a.people, labels: a.labels, archived: a.archived }) });
+    const m = mount("view", null, { actions: (a) => ({ people: a.people, labels: a.labels, archived: a.archived, export: a.export }) });
     q(m.root, ".header-menu-button").click();
-    expect(menuLabels()).toEqual(["People", "Labels", "Archived"]);
+    expect(menuLabels()).toEqual(["People", "Labels", "Archived", "Export…"]);
     expect(q(document, ".menu-head .role-badge").textContent).toBe("View only");
   });
 

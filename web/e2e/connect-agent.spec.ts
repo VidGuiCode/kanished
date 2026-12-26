@@ -180,7 +180,7 @@ test.describe("connecting an AI agent (P3-FIX-03)", () => {
     const member = await memberCtx.newPage();
     await member.setViewportSize({ width: 1280, height: 720 });
     await openAndJoin(member, edit, `Mem ${mark()}`);
-    expect(await roomMenuLabels(member)).toEqual(["People", "Labels", "Archived", "API tokens"]);
+    expect(await roomMenuLabels(member)).toEqual(["People", "Labels", "Archived", "API tokens", "Export…"]);
     await roomMenu(member, "tokens");
     await expect(member).toHaveURL(tokensUrl);
     await expect(member.locator(".tokens-title")).toBeFocused();
@@ -198,7 +198,7 @@ test.describe("connecting an AI agent (P3-FIX-03)", () => {
     const viewer = await viewerCtx.newPage();
     await viewer.setViewportSize({ width: 1280, height: 720 });
     await openViewer(viewer, view);
-    expect(await roomMenuLabels(viewer)).toEqual(["People", "Labels", "Archived"]);
+    expect(await roomMenuLabels(viewer)).toEqual(["People", "Labels", "Archived", "Export…"]);
     // The page's address with a view link is the board.
     await onLayer(viewer, 0);
     await viewer.goto(`${baseUrl()}/`);

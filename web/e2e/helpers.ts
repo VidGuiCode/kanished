@@ -240,9 +240,9 @@ export async function withConnectorNote(page: Page): Promise<void> {
 }
 
 // The Room menu of the board header (P2-FIX-39): People, Labels, Archived, Activity, API tokens,
-// Rename room, Save owner key and Keep this room… are its items; on a phone also Filters and Sort. The button that
+// Rename room, Save owner key, Keep this room… and Export… are its items; on a phone also Filters and Sort. The button that
 // opens it is "Room" on the desktop layout and the three-line button on a phone.
-export type RoomMenuItem = "people" | "labels" | "archived" | "activity" | "tokens" | "filters" | "sort" | "rename" | "owner-key" | "keep";
+export type RoomMenuItem = "people" | "labels" | "archived" | "activity" | "tokens" | "filters" | "sort" | "rename" | "owner-key" | "keep" | "export";
 
 // isPhone says whether the page has the phone layout (ui/media.ts PHONE_QUERY: at most 640 px).
 export function isPhone(page: Page): boolean {

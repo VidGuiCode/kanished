@@ -239,7 +239,7 @@ test.describe("three browsers on one board (P2-20)", () => {
     for (const sel of [".add-card", ".add-column-button", ".card-actions"]) {
       await expect(c.locator(sel)).toHaveCount(0);
     }
-    expect(await roomMenuLabels(c)).toEqual(["People", "Labels", "Archived"]); // no Rename room
+    expect(await roomMenuLabels(c)).toEqual(["People", "Labels", "Archived", "Export…"]); // no Rename room
     await card(c, title).click();
     await expect(c.locator(".card-panel")).toBeVisible({ timeout: T });
     await expect(

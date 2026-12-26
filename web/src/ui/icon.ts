@@ -26,6 +26,7 @@ export type IconName =
   | "filters"
   | "sort"
   | "clock"
+  | "download"
   | "check"
   // The card drawer (P2-FIX-40).
   | "up"
@@ -83,6 +84,8 @@ const ICONS: Record<IconName, readonly Shape[]> = {
   // An arrow down and an arrow up.
   sort: ["M4.5 3v10M2.5 11l2 2 2-2M11.5 13V3M9.5 5l2-2 2 2"],
   clock: [[8, 8, 5.5], "M8 5v3l2 1.5"],
+  // An arrow into a tray.
+  download: ["M8 2.5V10M5 7l3 3 3-3M3 8.5v4a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-4"],
   check: ["M3.5 8.5l3 3 6-7"],
   // An arrow up, an arrow down: the place of a checklist item.
   up: ["M8 13V3M4 7l4-4 4 4"],

@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
+- Export a room as a Markdown file for people and a JSON file with everything: “Export…” in the Room menu, for every role. The browser makes the files, also without a connection (P4-03)
 - The board says when its room is deleted (“Deleted in 30 days if unused”), the owner can keep a room for 7 days to 6 months with “Keep this room…” in the Room menu, and a banner warns when fewer than 7 days are left (P4-02)
 - Batch event endpoint, used to move a board to a fresh room (P4-09a)
 - Rooms delete themselves: a room without activity for 30 days, and a new room that nobody used for 24 hours (`KANISHED_UNUSED_ROOM_TTL`). The owner link can set 7, 30, 90 or 180 days with `PATCH /api/v1/rooms/{id}`. All links and tokens of a deleted room stop working and open boards are told. Nothing is deleted in the first hour after the server starts, nor for an hour after its clock was set. **After this update** rooms whose time is already over are deleted about an hour after the start, unless somebody opens them before (P4-01).

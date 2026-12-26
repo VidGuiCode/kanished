@@ -182,7 +182,7 @@ header has no room for it. The owner changes the time with **Keep this room…**
 
 ## Burn & export
 
-Expiry is there. The export and the owner's burn come with P4-03 and P4-04 (v0.4).
+Expiry and the export are there: **Export…** in the Room menu, for every role. The owner's burn comes with P4-04 (v0.4).
 
 - **Export runs in the browser** (or the bridge), because only clients can decrypt: Markdown + JSON
   archive, saved on the user's device.

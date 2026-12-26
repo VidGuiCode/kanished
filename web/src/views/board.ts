@@ -50,6 +50,7 @@ import { renderMembersPanel } from "./members";
 import { renderLabelManager } from "./labels";
 import { renderArchivedPanel } from "./archived";
 import { renderActivityPanel } from "./activity";
+import { openExportDialog } from "./export";
 import { openCardPanel } from "./card-panel";
 import { unsavedDates } from "./card/dates";
 import { draftFields } from "./card/drafts";
@@ -197,9 +198,11 @@ export function renderBoard(
               },
             }
           : undefined,
+      export: () => openExportDialog(session),
       keep,
     },
   });
+  stops.push(listen(document, "kanished:export", () => openExportDialog(session))); // "Export now" (views/room-timer.ts)
   // The header follows a layout change before everything else on the board: what closes on the same
   // change gives the focus to the menu button of the new layout (P2-FIX-53).
   stops.push(onLayoutChange(boardHeader.relayout));

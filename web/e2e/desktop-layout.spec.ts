@@ -214,7 +214,7 @@ test.describe("desktop board layout", () => {
     await expect(editPage.locator("main.board")).toBeVisible();
     await expect(editPage.locator(".role-badge")).toHaveText("Can edit");
     // No Rename room, no Activity and no owner key for an edit link.
-    expect(await roomMenuLabels(editPage)).toEqual(["People", "Labels", "Archived", "API tokens"]);
+    expect(await roomMenuLabels(editPage)).toEqual(["People", "Labels", "Archived", "API tokens", "Export…"]);
     await expect(editPage.locator(".key-chip")).toHaveCount(0);
     await editCtx.close();
 
@@ -223,7 +223,7 @@ test.describe("desktop board layout", () => {
     await viewPage.goto(view);
     await expect(viewPage.locator("main.board")).toBeVisible();
     await expect(viewPage.locator(".role-badge")).toHaveText("View only");
-    expect(await roomMenuLabels(viewPage)).toEqual(["People", "Labels", "Archived"]);
+    expect(await roomMenuLabels(viewPage)).toEqual(["People", "Labels", "Archived", "Export…"]);
     await expect(viewPage.locator(".add-card")).toHaveCount(0);
     await expect(viewPage.locator(".card-actions")).toHaveCount(0);
     await viewCtx.close();

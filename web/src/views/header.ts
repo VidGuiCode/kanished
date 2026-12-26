@@ -5,7 +5,7 @@
 //
 // The Room menu holds what the old header showed as a row of buttons: a line that says who you
 // are, People, Labels, Archived, Activity (owner), API tokens (the page for AI agents, edit and owner
-// links), and for the owner Rename room, Save owner key and Keep this room. Its head line also says when the
+// links), and for the owner Rename room, Save owner key and Keep this room, and Export for everybody. Its head line also says when the
 // room is deleted (P4-02), which the bar shows where it has the width for it.
 //
 // On a phone the bar is one row — back, the name with the save status under it, Share and the menu
@@ -66,6 +66,7 @@ export interface HeaderActions {
   // personal code keeps it too.
   // unkept: this browser does not keep the room at all.
   ownerKey?: { unkept(): boolean; reminder(): boolean; saved(): boolean; open: () => void; dismiss: () => void };
+  export: () => void; // the export as files (P4-03): every role
   keep?: () => void; // the question how long the room stays without activity (P4-02): owner only
 }
 
@@ -254,6 +255,7 @@ export function renderBoardHeader(
       });
     }
     if (keep) add("keep", "clock", "Keep this room…", keep);
+    add("export", "download", "Export…", o.actions.export, { separator: session.role !== "owner" });
     return items;
   };
 
