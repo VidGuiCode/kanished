@@ -292,8 +292,10 @@ govulncheck and stops when the program uses code with one.
 | `github.com/mattn/go-isatty` (macOS and Windows) | v0.0.24 | MIT |
 | `github.com/ncruces/go-strftime` (macOS and Windows) | v1.1.0 | MIT |
 
-All of these licences fit the MIT licence of Kanished. `go list -m all` names 17 more modules. Other modules mention them,
-but no code of them is in the program or its tests.
+All of these licences fit the MIT licence of Kanished. Their texts are in
+[THIRD-PARTY-NOTICES](../THIRD-PARTY-NOTICES), in the image, on the releases page and in the output of
+`kanished licenses`. The image also has the list of certificate authorities from Alpine Linux, under MPL-2.0.
+`go list -m all` names 17 more modules. Other modules mention them, but no code of them is in the program or its tests.
 
 **The web app** has no dependencies: everything in it is code of this repository. These npm packages only build and test
 it, and nothing of them is in the program:

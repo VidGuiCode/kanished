@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
+- The licence texts of Go, SQLite and all other parts of the program: in the image, next to the programs on the releases page, and with `kanished licenses` (P5-FIX-01)
 - Operator guide in the README and tested reverse-proxy examples for Caddy, Traefik and nginx (P5-04)
 - Security model and vulnerability reporting policy: what the server and its operator can and cannot see, the limits, the hardening results and the dependencies with their licences (P5-02b)
 - Release workflow: multi-arch image on ghcr.io, `kanished` binaries for Windows, macOS and Linux with checksums, release notes from the changelog (P5-05)

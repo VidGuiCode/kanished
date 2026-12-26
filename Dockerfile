@@ -30,7 +30,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -gcfl
       -o /out/kanished ./cmd/kanished \
     && mkdir -p /out/data
 
-# Stage 3: the image is just the binary, the certificate list and an empty data dir, run as non-root.
+# Stage 3: the image is just the binary, the certificate list, the licences and an empty data dir, run as non-root.
 FROM scratch
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="kanished" \
@@ -40,6 +40,7 @@ LABEL org.opencontainers.image.title="kanished" \
 COPY --from=build /out/kanished /kanished
 # "kanished mcp" in this image checks the certificate of an https server with it.
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY LICENSE THIRD-PARTY-NOTICES /
 COPY --from=build --chown=65532:65532 /out/data /data
 USER 65532:65532
 ENV KANISHED_DATA_DIR=/data \

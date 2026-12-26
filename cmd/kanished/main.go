@@ -1,5 +1,5 @@
 // Command kanished is the single binary behind the server and the MCP bridge.
-// Subcommands: serve, mcp, healthcheck, version.
+// Subcommands: serve, mcp, healthcheck, version, licenses.
 package main
 
 import (
@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/VidGuiCode/kanished"
 	"github.com/VidGuiCode/kanished/internal/config"
 	"github.com/VidGuiCode/kanished/internal/logging"
 	"github.com/VidGuiCode/kanished/internal/server"
@@ -48,6 +49,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	case "version":
 		fmt.Fprintf(stdout, "kanished %s\n", version)
 		return 0
+	case "licenses":
+		fmt.Fprintf(stdout, "%s\n%s", kanished.License, kanished.ThirdPartyNotices)
+		return 0
 	default:
 		fmt.Fprintln(stderr, "kanished: unknown command")
 		usage(stderr)
@@ -63,6 +67,7 @@ commands:
   mcp          run the MCP bridge on stdin/stdout (KANISHED_TOKEN or --token)
   healthcheck  GET /healthz on the local server; exit 0 when healthy, 1 otherwise
   version      print the version
+  licenses     print the licences of Kanished and of the parts of others in it
 `)
 }
 

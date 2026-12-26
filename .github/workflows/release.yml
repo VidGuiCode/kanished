@@ -186,8 +186,8 @@ jobs:
           PRERELEASE: ${{ needs.version.outputs.prerelease }}
         run: |
           bash scripts/release-notes.sh "$VERSION" > notes.md
-          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "Kanished ${VERSION}" \
-            --notes-file notes.md --prerelease="$PRERELEASE" --latest=false
+          gh release create "$GITHUB_REF_NAME" dist/* LICENSE THIRD-PARTY-NOTICES --verify-tag \
+            --title "Kanished ${VERSION}" --notes-file notes.md --prerelease="$PRERELEASE" --latest=false
 
   # Last, when the release is complete. The job reads the published releases itself, so a repeated run of an old
   # release changes nothing. One at a time: when several wait, GitHub keeps only the last one, and that is enough.

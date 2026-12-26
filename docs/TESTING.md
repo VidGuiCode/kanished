@@ -518,8 +518,8 @@ OWNER box.
 - [ ] 12. Open docs/TESTING.md §6 on GitHub. → Every PRD success criterion has a measured value
       and ✓; any ✗ has a reason you accept.
 - [ ] 13. Open the GitHub release page of the tested version. → Six `kanished` binaries (Windows,
-      macOS, Linux × amd64/arm64), `SHA256SUMS`, and notes that match the CHANGELOG section; no
-      attribution text anywhere.
+      macOS, Linux × amd64/arm64), `SHA256SUMS`, `LICENSE`, `THIRD-PARTY-NOTICES`, and notes that
+      match the CHANGELOG section; no attribution text anywhere.
 - [ ] 14. `docker pull ghcr.io/vidguicode/kanished:<version>` on an amd64 machine and on an arm64
       machine (for example a Raspberry Pi or an ARM VPS). → Both pull and `docker run --rm
       ghcr.io/vidguicode/kanished:<version> version` prints the version.

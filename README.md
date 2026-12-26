@@ -429,4 +429,5 @@ KANISHED_DATA_DIR=./data go run ./cmd/kanished serve
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE). The licences of the parts of others in the program are in
+[THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES); `kanished licenses` prints both.

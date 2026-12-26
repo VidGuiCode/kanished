@@ -99,6 +99,9 @@ command, fix this table.
 
 - Go versions in `go.mod`; web versions pinned exactly in `web/package.json` + lockfile.
 - A new dependency needs a DECISIONS.md entry first.
+- After every change of a Go module or of the Go version run
+  `go test ./cmd/kanished -run TestThirdPartyNotices -update` and read the difference: `THIRD-PARTY-NOTICES` has the
+  licence texts that go along with the program (D-042). Without that the test fails.
 
 ## Git and commits
 

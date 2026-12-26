@@ -25,8 +25,8 @@ func readRepoFile(t *testing.T, name string) string {
 
 // TestDeploymentFiles keeps the settings that a deployment needs in the files an operator follows:
 // the step with the proxy in the README's deploy guide, and in the compose files the memory and log bounds and what
-// the container must not be able to do. The image has nothing but the program, which runs without root, and the
-// certificate list, without which the bridge in the image cannot reach a server on https.
+// the container must not be able to do. The image has nothing but the program, which runs without root, the
+// certificate list, without which the bridge in the image cannot reach a server on https, and the licences.
 func TestDeploymentFiles(t *testing.T) {
 	_, guide, _ := strings.Cut(readRepoFile(t, "README.md"), "\n## Deploy on a VPS (about 10 minutes)\n")
 	guide, _, _ = strings.Cut(guide, "\n## ")
@@ -43,9 +43,10 @@ func TestDeploymentFiles(t *testing.T) {
 	if !found || strings.Contains(image, "\nFROM ") || strings.Count(image, "\nUSER ") != 1 || !strings.Contains(image, "\nUSER 65532:65532\n") {
 		t.Error("Dockerfile: the last stage must be FROM scratch and run as 65532:65532")
 	}
-	if strings.Count(image, "\nCOPY ") != 3 || strings.Contains(image, "\nADD ") || !strings.Contains(image, "\nCOPY --from=build /out/kanished /kanished\n") ||
-		!strings.Contains(image, "\nCOPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt\n") {
-		t.Error("Dockerfile: the last stage must hold only the program, the certificate list and the empty data folder")
+	if strings.Count(image, "\nCOPY ") != 4 || strings.Contains(image, "\nADD ") || !strings.Contains(image, "\nCOPY --from=build /out/kanished /kanished\n") ||
+		!strings.Contains(image, "\nCOPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt\n") ||
+		!strings.Contains(image, "\nCOPY LICENSE THIRD-PARTY-NOTICES /\n") {
+		t.Error("Dockerfile: the last stage must hold only the program, the certificate list, the licences and the empty data folder")
 	}
 }
 

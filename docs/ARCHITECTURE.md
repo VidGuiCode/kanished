@@ -27,7 +27,8 @@ stable (add, do not renumber).
 
 | Package | Contains | May depend on |
 |---|---|---|
-| `cmd/kanished` | `main`: subcommands `serve`, `mcp`, `healthcheck`, `version` | everything below |
+| `.` (the root) | `LICENSE` and `THIRD-PARTY-NOTICES`, embedded for `kanished licenses` | nothing |
+| `cmd/kanished` | `main`: subcommands `serve`, `mcp`, `healthcheck`, `version`, `licenses` | everything below |
 | `cmd/kanished-load` (P5-01) | `main` of the load test; a tool for development, not in the image and not in a release | `loadtest` |
 | `internal/config` | env var parsing, defaults, validation | stdlib |
 | `internal/logging` | slog JSON logger, `Redact` | stdlib |

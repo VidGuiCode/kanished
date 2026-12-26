@@ -540,6 +540,28 @@ compaction to delete old events and reclaim space. New events must fit the room 
 - **Consequences:** a new version of an action is a change of this entry and of the workflow. Building the image needs
   BuildKit, the default of Docker since version 23.
 
+### D-042 One generated file with the licences of others
+- **Date:** 2026-12-26 · **Task:** P5-FIX-01 · **Status:** accepted
+- **Decision:** `THIRD-PARTY-NOTICES` in the repository has the licence texts of everything in the program, for all
+  platforms of the release together. `TestThirdPartyNotices` makes the text from the packages that `go list` names and
+  from the sources on the disk, and compares it with the file; with `-update` it writes the file. It takes the licence
+  files of each module, from the folders of the packages in use up to the root of the module, and the notices that stand
+  only in a source file: for Go all of them, for a module each full licence text in a file that has functions. Equal
+  texts are there once. The test also fails when the Dockerfile has another Go version than `go.mod`, and
+  `web/build.mjs` fails when a file from outside `web/src` is in the web app. A module without a licence file is an
+  error. The file and `LICENSE` are in the image and on the releases page, and `kanished licenses` prints both.
+- **Reason:** MIT, BSD-3-Clause and Apache-2.0 ask that their text goes along with the program. One test that makes and
+  checks the file cannot forget a module, a version or a platform, and runs with all other tests. The command costs
+  about 150 KB, 1% of the program: people pass on the program alone, and then the texts are still there.
+- **Rejected:** a tool such as go-licenses (a new dependency that knows neither the notices inside the sources of Go nor
+  the certificate list); making the file during the build (nobody would see that a licence changed); leaving out the
+  parts of the module files that speak of tests and tools (each would need a new decision with every new version).
+- **Consequences:** a new version of Go or of a module changes the file. The sources of `modernc.org/libc` also have code
+  of others that its own list does not name: 128-bit numbers (Luke Champine), `strtol` for Windows (University of
+  California) and `crypt` for Linux (Poul-Henning Kamp). The linker leaves this code out today. Its notices are in the
+  file all the same, because a later SQLite could use it. The sources of `modernc.org` also have comments of system
+  headers from Apple, GNU and others. The file does not repeat them: only constants and types come from there, no code.
+
 ## Workflow
 
 ### D-010 One worktree per task, autonomous merge

@@ -1,7 +1,7 @@
 // Builds the web app into dist/: esbuild bundles src/main.ts to dist/app.js (and the imported
 // CSS to dist/app.css), index.html is copied, then the gzipped bundle size is printed and the
-// build fails above 150 KB (PRD §7). dist/ is wiped first except .gitkeep, which keeps the folder
-// in git so go:embed works on a fresh clone.
+// build fails above 150 KB (PRD §7) or when a file from outside src/ is in the bundle. dist/ is
+// wiped first except .gitkeep, which keeps the folder in git so go:embed works on a fresh clone.
 import { build } from "esbuild";
 import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -16,7 +16,9 @@ await rm(dist, { recursive: true, force: true });
 await mkdir(dist, { recursive: true });
 await writeFile(path.join(dist, ".gitkeep"), "");
 
-await build({
+const { metafile } = await build({
+  absWorkingDir: root,
+  metafile: true,
   entryPoints: [path.join(root, "src/main.ts")],
   bundle: true,
   minify: true,
@@ -26,6 +28,13 @@ await build({
   outfile: path.join(dist, "app.js"),
   logLevel: "silent",
 });
+
+// THIRD-PARTY-NOTICES says that the web app has no third-party code.
+const foreign = Object.keys(metafile.inputs).filter((file) => !file.startsWith("src/"));
+if (foreign.length > 0) {
+  console.error(`build: only files of src/ may be in the web app, but these are too: ${foreign.join(", ")}`);
+  process.exit(1);
+}
 
 await copyFile(path.join(root, "index.html"), path.join(dist, "index.html"));
 await copyFile(path.join(root, "favicon.svg"), path.join(dist, "favicon.svg"));
