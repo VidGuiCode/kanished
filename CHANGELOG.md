@@ -242,6 +242,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The join page is one calm column that says what Kanished is, your last name in this browser is filled in there and on the start page, and a board that opens slowly says so in the middle of the window (P3-FIX-11).
 
 ### Fixed
+- A board that is being deleted is gone for every request at once and cannot be opened again; changes that were already on their way finish without an error before its files are removed (P4-10)
 - When a link is reset while somebody writes, the page "This link was replaced" puts the cursor into the text to copy and no longer on "Back to start", where the next space or Enter lost it. As long as such a text is there, "Back to start", "Remove from this device", the Back button and closing the tab ask first (P3-FIX-13)
 - "You are offline" goes away in an open card, in Labels and the other panels, in "Rename room", in the top bar and in a message at the bottom when the connection is back, and a screen reader no longer finds it there either (P3-FIX-13)
 - The × of the red bar asks before it deletes the texts that stand above the columns, and takes the message "Show text" with it (P3-FIX-13)

@@ -2,12 +2,14 @@ package store
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -101,14 +103,15 @@ func TestKilledWhileMakingRooms(t *testing.T) {
 	}
 }
 
-// TestOpenRemovesUnfinishedRooms: what is left of a room that was never complete goes at the start. Every
-// other file stays, above all a room whose content is in its -wal file only.
+// TestOpenRemovesUnfinishedRooms: what is left of a room that was never complete, or of one that a killed
+// server had begun to delete, goes at the start. Every other file stays, above all a room
+// whose content is in its -wal file only.
 func TestOpenRemovesUnfinishedRooms(t *testing.T) {
 	first := newTestStore(t)
 	createTestRoom(t, first, testRoomID)
 	appendNEvents(t, first, testRoomID, 3, 100)
 
-	const other = "BBBBBBBBBBBBBBBBBBBBBA"
+	const other, deleted = "BBBBBBBBBBBBBBBBBBBBBA", "CCCCCCCCCCCCCCCCCCCCCA"
 	dir := t.TempDir()
 	rooms := filepath.Join(dir, "rooms")
 	if err := os.Mkdir(rooms, 0o700); err != nil {
@@ -123,9 +126,10 @@ func TestOpenRemovesUnfinishedRooms(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	stays := []string{testRoomID + ".db", testRoomID + ".db-wal", other + ".db", "notes.db.new"}
-	goes := []string{other + ".db.new", other + ".db.new-wal", other + ".db.new-shm", other + ".db.new-journal"}
-	for _, name := range append([]string{other + ".db", "notes.db.new"}, goes...) {
+	stays := []string{testRoomID + ".db", testRoomID + ".db-wal", other + ".db", other + ".db-shm", "notes.db.new", "notes.db-wal"}
+	goes := []string{other + ".db.new", other + ".db.new-wal", other + ".db.new-shm", other + ".db.new-journal",
+		deleted + ".db-wal", deleted + ".db-shm", deleted + ".db-journal"}
+	for _, name := range append(stays[2:], goes...) {
 		if err := os.WriteFile(filepath.Join(rooms, name), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -148,6 +152,41 @@ func TestOpenRemovesUnfinishedRooms(t *testing.T) {
 	}
 	if evs, last, err := st.Events(t.Context(), testRoomID, 0, 10); err != nil || last != 3 || len(evs) != 3 {
 		t.Errorf("the room with a -wal file has %d of %d events, %v", len(evs), last, err)
+	}
+}
+
+// TestRoomFileInDoubt: only a room file that is certainly not there counts as gone. After any other error
+// its -wal file stays and its id is not free.
+func TestRoomFileInDoubt(t *testing.T) {
+	const noDir = "\x00" // no system can look into it, and none says "not found"
+	if besideNoRoom(noDir, testRoomID+".db-wal") {
+		t.Error("the room file counts as gone")
+	}
+	st := &Store{dataDir: noDir}
+	if err := st.roomIDFree(t.Context(), testRoomID); err == nil || errors.Is(err, ErrRoomExists) {
+		t.Errorf("roomIDFree = %v, want the error of the system", err)
+	}
+	if runtime.GOOS == "windows" {
+		return // a link needs special rights there
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "rooms", testRoomID+".db")
+	if err := os.Mkdir(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "disk-not-mounted", "room"), path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+"-wal", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := Open(dir, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if _, err := os.Stat(path + "-wal"); err != nil {
+		t.Errorf("the -wal file beside a link to a room elsewhere: %v", err)
 	}
 }
 

@@ -70,12 +70,9 @@ func (st *Store) CreateRoom(ctx context.Context, roomID string, hashes map[Role]
 	_ = f.Close()
 	// Only who has the new file can make the room, so this answer holds until the rename, which would
 	// replace a room.
-	if _, err := os.Stat(path); err == nil {
+	if err := st.roomIDFree(ctx, roomID); err != nil {
 		st.removeFiles(roomID, building)
-		return ErrRoomExists
-	} else if !os.IsNotExist(err) {
-		st.removeFiles(roomID, building)
-		return fmt.Errorf("look for the room file: %w", err)
+		return err
 	}
 	if err := buildRoom(ctx, building, roomID, hashes, linkVersion, now); err != nil {
 		st.removeFiles(roomID, building)
@@ -95,6 +92,25 @@ func (st *Store) CreateRoom(ctx context.Context, roomID string, hashes map[Role]
 	}
 	r.memAct.CompareAndSwap(0, now)
 	st.release(r)
+	return nil
+}
+
+// roomIDFree returns nil when there is no room with this id and none that is being deleted: the end of
+// that would remove the file of a new one. Otherwise → ErrRoomExists.
+func (st *Store) roomIDFree(ctx context.Context, roomID string) error {
+	err := st.lockRoom(ctx, roomID)
+	if errors.Is(err, ErrRoomNotFound) {
+		return ErrRoomExists // deleted, but its files are still there
+	}
+	if err != nil {
+		return err
+	}
+	defer st.mu.Unlock()
+	if _, err := os.Stat(st.roomPath(roomID)); err == nil {
+		return ErrRoomExists
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("look for the room file: %w", err)
+	}
 	return nil
 }
 
@@ -263,8 +279,11 @@ func (r *roomDB) flushActivity(ctx context.Context) error {
 	return nil
 }
 
-// DeleteRoom removes the room from the cache, closes its database and deletes .db, -wal and -shm
-// (PROTOCOL.md §8). Afterwards every method for the room returns ErrRoomNotFound.
+// DeleteRoom deletes the room (PROTOCOL.md §8): from now on every method for it returns
+// ErrRoomNotFound. Operations in progress finish as usual, and the last of them closes the database and
+// removes .db, -wal and -shm; without one they are gone when DeleteRoom returns. A file that cannot be
+// removed is logged and tried again every minute and by Close. When that never works, or the server is
+// killed before the last operation ends, the room is there again after the next start.
 func (st *Store) DeleteRoom(ctx context.Context, roomID string) error {
 	if !crypto.ValidRoomID(roomID) {
 		return ErrRoomNotFound
@@ -272,23 +291,16 @@ func (st *Store) DeleteRoom(ctx context.Context, roomID string) error {
 	if err := st.lockRoom(ctx, roomID); err != nil {
 		return err
 	}
-	r, cached := st.rooms[roomID]
-	if !cached {
+	r := st.rooms[roomID]
+	if r == nil {
 		if _, err := os.Stat(st.roomPath(roomID)); err != nil {
 			st.mu.Unlock()
 			return ErrRoomNotFound
 		}
 	}
-	// Nobody opens the room again before its files are gone.
-	st.takeOutLocked(roomID)
+	delete(st.rooms, roomID)
+	st.deleted[roomID] = r
 	st.mu.Unlock()
-	defer st.doneClosing(roomID)
-	if cached {
-		// Close before removing: on Windows an open file cannot be deleted.
-		r.mu.Lock()
-		_ = r.db.Close()
-		r.mu.Unlock()
-	}
-	st.removeRoomFiles(roomID)
+	st.finishDelete(roomID, false)
 	return nil
 }

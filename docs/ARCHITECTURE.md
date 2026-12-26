@@ -175,7 +175,7 @@ func (st *Store) Tokens(ctx context.Context, roomID string) ([]TokenMeta, error)
 func (st *Store) RevokeToken(ctx context.Context, roomID string, by Credential, tokenID string, now int64) error // ErrTokenNotFound; name_blob is cleared, the 200 last revoked rows stay
 func (st *Store) SetTokenRights(ctx context.Context, roomID string, by Credential, tokenID, rights string) error // web tokens only, else ErrTokenKind; owner link only
 func (st *Store) TouchToken(ctx context.Context, roomID, tokenID string, now int64) error  // last_used_at, at most once a minute
-func (st *Store) DeleteRoom(ctx context.Context, roomID string) error
+func (st *Store) DeleteRoom(ctx context.Context, roomID string) error // unreachable at once; the last operation in progress removes the files (P4-10)
 func (st *Store) EventByID(ctx context.Context, roomID string, by Credential, eventID string) (seq, ts int64, found bool, err error) // idempotent retry when storage is full (P3-15)
 func (st *Store) TotalSize(ctx context.Context) (int64, error) // bytes of rooms/*.db, *.db-wal, *.db-shm and instance.db*; opens no database (P3-15)
 func (st *Store) CountRooms(ctx context.Context) (int, error)  // number of rooms/<roomId>.db files (P3-15)
@@ -504,5 +504,10 @@ func (r *Room) Identity(ctx context.Context) (mcp.Identity, error) // rights fro
 
 - One goroutine per request (net/http). Each open room has one writer lock; events are appended in
   order under it. Idle rooms are closed, and at most 50 stay open (D-030). A request for a room that
-  is being closed or deleted waits for the end of that, outside the store's lock (`lockRoom`).
+  is being closed waits for the end of that, outside the store's lock (`lockRoom`).
   SSE subscribers per room get events through a channel.
+- `DeleteRoom` takes the room out of the store and remembers its id until its files are gone; meanwhile
+  every request gets `ErrRoomNotFound` at once. Operations in progress finish on the open file, and the
+  last one closes it and removes `.db`, `-wal` and `-shm` (`finishDelete`). A file that cannot be removed
+  is logged and tried again every minute and when the server stops; the room stays unreachable until the
+  server ends. A start removes `-wal` and `-shm` files whose `.db` file is gone (P4-10).

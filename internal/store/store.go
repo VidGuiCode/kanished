@@ -119,6 +119,7 @@ type Store struct {
 	mu      sync.Mutex
 	rooms   map[string]*roomDB
 	closing map[string]chan struct{} // rooms out of the cache whose file is still in use (openrooms.go)
+	deleted map[string]*roomDB       // deleted rooms that still have files; nil when not open (finishDelete)
 	closed  bool
 
 	maxOpen int // rooms kept open at once; tests set it
@@ -129,6 +130,7 @@ type Store struct {
 
 // roomDB is one open room file.
 type roomDB struct {
+	id        string
 	db        *sql.DB
 	mu        sync.Mutex // writer lock: serialises event appends and snapshot writes
 	sizeBytes int64      // used pages plus WAL, guarded by mu; zero means refresh before use
@@ -153,6 +155,7 @@ func Open(dataDir string, log *slog.Logger) (*Store, error) {
 		log:     log,
 		rooms:   map[string]*roomDB{},
 		closing: map[string]chan struct{}{},
+		deleted: map[string]*roomDB{},
 		maxOpen: defaultMaxOpenRooms,
 		stop:    make(chan struct{}),
 	}
@@ -186,8 +189,8 @@ func (st *Store) webTokensEndedAt() int64 {
 	return (*st.clock.Load())().Add(-webTokenLife).UnixMilli()
 }
 
-// Close stops the janitor, closes every open room and marks the store closed. Later calls return
-// ErrClosed; calling Close twice is safe.
+// Close stops the janitor, closes every open room, removes the files of deleted rooms and marks the
+// store closed. Later calls return ErrClosed; calling Close twice is safe.
 func (st *Store) Close() error {
 	st.mu.Lock()
 	if st.closed {
@@ -217,10 +220,11 @@ func (st *Store) Close() error {
 		}
 		r.mu.Unlock()
 	}
+	st.finishDeletes(true)
 	return firstErr
 }
 
-// janitor closes idle rooms every minute.
+// janitor closes idle rooms every minute and tries again to remove files of deleted rooms.
 func (st *Store) janitor() {
 	defer st.wg.Done()
 	ticker := time.NewTicker(time.Minute)
@@ -231,6 +235,7 @@ func (st *Store) janitor() {
 			return
 		case now := <-ticker.C:
 			st.closeIdle(now, 5*time.Minute)
+			st.finishDeletes(false)
 		}
 	}
 }
@@ -301,7 +306,7 @@ func (st *Store) acquire(ctx context.Context, roomID string) (*roomDB, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &roomDB{db: db, refs: 1, lastUsed: time.Now()}
+	r := &roomDB{id: roomID, db: db, refs: 1, lastUsed: time.Now()}
 	if err := st.loadSize(ctx, r, roomID, db); err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
@@ -324,14 +329,18 @@ func openRoomFile(ctx context.Context, dsn string) (*sql.DB, error) {
 	return db, nil
 }
 
-// release drops a reference taken by acquire.
+// release drops a reference taken by acquire. The last one of a deleted room removes its files.
 func (st *Store) release(r *roomDB) {
 	st.mu.Lock()
-	defer st.mu.Unlock()
 	if r.refs > 0 {
 		r.refs--
 	}
 	r.lastUsed = time.Now()
+	last := r.refs == 0 && st.deleted[r.id] == r
+	st.mu.Unlock()
+	if last {
+		st.finishDelete(r.id, false)
+	}
 }
 
 // roomPath is the room's database file. roomID is validated before this is called.
@@ -380,16 +389,17 @@ func dsnFullDisk(path string) string {
 		"&_pragma=synchronous(FULL)"
 }
 
-// removeRoomFiles removes the room's .db, -wal and -shm; missing files are fine (PROTOCOL.md §8).
-func (st *Store) removeRoomFiles(roomID string) { st.removeFiles(roomID, st.roomPath(roomID)) }
-
-// removeFiles removes a database file of the room and the files that SQLite keeps beside it.
-func (st *Store) removeFiles(roomID, base string) {
+// removeFiles removes a database file of the room and the files that SQLite keeps beside it; missing
+// files are fine. It reports whether all are gone, and logs why not. The database file goes first, because
+// the others are no room without it, and when it stays they stay too, because it may need them.
+func (st *Store) removeFiles(roomID, base string) bool {
 	for _, p := range []string{base, base + "-wal", base + "-shm", base + "-journal"} {
 		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 			st.log.Warn("remove room file", "room", roomID, "err", err)
+			return false
 		}
 	}
+	return true
 }
 
 // newRoomSuffix ends the name of a room file that is not complete yet: CountRooms does not count it, and
@@ -399,9 +409,13 @@ const newRoomSuffix = ".new"
 // newRoomRe matches the files of a room that is not complete yet.
 var newRoomRe = regexp.MustCompile(`^[A-Za-z0-9_-]{22}\.db\.new(-wal|-shm|-journal)?$`)
 
-// removeUnfinished removes what a server left that was killed while it made a room. Nobody has a link to
-// such a room. A .db file is never removed for looking empty: what a real room holds can be in its -wal
-// file only. A failure is logged and does not stop the start.
+// besideRoomRe matches the files that SQLite keeps beside a room file; the group is the room file.
+var besideRoomRe = regexp.MustCompile(`^([A-Za-z0-9_-]{22}\.db)-(?:wal|shm|journal)$`)
+
+// removeUnfinished removes what a server left that was killed while it made or deleted a room: a room that
+// is not complete, to which nobody has a link, and the files beside a room file that is gone, which nothing
+// can read any more. A .db file is never removed for looking empty: what a real room holds can be in its
+// -wal file only. A failure is logged and does not stop the start.
 func (st *Store) removeUnfinished() {
 	dir := filepath.Join(st.dataDir, "rooms")
 	entries, err := os.ReadDir(dir)
@@ -409,7 +423,7 @@ func (st *Store) removeUnfinished() {
 		st.log.Warn("look for unfinished rooms", "err", err)
 	}
 	for _, e := range entries {
-		if e.IsDir() || !newRoomRe.MatchString(e.Name()) {
+		if e.IsDir() || !newRoomRe.MatchString(e.Name()) && !besideNoRoom(dir, e.Name()) {
 			continue
 		}
 		if err := os.Remove(filepath.Join(dir, e.Name())); err != nil && !os.IsNotExist(err) {
@@ -418,8 +432,19 @@ func (st *Store) removeUnfinished() {
 	}
 }
 
-// syncDir makes a new name in the folder survive a power loss. Not every system can do that for a folder;
-// as in SQLite, that is no error.
+// besideNoRoom reports whether name is a file beside a room file that is certainly not there: any other
+// error than "not found" may be a room.
+func besideNoRoom(dir, name string) bool {
+	m := besideRoomRe.FindStringSubmatch(name)
+	if m == nil {
+		return false
+	}
+	_, err := os.Lstat(filepath.Join(dir, m[1]))
+	return os.IsNotExist(err)
+}
+
+// syncDir makes a new or a removed name in the folder survive a power loss. Not every system can do that
+// for a folder; as in SQLite, that is no error.
 func syncDir(dir string) {
 	d, err := os.Open(dir)
 	if err != nil {

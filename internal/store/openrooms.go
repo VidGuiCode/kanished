@@ -3,6 +3,9 @@ package store
 import (
 	"context"
 	"fmt"
+	"maps"
+	"path/filepath"
+	"slices"
 	"time"
 )
 
@@ -56,14 +59,18 @@ func (st *Store) doneClosing(roomID string) {
 // lockRoom locks st.mu at a moment when the room's file is not being closed. A room opened before
 // that would have two connections, and what closing writes would make a transaction of the new one
 // fail with SQLITE_BUSY at once: the busy timeout does not help a transaction that has read
-// already. The wait is outside st.mu, so other rooms go on, and ends with ctx or the store. After
-// an error st.mu is not locked.
+// already. The wait is outside st.mu, so other rooms go on, and ends with ctx or the store. A deleted
+// room → ErrRoomNotFound at once. After an error st.mu is not locked.
 func (st *Store) lockRoom(ctx context.Context, roomID string) error {
 	for {
 		st.mu.Lock()
 		if st.closed {
 			st.mu.Unlock()
 			return ErrClosed
+		}
+		if _, ok := st.deleted[roomID]; ok {
+			st.mu.Unlock()
+			return ErrRoomNotFound
 		}
 		closing, ok := st.closing[roomID]
 		if !ok {
@@ -100,5 +107,55 @@ func (st *Store) closeRoom(e idleRoom) {
 	}
 	if err := e.r.db.Close(); err != nil {
 		st.log.Warn("close idle room", "room", e.id, "err", err)
+	}
+}
+
+// finishDelete ends what DeleteRoom began, when no operation uses the room any more or evenInUse is set:
+// it closes the database, because an open file cannot be removed on Windows, and removes the files. Only
+// then the id leaves st.deleted, so nobody opens the room before; when a file stays, the room stays
+// deleted and finishDeletes tries again. A call beside another one waits for it.
+func (st *Store) finishDelete(roomID string, evenInUse bool) {
+	var r *roomDB
+	for {
+		st.mu.Lock()
+		var ok bool
+		r, ok = st.deleted[roomID]
+		if !ok || r != nil && r.refs > 0 && !evenInUse {
+			st.mu.Unlock()
+			return
+		}
+		closing, busy := st.closing[roomID]
+		if !busy {
+			break
+		}
+		st.mu.Unlock()
+		<-closing
+	}
+	st.takeOutLocked(roomID)
+	st.mu.Unlock()
+	defer st.doneClosing(roomID)
+	if r != nil {
+		r.mu.Lock()
+		_ = r.db.Close() // the files go now, whatever could not be written to them
+		r.mu.Unlock()
+	}
+	gone := st.removeFiles(roomID, st.roomPath(roomID))
+	syncDir(filepath.Join(st.dataDir, "rooms"))
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if gone {
+		delete(st.deleted, roomID)
+	} else {
+		st.deleted[roomID] = nil
+	}
+}
+
+// finishDeletes runs finishDelete for every deleted room that still has files.
+func (st *Store) finishDeletes(evenInUse bool) {
+	st.mu.Lock()
+	ids := slices.Collect(maps.Keys(st.deleted))
+	st.mu.Unlock()
+	for _, id := range ids {
+		st.finishDelete(id, evenInUse)
 	}
 }

@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"errors"
-	"os"
 	"testing"
 	"time"
 
@@ -258,9 +257,9 @@ func TestCloseIdleOneByOne(t *testing.T) {
 	}
 }
 
-// TestDeleteRoomBesideOpening deletes a room while it is being closed, and asks for a room while it
-// is being deleted: nobody gets a connection to a deleted file.
-func TestDeleteRoomBesideOpening(t *testing.T) {
+// TestDeleteRoomBesideClosing deletes a room while it is being closed for being idle: the delete waits, so
+// what closing writes comes first, and it can be given up without an effect.
+func TestDeleteRoomBesideClosing(t *testing.T) {
 	st := newTestStore(t)
 	evicted := evictTestRoom(t, st, testRoomID)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
@@ -271,40 +270,12 @@ func TestDeleteRoomBesideOpening(t *testing.T) {
 		}
 	})
 	st.closeRooms(evicted)
-
-	r, err := st.acquire(t.Context(), testRoomID)
-	if err != nil {
-		t.Fatal(err)
+	if _, err := st.Room(t.Context(), testRoomID); err != nil {
+		t.Errorf("the room after a delete that was given up: %v", err)
 	}
-	r.mu.Lock() // an operation in progress: DeleteRoom waits for it
-	deleted, asked := make(chan error, 1), make(chan error, 1)
-	go func() { deleted <- st.DeleteRoom(context.Background(), testRoomID) }()
-	for deadline := time.Now().Add(5 * time.Second); openRooms(st) > 0; time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("DeleteRoom did not begin")
-		}
+	st.closeIdle(time.Now().Add(time.Hour), time.Minute)
+	if err := st.DeleteRoom(t.Context(), testRoomID); err != nil {
+		t.Error(err)
 	}
-	go func() {
-		_, err := st.Room(context.Background(), testRoomID)
-		asked <- err
-	}()
-	time.Sleep(50 * time.Millisecond)
-	r.mu.Unlock()
-	st.release(r)
-	within(t, "DeleteRoom", func() {
-		if err := <-deleted; err != nil {
-			t.Error(err)
-		}
-	})
-	within(t, "the request", func() {
-		if err := <-asked; !errors.Is(err, ErrRoomNotFound) {
-			t.Errorf("Room beside DeleteRoom = %v, want ErrRoomNotFound", err)
-		}
-	})
-	if n := openRooms(st); n != 0 {
-		t.Errorf("%d rooms open after DeleteRoom, want 0", n)
-	}
-	if _, err := os.Stat(st.roomPath(testRoomID)); !os.IsNotExist(err) {
-		t.Errorf("the room file still exists: %v", err)
-	}
+	wantDeleted(t, st)
 }
