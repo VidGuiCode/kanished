@@ -1,11 +1,11 @@
 // Sealed records (PROTOCOL.md §3.1): lists of boards that the server stores and cannot read. Their
 // plaintext is JSON filled up with spaces, so that its length says little about what is in it.
 // Mirrors Go's internal/crypto/record.go; the checks both lists share are here too.
-import { decodeUtf8, isObject, isStr, parseJson } from "../model/json";
+import { decodeUtf8, encodeUtf8, isObject, isStr, parseJson } from "../model/json";
 import type { JsonObject } from "../model/json";
 import { codePoints, trimAscii } from "../model/validate";
 import { open, seal } from "./aead";
-import { asBuffer, b64u, decode32 } from "./b64u";
+import { asBuffer, b64u } from "./b64u";
 import { CryptoError } from "./errors";
 
 const PADDING = 4096;
@@ -35,8 +35,8 @@ export async function recordId(auth: Uint8Array): Promise<string> {
 // padRecord returns the UTF-8 of a list followed by spaces up to the next multiple of 4096 bytes. An
 // empty text throws bad_blob, one over the limit of its purpose ListFullError.
 export function padRecord(purpose: RecordPurpose, text: string): Uint8Array {
-  const bytes = new TextEncoder().encode(text);
-  if (bytes.length === 0) throw new CryptoError("bad_blob", "empty list");
+  const bytes = encodeUtf8(text);
+  if (bytes.length === 0) throw new CryptoError("bad_blob");
   if (bytes.length > maxRecordBytes[purpose]) throw new ListFullError();
   const padded = new Uint8Array(Math.ceil(bytes.length / PADDING) * PADDING).fill(0x20);
   padded.set(bytes);
@@ -60,7 +60,7 @@ export async function openRecord(
 ): Promise<Uint8Array> {
   const text = await open(key, id, purpose, blob);
   if (text.length === 0 || text.length > maxRecordBytes[purpose] || text.length % PADDING !== 0) {
-    throw new CryptoError("bad_blob", "wrong length");
+    throw new CryptoError("bad_blob");
   }
   return text;
 }
@@ -68,18 +68,8 @@ export async function openRecord(
 // parseList reads the outer object of a list by the rules of PROTOCOL.md §4.2 and checks its version.
 export function parseList(text: Uint8Array): JsonObject {
   const list = parseJson(decodeUtf8(text));
-  if (!isObject(list)) throw new CryptoError("bad_blob", "not an object");
-  if (list.v !== 1) throw new CryptoError("bad_blob", "unknown version");
+  if (!isObject(list) || list.v !== 1) throw new CryptoError("bad_blob");
   return list;
-}
-
-// isSecret32 reports whether x is the base64url text of 32 bytes: a key or a secret of a list.
-export function isSecret32(x: unknown): x is string {
-  try {
-    return isStr(x) && decode32(x, "bad_key").length === 32;
-  } catch {
-    return false;
-  }
 }
 
 // isName reports whether x is a trimmed text of min to max code points.
@@ -87,9 +77,4 @@ export function isName(x: unknown, min: number, max: number): x is string {
   if (!isStr(x) || trimAscii(x) !== x) return false;
   const n = codePoints(x);
   return n >= min && n <= max;
-}
-
-// noneTwice reports whether every id is there only once.
-export function noneTwice(ids: readonly string[]): boolean {
-  return new Set(ids).size === ids.length;
 }

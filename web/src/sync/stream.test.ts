@@ -149,7 +149,7 @@ describe("EventStream", () => {
     stream.stop();
   });
 
-  it("drops malformed JSON and envelopes with missing fields, counted in droppedMessages", async () => {
+  it("drops malformed JSON and envelopes with missing fields", async () => {
     const api = fakeApiWith(async () =>
       res200(sseBody([`event: event\ndata: not json\n\n`, `event: event\ndata: {"seq":0}\n\n`, `event: event\ndata: ${ENV1}\n\n`])),
     );
@@ -157,7 +157,6 @@ describe("EventStream", () => {
     stream.start();
     await vi.advanceTimersByTimeAsync(10);
     expect(events.length).toBe(1);
-    expect(stream.droppedMessages).toBe(2);
     stream.stop();
   });
 
@@ -187,7 +186,6 @@ describe("EventStream", () => {
       { expiresAt: 900, inactivityDays: 30, webConnectorActive: true, webConnectorSince: 120 },
       { expiresAt: 950, inactivityDays: 7, webConnectorActive: false, webConnectorSince: null },
     ]);
-    expect(stream.droppedMessages).toBe(0);
     stream.stop();
   });
 
@@ -210,7 +208,6 @@ describe("EventStream", () => {
     stream.start();
     await vi.advanceTimersByTimeAsync(10);
     expect(resets).toEqual([5]);
-    expect(stream.droppedMessages).toBe(bad.length);
     stream.stop();
   });
 
@@ -245,7 +242,6 @@ describe("EventStream", () => {
     await vi.advanceTimersByTimeAsync(10);
     expect(rooms).toEqual([]);
     expect(fatals).toEqual([]);
-    expect(stream.droppedMessages).toBe(bad.length);
     expect(events.length).toBe(1); // the event after the bad messages still arrives
     stream.stop();
   });
@@ -264,7 +260,6 @@ describe("EventStream", () => {
     await vi.advanceTimersByTimeAsync(10);
     expect(events.length).toBe(1);
     expect(fatals).toEqual([]);
-    expect(stream.droppedMessages).toBe(0);
     stream.stop();
   });
 
@@ -365,7 +360,6 @@ describe("EventStream", () => {
     stream.start();
     await vi.advanceTimersByTimeAsync(10);
     expect(requests).toBe(1); // it waits before it connects again
-    expect(stream.droppedMessages).toBe(0);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(requests).toBe(2);
     expect(fatals).toEqual(["room_not_found"]);

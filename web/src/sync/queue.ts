@@ -30,7 +30,6 @@ export type PendingQueueOptions = {
   post: (id: string, blob: string) => Promise<{ seq: number }>;
   // onOutcome gets the item too when it was rejected: it has left the queue by then.
   onOutcome: (o: QueueOutcome, rejected?: PendingItem) => void;
-  onNetworkError: () => void;
   onRateLimit: (message: string | null) => void;
 };
 
@@ -47,13 +46,7 @@ export class PendingQueue {
   #stopped = false;
   #held = false; // batch is changing the queue: nothing is sent before it is done
   #timer: ReturnType<typeof setTimeout> | undefined;
-  private readonly waiters: Array<() => void> = []; // not #waiters: queue.test.ts reads it
-
-  // drop removes a resolver that already fired, so the list cannot grow with every wait (P2-REVIEW).
-  #drop(resolve: () => void): void {
-    const i = this.waiters.indexOf(resolve);
-    if (i >= 0) this.waiters.splice(i, 1);
-  }
+  #endWait = (): void => {}; // ends the running wait
 
   constructor(o: PendingQueueOptions) {
     this.#o = o;
@@ -162,7 +155,7 @@ export class PendingQueue {
   // wake ends a running wait at once.
   #wake(): void {
     clearTimeout(this.#timer);
-    for (const w of this.waiters.splice(0)) w();
+    this.#endWait();
   }
 
   // remove reports whether the item was there.
@@ -187,11 +180,8 @@ export class PendingQueue {
   // wait resolves after ms or immediately when stop() is called.
   #wait(ms: number): Promise<void> {
     return new Promise((resolve) => {
-      this.#timer = setTimeout(() => {
-        this.#drop(resolve);
-        resolve();
-      }, ms);
-      this.waiters.push(resolve);
+      this.#timer = setTimeout(resolve, ms);
+      this.#endWait = resolve;
     });
   }
 
@@ -259,7 +249,6 @@ export class PendingQueue {
           }
         }
         // Network error (status 0), timeout, 5xx: retry the same id and blob after backoff.
-        this.#o.onNetworkError();
         await this.#wait(backoffDelay(item.attempts++));
       }
     }

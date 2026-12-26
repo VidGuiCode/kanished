@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderColumn } from "./column";
-import type { ColumnCtx } from "./column";
+import type { BoardForm, ColumnCtx } from "./column";
 import { archiveCard } from "./archive-undo";
 import { makeCard, makeFakeSession, makeState, stubMediaQuery } from "../testutil/fakes";
 import { closeToast } from "../ui/toast";
@@ -8,37 +8,25 @@ import { closeAllDialogs } from "../ui/dialog";
 
 function makeCtx(role: "owner" | "edit" | "view" = "edit") {
   const session = makeFakeSession(makeState(), role);
-  const forms = new Set<string>();
-  const drafts = new Map<string, string>();
-  let focusRequest: string | null = null;
+  const forms = new Map<string, BoardForm>();
+  const form = (key: string): BoardForm => {
+    const known = forms.get(key) ?? { open: false, wantsFocus: false, value: "", base: "", told: null, message: "" };
+    forms.set(key, known);
+    return known;
+  };
   const ctx: ColumnCtx = {
     session,
-    role: session.role,
     get state() {
       return session.state;
     },
     save: (type, data, eventId) => session.send(type, data, eventId).then((res) => res.ok),
-    formOpen: (k) => forms.has(k),
-    setFormOpen: (k, open) => {
-      if (open) forms.add(k);
-      else forms.delete(k);
-    },
-    draft: (k) => drafts.get(k) ?? "",
-    setDraft: (k, v) => drafts.set(k, v),
-    requestFocus: (k) => {
-      focusRequest = k;
-    },
-    consumeFocusRequest: (k) => {
-      if (focusRequest !== k) return false;
-      focusRequest = null;
-      return true;
-    },
+    form,
     onCardGone: vi.fn(),
     today: "2026-12-01",
     rerender: vi.fn(),
     clearFilters: vi.fn(),
   };
-  return { session, ctx, forms, drafts };
+  return { session, ctx, form };
 }
 
 // rerenderInto re-renders the column into root (what the board does on state/form changes).
@@ -74,8 +62,8 @@ describe("renderColumn", () => {
   });
 
   it("repeated Enter and Add during a pending save create just one card", async () => {
-    const { ctx, session, forms } = makeCtx();
-    forms.add("addcard:colA");
+    const { ctx, session, form } = makeCtx();
+    form("addcard:colA").open = true;
     const root = renderColumn(ctx, ctx.state.columns[0]!);
     const input = root.querySelector<HTMLTextAreaElement>(".add-card-input")!;
     input.value = "Only once";
@@ -91,7 +79,7 @@ describe("renderColumn", () => {
   });
 
   it("add card sends card.created with after = last card id and keeps the form open", async () => {
-    const { session, ctx, drafts } = makeCtx();
+    const { session, ctx, form } = makeCtx();
     const col = ctx.state.columns[0]!;
     const root = document.createElement("div");
     root.append(renderColumn(ctx, col));
@@ -108,7 +96,7 @@ describe("renderColumn", () => {
     expect(data.columnId).toBe("colA");
     expect(data.after).toBe("card2"); // last card of the column
     // form still open, the draft cleared once the save was accepted (P2-FIX-04b)
-    expect(drafts.get("addcard:colA")).toBe("");
+    expect(form("addcard:colA").value).toBe("");
     rerenderInto(root, ctx, ctx.state.columns[0]!);
     expect(root.querySelector(".add-card-input")).not.toBeNull();
     expect((root.querySelector(".add-card-input") as HTMLTextAreaElement).value).toBe("");
@@ -127,7 +115,7 @@ describe("renderColumn", () => {
     key(ta, "Enter");
     await flush();
     expect(session.send).toHaveBeenCalledTimes(1);
-    expect(ctx.draft("addcard:colA")).toBe("Keep me\nplease");
+    expect(ctx.form("addcard:colA").value).toBe("Keep me\nplease");
     rerenderInto(root, ctx, ctx.state.columns[0]!);
     expect((root.querySelector(".add-card-input") as HTMLTextAreaElement).value).toBe("Keep me\nplease");
   });
@@ -213,7 +201,7 @@ describe("renderColumn", () => {
   });
 
   it("menu: rename via Enter saves column.renamed; Escape restores; empty refused", async () => {
-    const { session, ctx, forms } = makeCtx();
+    const { session, ctx } = makeCtx();
     const col = ctx.state.columns[0]!;
     const root = document.createElement("div");
     root.append(renderColumn(ctx, col));
@@ -231,7 +219,6 @@ describe("renderColumn", () => {
     const [type, data] = session.send.mock.calls[0] as [string, Record<string, unknown>];
     expect(type).toBe("column.renamed");
     expect(data).toEqual({ columnId: "colA", title: "Backlog" });
-    void forms;
   });
 
   it("the section is named by the column title, also while the title is renamed (P2-REVIEW)", () => {
@@ -244,7 +231,7 @@ describe("renderColumn", () => {
     expect(section.querySelector("h2")?.getAttribute("id")).toBe("col-title-colA");
 
     // The rename input replaces the h2 aria-labelledby points at: the label still names the section.
-    ctx.setFormOpen("rename:colA", true);
+    ctx.form("rename:colA").open = true;
     rerenderInto(root, ctx, col);
     const renaming = root.querySelector(".column") as HTMLElement;
     expect(renaming.querySelector("h2")).toBeNull();
@@ -305,7 +292,7 @@ describe("renderColumn", () => {
     key(input, "Enter");
     await flush();
     expect(session.send).toHaveBeenCalledTimes(1);
-    expect(ctx.formOpen("rename:colA")).toBe(true); // the form is back
+    expect(ctx.form("rename:colA").open).toBe(true); // the form is back
     const again = root.querySelector(".column-rename") as HTMLInputElement;
     expect(again.value).toBe("Backlog");
     expect(document.activeElement).toBe(again);
@@ -680,7 +667,7 @@ describe("board clarity on a tile and in a column (P2-FIX-34)", () => {
     rerenderInto(root, ctx, empty);
     expect(root.querySelector(".empty-note")?.textContent).toBe("No cards yet");
     // The box of another column changes nothing here.
-    ctx.setFormOpen("addcard:colA", true);
+    ctx.form("addcard:colA").open = true;
     rerenderInto(root, ctx, empty);
     expect(root.querySelector(".empty-note")?.textContent).toBe("No cards yet");
   });
@@ -872,15 +859,15 @@ describe("a click on the column name renames it (P2-FIX-35)", () => {
   });
 
   it("opens the rename field with the name, as “Rename” in the menu does", () => {
-    const { ctx, forms, drafts } = makeCtx();
+    const { ctx, form } = makeCtx();
     const root = document.createElement("div");
     document.body.append(root);
     rerenderInto(root, ctx, ctx.state.columns[0]!);
     const title = root.querySelector(".column-title") as HTMLElement;
     expect(title.classList.contains("is-editable")).toBe(true);
     title.click();
-    expect(forms.has("rename:colA")).toBe(true);
-    expect(drafts.get("rename:colA")).toBe("To do");
+    expect(form("rename:colA").open).toBe(true);
+    expect(form("rename:colA").value).toBe("To do");
     expect(ctx.rerender).toHaveBeenCalledTimes(1);
     // The board renders again: the field is there with the name, and takes the focus.
     rerenderInto(root, ctx, ctx.state.columns[0]!);
@@ -892,19 +879,19 @@ describe("a click on the column name renames it (P2-FIX-35)", () => {
   });
 
   it("does nothing on a view link", () => {
-    const { ctx, forms } = makeCtx("view");
+    const { ctx, form } = makeCtx("view");
     const root = document.createElement("div");
     rerenderInto(root, ctx, ctx.state.columns[0]!);
     const title = root.querySelector(".column-title") as HTMLElement;
     expect(title.classList.contains("is-editable")).toBe(false);
     title.click();
-    expect(forms.size).toBe(0);
+    expect(form("rename:colA").open).toBe(false);
     expect(ctx.rerender).not.toHaveBeenCalled();
   });
 
   it("the rename error is a child of the header, after the field: the stylesheet gives it its own line", () => {
-    const { ctx, forms } = makeCtx();
-    forms.add("rename:colA");
+    const { ctx, form } = makeCtx();
+    form("rename:colA").open = true;
     const root = document.createElement("div");
     document.body.append(root);
     rerenderInto(root, ctx, ctx.state.columns[0]!);

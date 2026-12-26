@@ -1,19 +1,19 @@
 // The list of boards of an AI connection (PROTOCOL.md §9.2): which rooms an AI app may open, with the
 // token secret and the room key of each. Go reads the same list in internal/ailist.
-import { shape } from "../model/shape";
+import { isSecret32 } from "./b64u";
+import { entries, shape } from "../model/shape";
 import { MAX_ROOM_NAME } from "../model/types";
 import { CryptoError } from "./errors";
 import {
   isName,
-  isSecret32,
   ListFullError,
-  noneTwice,
   openRecord,
   padRecord,
   parseList,
   sealRecord,
 } from "./record";
 import { validRoomId, validShortId } from "./secrets";
+import { encodeUtf8 } from "../model/json";
 
 // MAX_AI_BOARDS is how many boards one AI connection can hold.
 export const MAX_AI_BOARDS = 20;
@@ -37,32 +37,27 @@ export interface AiList {
 }
 
 // parseAiList reads the text of a list, with or without its spaces. Another version, an invalid
-// entry, a room twice or more than 20 boards refuse the whole list: CryptoError("bad_blob") with a
-// fixed reason that holds nothing of the text.
+// entry, a room twice or more than 20 boards refuse the whole list: CryptoError("bad_blob").
 export function parseAiList(text: Uint8Array): AiList {
   const list = parseList(text);
-  const boards = list.boards;
-  if (!Array.isArray(boards)) throw new CryptoError("bad_blob", "no boards");
-  if (boards.length > MAX_AI_BOARDS) throw new CryptoError("bad_blob", "too many boards");
-  if (!boards.every(isAiBoard)) throw new CryptoError("bad_blob", "invalid entry");
-  if (!noneTwice(boards.map((b) => b.r))) throw new CryptoError("bad_blob", "a room is in it twice");
+  if (!areBoards(list.boards)) throw new CryptoError("bad_blob");
   return list as AiList;
 }
 
-const isAiBoard = shape<AiBoard>({
+const areBoards = entries("r", shape<AiBoard>({
   r: validRoomId,
   t: validShortId,
   s: isSecret32,
   k: isSecret32,
   n: (x) => isName(x, 0, MAX_ROOM_NAME),
-});
+}), MAX_AI_BOARDS);
 
 // formatAiList writes the JSON text of a list. More than 20 boards or a text that is too long throw
 // ListFullError; a list that parseAiList would refuse throws bad_blob.
 export function formatAiList(list: AiList): string {
   if (list.boards.length > MAX_AI_BOARDS) throw new ListFullError();
   // Read back what is written: this checks every entry and repairs text no reader may see (§4.2).
-  const text = JSON.stringify(parseAiList(new TextEncoder().encode(JSON.stringify(list))));
+  const text = JSON.stringify(parseAiList(encodeUtf8(JSON.stringify(list))));
   padRecord("ai-list", text); // only to check the length
   return text;
 }

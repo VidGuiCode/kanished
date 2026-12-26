@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { closeAllDialogs, confirmDialog } from "./dialog";
 import { h } from "./dom";
-import { openDrawer, raiseDrawer } from "./drawer";
+import { openDrawer } from "./drawer";
 import { closeAllPanels } from "./panels";
 
 afterEach(() => {
@@ -321,22 +321,6 @@ describe("a drawer on a drawer", () => {
     click(card.backdrop, 1);
     expect(card.onClose).toHaveBeenCalledTimes(1);
     expect(inert(app)).toBe(false);
-  });
-
-  it("raiseDrawer puts a drawer on top, with its backdrop under it", () => {
-    page();
-    const card = drawer("card-panel", button("Close"));
-    const labels = drawer("side-panel labels-panel", button("Close"));
-    raiseDrawer(card.panel);
-    expect(Array.from(document.body.children).slice(-4)).toEqual([labels.backdrop, labels.panel, card.backdrop, card.panel]);
-    expect(inert(labels.panel)).toBe(true);
-    expect(inert(card.panel)).toBe(false);
-    click(card.backdrop, 1); // the raised drawer is the one its backdrop closes
-    expect(card.onClose).toHaveBeenCalledTimes(1);
-    expect(labels.onClose).not.toHaveBeenCalled();
-
-    raiseDrawer(h("aside", { class: "card-panel" })); // not an open drawer: nothing happens
-    expect(document.body.lastElementChild).toBe(labels.panel);
   });
 });
 

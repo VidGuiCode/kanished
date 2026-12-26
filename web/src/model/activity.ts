@@ -7,14 +7,20 @@
 // column that no longer exists is "a deleted column", a card that no longer exists is "a card".
 // All text is plain words built with string concatenation; card titles are user content and are
 // never parsed as HTML anywhere.
-import { isObject } from "./json";
-import { CARD_FIELDS } from "./types";
-import type { BoardState, CardField } from "./types";
+import {
+  CARD_FIELDS, T_CARD_ARCHIVED, T_CARD_ASSIGNED, T_CARD_CREATED, T_CARD_DELETED, T_CARD_LABELED, T_CARD_MOVED,
+  T_CARD_RESTORED, T_CARD_UNASSIGNED, T_CARD_UNLABELED, T_CARD_UPDATED, T_CHECKLIST_ADDED, T_CHECKLIST_DELETED,
+  T_CHECKLIST_MOVED, T_CHECKLIST_UPDATED, T_COLUMN_CREATED, T_COLUMN_DELETED, T_COLUMN_MOVED, T_COLUMN_RENAMED,
+  T_COLUMN_UPDATED, T_COMMENT_ADDED, T_COMMENT_DELETED, T_COMMENT_EDITED, T_DEPENDENCY_ADDED,
+  T_DEPENDENCY_REMOVED, T_LABEL_CREATED, T_LABEL_DELETED, T_LABEL_UPDATED, T_LINK_ADDED, T_LINK_DELETED,
+  T_MEMBER_JOINED, T_MEMBER_RENAMED, T_ROOM_CREATED, T_ROOM_RENAMED,
+} from "./types";
+import type { AuditEntry, BoardState, CardField, ChecklistItem, EventData, HistoryEntry, Payload } from "./types";
 import { memberLabel } from "./derived";
 import type { RevokedLookup } from "./derived";
 import { linkHost } from "./links";
-import { columnOf, emptyRecord, getOwn } from "./records";
 import { findRun, inWord, isPunct, isWs, runLength } from "./runs";
+import { columnOf, emptyRecord, getOwn } from "./records";
 
 export type Scope = "card" | "room";
 
@@ -74,281 +80,238 @@ export interface EntryDetail {
 // DetailLookup returns the detail recorded for the event with that seq, if any.
 export type DetailLookup = (seq: number) => EntryDetail | undefined;
 
+// EventLike is the part of an applied event the detail is made from. The reducer applies only what
+// validatePayload took, so the fields of the data have their types.
+type EventLike = Pick<Payload, "type" | "data">;
+
 // entryBefore keeps what entryDetail reads of the state before an event, for a replay that applies
 // the event to the state itself: the columns and the one member, label and card the event names. It
 // costs the same for every size of board.
-export function entryBefore(state: BoardState, payload: unknown): BoardState {
-  const data = isObject(payload) && isObject(payload.data) ? payload.data : {};
+export function entryBefore(state: BoardState, { data }: EventLike): BoardState {
   return {
     ...state,
     members: onlyRecord(state.members, data.memberId),
     labels: onlyRecord(state.labels, data.labelId),
     cards: onlyRecord(state.cards, data.cardId),
-    columns: [...state.columns],
+    columns: state.columns.map((c) => ({ ...c })),
   };
 }
 
 // onlyRecord returns a record with the entry id of r, or an empty one.
 function onlyRecord<T>(r: Readonly<Record<string, T>>, id: unknown): Record<string, T> {
   const out = emptyRecord<T>();
-  const entry = typeof id === "string" ? getOwn(r, id) : undefined;
-  if (typeof id === "string" && entry !== undefined) out[id] = entry;
+  const entry = getOwn(r, id as string);
+  if (entry !== undefined) out[id as string] = entry;
   return out;
 }
 
 // entryDetail builds the detail of one event that the reducer applied: before is the state just
-// before the event, after the state it produced, payload the decrypted event. Values come from
-// the event (assignee id, which fields and settings it carries) and from the two states (old and
-// new name, the stored new setting). null for an event whose line needs nothing more.
-export function entryDetail(before: BoardState, after: BoardState, payload: unknown): EntryDetail | null {
-  if (!isObject(payload) || !isObject(payload.data)) return null;
-  const data = payload.data;
-  switch (payload.type) {
-    case "card.assigned":
-    case "card.unassigned":
-      return typeof data.memberId === "string" ? { memberId: data.memberId } : null;
-    case "card.updated": {
-      const fields = CARD_FIELDS.filter((f) => Object.hasOwn(data, f));
+// before the event, after the state it produced. Values come from the event (assignee id, which fields
+// and settings it carries) and from the two states (old and new name, the stored new setting). null for
+// an event whose line needs nothing more.
+export function entryDetail(before: BoardState, after: BoardState, { type, data }: EventLike): EntryDetail | null {
+  const { memberId, columnId, labelId, cardId, itemId, linkId } = data as EventData;
+  const has = (key: string): boolean => Object.hasOwn(data, key);
+  const item = (s: BoardState): ChecklistItem | undefined => getOwn(s.cards, cardId)?.checklist.find((it) => it.itemId === itemId);
+  // What the event makes is only in the state after it, what it takes away only in the one before.
+  const known = /\.(added|created)$/.test(type) ? after : before;
+  switch (type) {
+    case T_CARD_ASSIGNED:
+    case T_CARD_UNASSIGNED:
+      return { memberId };
+    case T_CARD_UPDATED: {
+      const fields = CARD_FIELDS.filter(has);
       return fields.length > 0 ? { fields } : null;
     }
-    case "member.joined": {
-      if (typeof data.memberId !== "string") return null;
-      const joined = getOwn(after.members, data.memberId);
-      return { memberId: data.memberId, name: joined?.kind === "agent" ? joined.name : undefined };
+    case T_MEMBER_JOINED: {
+      const joined = getOwn(after.members, memberId);
+      return { memberId, name: joined?.kind === "agent" ? joined.name : undefined };
     }
-    case "member.renamed": {
-      if (typeof data.memberId !== "string") return null;
-      const old = getOwn(before.members, data.memberId);
-      const now = getOwn(after.members, data.memberId);
+    case T_MEMBER_RENAMED:
+      return renamed(getOwn(before.members, memberId)?.name, getOwn(after.members, memberId)?.name, { memberId });
+    case T_ROOM_RENAMED:
+      return renamed(before.name, after.name);
+    case T_COLUMN_RENAMED:
+      return renamed(columnOf(before, columnId)?.title, columnOf(after, columnId)?.title);
+    case T_COLUMN_UPDATED: {
+      const now = columnOf(after, columnId);
+      return now === undefined ? null : { ...(has("done") && { done: now.done }), ...(has("limit") && { limit: now.limit }) };
+    }
+    case T_LABEL_UPDATED: {
+      const d = renamed(getOwn(before.labels, labelId)?.name, getOwn(after.labels, labelId)?.name);
+      return d && { from: has("name") ? d.from : undefined, to: d.to, colour: has("color") };
+    }
+    case T_LABEL_CREATED:
+    case T_LABEL_DELETED:
+    case T_CARD_LABELED:
+    case T_CARD_UNLABELED:
+      return named(getOwn(known.labels, labelId)?.name);
+    case T_CHECKLIST_ADDED:
+    case T_CHECKLIST_MOVED:
+    case T_CHECKLIST_DELETED:
+      return named(item(known)?.text);
+    case T_CHECKLIST_UPDATED: {
+      const old = item(before);
+      const now = item(after);
       if (old === undefined || now === undefined) return null;
-      return { memberId: data.memberId, from: old.name, to: now.name };
+      return { name: now.text, from: old.text === now.text ? undefined : old.text, ticked: has("done") ? now.done : undefined };
     }
-    case "room.renamed":
-      return { from: before.name, to: after.name };
-    case "column.renamed": {
-      const old = findColumn(before, data.columnId);
-      const now = findColumn(after, data.columnId);
-      if (old === undefined || now === undefined) return null;
-      return { from: old.title, to: now.title };
+    case T_LINK_ADDED:
+    case T_LINK_DELETED: {
+      // A line calls a link by its title in quotes, or by its host when it has no title: the same two
+      // forms the card shows.
+      const link = getOwn(known.cards, cardId)?.links.find((l) => l.linkId === linkId);
+      return named(link && (link.title === "" ? cut(linkHost(link.url)) : quotedCardTitle(link.title)));
     }
-    case "column.updated": {
-      const now = findColumn(after, data.columnId);
-      if (now === undefined) return null;
-      const d: EntryDetail = {};
-      if (Object.hasOwn(data, "done")) d.done = now.done;
-      if (Object.hasOwn(data, "limit")) d.limit = now.limit;
-      return d.done === undefined && d.limit === undefined ? null : d;
-    }
-    case "label.updated": {
-      if (typeof data.labelId !== "string") return null;
-      const old = getOwn(before.labels, data.labelId);
-      const now = getOwn(after.labels, data.labelId);
-      if (old === undefined || now === undefined) return null;
-      const d: EntryDetail = { to: now.name };
-      if (Object.hasOwn(data, "name")) d.from = old.name;
-      if (Object.hasOwn(data, "color")) d.colour = true;
-      return d;
-    }
-    case "label.created":
-      return named(labelName(after, data.labelId));
-    case "label.deleted":
-    case "card.labeled":
-    case "card.unlabeled":
-      // The label is in the state before the event in all three (label.deleted removes it).
-      return named(labelName(before, data.labelId));
-    case "checklist.added":
-      return named(itemText(after, data));
-    case "checklist.moved":
-    case "checklist.deleted":
-      return named(itemText(before, data));
-    case "checklist.updated": {
-      const old = itemText(before, data);
-      const now = findItem(after, data);
-      if (old === undefined || now === undefined) return null;
-      const d: EntryDetail = { name: now.text };
-      if (Object.hasOwn(data, "text") && old !== now.text) d.from = old;
-      if (Object.hasOwn(data, "done")) d.ticked = now.done;
-      return d;
-    }
-    case "link.added":
-      return named(linkName(after, data));
-    case "link.deleted":
-      return named(linkName(before, data));
     default:
       return null;
   }
 }
 
 // named is the detail that only names the thing, or null when the state does not have it.
-function named(name: string | undefined): EntryDetail | null {
-  return name === undefined ? null : { name };
-}
+const named = (name?: string): EntryDetail | null => (name ? { name } : null);
 
-function labelName(state: BoardState, labelId: unknown): string | undefined {
-  return typeof labelId === "string" ? getOwn(state.labels, labelId)?.name : undefined;
-}
-
-function findItem(state: BoardState, data: Record<string, unknown>): { text: string; done: boolean } | undefined {
-  if (typeof data.cardId !== "string" || typeof data.itemId !== "string") return undefined;
-  return getOwn(state.cards, data.cardId)?.checklist.find((it) => it.itemId === data.itemId);
-}
-
-function itemText(state: BoardState, data: Record<string, unknown>): string | undefined {
-  return findItem(state, data)?.text;
-}
-
-// linkName is what a line calls a link: its title in quotes, or its host when it has no title —
-// the same two forms the card shows.
-function linkName(state: BoardState, data: Record<string, unknown>): string | undefined {
-  if (typeof data.cardId !== "string" || typeof data.linkId !== "string") return undefined;
-  const link = getOwn(state.cards, data.cardId)?.links.find((l) => l.linkId === data.linkId);
-  if (link === undefined) return undefined;
-  if (link.title !== "") return quoted(cut(link.title));
-  const host = linkHost(link.url);
-  return host !== "" ? cut(host) : undefined;
-}
-
-function findColumn(state: BoardState, columnId: unknown): BoardState["columns"][number] | undefined {
-  return typeof columnId === "string" ? columnOf(state, columnId) : undefined;
-}
+// renamed is the detail of a thing that has another name now.
+const renamed = (from?: string, to?: string, more?: EntryDetail): EntryDetail | null =>
+  from === undefined || to === undefined ? null : { ...more, from, to };
 
 // quoted puts a name or title in the curly quotes every line uses for user text.
 function quoted(text: string): string {
   return `“${text}”`;
 }
 
-// joinList joins parts as "a", "a and b", "a, b and c".
-function joinList(parts: string[]): string {
-  if (parts.length <= 1) return parts.join("");
-  return `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
-}
-
 // actorText turns a credential from the envelope into its display form, "" when unknown.
 export function actorText(actor: string): string {
-  if (actor === "link:owner") return "via owner link";
-  if (actor === "link:edit") return "via edit link";
-  if (actor === "link:view") return "via view link";
-  if (actor.startsWith("token:")) return "via API token";
-  return "";
+  const role = /^link:(owner|edit|view)$/.exec(actor)?.[1];
+  if (role !== undefined) return `via ${role} link`;
+  return actor.startsWith("token:") ? "via API token" : "";
 }
+
+// SHORT are the lines that name nothing but the card.
+const SHORT: Readonly<Record<string, string>> = {
+  [T_CARD_ARCHIVED]: "archived",
+  [T_CARD_RESTORED]: "restored",
+  [T_COMMENT_ADDED]: "commented on",
+  [T_COMMENT_EDITED]: "edited a comment on",
+  [T_COMMENT_DELETED]: "deleted a comment on",
+  [T_DEPENDENCY_REMOVED]: "removed a blocker from",
+};
 
 // describeEntry builds the verb phrase of one entry (without the actor's name). In scope "card"
 // the concerned card is "this card"; in scope "room" it is its quoted title, or "a card" when the
 // card is gone or the entry names none. A column part is left out when the entry has no columnId.
 // d is the entry's EntryDetail; without it the line stays general.
-// revoked marks an assignee whose API token was revoked (memberLabel).
-export function describeEntry(state: BoardState, e: EntryLike, scope: Scope, d?: EntryDetail, revoked?: RevokedLookup): string {
-  return phrase(state, e, scope, d, cardText(state, e.cardId, scope), revoked);
-}
-
-// phrase is describeEntry with the {card} part given: roomActivity builds the line a second time
-// without it to find where the card's title stands (cardStart).
-function phrase(
+// revoked marks an assignee whose API token was revoked (memberLabel). card replaces the part that
+// names the card: activityLine builds a line a second time without it to find where the title stands.
+export function describeEntry(
   state: BoardState,
   e: EntryLike,
   scope: Scope,
-  d: EntryDetail | undefined,
-  card: string,
+  d: EntryDetail = {},
   revoked?: RevokedLookup,
+  card = cardText(state, e.cardId, scope),
 ): string {
   const col = columnText(state, e.columnId);
-  // The thing a checklist, link or label line names (P2-FIX-36), and the card part that follows
-  // it in room scope: a card's own history does not repeat "this card" after it.
-  const thing = d?.name === undefined ? null : quoted(cut(e.type.startsWith("checklist.") ? plainItem(d.name) : d.name));
+  const column = col ?? DELETED_COLUMN;
+  const isLink = e.type.startsWith("link.");
+  // The thing a checklist, link or label line names (P2-FIX-36). The name of a link is already in its
+  // display form: no quotes around a host.
+  const thing = d.name === undefined || isLink ? d.name : quoted(cut(e.type.startsWith("checklist.") ? plainItem(d.name) : d.name));
+  // The card part that follows a named thing in room scope: a card's own history does not repeat "this
+  // card" after it.
   const onCard = (word: string): string => (scope === "card" ? "" : ` ${word} ${card}`);
-  const renamed = d?.from !== undefined && d.to !== undefined ? { from: quoted(d.from), to: quoted(d.to) } : null;
+  const named = (verb: string, noun: string, word: string): string =>
+    thing === undefined ? `${verb} a ${noun} ${word} ${card}` : `${verb} the ${noun} ${thing}${onCard(word)}`;
+  const names = d.from === undefined || d.to === undefined ? "" : `${quoted(d.from)} to ${quoted(d.to)}`;
+  const short = SHORT[e.type];
+  if (short !== undefined) return `${short} ${card}`;
   switch (e.type) {
-    case "room.created":
+    case T_ROOM_CREATED:
       return "created the room";
-    case "room.renamed":
-      return renamed === null ? "renamed the room" : `renamed the room from ${renamed.from} to ${renamed.to}`;
-    case "member.joined":
+    case T_ROOM_RENAMED:
+      return names === "" ? "renamed the room" : `renamed the room from ${names}`;
+    case T_MEMBER_JOINED:
       // Whoever makes the token of an AI agent writes this event for it. Whether it is a web app or a program
       // on a computer is not in the event. Without a detail nothing tells an agent from a person.
-      if (thing !== null && d?.memberId !== e.by) return `added the AI agent ${thing}`;
-      return d === undefined && getOwn(state.members, e.by ?? "")?.kind === "human" && Object.values(state.members).some((m) => m.kind === "agent")
+      if (thing !== undefined && d.memberId !== e.by) return `added the AI agent ${thing}`;
+      return d.memberId === undefined && getOwn(state.members, e.by ?? "")?.kind === "human" && Object.values(state.members).some((m) => m.kind === "agent")
         ? "joined the room or added an AI agent"
         : "joined the room";
-    case "member.renamed":
-      if (renamed === null) return "changed their name";
-      if (d?.memberId !== undefined && e.by !== undefined && d.memberId !== e.by) {
-        return `changed the name of ${renamed.from} to ${renamed.to}`;
-      }
-      return `changed their name from ${renamed.from} to ${renamed.to}`;
-    case "column.created":
+    case T_MEMBER_RENAMED:
+      if (names === "") return "changed their name";
+      return d.memberId !== undefined && e.by !== undefined && d.memberId !== e.by
+        ? `changed the name of ${names}`
+        : `changed their name from ${names}`;
+    case T_COLUMN_CREATED:
       // A column created and then deleted has no name left: "a deleted column" would read as
       // "added the column a deleted column" (P2-REVIEW). Without a columnId the reducer recorded
       // no name at all, so the line stays general.
       if (col === null) return "added a column";
       return col === DELETED_COLUMN ? "added a column that is now deleted" : `added the column ${col}`;
-    case "column.renamed":
-      return renamed === null
-        ? `renamed the column ${col ?? DELETED_COLUMN}`
-        : `renamed the column ${renamed.from} to ${renamed.to}`;
-    case "column.moved":
-      return `moved the column ${col ?? "a deleted column"}`;
-    case "column.updated":
-      return columnSettingsText(col ?? DELETED_COLUMN, d);
-    case "column.deleted":
+    case T_COLUMN_RENAMED:
+      return `renamed the column ${names || column}`;
+    case T_COLUMN_MOVED:
+      return `moved the column ${column}`;
+    case T_COLUMN_UPDATED: {
+      const limit = d.done === undefined ? `the card limit of ${column}` : "its card limit";
+      const changes = [
+        d.done === undefined ? "" : `marked ${column} as ${d.done ? "" : "not "}a done column`,
+        d.limit === undefined ? "" : d.limit === null ? `removed ${limit}` : `set ${limit} to ${d.limit}`,
+      ];
+      return changes.filter(Boolean).join(" and ") || `changed the settings of ${column}`;
+    }
+    case T_COLUMN_DELETED:
       return scope === "card" ? "archived this card when its column was deleted" : "deleted a column";
-    case "card.created":
-      return col === null ? `created ${card}` : `created ${card} in ${col}`;
-    case "card.moved":
-      return col === null ? `moved ${card}` : `moved ${card} to ${col}`;
-    case "card.updated":
-      if (d?.fields === undefined || d.fields.length === 0) return `edited ${card}`;
-      return scope === "card"
-        ? `changed ${joinList(d.fields.map((f) => FIELD_TEXT[f]))}`
-        : `changed ${joinList(d.fields.map((f) => FIELD_TEXT[f]))} of ${card}`;
-    case "card.archived":
-      return `archived ${card}`;
-    case "card.restored":
-      return `restored ${card}`;
-    case "card.deleted":
+    case T_CARD_CREATED:
+      return `created ${card}${col === null ? "" : ` in ${col}`}`;
+    case T_CARD_MOVED:
+      return `moved ${card}${col === null ? "" : ` to ${col}`}`;
+    case T_CARD_UPDATED:
+      return d.fields?.length
+        ? `changed ${d.fields.map((f) => FIELD_TEXT[f]).join(", ").replace(/, ([^,]*)$/, " and $1")}${onCard("of")}`
+        : `edited ${card}`;
+    case T_CARD_DELETED:
       return "deleted a card";
-    case "card.assigned": {
-      const who = assigneeText(state, e, d, revoked);
-      if (who === null) return `assigned someone to ${card}`;
-      return scope === "card" ? `assigned ${who}` : `assigned ${who} to ${card}`;
+    case T_CARD_ASSIGNED:
+    case T_CARD_UNASSIGNED: {
+      const [verb, word] = e.type === T_CARD_ASSIGNED ? ["assigned", "to"] : ["unassigned", "from"];
+      if (d.memberId === undefined) return `${verb} someone ${word} ${card}`;
+      return `${verb} ${d.memberId === e.by ? "themselves" : memberLabel(state, d.memberId, revoked)}${onCard(word)}`;
     }
-    case "card.unassigned": {
-      const who = assigneeText(state, e, d, revoked);
-      if (who === null) return `unassigned someone from ${card}`;
-      return scope === "card" ? `unassigned ${who}` : `unassigned ${who} from ${card}`;
+    case T_LABEL_CREATED:
+      return thing === undefined ? "created a label" : `created the label ${thing}`;
+    case T_LABEL_UPDATED:
+      if (names !== "") return `renamed the label ${names}${d.colour ? " and changed its colour" : ""}`;
+      return d.to !== undefined && d.colour ? `changed the colour of the label ${quoted(d.to)}` : "changed a label";
+    case T_LABEL_DELETED:
+      return thing === undefined ? "deleted a label" : `deleted the label ${thing}`;
+    case T_CARD_LABELED:
+      return named("added", "label", "to");
+    case T_CARD_UNLABELED:
+      return named("removed", "label", "from");
+    case T_CHECKLIST_ADDED:
+      return named("added", "checklist item", "to");
+    case T_CHECKLIST_UPDATED: {
+      const tick = d.ticked === undefined ? "" : `as ${d.ticked ? "" : "not "}done`;
+      const old = d.from === undefined ? d.name : plainItem(d.from);
+      // A change of the marks alone (bold, a link's address) reads the same before and after.
+      if (thing !== undefined && old !== undefined && d.from !== undefined && old !== plainItem(d.name ?? "")) {
+        return `renamed the checklist item ${quoted(cut(old))} to ${thing}${tick && ` and marked it ${tick}`}${onCard("on")}`;
+      }
+      return thing === undefined || tick === ""
+        ? named("updated", "checklist item", "on")
+        : `marked the checklist item ${thing} ${tick}${onCard("on")}`;
     }
-    case "label.created":
-      return thing === null ? "created a label" : `created the label ${thing}`;
-    case "label.updated":
-      return labelChangeText(d);
-    case "label.deleted":
-      return thing === null ? "deleted a label" : `deleted the label ${thing}`;
-    case "card.labeled":
-      return thing === null ? `added a label to ${card}` : `added the label ${thing}${onCard("to")}`;
-    case "card.unlabeled":
-      return thing === null ? `removed a label from ${card}` : `removed the label ${thing}${onCard("from")}`;
-    case "checklist.added":
-      return thing === null ? `added a checklist item to ${card}` : `added the checklist item ${thing}${onCard("to")}`;
-    case "checklist.updated":
-      return thing === null ? `updated a checklist item on ${card}` : `${itemChangeText(thing, d)}${onCard("on")}`;
-    case "checklist.moved":
-      return thing === null ? `reordered the checklist of ${card}` : `moved the checklist item ${thing}${onCard("on")}`;
-    case "checklist.deleted":
-      return thing === null ? `removed a checklist item from ${card}` : `removed the checklist item ${thing}${onCard("from")}`;
-    case "comment.added":
-      return `commented on ${card}`;
-    case "comment.edited":
-      return `edited a comment on ${card}`;
-    case "comment.deleted":
-      return `deleted a comment on ${card}`;
-    case "link.added":
-      // A link's name is already in its display form (linkName): no quotes around a host.
-      return d?.name === undefined ? `added a link to ${card}` : `added the link ${d.name}${onCard("to")}`;
-    case "link.deleted":
-      return d?.name === undefined ? `removed a link from ${card}` : `removed the link ${d.name}${onCard("from")}`;
-    case "dependency.added":
+    case T_CHECKLIST_MOVED:
+      return thing === undefined ? `reordered the checklist of ${card}` : named("moved", "checklist item", "on");
+    case T_CHECKLIST_DELETED:
+      return named("removed", "checklist item", "from");
+    case T_LINK_ADDED:
+      return named("added", "link", "to");
+    case T_LINK_DELETED:
+      return named("removed", "link", "from");
+    case T_DEPENDENCY_ADDED:
       return `marked ${card} as blocked`;
-    case "dependency.removed":
-      return `removed a blocker from ${card}`;
     default:
       return "made a change";
   }
@@ -414,18 +377,6 @@ function plainItem(src: string): string {
   return plain.trim() === "" ? src : plain;
 }
 
-// itemChangeText says what a checklist.updated changed: the item's text (old and new), its tick,
-// or both. thing is the quoted new text.
-function itemChangeText(thing: string, d: EntryDetail | undefined): string {
-  const tick = d?.ticked === undefined ? null : d.ticked ? "done" : "not done";
-  // A change of the marks alone (bold, a link's address) reads the same before and after.
-  if (d?.from !== undefined && plainItem(d.from) !== plainItem(d.name ?? "")) {
-    const rename = `renamed the checklist item ${quoted(cut(plainItem(d.from)))} to ${thing}`;
-    return tick === null ? rename : `${rename} and marked it as ${tick}`;
-  }
-  return tick === null ? `updated the checklist item ${thing}` : `marked the checklist item ${thing} as ${tick}`;
-}
-
 // cardStart is where the card's title stands in a line: text is the line, bare the same line
 // built with an empty card part. Both are equal up to the card part, and the card part starts
 // with a quote mark that never follows it, so the first difference is its first character. -1
@@ -437,54 +388,39 @@ function cardStart(text: string, bare: string): number {
   return i;
 }
 
-// assigneeText is the assignee of an assignment line: "themselves" when the actor assigned
-// themselves, else the member's label (memberLabel: the name, "Any agent", "Agent" or "Unknown
-// member" like the actor of every line). null without a detail.
-function assigneeText(state: BoardState, e: EntryLike, d: EntryDetail | undefined, revoked?: RevokedLookup): string | null {
-  if (d?.memberId === undefined) return null;
-  if (e.by !== undefined && d.memberId === e.by) return "themselves";
-  return memberLabel(state, d.memberId, revoked);
+// activityLines makes the display lines of stored entries, newest first.
+function activityLines(
+  state: BoardState,
+  entries: readonly (HistoryEntry & Partial<AuditEntry>)[],
+  scope: Scope,
+  details?: DetailLookup,
+  revoked?: RevokedLookup,
+): ActivityLine[] {
+  return entries.map((e) => {
+    const d = details?.(e.seq);
+    const text = describeEntry(state, e, scope, d, revoked);
+    const cardId = getOwn(state.cards, e.cardId ?? "") === undefined ? null : (e.cardId ?? null);
+    return {
+      seq: e.seq,
+      at: e.at,
+      who: memberLabel(state, e.by, revoked),
+      text,
+      via: actorText(e.actor ?? ""),
+      cardId,
+      // A card's own history says "this card".
+      cardAt: cardId === null || scope === "card" ? -1 : cardStart(text, describeEntry(state, e, scope, d, revoked, "")),
+    };
+  });
 }
 
-// columnSettingsText names the column setting a column.updated changed: the done mark and the
-// card limit, both when the event carries both. Without a detail the line stays general.
-function columnSettingsText(col: string, d: EntryDetail | undefined): string {
-  const done = d?.done === undefined ? null : d.done ? `marked ${col} as a done column` : `marked ${col} as not a done column`;
-  if (d === undefined || d.limit === undefined) return done ?? `changed the settings of ${col}`;
-  if (done === null) {
-    return d.limit === null ? `removed the card limit of ${col}` : `set the card limit of ${col} to ${d.limit}`;
-  }
-  return d.limit === null ? `${done} and removed its card limit` : `${done} and set its card limit to ${d.limit}`;
-}
-
-// labelChangeText says what a label.updated changed: its name (old and new), its colour, or both.
-function labelChangeText(d: EntryDetail | undefined): string {
-  if (d?.to === undefined) return "changed a label";
-  if (d.from !== undefined) {
-    const rename = `renamed the label ${quoted(d.from)} to ${quoted(d.to)}`;
-    return d.colour === true ? `${rename} and changed its colour` : rename;
-  }
-  return d.colour === true ? `changed the colour of the label ${quoted(d.to)}` : "changed a label";
-}
+const newestFirst = <T extends HistoryEntry>(entries: readonly T[]): T[] => [...entries].sort((a, b) => b.seq - a.seq);
 
 // cardHistory returns the card's history as display lines, newest first (the stored order is
 // oldest first). The history entries carry no actor, so via stays empty. details gives the
 // recorded EntryDetail of an entry's seq (none: every line stays general); revoked marks the
 // agents whose API token was revoked.
 export function cardHistory(state: BoardState, cardId: string, details?: DetailLookup, revoked?: RevokedLookup): ActivityLine[] {
-  const card = getOwn(state.cards, cardId);
-  const entries = card?.history ?? [];
-  return [...entries]
-    .sort((a, b) => b.seq - a.seq)
-    .map((e) => ({
-      seq: e.seq,
-      at: e.at,
-      who: memberLabel(state, e.by, revoked),
-      text: describeEntry(state, e, "card", details?.(e.seq), revoked),
-      via: "",
-      cardId: e.cardId !== undefined && getOwn(state.cards, e.cardId) !== undefined ? e.cardId : null,
-      cardAt: -1, // a card's own history says "this card"
-    }));
+  return activityLines(state, newestFirst(getOwn(state.cards, cardId)?.history ?? []), "card", details, revoked);
 }
 
 // roomActivity returns the room's audit log as display lines, newest first, one page of `limit`
@@ -496,33 +432,15 @@ export function roomActivity(
   details?: DetailLookup,
   revoked?: RevokedLookup,
 ): ActivityLine[] {
-  return [...state.audit]
-    .sort((a, b) => b.seq - a.seq)
-    .slice(offset, offset + limit)
-    .map((e) => {
-      const d = details?.(e.seq);
-      const text = phrase(state, e, "room", d, cardText(state, e.cardId, "room"), revoked);
-      const cardId = e.cardId !== undefined && getOwn(state.cards, e.cardId) !== undefined ? e.cardId : null;
-      return {
-        seq: e.seq,
-        at: e.at,
-        who: memberLabel(state, e.by, revoked),
-        text,
-        via: actorText(e.actor),
-        cardId,
-        cardAt: cardId === null ? -1 : cardStart(text, phrase(state, e, "room", d, "", revoked)),
-      };
-    });
+  return activityLines(state, newestFirst(state.audit).slice(offset, offset + limit), "room", details, revoked);
 }
 
 // cardText is the {card} part of a phrase: "this card" in card scope; in room scope the quoted
 // title (cut to MAX_TITLE code points with an ellipsis), or "a card" when the card is gone.
 function cardText(state: BoardState, cardId: string | undefined, scope: Scope): string {
   if (scope === "card") return "this card";
-  if (cardId === undefined) return "a card";
-  const card = getOwn(state.cards, cardId);
-  if (card === undefined) return "a card";
-  return quotedCardTitle(card.title);
+  const card = getOwn(state.cards, cardId ?? "");
+  return card === undefined ? "a card" : quotedCardTitle(card.title);
 }
 
 // quotedCardTitle is a card title in room-scope form: quoted, cut to MAX_TITLE code points with

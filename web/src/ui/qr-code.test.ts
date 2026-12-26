@@ -3,12 +3,12 @@
 // The Node environment gives import.meta.url a file: URL, which the worker needs.
 import { Worker } from "node:worker_threads";
 import { describe, expect, it } from "vitest";
+import { formatLink } from "../crypto/link";
 import { qrCode } from "./qr-code";
 
-// The longest text in bytes at level M for version 1 to 40, from table 7 of ISO/IEC 18004.
+// The longest text in bytes at level M for version 1 to 20, from table 7 of ISO/IEC 18004.
 const LONGEST = [
   14, 26, 42, 62, 84, 106, 122, 152, 180, 213, 251, 287, 331, 362, 412, 450, 504, 560, 624, 666,
-  711, 779, 857, 911, 997, 1059, 1125, 1190, 1264, 1370, 1452, 1538, 1628, 1722, 1809, 1911, 1989, 2099, 2213, 2331,
 ];
 
 // drawBoth draws each text with our encoder and with the library, as lines of # and dots.
@@ -41,7 +41,7 @@ describe("qrCode", () => {
     const random = mulberry32(1);
     const lengths = LONGEST.flatMap((longest, i) => [(LONGEST[i - 1] ?? -1) + 1, longest]);
     const pictures = await drawBoth(lengths.map((length) => randomText(length, random)));
-    expect(pictures).toHaveLength(80);
+    expect(pictures).toHaveLength(40);
     pictures.forEach(({ ours, library }, i) => {
       expect(ours.split("\n").length, `${lengths[i]} characters`).toBe(21 + 4 * Math.floor(i / 2));
       expect(ours === library, `${lengths[i]} characters`).toBe(true); // too large to show
@@ -71,7 +71,12 @@ describe("qrCode", () => {
     expect(new Set(pictures.map(({ ours }) => ours.split("\n")[8]?.slice(2, 5))).size).toBe(8);
   }, 30_000);
 
-  it("refuses a text that is too long for version 40", () => {
-    expect(() => qrCode("a".repeat(2332))).toThrow(new Error("The text is too long for a QR code."));
+  it("refuses a text that is too long for version 20", () => {
+    expect(() => qrCode("a".repeat(667))).toThrow("too long");
+  });
+
+  it("takes the owner link of a server with the longest name a host can have", () => {
+    const link = formatLink({ host: `https://${"a".repeat(253)}:65535`, roomId: "A".repeat(22), key: new Uint8Array(32), secret: new Uint8Array(32) });
+    expect(qrCode(link)).toHaveLength(17 + 4 * 15);
   });
 });

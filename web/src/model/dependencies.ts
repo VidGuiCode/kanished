@@ -9,22 +9,11 @@ import { columnOf, getOwn } from "./records";
 // stack and a visited set — a 1000-card chain must not overflow the call stack. Archived cards
 // and edges through them count (they may be restored); unknown ids have no edges.
 export function wouldCreateCycle(state: BoardState, cardId: string, blockedBy: string): boolean {
-  if (cardId === blockedBy) return true;
-  const visited = new Set<string>([blockedBy]);
-  const stack: string[] = [blockedBy];
-  while (stack.length > 0) {
-    const cur = stack.pop() as string;
-    const card = getOwn(state.cards, cur);
-    if (card === undefined) continue;
-    for (const id of card.blockedBy) {
-      if (id === cardId) return true;
-      if (!visited.has(id)) {
-        visited.add(id);
-        stack.push(id);
-      }
-    }
+  const found = new Set([blockedBy]);
+  for (const id of found) {
+    for (const next of getOwn(state.cards, id)?.blockedBy ?? []) found.add(next); // the loop comes to it too
   }
-  return false;
+  return found.has(cardId);
 }
 
 // blockers lists the cards blocking cardId, in blockedBy order; active = the card still blocks

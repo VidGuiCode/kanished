@@ -4,6 +4,7 @@
 import { b64u, decode32 } from "./b64u";
 import { CryptoError } from "./errors";
 import { validRoomId } from "./secrets";
+import { encodeUtf8 } from "../model/json";
 
 // Link is a parsed room link. host is the origin (scheme + host, no path).
 export type Link = {
@@ -38,7 +39,7 @@ export function parseOrigin(s: string): string | null {
 export function parseLink(url: string): Link {
   const [, origin = "", roomId, k1, t1, t2 = "", k2 = ""] = linkRe.exec(url) ?? [];
   const host = parseOrigin(origin);
-  if (new TextEncoder().encode(url).length > 2048 || /[\0-\x20\x7f]/.test(url) || host === null || !validRoomId(roomId)) {
+  if (encodeUtf8(url).length > 2048 || /[\0-\x20\x7f]/.test(url) || host === null || !validRoomId(roomId)) {
     throw new CryptoError("bad_link");
   }
   return { host, roomId, key: decode32(k1 ?? k2, "bad_link"), secret: decode32(t1 ?? t2, "bad_link") };

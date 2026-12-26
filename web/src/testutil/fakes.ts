@@ -8,8 +8,25 @@ import type { Change } from "../room/change";
 import type { RoomSession, SessionEvent } from "../room/session";
 import type { StreamStatus } from "../sync/stream";
 import type { PresencePayload } from "../sync/presence";
+import type { PageAddress, RoomPage } from "../views/page-address";
 
 export const TEST_ROOM = "AAAAAAAAAAAAAAAAAAAAAA";
+
+// memoryAddress is a room's address without a browser history: show changes the page at once.
+export function memoryAddress(page: RoomPage = "board"): PageAddress {
+  const listeners = new Set<(page: RoomPage) => void>();
+  return {
+    current: () => page,
+    show(next) {
+      page = next;
+      for (const listener of [...listeners]) listener(next);
+    },
+    onChange(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+}
 
 // makeCard builds a minimal Card.
 export function makeCard(over: Partial<Card> = {}): Card {
@@ -83,7 +100,6 @@ export function makeFakeSession(state: BoardState, role: "owner" | "edit" | "vie
     actor: `link:${role}`,
     unreadable: 0,
     historyGapFrom: null as number | null,
-    snapshotFailed: false,
     outdated: false,
     snapshotTooLarge: false,
     fatalCode: null as string | null,

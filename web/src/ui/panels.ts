@@ -33,26 +33,19 @@ export function isTopPanel(panel: HTMLElement): boolean {
   return topPanel() === panel;
 }
 
+// openOnes lists what matches selector, without the copy of something that is on its way out (leave in
+// ui/motion.ts). Such a copy is a picture: it is no open panel, dialog or menu.
+const openOnes = (selector: string): HTMLElement[] =>
+  Array.from(document.querySelectorAll<HTMLElement>(selector)).filter((el) => el.closest(".is-leaving") === null);
+
 // topPanel returns the panel on top, or null while none is open. A dialog remembers it as the
 // drawer it was opened from (ui/dialog.ts, P2-FIX-32).
 export function topPanel(): HTMLElement | null {
-  const panels = Array.from(document.querySelectorAll<HTMLElement>(panelSelector)).filter((el) => !isLeaving(el));
-  return panels[panels.length - 1] ?? null;
-}
-
-// isLeaving reports whether el is, or is in, the copy of something that is on its way out (leave in
-// ui/motion.ts). Such a copy is a picture: it is no open panel, dialog or menu.
-function isLeaving(el: Element): boolean {
-  return el.closest(".is-leaving") !== null;
+  return openOnes(panelSelector).at(-1) ?? null;
 }
 
 // dialogOpen reports whether a dialog is open.
-export function dialogOpen(): boolean {
-  return Array.from(document.querySelectorAll(".dialog")).some((el) => !isLeaving(el));
-}
+export const dialogOpen = (): boolean => openOnes(".dialog").length > 0;
 
-// layerAbove reports whether a dialog or a menu is open: it answers Escape before the panel under
-// it.
-export function layerAbove(): boolean {
-  return dialogOpen() || Array.from(document.querySelectorAll(".menu")).some((el) => !isLeaving(el));
-}
+// layerAbove reports whether a dialog or a menu is open: it answers Escape before the panel under it.
+export const layerAbove = (): boolean => openOnes(".dialog, .menu").length > 0;

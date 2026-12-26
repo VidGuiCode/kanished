@@ -34,9 +34,9 @@ export type UnsavedText = { label: string; text: string; replaced?: boolean };
 export type BoardForms = { open(key: string, text: string, base: string): boolean };
 
 // Place is one text of a change and the field it came from: a draft field of a card, or a form of
-// the board. stored is what the field shows when nothing is typed, and key names the text in the
-// data of a change that replaces a stored one.
-type Place = UnsavedText & { cardId?: string; field?: string; form?: string; stored?: string; key?: string };
+// the board. stored is what the field shows when nothing is typed, and key names the text in the data
+// of the change.
+type Place = UnsavedText & { key: string; cardId?: string; field?: string; form?: string; stored?: string };
 
 function cardOf(state: BoardState, cardId: string): Card | undefined {
   return Object.hasOwn(state.cards, cardId) ? state.cards[cardId] : undefined;
@@ -44,59 +44,35 @@ function cardOf(state: BoardState, cardId: string): Card | undefined {
 
 // places lists the texts of a change. A change without typed text (a move, a date) has none.
 function places(state: BoardState, change: Change): Place[] {
-  const { type, data } = change;
+  const { data } = change;
   const text = (key: string): string => (typeof data[key] === "string" ? data[key] : "");
   const cardId = text("cardId");
   const card = cardOf(state, cardId);
-  const on = card === undefined ? "a card that is gone" : `“${card.title}”`;
-  const columnId = text("columnId");
-  const out: Place[] = [];
-  switch (type) {
-    case T_CARD_CREATED:
-      if (columnOf(state, columnId) !== undefined) out.push({ label: "New card", text: text("title"), form: `addcard:${columnId}` });
-      else out.push({ label: "New card", text: text("title") });
-      break;
-    case T_CARD_UPDATED:
-      out.push({ label: `Title of ${on}`, text: text("title"), cardId, field: "title", stored: card?.title, key: "title" });
-      out.push({ label: `Description of ${on}`, text: text("description"), cardId, field: "description", stored: card?.description, key: "description" });
-      break;
-    case T_COMMENT_ADDED:
-      out.push({ label: `Comment on ${on}`, text: text("text"), cardId, field: "comment-add" });
-      break;
-    case T_COMMENT_EDITED: {
-      const stored = card?.comments.find((c) => c.commentId === data.commentId);
-      out.push({ label: `Comment on ${on}`, text: text("text"), cardId, field: stored && `comment-edit:${stored.commentId}`, stored: stored?.text, key: "text" });
-      break;
-    }
-    case T_CHECKLIST_ADDED:
-      out.push({ label: `Checklist item of ${on}`, text: text("text"), cardId, field: "checklist-add" });
-      break;
-    case T_CHECKLIST_UPDATED: {
-      const stored = card?.checklist.find((i) => i.itemId === data.itemId);
-      out.push({ label: `Checklist item of ${on}`, text: text("text"), cardId, field: stored && `checklist-edit:${stored.itemId}`, stored: stored?.text, key: "text" });
-      break;
-    }
-    case T_LINK_ADDED:
-      out.push({ label: `Link of ${on}`, text: text("url"), cardId, field: "link-url" });
-      out.push({ label: `Link title of ${on}`, text: text("title"), cardId, field: "link-title" });
-      break;
-    case T_COLUMN_CREATED:
-      out.push({ label: "New column", text: text("title"), form: "add-column" });
-      break;
-    case T_COLUMN_RENAMED: {
-      const col = columnOf(state, columnId);
-      out.push({ label: "Column name", text: text("title"), form: col && `rename:${columnId}`, stored: col?.title, key: "title" });
-      break;
-    }
-    case T_ROOM_RENAMED:
-      out.push({ label: "Room name", text: text("name") });
-      break;
-    case T_LABEL_CREATED:
-    case T_LABEL_UPDATED:
-      out.push({ label: "Label name", text: text("name") });
-      break;
-  }
-  return out.filter((p) => p.text.trim() !== "");
+  const column = columnOf(state, text("columnId"));
+  const comment = card?.comments.find((c) => c.commentId === data.commentId);
+  const item = card?.checklist.find((i) => i.itemId === data.itemId);
+  const place = (key: string, label: string, form?: string, stored?: string): Place => ({ key, label, text: text(key), form, stored });
+  // A comment is on its card, everything else is of it. A field without a name is gone.
+  const ofCard = (key: string, name: string, field?: string, stored?: string): Place => ({
+    ...place(key, `${name} ${name === "Comment" ? "on" : "of"} ${card === undefined ? "a card that is gone" : `“${card.title}”`}`, undefined, stored),
+    cardId,
+    field,
+  });
+  const all: Record<string, () => Place[]> = {
+    [T_CARD_CREATED]: () => [place("title", "New card", column && `addcard:${column.columnId}`)],
+    [T_CARD_UPDATED]: () => [ofCard("title", "Title", "title", card?.title), ofCard("description", "Description", "description", card?.description)],
+    [T_COMMENT_ADDED]: () => [ofCard("text", "Comment", "comment-add")],
+    [T_COMMENT_EDITED]: () => [ofCard("text", "Comment", comment && `comment-edit:${comment.commentId}`, comment?.text)],
+    [T_CHECKLIST_ADDED]: () => [ofCard("text", "Checklist item", "checklist-add")],
+    [T_CHECKLIST_UPDATED]: () => [ofCard("text", "Checklist item", item && `checklist-edit:${item.itemId}`, item?.text)],
+    [T_LINK_ADDED]: () => [ofCard("url", "Link", "link-url"), ofCard("title", "Link title", "link-title")],
+    [T_COLUMN_CREATED]: () => [place("title", "New column", "add-column")],
+    [T_COLUMN_RENAMED]: () => [place("title", "Column name", column && `rename:${column.columnId}`, column?.title)],
+    [T_ROOM_RENAMED]: () => [place("name", "Room name")],
+    [T_LABEL_CREATED]: () => [place("name", "Label name")],
+    [T_LABEL_UPDATED]: () => [place("name", "Label name")],
+  };
+  return (all[change.type]?.() ?? []).filter((p) => p.text.trim() !== "");
 }
 
 // The words for the fields of a card, by the name of their draft up to the ":".
@@ -198,7 +174,7 @@ export function placeBack(session: RoomSession, change: Change, forms: BoardForm
 // now, unless someone else stored it while the change was waiting: its author never saw it then, and
 // the field has to say so before it is replaced (views/card/overwrite.ts).
 function baseOf(p: Place, change: Change): string | undefined {
-  const seen = p.key === undefined ? undefined : change.seen?.[p.key];
+  const seen = change.seen?.[p.key];
   if (p.stored === undefined || seen === undefined || seen.includes(p.stored)) return p.stored;
   return seen.find((text) => text !== p.text) ?? p.stored;
 }

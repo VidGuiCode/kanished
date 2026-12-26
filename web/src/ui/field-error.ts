@@ -40,16 +40,3 @@ export function fieldError(slot: FieldErrorSlot, ...fields: HTMLElement[]): Fiel
   paint();
   return { el, show, clear };
 }
-
-// draftErrorSlot keeps a field's message in a keyed text store (the board's form drafts), for forms
-// whose state lives there instead of in an object of their own.
-export function draftErrorSlot(get: () => string, set: (message: string) => void): FieldErrorSlot {
-  return {
-    get message(): string {
-      return get();
-    },
-    set message(value: string) {
-      set(value);
-    },
-  };
-}

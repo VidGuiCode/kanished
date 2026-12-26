@@ -51,7 +51,7 @@ describe("list of an AI connection", () => {
   it("an entry that no reader accepts is not written", () => {
     const twice = board();
     for (const boards of [[board(" x")], [{ ...board(), s: "" }], [twice, { ...board(), r: twice.r }]]) {
-      expect(() => formatAiList({ v: 1, boards })).toThrow(/^malformed blob: [a-z ]+$/);
+      expect(() => formatAiList({ v: 1, boards })).toThrow(/^bad_blob$/);
     }
   });
 

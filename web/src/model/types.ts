@@ -170,5 +170,28 @@ export const ACTOR_TOKEN_PREFIX = "token:";
 export const CARD_FIELDS = ["title", "description", "priority", "startDate", "dueDate"] as const;
 export type CardField = (typeof CARD_FIELDS)[number];
 
+// EventData are the fields of the data of all events. Those of one event are validated, so the ones its
+// type has are there with their types.
+export type EventData = {
+  name: string;
+  title: string;
+  text: string;
+  after: string | null;
+  columnId: string;
+  cardId: string;
+  memberId: string;
+  labelId: string;
+  itemId: string;
+  commentId: string;
+  linkId: string;
+  blockedBy: string;
+  columns: Column[];
+  kind: Member["kind"];
+  color: Label["color"];
+  limit: number | null;
+  done: boolean;
+  url: string;
+} & Pick<Card, CardField>;
+
 export const PRIORITIES: ReadonlySet<unknown> = new Set(["none", "low", "medium", "high", "urgent"]);
 export const MEMBER_KINDS: ReadonlySet<unknown> = new Set(["human", "agent"]);

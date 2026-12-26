@@ -2,9 +2,10 @@
 // blocked by (with a note when a blocker no longer blocks), an "Add blocker" picker that filters
 // by title and refuses cycle candidates, and the read-only "Blocks" list. Read-only sessions see
 // the lists without controls.
-import { columnOf } from "../../model/records";
+import { columnOf, getOwn } from "../../model/records";
 import { wellFormed } from "../../model/json";
 import { h, textButton } from "../../ui/dom";
+import { refocus } from "../../ui/focus-keep";
 import { blockers, blocking, wouldCreateCycle } from "../../model/dependencies";
 import { T_DEPENDENCY_ADDED, T_DEPENDENCY_REMOVED } from "../../model/types";
 import type { BoardState, Card } from "../../model/types";
@@ -14,39 +15,22 @@ import { cardSection, renderSection, withAction } from "./context";
 import { sectionSender } from "./send";
 import { onPanelClose, rerenderPanel } from "./panel-host";
 
-// The panel is the only place dependencies are edited and there is at most one panel
-// (card-panel.ts), so the section keeps its unsaved state here: the picker's open flag and the
-// Find-a-card filter. Both reset when another card's section renders or the panel closes.
-let pickerOpen = false;
-let filter = "";
-let stateCardId = "";
-// changes sends the blocker events and keeps the last refusal, which the section shows as an error
-// line (P2-FIX-06: every refused save is visible).
+// The open picker, null while it is closed. There is at most one panel (card-panel.ts), so it is kept here.
+// active is the card whose option the arrow keys moved to (null: none). It is the card and not its
+// place, because the list changes with the board: when that card leaves the list, nothing is chosen, and
+// Enter never adds the card that took its place. The focus stays in the filter field, so the active
+// option is only announced through aria-activedescendant (P2-FIX-05). top is how far the option list is
+// scrolled: every rebuild of the panel makes a new list.
+let picker: { filter: string; active: string | null; top: number } | null = null;
 const changes = sectionSender();
-// activeId is the card whose option the arrow keys moved to (null: none). It is the card and not
-// its place, because the list changes with the board: when that card leaves the list, nothing is
-// chosen, and Enter never adds the card that took its place. The focus stays in the filter
-// field, so the active option is only announced through aria-activedescendant (P2-FIX-05).
-let activeId: string | null = null;
-// optionsTop is how far the option list is scrolled: every rebuild of the panel makes a new list.
-let optionsTop = 0;
 
 // Closing the panel closes the picker and drops its filter (P2-FIX-04a).
 onPanelClose(() => {
-  pickerOpen = false;
-  filter = "";
-  activeId = null;
+  picker = null;
 });
 
 // renderDependenciesSection renders the blocker list, the picker (editable) and the Blocks list.
 export function renderDependenciesSection(ctx: CardSectionContext): HTMLElement {
-  if (stateCardId !== ctx.cardId) {
-    stateCardId = ctx.cardId;
-    changes.reset();
-    pickerOpen = false;
-    filter = "";
-    activeId = null;
-  }
   const body: Node[] = [];
   let action: HTMLElement | null = null;
 
@@ -61,38 +45,23 @@ export function renderDependenciesSection(ctx: CardSectionContext): HTMLElement 
   body.push(list);
 
   if (ctx.editable) {
-    const toggle = h("button", {
-      class: "dep-add quiet-button",
-      "aria-expanded": String(pickerOpen),
-      "data-focus-key": "deps:toggle",
-    }, "Add blocker");
-    toggle.addEventListener("click", () => {
-      pickerOpen = !pickerOpen;
-      filter = "";
-      activeId = null;
-      optionsTop = 0;
-      rerenderPanel();
-      if (pickerOpen) {
-        cardSection("blocked-by")?.querySelector<HTMLInputElement>(".dep-filter")?.focus();
-      } else {
-        toggleInDom()?.focus();
+    const click = (): void => {
+      if (picker !== null) {
+        closePicker();
+        return;
       }
-    });
-    action = toggle;
-
-    if (pickerOpen) body.push(renderPicker(ctx));
+      picker = { filter: "", active: null, top: 0 };
+      rerenderPanel();
+      cardSection("blocked-by")?.querySelector<HTMLInputElement>(".dep-filter")?.focus();
+    };
+    const attrs = { class: "dep-add quiet-button", "aria-expanded": String(picker !== null), "data-focus-key": "deps:toggle", on: { click } };
+    action = h("button", attrs, "Add blocker");
+    if (picker !== null) body.push(renderPicker(ctx, picker));
   }
 
   // "Blocks": the cards this card blocks, read-only, hidden when empty.
-  const blocks = blocking(ctx.state, ctx.cardId);
-  if (blocks.length > 0) {
-    body.push(h("h4", "dep-blocks-heading", "Blocks"));
-    const blocksList = h("ul", "dep-list");
-    for (const id of blocks) {
-      blocksList.append(h("li", "dep-item", cardButton(ctx, id, "dep-blocked-by")));
-    }
-    body.push(blocksList);
-  }
+  const blocks = blocking(ctx.state, ctx.cardId).map((id) => h("li", "dep-item", cardButton(ctx, id, "dep-blocked-by")));
+  if (blocks.length > 0) body.push(h("h4", "dep-blocks-heading", "Blocks"), h("ul", "dep-list", ...blocks));
 
   return withAction(renderSection("Blocked by", ...body, changes.errorLine()), action);
 }
@@ -100,18 +69,16 @@ export function renderDependenciesSection(ctx: CardSectionContext): HTMLElement 
 // renderBlockerRow renders one blocker: a button with its title (opens that card's panel), its
 // column, and the note when it no longer blocks; editable sessions get a Remove button.
 function renderBlockerRow(ctx: CardSectionContext, card: Card, b: { cardId: string; active: boolean }): HTMLElement {
-  const li = h("li", "dep-item");
-  const btn = cardButton(ctx, b.cardId, "dep-blocker");
-  li.append(btn);
-  li.append(h("span", "dep-column", columnTitle(ctx.state, card.columnId)));
-  if (!b.active) {
-    li.append(
-      h("span", "dep-inactive", card.archived ? "(archived — no longer blocks)" : "(done — no longer blocks)"),
-    );
-  }
+  const li = h(
+    "li",
+    "dep-item",
+    cardButton(ctx, b.cardId, "dep-blocker"),
+    h("span", "dep-column", columnTitle(ctx.state, card.columnId)),
+    !b.active && h("span", "dep-inactive", `(${card.archived ? "archived" : "done"} — no longer blocks)`),
+  );
   if (ctx.editable) {
     const remove = textButton("Remove", "dep-remove remove-button", () => {
-      void changes.send(ctx, T_DEPENDENCY_REMOVED, { cardId: ctx.cardId, blockedBy: b.cardId });
+      void changes.send(ctx, T_DEPENDENCY_REMOVED, { blockedBy: b.cardId });
     }, `deps:remove:${b.cardId}`, `Remove blocker ${card.title}`);
     li.append(remove);
   }
@@ -121,12 +88,11 @@ function renderBlockerRow(ctx: CardSectionContext, card: Card, b: { cardId: stri
 // cardButton renders the button that opens another card's panel; focus returns to it.
 function cardButton(ctx: CardSectionContext, cardId: string, cls: string): HTMLButtonElement {
   const card = ctx.state.cards[cardId];
-  const btn = textButton(card?.title ?? "Unknown card", `dep-card ${cls}`, () => {
+  return textButton(card?.title ?? "Unknown card", `dep-card ${cls}`, () => {
     // The related card opens with this panel's callbacks, so a deleted card is still reported and
     // "Manage labels" still works (P2-FIX-06). The focus target is resolved at close (P2-FIX-04a).
     openRelatedCard(ctx.session, cardId);
   }, `deps:card:${cardId}`);
-  return btn as HTMLButtonElement;
 }
 
 // renderPicker renders the Add-blocker picker as one listbox controlled by the filter field: the
@@ -135,8 +101,8 @@ function cardButton(ctx: CardSectionContext, cardId: string, cls: string): HTMLB
 // listed, disabled and skipped by the arrows (P2-FIX-05).
 // Typing and the arrow keys rebuild the option list only: the field is never replaced under the
 // text a person (or an input method) is writing.
-function renderPicker(ctx: CardSectionContext): HTMLElement {
-  const box = h("div", "dep-picker");
+function renderPicker(ctx: CardSectionContext, open: NonNullable<typeof picker>): HTMLElement {
+  const refused = (id: string): boolean => wouldCreateCycle(ctx.state, ctx.cardId, id);
   const input = h("input", {
     type: "text",
     class: "dep-filter",
@@ -153,93 +119,79 @@ function renderPicker(ctx: CardSectionContext): HTMLElement {
     { class: "dep-options", role: "listbox", "aria-label": "Cards", id: "dep-options" },
   );
   let matches: string[] = [];
+  // A card that would create a cycle is refused here too, so no click and no Enter can send one.
+  const add = (id: string): void => {
+    if (refused(id)) return;
+    void changes.send(ctx, T_DEPENDENCY_ADDED, { blockedBy: id });
+    closePicker();
+  };
   const paint = (): void => {
-    matches = matchingCards(ctx);
-    if (activeId !== null && (!matches.includes(activeId) || wouldCreateCycle(ctx.state, ctx.cardId, activeId))) activeId = null;
-    const active = activeId === null ? -1 : matches.indexOf(activeId);
+    matches = matchingCards(ctx, open.filter);
+    if (open.active !== null && (!matches.includes(open.active) || refused(open.active))) open.active = null;
+    const active = matches.indexOf(open.active ?? "");
     if (active >= 0) input.setAttribute("aria-activedescendant", `dep-option-${active}`);
     else input.removeAttribute("aria-activedescendant");
-    listbox.replaceChildren(...renderOptions(ctx, matches, active));
+    const options = matches.map((id, i) => {
+      const card = getOwn(ctx.state.cards, id);
+      const cycle = refused(id);
+      return h(
+        "li",
+        {
+          class: cycle ? "dep-option is-cycle" : "dep-option",
+          role: "option",
+          id: `dep-option-${i}`,
+          "aria-selected": String(i === active),
+          "aria-disabled": cycle ? "true" : null,
+          on: { click: () => add(id) },
+        },
+        h("span", "dep-title", card?.title),
+        h("span", "dep-column", columnTitle(ctx.state, card?.columnId)),
+        cycle && h("span", "dep-cycle-note", "would create a cycle"),
+      );
+    });
+    listbox.replaceChildren(...(options.length > 0 ? options : [h("li", "dep-no-match", "No matching card.")]));
   };
   // The focus stays in the field, so the browser does not bring the active option into view.
-  const reveal = (): void => {
-    const option = listbox.querySelector<HTMLElement>('[aria-selected="true"]');
-    if (option !== null && typeof option.scrollIntoView === "function") option.scrollIntoView({ block: "nearest" });
-  };
+  const reveal = (): void => listbox.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest" });
   listbox.addEventListener("scroll", () => {
-    optionsTop = listbox.scrollTop;
+    open.top = listbox.scrollTop;
   });
-  const top = optionsTop;
+  const { top } = open;
   queueMicrotask(() => {
     listbox.scrollTop = top; // once the list is on the page
   });
-  input.value = filter;
+  input.value = open.filter;
   paint();
   input.addEventListener("input", () => {
-    filter = input.value;
-    activeId = null; // another filter starts without an active option
+    open.filter = input.value;
+    open.active = null; // another filter starts without an active option
     paint();
     listbox.scrollTop = 0; // and shows its first match
   });
   input.addEventListener("keydown", (ke: KeyboardEvent) => {
     if (ke.key === "ArrowDown" || ke.key === "ArrowUp") {
       ke.preventDefault();
-      stepActive(ctx, matches, ke.key === "ArrowDown" ? 1 : -1);
+      // The arrows go round the cards that can be added. The last one stands before the first one,
+      // also when none is active yet.
+      const enabled = matches.filter((id) => !refused(id));
+      const at = enabled.indexOf(open.active ?? "");
+      open.active = enabled.at(ke.key === "ArrowDown" ? (at + 1) % enabled.length : Math.max(at, 0) - 1) ?? null;
       paint();
       reveal();
     } else if (ke.key === "Enter") {
       ke.preventDefault();
-      if (activeId !== null) addBlocker(ctx, activeId);
+      if (open.active !== null) add(open.active);
     } else if (ke.key === "Escape") {
       ke.preventDefault(); // the panel must not close too (card-panel respects defaultPrevented)
       closePicker();
     }
   });
-  box.append(input, listbox);
-  return box;
-}
-
-// renderOptions builds the options of the picker's list, or the line that nothing matches.
-function renderOptions(ctx: CardSectionContext, matches: string[], active: number): HTMLElement[] {
-  const out: HTMLElement[] = [];
-  matches.forEach((id, i) => {
-    const card = ctx.state.cards[id];
-    if (card === undefined) return;
-    const cycle = wouldCreateCycle(ctx.state, ctx.cardId, id);
-    const opt = h(
-      "li",
-      {
-        class: cycle ? "dep-option is-cycle" : "dep-option",
-        role: "option",
-        id: `dep-option-${i}`,
-        "aria-selected": String(i === active),
-      },
-      h("span", "dep-title", card.title),
-      h("span", "dep-column", columnTitle(ctx.state, card.columnId)),
-      cycle ? h("span", "dep-cycle-note", "would create a cycle") : null,
-    );
-    if (cycle) {
-      opt.setAttribute("aria-disabled", "true");
-    } else {
-      opt.addEventListener("click", () => addBlocker(ctx, id));
-    }
-    out.push(opt);
-  });
-  if (matches.length === 0) out.push(h("li", "dep-no-match", "No matching card."));
-  return out;
-}
-
-// addBlocker adds the card as a blocker and closes the picker; a cycle candidate is refused here
-// too, so a click or an Enter can never send one.
-function addBlocker(ctx: CardSectionContext, id: string): void {
-  if (id === "" || wouldCreateCycle(ctx.state, ctx.cardId, id)) return;
-  void changes.send(ctx, T_DEPENDENCY_ADDED, { cardId: ctx.cardId, blockedBy: id });
-  closePicker();
+  return h("div", "dep-picker", input, listbox);
 }
 
 // matchingCards lists up to 20 candidate blockers in board order: not this card, not already a
 // blocker, not archived, and the title contains the filter (case-insensitive substring).
-function matchingCards(ctx: CardSectionContext): string[] {
+function matchingCards(ctx: CardSectionContext, filter: string): string[] {
   const needle = wellFormed(filter).trim().toLowerCase();
   return ctx.state.columns.flatMap((col) => col.cards).filter((id) => {
     const card = ctx.state.cards[id];
@@ -249,26 +201,12 @@ function matchingCards(ctx: CardSectionContext): string[] {
 
 // closePicker closes the picker and returns the focus to its toggle.
 function closePicker(): void {
-  pickerOpen = false;
-  activeId = null;
+  picker = null;
   rerenderPanel();
-  toggleInDom()?.focus();
-}
-
-// stepActive moves the active option delta steps among the enabled ones (cycling); the caller paints
-// the list again. The focus never leaves the filter field.
-function stepActive(ctx: CardSectionContext, matches: string[], delta: number): void {
-  const enabled = matches.filter((id) => !wouldCreateCycle(ctx.state, ctx.cardId, id));
-  const at = enabled.indexOf(activeId ?? "");
-  // The last one stands before the first one, also when none is active yet.
-  activeId = enabled[delta > 0 ? (at + 1) % enabled.length : (at > 0 ? at : enabled.length) - 1] ?? null;
-}
-
-function toggleInDom(): HTMLElement | null {
-  return cardSection("blocked-by")?.querySelector<HTMLElement>('[data-focus-key="deps:toggle"]') ?? null;
+  refocus(null, "deps:toggle");
 }
 
 // columnTitle returns the column's title, "" when the column no longer exists.
-function columnTitle(state: BoardState, columnId: string): string {
+function columnTitle(state: BoardState, columnId: string | undefined): string {
   return columnOf(state, columnId)?.title ?? "";
 }

@@ -1,5 +1,5 @@
 // column-tabs.test.ts (P2-19b): the phone column switcher — counts, tap to scroll, aria-current and
-// both ways of following the scroll position (IntersectionObserver, or a scroll handler).
+// following the scroll position.
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { renderColumnTabs } from "./column-tabs";
@@ -18,6 +18,23 @@ function columnsContainer(ids: string[]): HTMLElement {
 
 function activeText(el: HTMLElement): string | null | undefined {
   return el.querySelector('[aria-current="true"]')?.textContent;
+}
+
+// observer stands for the IntersectionObserver that jsdom does not have. show says how much of a page of the
+// container is in view.
+function observer(): { show(page: Element | null, ratio: number): void } {
+  let tell: IntersectionObserverCallback = () => {};
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(cb: IntersectionObserverCallback) {
+        tell = cb;
+      }
+      observe(): void {}
+      disconnect(): void {}
+    },
+  );
+  return { show: (target, intersectionRatio) => tell([{ target, intersectionRatio } as unknown as IntersectionObserverEntry], {} as IntersectionObserver) };
 }
 
 describe("renderColumnTabs", () => {
@@ -39,16 +56,11 @@ describe("renderColumnTabs", () => {
   });
 
   it("the page behind the last column has a tab of its own, which is marked there (P3-FIX-11)", () => {
-    vi.useFakeTimers();
-    vi.stubGlobal("IntersectionObserver", undefined);
+    const { show } = observer();
     const container = columnsContainer(["colA", "colB"]);
     const page = document.createElement("div");
     page.className = "add-column";
     container.append(page);
-    let at = 0; // the page in view
-    [...container.children].forEach((el, i) => {
-      el.getBoundingClientRect = () => ({ left: (i - at) * 400 }) as DOMRect;
-    });
     const scrollTo = vi.fn();
     const onActive = vi.fn();
     const tabs = renderColumnTabs(makeState(), { scrollTo, onActive, canAdd: true });
@@ -58,9 +70,7 @@ describe("renderColumnTabs", () => {
     expect(scrollTo).toHaveBeenCalledWith("+");
 
     const stop = tabs.watch(container);
-    at = 2;
-    container.dispatchEvent(new Event("scroll"));
-    vi.advanceTimersByTime(2000);
+    show(page, 1);
     expect(onActive).toHaveBeenLastCalledWith("+");
     expect(tabs.el.querySelectorAll("[aria-current]")).toHaveLength(1);
     expect(add.getAttribute("aria-current")).toBe("true");
@@ -172,41 +182,13 @@ describe("renderColumnTabs", () => {
     expect(tabs.el.querySelectorAll('[aria-current="true"]')).toHaveLength(1);
   });
 
-  it("follows the scroll position without an IntersectionObserver", () => {
-    vi.useFakeTimers();
-    const tabs = renderColumnTabs(makeState(), { scrollTo: vi.fn() });
-    const container = columnsContainer(["colA", "colB"]);
-    const stop = tabs.watch(container);
-    // jsdom has no layout, so every column sits at the container's left edge: the first one wins.
-    expect(activeText(tabs.el)).toBe("To do (2)");
-
-    container.dispatchEvent(new Event("scroll"));
-    vi.advanceTimersByTime(100);
-    expect(activeText(tabs.el)).toBe("To do (2)");
-
-    stop();
-    container.dispatchEvent(new Event("scroll"));
-    vi.advanceTimersByTime(100);
-    expect(activeText(tabs.el)).toBe("To do (2)");
-  });
-
   it("a column the board slides past does not take the mark from the chosen one (P2-FIX-50)", () => {
-    const seen: { cb: IntersectionObserverCallback | null } = { cb: null };
-    vi.stubGlobal(
-      "IntersectionObserver",
-      class {
-        constructor(cb: IntersectionObserverCallback) {
-          seen.cb = cb;
-        }
-        observe(): void {}
-        disconnect(): void {}
-      },
-    );
+    const view = observer();
     const tabs = renderColumnTabs(makeState(), { scrollTo: vi.fn() });
     const container = columnsContainer(["colA", "colB"]);
     tabs.watch(container);
     const show = (id: string, ratio: number): void =>
-      seen.cb?.([{ target: container.querySelector(`[data-column-id="${id}"]`), intersectionRatio: ratio } as unknown as IntersectionObserverEntry], {} as IntersectionObserver);
+      view.show(container.querySelector(`[data-column-id="${id}"]`), ratio);
 
     tabs.headFor("colB");
     show("colA", 0.9); // on the way
@@ -234,7 +216,7 @@ describe("renderColumnTabs", () => {
     expect(tabs.heading()).toBeNull();
   });
 
-  it("uses an IntersectionObserver with the 0.6 threshold when the browser has one", () => {
+  it("a page counts as in view when 60 % of it is seen", () => {
     const observed: Element[] = [];
     // Held in an object: a bare `let` would stay narrowed to null for the checks below.
     const seen: { cb: IntersectionObserverCallback | null; opts?: IntersectionObserverInit } = { cb: null };

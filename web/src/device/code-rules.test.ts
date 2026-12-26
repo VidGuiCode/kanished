@@ -537,7 +537,9 @@ describe("compareForCode", () => {
 // A model of three browsers with one code. Only the rules, the merge and the list format are real; the
 // server is a list with a version, and a room is the secret of each of its links.
 describe("three devices that change their boards at random", () => {
-  const SEEDS = 500;
+  // 500 runs in blocks, so that each block has its own time on a busy computer.
+  const SEEDS = 100;
+  const BLOCKS = [1, 101, 201, 301, 401];
   const STEPS = 30;
   const YEAR = 365 * 86_400_000;
   const HOLDS: Record<DeviceRole, number> = { view: 0, edit: 1, owner: 2 };
@@ -705,9 +707,9 @@ describe("three devices that change their boards at random", () => {
     }
   }
 
-  it(`${SEEDS} runs: no opened board and no working link is lost, a removal holds, and all lists end equal`, () => {
+  it.each(BLOCKS)(`${SEEDS} runs from seed %i: no opened board and no working link is lost, a removal holds, and all lists end equal`, (first) => {
     const seen = { opened: 0, links: 0, removed: 0, only: 0 };
-    for (let seed = 1; seed <= SEEDS; seed++) {
+    for (let seed = first; seed < first + SEEDS; seed++) {
       const w = new World(mulberry32(seed));
       for (let i = 0; i < STEPS; i++) w.step();
       w.calm();
@@ -745,15 +747,15 @@ describe("three devices that change their boards at random", () => {
       w.calm();
       expect(w.writes, why).toBe(writes);
     }
-    expect(seen.opened).toBeGreaterThan(500);
-    expect(seen.links).toBeGreaterThan(500);
-    expect(seen.removed).toBeGreaterThan(50);
-    expect(seen.only).toBeGreaterThan(5);
+    expect(seen.opened).toBeGreaterThan(100);
+    expect(seen.links).toBeGreaterThan(100);
+    expect(seen.removed).toBeGreaterThan(10);
+    expect(seen.only).toBeGreaterThan(1);
   }, 30_000);
 
-  it(`${SEEDS} runs of one device alone: what the person did last holds, also when answers get lost`, () => {
+  it.each(BLOCKS)(`${SEEDS} runs of one device alone from seed %i: what the person did last holds, also when answers get lost`, (first) => {
     let lost = 0;
-    for (let seed = 1; seed <= SEEDS; seed++) {
+    for (let seed = first; seed < first + SEEDS; seed++) {
       const w = new World(mulberry32(seed));
       const d = w.devices[0] as Device;
       const names = new Map<string, string | null>(); // by board that is here: the name that the person gave it
@@ -788,7 +790,7 @@ describe("three devices that change their boards at random", () => {
       for (const [r, name] of names) if (name !== null) expect(d.rooms.find((x) => x.roomId === r)?.name, why).toBe(name);
       expect(w.server.list.boards.filter((b) => linkInUse(b) !== null).map((b) => b.r), why).toEqual([...names.keys()].sort());
     }
-    expect(lost).toBeGreaterThan(1000);
+    expect(lost).toBeGreaterThan(200);
   }, 30_000);
 });
 

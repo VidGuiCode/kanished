@@ -2,14 +2,14 @@
 // board state JSON (§5), UTF-8, sealed with purpose "snapshot" (§3). parseSnapshotState is a full
 // check — shape (§5) and content (§6.3): any mismatch returns null and the caller falls back to
 // loading from the events.
-import { MAX_AUDIT, MAX_HISTORY_PER_CARD, withLimits } from "./reducer";
+import { MAX_AUDIT, initialState, MAX_HISTORY_PER_CARD, withLimits } from "./reducer";
 import { isCalendarDate } from "./dates";
-import { isName, noneTwice } from "../crypto/record";
+import { isName } from "../crypto/record";
 import { isStr, parseJson } from "./json";
 import { isLinkUrl } from "./links";
 import { labelKey } from "./labels";
 import { copyRecord, getOwn } from "./records";
-import { exactly, int, isBool, list, maybe, oneOf, orNull, record, texts, type Check } from "./shape";
+import { entries, exactly, int, isBool, list, maybe, noneTwice, oneOf, orNull, record, texts, type Check } from "./shape";
 import {
   LABEL_COLORS,
   MAX_CARD_TITLE,
@@ -36,12 +36,6 @@ export const MAX_SNAPSHOT_TEXT = 8 * 1024 * 1024;
 // non-enumerable, so JSON.stringify drops it (like Go's unexported field).
 export function serializeState(state: BoardState): string {
   return JSON.stringify(state);
-}
-
-// items is the check of the items, comments or links of a card: no two have the same id.
-function items(key: string, isGood: Check): Check {
-  const isList = list(isGood);
-  return (v) => isList(v) && noneTwice((v as Record<string, string>[]).map((x) => x[key] ?? ""));
 }
 
 // trimmed is a text without ASCII whitespace at its ends and with min to max code points: the form
@@ -76,9 +70,9 @@ const isCard = exactly({
   dueDate: isDateOrNull,
   assignees: ids,
   labels: ids,
-  checklist: items("itemId", exactly({ itemId: validShortId, text: trimmed(MAX_CHECKLIST_ITEM), done: isBool })),
-  comments: items("commentId", exactly({ commentId: validShortId, by: validMemberId, at: isTime, text: untrimmed(MAX_COMMENT, 1), edited: isBool })),
-  links: items("linkId", exactly({
+  checklist: entries("itemId", exactly({ itemId: validShortId, text: trimmed(MAX_CHECKLIST_ITEM), done: isBool })),
+  comments: entries("commentId", exactly({ commentId: validShortId, by: validMemberId, at: isTime, text: untrimmed(MAX_COMMENT, 1), edited: isBool })),
+  links: entries("linkId", exactly({
     linkId: validShortId,
     url: (v) => isStr(v) && trimAscii(v) === v && isLinkUrl(v),
     title: trimmed(MAX_LINK_TITLE, 0),
@@ -144,16 +138,13 @@ export function parseSnapshotState(text: string, limits: Limits): BoardState | n
   if (typeof text !== "string" || text.length > MAX_SNAPSHOT_TEXT) return null;
   const raw = parseJson(text);
   if (!isState(raw)) return null;
-  const { name, members, columns, cards, labels, audit, lastSeq, ignored } = raw as BoardState;
+  const { members, cards, labels } = raw as BoardState;
   const state: BoardState = {
-    name,
+    ...initialState(limits), // puts the fields in their order
+    ...(raw as BoardState),
     members: copyRecord(members),
-    columns,
     cards: copyRecord(cards),
     labels: copyRecord(labels),
-    audit,
-    lastSeq,
-    ignored,
   };
   return fitsTogether(state) ? withLimits(state, limits) : null;
 }

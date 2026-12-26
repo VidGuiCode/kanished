@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { draftErrorSlot, fieldError } from "./field-error";
+import { fieldError } from "./field-error";
 
 // spoken is what the page's alert region holds: the text a screen reader was given to read.
 function spoken(): string | null {
@@ -46,18 +46,6 @@ describe("fieldError", () => {
     const slot = { message: "x" };
     fieldError(slot).clear();
     expect(slot.message).toBe("");
-  });
-
-  it("draftErrorSlot reads and writes through the store", () => {
-    const store = new Map<string, string>();
-    const slot = draftErrorSlot(
-      () => store.get("k") ?? "",
-      (m) => store.set("k", m),
-    );
-    expect(slot.message).toBe("");
-    fieldError(slot).show("Too long.");
-    expect(store.get("k")).toBe("Too long.");
-    expect(fieldError(slot).el.textContent).toBe("Too long.");
   });
 });
 

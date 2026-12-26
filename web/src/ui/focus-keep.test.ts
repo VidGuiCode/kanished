@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { captureFocus, captureScroll, focusKeySelector, focusOr, isRebuilding, rebuilding, refocus, restoreFocus } from "./focus-keep";
+import { byFocusKey, captureFocus, captureScroll, focusOr, isRebuilding, rebuilding, refocus, restoreFocus } from "./focus-keep";
 
 function field(tag: "input" | "textarea", key?: string, value = "abcdef"): HTMLInputElement | HTMLTextAreaElement {
   const el = document.createElement(tag);
@@ -154,16 +154,17 @@ describe("rebuilding", () => {
   });
 });
 
-describe("focusKeySelector", () => {
-  it("escapes a double quote and a backslash", () => {
-    expect(focusKeySelector("plain")).toBe('[data-focus-key="plain"]');
-    expect(focusKeySelector('a"b')).toBe('[data-focus-key="a\\"b"]');
-    expect(focusKeySelector("a\\b")).toBe('[data-focus-key="a\\\\b"]');
+describe("byFocusKey", () => {
+  it("finds a key with a double quote and a backslash, in the document or in one part of it", () => {
     const box = document.createElement("div");
-    const input = field("input", 'key"with\\odd');
-    box.append(input);
-    document.body.append(box);
-    expect(box.querySelector(focusKeySelector('key"with\\odd'))).toBe(input);
+    const plain = field("input", "plain");
+    const odd = field("input", 'key"with\\odd');
+    box.append(odd);
+    document.body.append(plain, box);
+    expect(byFocusKey("plain")).toBe(plain);
+    expect(byFocusKey('key"with\\odd')).toBe(odd);
+    expect(byFocusKey("plain", box)).toBeNull();
+    expect(byFocusKey('key"with\\odd', box)).toBe(odd);
   });
 });
 

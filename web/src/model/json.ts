@@ -29,6 +29,9 @@ export function tryJson(text: string): unknown {
   }
 }
 
+// encodeUtf8 returns the UTF-8 bytes of a text.
+export const encodeUtf8 = (text: string): Uint8Array<ArrayBuffer> => new TextEncoder().encode(text);
+
 // decodeUtf8 decodes UTF-8 with one U+FFFD for every byte that is not part of a valid sequence, as
 // Go does (TextDecoder makes one for a whole cut sequence). A byte order mark stays in the text,
 // where JSON then refuses it.
@@ -36,45 +39,32 @@ export function decodeUtf8(bytes: Uint8Array): string {
   try {
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
   } catch {
-    return new TextDecoder("utf-8", { ignoreBOM: true }).decode(replaceBrokenBytes(bytes));
+    return new TextDecoder("utf-8", { ignoreBOM: true }).decode(replaceCutSequences(bytes));
   }
 }
 
-// replaceBrokenBytes returns a copy of bytes with the UTF-8 form of U+FFFD in place of every byte
-// that is not part of a valid sequence.
-function replaceBrokenBytes(bytes: Uint8Array): Uint8Array {
-  const out = new Uint8Array(bytes.length * 3);
-  let n = 0;
-  let i = 0;
-  while (i < bytes.length) {
-    const size = sequenceLength(bytes, i);
-    if (size === 0) {
-      out[n++] = 0xef;
-      out[n++] = 0xbf;
-      out[n++] = 0xbd;
-      i += 1;
-      continue;
-    }
-    for (let k = 0; k < size; k++) out[n++] = bytes[i++] ?? 0;
-  }
-  return out.subarray(0, n);
+// toLatin1 returns a text with one character for every byte, and fromLatin1 the bytes of such a text.
+export function toLatin1(bytes: Uint8Array): string {
+  let text = "";
+  for (const byte of bytes) text += String.fromCharCode(byte);
+  return text;
 }
 
-// sequenceLength returns the length of the valid UTF-8 sequence at i, or 0 when there is none: a
-// stray or missing continuation byte, an overlong form, a surrogate, or a value above U+10FFFF.
-function sequenceLength(bytes: Uint8Array, i: number): number {
-  const lead = bytes[i] ?? 0;
-  if (lead < 0x80) return 1;
-  if (lead < 0xc2 || lead > 0xf4) return 0;
-  const size = lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
-  const second = bytes[i + 1] ?? 0;
-  const low = lead === 0xe0 ? 0xa0 : lead === 0xf0 ? 0x90 : 0x80;
-  const high = lead === 0xed ? 0x9f : lead === 0xf4 ? 0x8f : 0xbf;
-  if (second < low || second > high) return 0;
-  for (let k = 2; k < size; k++) {
-    if (((bytes[i + k] ?? 0) & 0xc0) !== 0x80) return 0;
-  }
-  return size;
+export function fromLatin1(text: string): Uint8Array {
+  const bytes = new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
+  return bytes;
+}
+
+// cutSequences matches, in a toLatin1 text, two or three bytes that begin a valid UTF-8 sequence whose next
+// byte is missing.
+const cutSequences =
+  /(?:\xe0[\xa0-\xbf]|[\xe1-\xec\xee\xef][\x80-\xbf]|\xed[\x80-\x9f]|(?:\xf0[\x90-\xbf]|[\xf1-\xf3][\x80-\xbf]|\xf4[\x80-\x8f])[\x80-\xbf]?)(?![\x80-\xbf])/g;
+
+// replaceCutSequences returns a copy of bytes in which every byte of a cut sequence is one that is never
+// valid. TextDecoder makes one U+FFFD of each of them, as it does of every other broken byte.
+function replaceCutSequences(bytes: Uint8Array): Uint8Array {
+  return fromLatin1(toLatin1(bytes).replace(cutSequences, (m) => "\xff".repeat(m.length)));
 }
 
 // parseJson parses decoded text with JSON.parse (exact keys, the last duplicate key wins) and gives
@@ -128,4 +118,9 @@ function tooDeep(text: string): boolean {
     }
   }
   return false;
+}
+
+// compareTexts orders two texts by their UTF-16 code units, for sort.
+export function compareTexts(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
 }

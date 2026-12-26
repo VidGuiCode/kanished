@@ -49,7 +49,6 @@ const ALLOWED_WORDS = new Set(["transparent", "currentcolor", "inherit"]);
 const NON_COLOUR_TOKENS = [
   "--font-sans",
   "--font-mono",
-  "--space",
   "--radius-sm",
   "--radius",
   "--radius-lg",
@@ -62,7 +61,7 @@ const NON_COLOUR_TOKENS = [
   "--layer-toast",
   "--layer-skip-link",
   "--backdrop",
-  // P2-FIX-38: the type scale, the 4 px spacing grid, the larger radii and the motion values.
+  // P2-FIX-38: the type scale, the larger radii and the motion values.
   "--font-display",
   "--text-xs",
   "--text-sm",
@@ -74,11 +73,6 @@ const NON_COLOUR_TOKENS = [
   "--leading-tight",
   "--leading",
   "--tracking-tight",
-  "--space-2",
-  "--space-3",
-  "--space-4",
-  "--space-5",
-  "--space-6",
   "--radius-xl",
   "--radius-2xl",
   "--radius-pill",
@@ -87,9 +81,9 @@ const NON_COLOUR_TOKENS = [
   "--dur-3",
   "--ease-out",
   "--ease-press",
-  // P2-FIX-38: the elevation system, glass and the canvas. Each is a composite that mixes hex ink
-  // tokens (--shadow-ink, --highlight, --edge, --glass, --glass-edge, --bg-tint-a/b) with
-  // transparent, so it follows the theme without a dark value of its own.
+  // P2-FIX-38: the elevation system and glass. Each is a composite that mixes hex ink
+  // tokens (--shadow-ink, --highlight, --edge, --glass-edge) with transparent, so it follows the
+  // theme without a dark value of its own.
   "--sh-1",
   "--sh-2",
   "--sh-3",
@@ -103,10 +97,7 @@ const NON_COLOUR_TOKENS = [
   "--elev-4",
   "--elev-pressed",
   "--elev-accent",
-  "--glass-bg",
-  "--glass-bg-strong",
   "--glass-border",
-  "--canvas",
 ];
 
 const AA_TEXT = 4.5;
@@ -123,7 +114,6 @@ const FIXED_PAIRS: readonly Pair[] = [
   { fg: "--text", bg: "--bg", min: AA_TEXT, why: "body text" },
   { fg: "--text", bg: "--surface", min: AA_TEXT, why: "text on a column tray" },
   { fg: "--text", bg: "--bg-raised", min: AA_TEXT, why: "text on a card or form surface" },
-  { fg: "--text", bg: "--surface-hover", min: AA_TEXT, why: "text on a hovered surface" },
   { fg: "--muted", bg: "--bg", min: AA_TEXT, why: "muted text" },
   { fg: "--muted", bg: "--surface", min: AA_TEXT, why: "muted text on a column tray" },
   { fg: "--muted", bg: "--bg-raised", min: AA_TEXT, why: "muted text on a card or form surface" },
@@ -145,29 +135,24 @@ const FIXED_PAIRS: readonly Pair[] = [
   // P2-FIX-38: the pairs of the clay, well and glass surfaces.
   { fg: "--text", bg: "--bg-raised-2", min: AA_TEXT, why: "text at the lower end of a clay surface" },
   { fg: "--text", bg: "--field", min: AA_TEXT, why: "text in an input" },
-  { fg: "--text", bg: "--glass-solid", min: AA_TEXT, why: "text on a glass layer without blur" },
-  { fg: "--text", bg: "--bg-tint-a", min: AA_TEXT, why: "text on the teal glow of the canvas" },
-  { fg: "--text", bg: "--bg-tint-b", min: AA_TEXT, why: "text on the ember glow of the canvas" },
+  { fg: "--text", bg: "--glass", min: AA_TEXT, why: "text on a glass layer" },
   { fg: "--muted", bg: "--bg-raised-2", min: AA_TEXT, why: "muted text at the lower end of a clay surface" },
   { fg: "--muted", bg: "--field", min: AA_TEXT, why: "placeholder and muted text in an input" },
-  { fg: "--muted", bg: "--surface-hover", min: AA_TEXT, why: "muted text on a hovered surface" },
-  { fg: "--muted", bg: "--glass-solid", min: AA_TEXT, why: "muted text on a glass layer without blur" },
-  { fg: "--muted", bg: "--bg-tint-a", min: AA_TEXT, why: "muted text on the teal glow of the canvas" },
-  { fg: "--muted", bg: "--bg-tint-b", min: AA_TEXT, why: "muted text on the ember glow of the canvas" },
+  { fg: "--muted", bg: "--glass", min: AA_TEXT, why: "muted text on a glass layer" },
   { fg: "--accent-fg", bg: "--accent-hi", min: AA_TEXT, why: "primary button, top of its gradient" },
-  { fg: "--accent-text", bg: "--glass-solid", min: AA_TEXT, why: "accent text on a glass layer without blur" },
-  { fg: "--danger", bg: "--glass-solid", min: AA_TEXT, why: "danger text on a glass layer without blur" },
+  { fg: "--accent-text", bg: "--glass", min: AA_TEXT, why: "accent text on a glass layer" },
+  { fg: "--danger", bg: "--glass", min: AA_TEXT, why: "danger text on a glass layer" },
   { fg: "--success", bg: "--success-soft", min: AA_TEXT, why: "Done badge" },
   { fg: "--success", bg: "--bg-raised", min: AA_TEXT, why: "complete checklist count on a card" },
   { fg: "--success", bg: "--bg-raised-2", min: AA_TEXT, why: "complete checklist count at the lower end of a card" },
   { fg: "--success", bg: "--surface", min: AA_TEXT, why: "success text on a column tray" },
   { fg: "--focus", bg: "--field", min: AA_NON_TEXT, why: "focus ring of an input (non-text)" },
-  { fg: "--focus", bg: "--glass-solid", min: AA_NON_TEXT, why: "focus ring on a glass layer (non-text)" },
+  { fg: "--focus", bg: "--glass", min: AA_NON_TEXT, why: "focus ring on a glass layer (non-text)" },
   { fg: "--border-control", bg: "--bg", min: AA_NON_TEXT, why: "outline of an input on the canvas (non-text)" },
   { fg: "--border-control", bg: "--bg-raised", min: AA_NON_TEXT, why: "outline of an input on a card (non-text)" },
   { fg: "--border-control", bg: "--surface", min: AA_NON_TEXT, why: "outline of an input on a column tray (non-text)" },
   { fg: "--border-control", bg: "--field", min: AA_NON_TEXT, why: "outline of an input against its own fill (non-text)" },
-  { fg: "--border-control", bg: "--glass-solid", min: AA_NON_TEXT, why: "outline of an input on a glass layer (non-text)" },
+  { fg: "--border-control", bg: "--glass", min: AA_NON_TEXT, why: "outline of an input on a glass layer (non-text)" },
   { fg: "--brand-spark", bg: "--bg-raised", min: AA_NON_TEXT, why: "the ember dot on a clay surface (non-text)" },
   { fg: "--brand-spark", bg: "--warning-bg", min: AA_NON_TEXT, why: "the ember dot on the warning tint (non-text)" },
 ];
@@ -281,18 +266,20 @@ describe("theme.css", () => {
   });
 
   it("keeps the QR code black on white in both themes", () => {
-    expect(light.get("--qr-fg")).toBe("#000000");
-    expect(light.get("--qr-bg")).toBe("#ffffff");
-    expect(dark.get("--qr-fg")).toBe("#000000");
-    expect(dark.get("--qr-bg")).toBe("#ffffff");
+    // The picture carries #000000 on #ffffff itself (ui/qr.test.ts). A stylesheet would win over
+    // these attributes, so no rule may touch the colours of the picture, and no token names them.
+    const css = stylesheets.map(([, source]) => stripComments(source)).join("\n");
+    const rules = [...css.matchAll(/([^{};]*\bqr\b[^{};]*)\{([^{}]*)\}/g)];
+    expect(rules.length).toBeGreaterThan(1); // the pattern still finds the rules
+    for (const [, selector, body] of rules) expect(body, selector).not.toMatch(/fill|filter|opacity|blend/);
+    expect(css).not.toMatch(/(?:^|[,{}\s])(?:rect|path)\s*[,{]/);
+    expect(css).not.toContain("--qr");
   });
 
   it("meets WCAG AA contrast for every pair in both themes", () => {
     const labels = chipPairs("label");
-    const priorities = chipPairs("priority");
     expect(labels).toHaveLength(9);
-    expect(priorities).toHaveLength(4);
-    const pairs = [...FIXED_PAIRS, ...labels, ...priorities];
+    const pairs = [...FIXED_PAIRS, ...labels];
     const themes: ReadonlyArray<[string, Map<string, string>]> = [
       ["light", light],
       ["dark", dark],
@@ -328,62 +315,16 @@ describe("theme.css", () => {
     }
   });
 
-  // A glass layer is the --glass ink at a strength over whatever is behind it (P2-FIX-38). The
-  // strength is read from the token, so the check follows the stylesheet. mixOver is what the
-  // browser paints: each channel of the ink at that share plus the rest of the ground.
-  function mixOver(ink: string, ground: string, share: number): string {
-    const channel = (hex: string, at: number): number => parseInt(hex.slice(at, at + 2), 16);
-    return `#${[1, 3, 5]
-      .map((at) => Math.round(channel(ink, at) * share + channel(ground, at) * (1 - share)).toString(16).padStart(2, "0"))
-      .join("")}`;
-  }
-
-  function glassShare(token: string): number {
-    const share = /var\(--glass\)\s+(\d+)%/.exec(light.get(token) ?? "")?.[1];
-    if (share === undefined) throw new Error(`${token} does not mix --glass at a percentage`);
-    return Number(share) / 100;
-  }
-
-  it("mixes two colours as the browser does: the known results of three mixes (P2-FIX-38)", () => {
-    // By hand: half of ff and half of 00 is 7f.8, rounded to 80; a share of 1 is the ink itself.
-    expect(mixOver("#ffffff", "#000000", 0.5)).toBe("#808080");
-    expect(mixOver("#123456", "#abcdef", 1)).toBe("#123456");
-    expect(mixOver("#123456", "#abcdef", 0)).toBe("#abcdef");
-  });
-
-  it("text on glass meets AA over every surface the board can show behind it (P2-FIX-38)", () => {
-    const themes: ReadonlyArray<[string, Map<string, string>]> = [
-      ["light", light],
-      ["dark", dark],
-    ];
-    const strengths: ReadonlyArray<[string, number]> = [
-      ["--glass-bg", glassShare("--glass-bg")],
-      ["--glass-bg-strong", glassShare("--glass-bg-strong")],
-    ];
-    expect(strengths[0]?.[1]).toBeGreaterThan(0.5);
-    // The strong layer is never weaker; without a blur both are solid (P2-FIX-50).
-    expect(strengths[1]?.[1]).toBeGreaterThanOrEqual(strengths[0]?.[1] ?? 1);
-    let cases = 0;
-    for (const [theme, map] of themes) {
-      const ink = map.get("--glass");
-      if (ink === undefined) throw new Error(`no --glass in the ${theme} theme`);
-      for (const [token, share] of strengths) {
-        for (const behind of ["--bg", "--bg-tint-a", "--bg-tint-b", "--surface", "--bg-raised", "--bg-raised-2"]) {
-          const ground = map.get(behind);
-          if (ground === undefined) throw new Error(`no ${behind} in the ${theme} theme`);
-          const glass = mixOver(ink, ground, share);
-          for (const fg of ["--text", "--muted", "--accent-text", "--danger"]) {
-            const colour = map.get(fg);
-            if (colour === undefined) throw new Error(`no ${fg} in the ${theme} theme`);
-            const ratio = contrast(colour, glass);
-            cases++;
-            expect(Number(ratio.toFixed(2)), `${fg} ${colour} on ${token} over ${behind} (${glass}, ${theme}): ${ratio.toFixed(2)}:1`)
-              .toBeGreaterThanOrEqual(AA_TEXT);
-          }
-        }
-      }
+  it("a layer that floats has the solid --glass fill, so nothing behind it can weaken its text (P2-FIX-38)", () => {
+    // The pairs of text on --glass are in FIXED_PAIRS; they hold only while the fill is solid.
+    const css = stripComments(stylesheet("app.css"));
+    for (const layer of ["board-header", "menu", "dialog", "side-panel", "toast"]) {
+      const fills = [...css.matchAll(new RegExp(`(?:^|[},])\\s*\\.${layer}\\s*(?:,[^{}]*)?\\{([^}]*)\\}`, "g"))]
+        .flatMap(([, body]) => [...(body ?? "").matchAll(/(?:^|[;\s])background(?:-color)?:\s*([^;]+);/g)].map((m) => m[1]));
+      expect(fills, layer).toContain("var(--glass)");
+      for (const fill of fills) expect(fill, layer).toMatch(/^var\(--[a-z0-9-]+\)$/);
     }
-    expect(cases).toBe(96);
+    expect(css).not.toMatch(/var\(--glass\)\s+\d+%/);
   });
 
   // The colour dots of the Labels panel, in the order it shows them (LABEL_COLORS).
@@ -429,14 +370,24 @@ describe("theme.css", () => {
   it("every colour dot has the two colours of the chip it gives, and no colour of its own (P2-FIX-36)", () => {
     const app = stripComments(stylesheet("app.css"));
     for (const name of SWATCH_ROW) {
-      expect(app, name).toContain(`.swatch-${name} { background: var(--label-${name}-bg); border-color: var(--label-${name}-fg); }`);
-      // Gray is the default of the chip rule itself; every other colour has its own rule.
-      if (name !== "gray") {
-        expect(app, name).toContain(`.label-chip[data-color="${name}"] { background: var(--label-${name}-bg); color: var(--label-${name}-fg); }`);
-      }
+      // Gray is the default of chip, dot and badge; every other colour is one rule for all three.
+      const rule = new RegExp(name === "gray"
+        ? String.raw`\.label-chip,\s*\.label-dot,\s*\.card-priority\s*\{([^}]*)\}`
+        : String.raw`\.label-chip\[data-color="${name}"\],\s*\.swatch-${name}\b[^{}]*\{([^}]*)\}`).exec(app)?.[1];
+      expect(rule?.trim().split(/\s*;\s*/), name).toEqual([`background: var(--label-${name}-bg)`, `color: var(--label-${name}-fg)`, ""]);
     }
+    // The ring of a dot is its text colour: a border without a colour of its own.
+    expect(ruleBody(app, ".label-dot")).toMatch(/border: 2px solid;/);
     expect(app).not.toContain("--swatch-");
     expect(stripComments(stylesheet("theme.css"))).not.toContain("--swatch-");
+  });
+
+  it("a priority badge has the colours of a label: urgent red, high orange, medium yellow, low gray (P2-10)", () => {
+    const app = stripComments(stylesheet("app.css"));
+    for (const [level, colour] of [["urgent", "red"], ["high", "orange"], ["medium", "yellow"]]) {
+      expect(app, level).toMatch(new RegExp(String.raw`\.swatch-${colour}, \.card-priority\.priority-${level} \{ background: var\(--label-${colour}-bg\);`));
+    }
+    expect(app).not.toContain(".priority-low");
   });
 
   // ruleBody is the declarations of the rule with exactly this selector (comments stripped).
@@ -454,7 +405,7 @@ describe("theme.css", () => {
     expect(row).toContain("grid-template-columns: minmax(0, 1fr) auto");
     expect(row).toContain("border: 1px solid var(--border)");
     expect(row).toContain("background: var(--bg-raised)");
-    expect(ruleBody(app, ".archived-list")).toContain("gap: var(--space-2)");
+    expect(ruleBody(app, ".archived-list")).toContain("gap: 0.5rem");
     // The title has the first line for itself, whatever its length.
     expect(ruleBody(app, ".archived-card")).toContain("grid-column: 1 / -1");
     expect(ruleBody(app, ".archived-card")).not.toContain("max-width");
@@ -500,15 +451,20 @@ describe("theme.css", () => {
   it("one rule gives every small remove action its look, quiet until it is pointed at (P2-FIX-35)", () => {
     const css = stripComments(stylesheet("app.css"));
     const rule = /(?:^|\})\s*\.remove-button\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-    expect(rule).toContain("background: transparent;");
-    expect(rule).toContain("color: var(--muted);");
+    // The shared button rules paint these; a state cannot forget one of them.
+    expect(rule).toContain("--b-fill: transparent;");
+    expect(rule).toContain("--b-ink: var(--muted);");
+    expect(rule).toContain("--b-ink-hover: var(--danger);");
+    expect(rule).not.toMatch(/(?:^|[;\s])(?:background|background-color|color):/);
+    expect(ruleBody(css, "button")).toContain("background-color: var(--b-fill);");
+    expect(ruleBody(css, "button")).toContain("color: var(--b-ink);");
+    expect(css).toMatch(/\sbutton:hover:not\(:disabled\)\s*\{[^}]*\scolor: var\(--b-ink-hover\);/);
     expect(rule).toContain("border: 1px solid transparent;"); // no outline at rest (P2-FIX-50)
     // Under a pointer that rests and with the keyboard on it: the same look (P2-FIX-50).
     for (const state of [/\.remove-button:hover:not\(:disabled\)\s*\{([^}]*)\}/, /\.remove-button:focus-visible\s*\{([^}]*)\}/]) {
-      const hot = state.exec(css)?.[1] ?? "";
-      expect(hot).toContain("color: var(--danger);");
-      expect(hot).toContain("border-color: var(--danger);");
+      expect(state.exec(css)?.[1] ?? "").toContain("border-color: var(--danger);");
     }
+    expect(ruleBody(css, ".remove-button:focus-visible")).toMatch(/\n\s*color: var\(--danger\);/);
     // No remove action sizes itself: the rules of the single classes keep at most a margin.
     for (const own of ["date-clear", "assignee-remove", "link-delete", "dep-remove", "comment-delete"]) {
       for (const match of css.matchAll(new RegExp(`(?:^|[},])\\s*\\.${own}\\s*\\{([^}]*)\\}`, "g"))) {

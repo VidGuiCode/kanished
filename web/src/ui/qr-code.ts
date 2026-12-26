@@ -1,19 +1,14 @@
 // A QR encoder for the links and codes the app shows, written from ISO/IEC 18004: bytes only, error
-// correction level M (15 % of the code may be damaged), versions 1 to 40. No DOM; ui/qr.ts draws it.
+// correction level M (15 % of the code may be damaged), versions 1 to 20. The longest link of a room, with the
+// longest name a host can have, needs version 15. No DOM; ui/qr.ts draws it.
 
 // Grid holds the modules by row and column, true is dark. In a grid of patterns, undefined marks the
 // modules that are free for data.
 type Grid = (boolean | undefined)[][];
 
 // The two tables of level M by version, from 1: error correction codewords in each block, and blocks.
-const CHECK_CODEWORDS = [
-  10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26,
-  26, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28,
-];
-const BLOCKS = [
-  1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 13, 14, 16,
-  17, 17, 18, 20, 21, 23, 25, 26, 28, 29, 31, 33, 35, 37, 38, 40, 43, 45, 47, 49,
-];
+const CHECK_CODEWORDS = [10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26];
+const BLOCKS = [1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 13, 14, 16];
 
 // Square patterns as rings around their centre, from the inside out. The finder has its light border.
 const FINDER = [true, true, false, true, false];
@@ -35,14 +30,14 @@ const MASKS: ((row: number, col: number) => boolean)[] = [
 ];
 
 // qrCode returns the modules of the QR code for text, true for dark, without the light border around it.
-// It takes the smallest version the text fits in and throws when it does not fit in version 40 (2331
+// It takes the smallest version the text fits in and throws when it does not fit in version 20 (666
 // characters). A character is one byte (Latin-1): links and codes are ASCII, and of anything above U+00FF
 // only the low byte stays.
 export function qrCode(text: string): boolean[][] {
   const bytes = Uint8Array.from({ length: text.length }, (_, i) => text.charCodeAt(i));
   let version = 1;
   while (bytes.length > textCapacity(version)) {
-    if (version === 40) throw new Error("The text is too long for a QR code.");
+    if (version === BLOCKS.length) throw new Error("too long");
     version++;
   }
 
@@ -188,8 +183,7 @@ function drawRings(grid: Grid, centreRow: number, centreCol: number, rings: bool
 function alignmentCentres(version: number): number[] {
   if (version === 1) return [];
   const gaps = Math.floor(version / 7) + 1;
-  // The standard has a table; only its version 32 is not what the rule gives (28).
-  const step = version === 32 ? 26 : Math.ceil((version * 2 + 2) / gaps) * 2;
+  const step = Math.ceil((version * 2 + 2) / gaps) * 2;
   return [6, ...Array.from({ length: gaps }, (_, i) => version * 4 + 10 - i * step)];
 }
 

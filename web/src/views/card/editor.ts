@@ -3,6 +3,8 @@
 // or dropped. A text that someone else changed meanwhile is shown and never replaced without a question
 // (overwrite.ts). A refused save gives the editor back with the typed text (P2-FIX-04a). The focus
 // goes back to the control that opened the editor (P2-FIX-31).
+import { getOwn } from "../../model/records";
+import type { Card } from "../../model/types";
 import type { RoomSession } from "../../room/session";
 import { h, textButton } from "../../ui/dom";
 import { fieldError } from "../../ui/field-error";
@@ -127,16 +129,18 @@ export interface EntryEditorOpts {
   key: string; // the start of the focus keys of its fields
   actions: string; // the class of the row with Save and Cancel
   opener: (id: string) => string;
+  entries: (card: Card) => { id: string; text: string }[];
+  save: (ctx: CardSectionContext, id: string, text: string, giveBack: () => void) => void;
   check: (value: string) => TextCheck;
   saves: (ev: KeyboardEvent) => boolean; // the Enter that saves
 }
 
 export interface EntryEditor {
-  start(ctx: CardSectionContext, entries: { id: string; text: string }[]): void;
+  start(ctx: CardSectionContext): void;
   isOpen(id?: string): boolean;
-  open(ctx: CardSectionContext, id: string, stored: string): void;
+  open(ctx: CardSectionContext, id: string): void; // nothing happens when the entry is gone by now
   // fill puts the editor of an entry into its list item.
-  fill(li: HTMLElement, ctx: CardSectionContext, id: string, shown: string, stored: () => string, save: TextEditorOpts["save"]): void;
+  fill(li: HTMLElement, ctx: CardSectionContext, id: string): void;
 }
 
 // entryEditor is the editor of a section whose entries have a text each. There is at most one panel
@@ -152,32 +156,45 @@ export function entryEditor(o: EntryEditorOpts): EntryEditor {
     edit = next;
     focusEdit = focus;
   };
-  onPanelClose(() => put(null));
+  let started = false;
+  onPanelClose(() => {
+    put(null);
+    started = false;
+  });
+  const textOf = (card: Card | undefined, id: string): string | undefined =>
+    card && o.entries(card).find((entry) => entry.id === id)?.text;
+  const storedNow = (ctx: CardSectionContext, id: string): string | undefined => textOf(getOwn(ctx.session.state.cards, ctx.cardId), id);
   return {
-    // start is the first render of a card: an entry that still holds unsaved text opens in its editor
+    // start belongs to the first render of a card: an entry that still holds unsaved text opens in its editor
     // again (the first one; the others give their text back when "Edit" is chosen). The text of an
     // entry that is gone is for the board to give back (views/unsaved-text.ts).
-    start: (ctx, entries) => {
-      put(null);
-      for (const field of draftFields(ctx.session, ctx.cardId, prefix)) {
-        const entry = entries.find((e) => prefix + e.id === field);
-        if (entry !== undefined && edit === null && ctx.editable) edit = openEdit(ctx.session, ctx.cardId, field, entry.text);
+    start: (ctx) => {
+      if (started) return;
+      started = true;
+      for (const field of ctx.editable ? draftFields(ctx.session, ctx.cardId, prefix) : []) {
+        const text = textOf(ctx.card, field.slice(prefix.length));
+        if (text !== undefined) edit ??= openEdit(ctx.session, ctx.cardId, field, text);
       }
     },
     isOpen: (id) => edit !== null && (id === undefined || edit.field === prefix + id),
-    open: (ctx, id, stored) => {
+    open: (ctx, id) => {
+      const stored = storedNow(ctx, id);
+      if (stored === undefined) return;
       put(openEdit(ctx.session, ctx.cardId, prefix + id, stored), true);
       rerenderPanel();
     },
-    fill: (li, { session, cardId }, id, shown, stored, save) => {
+    fill: (li, ctx, id) => {
+      const { session, cardId, card } = ctx;
       const field = prefix + id;
+      const shown = textOf(card, id) ?? "";
       // A refused text came back into the field of this open editor.
       if (edit === null || missesDraft(edit, getDraft(session, cardId, field))) edit = openEdit(session, cardId, field, shown);
       const mine = edit;
       const input = h("textarea", { class: `${o.name}-edit-input`, rows: o.rows, "aria-label": o.label, "data-focus-key": o.key + id });
       const { error, note, commit, leave } = textEditor(mine, input, {
-        session, cardId, what: o.what, shown, stored, check: o.check, keepFocus: true, openers: [o.opener(id)],
-        isOpen: () => edit === mine, put, render: rerenderPanel, save,
+        session, cardId, what: o.what, shown, stored: () => storedNow(ctx, id) ?? shown, check: o.check, keepFocus: true, openers: [o.opener(id)],
+        isOpen: () => edit === mine, put, render: rerenderPanel,
+        save: (text, giveBack) => o.save(ctx, id, text, giveBack),
       });
       onEnter(input, () => commit(), o.saves);
       // Escape anywhere in the editor (the text box, Save, Cancel) only leaves the editor.

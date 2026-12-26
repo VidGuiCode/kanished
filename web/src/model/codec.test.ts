@@ -43,7 +43,7 @@ describe("codec", () => {
     await expect(decryptEnvelope(key, room1, { seq: 1, id: "e", actor: "link:owner", ts: 1, blob: badPayload })).rejects.toBeInstanceOf(PayloadError);
   });
 
-  it("PayloadError keeps its reason, and isFutureEvent finds the two future ones", async () => {
+  it("isFutureEvent finds the two payloads that can come from a newer version", async () => {
     const key = await importKey(newKey());
     const sealText = async (text: string): Promise<string> => seal(key, room1, "event", new TextEncoder().encode(text));
     const env = (blob: string): Envelope => ({ seq: 1, id: "e", actor: "link:owner", ts: 1, blob });
@@ -69,11 +69,6 @@ describe("codec", () => {
     expect(isFutureEvent(await decryptEnvelope(key, room1, env(wrongKey)).catch((e: unknown) => e))).toBe(false);
     expect(isFutureEvent(new Error("boom"))).toBe(false);
     expect(isFutureEvent(undefined)).toBe(false);
-    // The reason is recorded exactly as validatePayload produced it.
-    expect((await decryptEnvelope(key, room1, env(unknownType)).catch((e: unknown) => e) as PayloadError).reason).toBe(
-      "unknown event type",
-    );
-    expect((await decryptEnvelope(key, room1, env(futureV)).catch((e: unknown) => e) as PayloadError).reason).toBe("v must be 1");
   });
 
   it("decryptEnvelope reads the text as Go does: no byte order mark, no lone surrogate", async () => {

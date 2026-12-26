@@ -25,6 +25,7 @@ import { renderBrandMark } from "../ui/brand";
 import { clear, h, textButton } from "../ui/dom";
 import { promptDialog } from "../ui/dialog";
 import { renderDot, renderIcon } from "../ui/icon";
+import type { IconName } from "../ui/icon";
 import { menuHead, openMenu } from "../ui/menu";
 import type { MenuItem } from "../ui/menu";
 import { isPhoneLayout } from "../ui/media";
@@ -50,20 +51,20 @@ export const OWNER_KEY_HELP = "You own this room only in this browser. Save your
 // HeaderActions is what the Room menu can do. The board owns the panels, the pages and the filter;
 // the header only shows the ways to them.
 export interface HeaderActions {
-  people(): void;
-  labels(): void;
-  archived(): void;
+  people: () => void;
+  labels: () => void;
+  archived: () => void;
   activity?: () => void; // the room's activity log: owner only
   tokens?: () => void; // the API tokens page: edit and owner links (P3-02)
   tokensOpen?: () => boolean; // the API tokens page is on screen
   toBoard?: () => void; // back from the API tokens page to the board
   // Filters and Sort are in the menu on a phone, where the filter bar has no row of its own.
-  filters?: { open(): void; count(): number; sort(): CardSort; setSort(sort: CardSort): void };
+  filters?: { open: () => void; count(): number; sort(): CardSort; setSort(sort: CardSort): void };
   // The owner key (FR-ROOM-03), owner only. reminder says whether this device still reminds
   // (the key is not saved and the reminder was not dismissed); saved whether the key was saved, or a
   // personal code keeps it too.
   // unkept: this browser does not keep the room at all.
-  ownerKey?: { unkept(): boolean; reminder(): boolean; saved(): boolean; open(): void; dismiss(): void };
+  ownerKey?: { unkept(): boolean; reminder(): boolean; saved(): boolean; open: () => void; dismiss: () => void };
 }
 
 export interface BoardHeader {
@@ -103,30 +104,19 @@ export function renderBoardHeader(
   const left = h("div", "board-header-left");
   // The words sit in their own element: a phone shows only the arrow and keeps the word as the
   // button's accessible name (P2-FIX-24).
-  const allRooms = h(
-    "button",
-    "all-rooms-button",
-    headerIcon("chevron-left"),
-    renderBrandMark(20),
-    h("span", "all-rooms-text", "Rooms"),
-  );
+  const backText = h("span", "all-rooms-text");
+  const allRooms = h("button", "all-rooms-button", headerIcon("chevron-left"), renderBrandMark(20), backText);
   // On a phone the arrow is the one way back (P2-FIX-53): from the API tokens page it leads to the
   // board, and only from the board to the rooms.
-  const backToBoard = (): (() => void) | null =>
-    isPhoneLayout() && o.actions.tokensOpen?.() === true ? (o.actions.toBoard ?? null) : null;
+  const backToBoard = (): (() => void) | undefined => (isPhoneLayout() && o.actions.tokensOpen?.() ? o.actions.toBoard : undefined);
   const renderBack = (): void => {
-    const text = allRooms.querySelector(".all-rooms-text");
-    if (text !== null) text.textContent = backToBoard() === null ? "Rooms" : "Back to board";
+    backText.textContent = backToBoard() === undefined ? "Rooms" : "Back to board";
   };
-  allRooms.addEventListener("click", () => {
-    const toBoard = backToBoard();
-    if (toBoard !== null) toBoard();
-    else o.navigate("/");
-  });
+  allRooms.addEventListener("click", () => (backToBoard() ?? (() => o.navigate("/")))());
+  const roleBadge = (label?: string): HTMLElement => h("span", { class: `role-badge role-${session.role}`, "aria-label": label }, ROLE_BADGE[session.role]);
   const nameEl = h("h1", "board-name", roomTitle(session.state.name));
   nameEl.title = nameEl.textContent;
-  const badge = h("span", `role-badge role-${session.role}`, ROLE_BADGE[session.role]);
-  if (session.role === "view") badge.setAttribute("aria-label", "You have a view-only link");
+  const badge = roleBadge(session.role === "view" ? "You have a view-only link" : undefined);
   left.append(allRooms, h("span", { class: "header-divider", "aria-hidden": "true" }), nameEl, badge);
 
   // The owner-key chip (FR-ROOM-03, OQ-34): "Key not saved" with the ember dot opens the owner-key
@@ -135,9 +125,8 @@ export function renderBoardHeader(
   const ownerKey = session.role === "owner" ? (o.actions.ownerKey ?? null) : null;
   const chip = h("span", "key-chip");
   const chipHelp = h("span", "sr-only");
-  const chipOpen = h("button", "key-chip-open", renderDot("ember"), "Key not saved", chipHelp);
+  const chipOpen = h("button", { class: "key-chip-open", on: { click: () => ownerKey?.open() } }, renderDot("ember"), "Key not saved", chipHelp);
   if (ownerKey !== null) {
-    chipOpen.addEventListener("click", () => ownerKey.open());
     const hide = "Hide this reminder on this device";
     const dismiss = textButton("×", "key-chip-dismiss", () => {
       ownerKey.dismiss();
@@ -168,15 +157,8 @@ export function renderBoardHeader(
     if (key === "") return;
     const text = active ? "AI connector active" : `AI connector was used since ${formatDate(since ?? 0)}`;
     const help = active ? CONNECTOR_ACTIVE_HELP : CONNECTOR_USED_HELP;
-    connector.append(
-      h(
-        "span",
-        { class: active ? "badge badge-ai" : "badge badge-ai-used", title: help },
-        active ? renderDot("live") : null,
-        text,
-        h("span", "sr-only", `. ${help}`),
-      ),
-    );
+    const look = active ? "badge badge-ai" : "badge badge-ai-used";
+    connector.append(h("span", { class: look, title: help }, active && renderDot("live"), text, h("span", "sr-only", `. ${help}`)));
   };
   renderConnector();
   const unsubscribe = session.subscribe((e) => {
@@ -184,7 +166,7 @@ export function renderBoardHeader(
   });
 
   // Who is in the room and who is online (FR-LINK-06): a click opens the People panel.
-  const stack = renderAvatarStack(session, o.presence, { onOpen: () => o.actions.people() });
+  const stack = renderAvatarStack(session, o.presence, { onOpen: o.actions.people });
 
   const share = textButton(headerIcon("share"), "share-button", () => void openShareDialog(session, { device: o.device, onOwnerKeySaved: o.onOwnerKeySaved }));
   share.append(h("span", "share-text", "Share"));
@@ -211,19 +193,16 @@ export function renderBoardHeader(
     const memberId = session.memberId;
     const member = memberId !== null ? getOwn(session.state.members, memberId) : undefined;
     const name = member !== undefined && member.name !== "" ? member.name : (o.device?.memberName ?? "");
-    const head = h("div", "menu-head");
-    if (name !== "") {
-      head.append(
-        renderAvatar(name, memberId ?? ""),
-        h("span", "menu-head-words", h("strong", "menu-head-name", name), h("span", "menu-head-you", "You")),
-      );
-    } else {
-      // A view link has no name (OQ-02).
-      head.append(h("span", "menu-head-words", h("strong", "menu-head-name", session.role === "view" ? "Viewer" : "You")));
-    }
-    // A phone has no room for the role badge in the bar, so the head line carries it.
-    if (phone) head.append(h("span", `role-badge role-${session.role}`, ROLE_BADGE[session.role]));
-    return head;
+    // A view link has no name (OQ-02).
+    const words = name !== "" ? name : session.role === "view" ? "Viewer" : "You";
+    return h(
+      "div",
+      "menu-head",
+      name !== "" && renderAvatar(name, memberId ?? ""),
+      h("span", "menu-head-words", h("strong", "menu-head-name", words), name !== "" && h("span", "menu-head-you", "You")),
+      // A phone has no room for the role badge in the bar, so the head line carries it.
+      phone && roleBadge(),
+    );
   };
 
   const menuItems = (phone: boolean): MenuItem[] => {
@@ -231,97 +210,44 @@ export function renderBoardHeader(
     const members = Object.keys(state.members).length;
     // Everybody the People panel marks as online, also somebody with a view link, who is no member.
     const online = o.presence.offline() ? 0 : o.presence.people().length;
-    const items: MenuItem[] = [
-      {
-        label: "People",
-        icon: "people",
-        className: "menu-people",
-        // The bar of a phone has no avatar stack, so the menu says how many are online.
-        meta: phone && !o.presence.offline() ? `${String(online)} online` : String(members),
-        dot: phone && online > 0 ? "live" : undefined,
-        onSelect: () => o.actions.people(),
-      },
-      {
-        label: "Labels",
-        icon: "label",
-        className: "menu-labels",
-        meta: String(Object.keys(state.labels).length),
-        onSelect: () => o.actions.labels(),
-      },
-      {
-        label: "Archived",
-        icon: "archive",
-        className: "menu-archived",
-        meta: String(archivedCards(state).length),
-        onSelect: () => o.actions.archived(),
-      },
-    ];
-    const activity = o.actions.activity;
-    if (activity !== undefined) {
-      items.push({ label: "Activity", icon: "activity", className: "menu-activity", onSelect: () => activity() });
-    }
-    const tokens = o.actions.tokens;
-    if (tokens !== undefined) {
+    const items: MenuItem[] = [];
+    // add puts an item into the menu; name is the end of its class.
+    const add = (name: string, icon: IconName, label: string, onSelect: () => void, more?: Partial<MenuItem>): void =>
+      void items.push({ label, icon, className: `menu-${name}`, onSelect, ...more });
+    const { people, labels, archived, activity, tokens, filters } = o.actions;
+    // The bar of a phone has no avatar stack, so the menu says how many are online.
+    const meta = phone && !o.presence.offline() ? `${online} online` : String(members);
+    add("people", "people", "People", people, { meta, dot: phone && online > 0 ? "live" : undefined });
+    add("labels", "label", "Labels", labels, { meta: String(Object.keys(state.labels).length) });
+    add("archived", "archive", "Archived", archived, { meta: String(archivedCards(state).length) });
+    if (activity) add("activity", "activity", "Activity", activity);
+    if (tokens) {
       // The item has the name of the page it opens (FR-TOKEN-01); the text at its end says what the
       // page is for. An agent is connected when it joined with an API token that still works.
       const agents = Object.entries(state.members).filter(([id, m]) => m.kind === "agent" && !session.isRevoked(id)).length;
-      items.push({
-        label: "API tokens",
-        icon: "agent",
-        className: "menu-tokens",
+      add("tokens", "agent", "API tokens", tokens, {
         meta: agents === 0 ? "For AI agents" : `${countWords(agents, "agent")} connected`,
         dot: agents > 0 ? "live" : undefined,
-        current: o.actions.tokensOpen?.() === true,
-        onSelect: () => tokens(),
+        current: o.actions.tokensOpen?.(),
       });
     }
-    const filters = o.actions.filters;
-    if (phone && filters !== undefined) {
+    if (phone && filters) {
       const count = filters.count();
-      items.push(
-        {
-          label: "Filters",
-          icon: "filters",
-          className: "menu-filters",
-          separator: true,
-          meta: count > 0 ? `${String(count)} on` : "None",
-          onSelect: () => filters.open(),
-        },
-        {
-          label: "Sort",
-          icon: "sort",
-          className: "menu-sort",
-          meta: SORT_LABELS[filters.sort()],
-          // The sort has three values: they open as a sheet of their own.
-          onSelect: () => openSortMenu(filters),
-        },
-      );
+      add("filters", "filters", "Filters", filters.open, { separator: true, meta: count > 0 ? `${count} on` : "None" });
+      // The sort has three values: they open as a sheet of their own.
+      add("sort", "sort", "Sort", () => openSortMenu(filters), { meta: SORT_LABELS[filters.sort()] });
     }
     if (session.role === "owner") {
-      items.push({
-        label: "Rename room",
-        icon: "pencil",
-        className: "menu-rename",
-        separator: true,
-        onSelect: () => void renameRoom(session, nameEl.textContent ?? ""),
+      add("rename", "pencil", "Rename room", () => void renameRoom(session, nameEl.textContent ?? ""), { separator: true });
+    }
+    if (ownerKey !== null) {
+      const { open, dismiss } = ownerKey;
+      add("owner-key", "key", "Save owner key", open, {
+        ...(ownerKey.saved() ? {} : { meta: "Not saved", dot: "ember" }),
+        // On a phone "Not now" stands next to the item for as long as this device reminds: it
+        // is what the × of the chip is on the desktop layout (OQ-34).
+        side: phone && ownerKey.reminder() ? { label: "Not now", className: "menu-owner-key-dismiss", onSelect: dismiss } : undefined,
       });
-      if (ownerKey !== null) {
-        const saved = ownerKey.saved();
-        items.push({
-          label: "Save owner key",
-          icon: "key",
-          className: "menu-owner-key",
-          meta: saved ? undefined : "Not saved",
-          dot: saved ? undefined : "ember",
-          onSelect: () => ownerKey.open(),
-          // On a phone "Not now" stands next to the item for as long as this device reminds: it
-          // is what the × of the chip is on the desktop layout (OQ-34).
-          side:
-            phone && ownerKey.reminder()
-              ? { label: "Not now", className: "menu-owner-key-dismiss", onSelect: () => ownerKey.dismiss() }
-              : undefined,
-        });
-      }
     }
     return items;
   };
@@ -356,8 +282,7 @@ export function renderBoardHeader(
       },
     );
   };
-  roomButton.addEventListener("click", () => openRoomMenu(roomButton));
-  phoneButton.addEventListener("click", () => openRoomMenu(phoneButton));
+  for (const button of [roomButton, phoneButton]) button.addEventListener("click", () => openRoomMenu(button));
 
   right.append(saveSlot, status, stack.el, share, roomButton, phoneButton);
   const tabsSlot = h("div", "header-tabs");
@@ -416,11 +341,7 @@ export function renderBoardHeader(
 }
 
 // headerIcon is an icon of the header at its fixed size.
-function headerIcon(name: Parameters<typeof renderIcon>[0]): SVGSVGElement {
-  const icon = renderIcon(name);
-  icon.classList.add("header-icon");
-  return icon;
-}
+const headerIcon = (name: IconName): SVGSVGElement => renderIcon(name, "header-icon");
 
 // renameRoom opens the rename dialog (owner only): trimmed, 1–100 code points, unchanged → nothing
 // sent; then session.send("room.renamed", …). A refusal shows in the dialog, which stays open.

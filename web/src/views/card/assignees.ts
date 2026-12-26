@@ -14,7 +14,6 @@ const picker = sectionPicker("assignees", ".assignee-picker", ".assignee-check")
 
 // renderAssigneesSection renders the card's assignees and the Assign picker.
 export function renderAssigneesSection(ctx: CardSectionContext): HTMLElement {
-  picker.start(ctx.cardId);
   const body: Node[] = [];
   let action: HTMLElement | null = null;
 
@@ -56,7 +55,5 @@ export function renderAssigneesSection(ctx: CardSectionContext): HTMLElement {
   if (ctx.card.assignees.length === 0) body.push(h("p", "hint", "Nobody assigned."));
   body.push(list);
 
-  const section = withAction(renderSection("Assignees", ...body), action);
-  picker.finish();
-  return section;
+  return withAction(renderSection("Assignees", ...body), action);
 }

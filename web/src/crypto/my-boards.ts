@@ -1,16 +1,15 @@
 // A person's own list of boards (PROTOCOL.md §9.3), sealed with a key that comes from the personal
 // code. Only browsers read it. Two lists are merged in device/merge.ts.
-import { isStr } from "../model/json";
-import { exactly, int, maybe, oneOf, shape, type Check } from "../model/shape";
+import { isSecret32 } from "./b64u";
+import { encodeUtf8, isStr } from "../model/json";
+import { entries, exactly, int, maybe, oneOf, shape, type Check } from "../model/shape";
 import { MAX_MEMBER_NAME, MAX_ROOM_NAME } from "../model/types";
 import { codePoints } from "../model/validate";
 import { validConnectionId } from "./ai";
 import { CryptoError } from "./errors";
 import {
   isName,
-  isSecret32,
   ListFullError,
-  noneTwice,
   openRecord,
   padRecord,
   parseList,
@@ -73,17 +72,11 @@ export interface MyBoards {
 }
 
 // parseMyBoards reads the text of a list, with or without its spaces. Another version, another
-// shape, an invalid entry or an id twice refuse the whole list: CryptoError("bad_blob") with a fixed
-// reason that holds nothing of the text. The number limits are not checked here.
+// shape, an invalid entry or an id twice refuse the whole list: CryptoError("bad_blob"). The number limits
+// are not checked here.
 export function parseMyBoards(text: Uint8Array): MyBoards {
   const list = parseList(text);
-  const { boards, gone, ai } = list;
-  if (!Array.isArray(boards) || !boards.every(isMyBoard)) throw new CryptoError("bad_blob", "invalid boards");
-  if (!Array.isArray(gone) || !gone.every(isGoneBoard)) throw new CryptoError("bad_blob", "invalid removed boards");
-  if (!Array.isArray(ai) || !ai.every(isMyAi)) throw new CryptoError("bad_blob", "invalid connections");
-  if (!noneTwice(boards.map((b) => b.r)) || !noneTwice(gone.map((g) => g.r)) || !noneTwice(ai.map((a) => a.c))) {
-    throw new CryptoError("bad_blob", "an id is in it twice");
-  }
+  if (!areMyBoards(list)) throw new CryptoError("bad_blob");
   return list as MyBoards;
 }
 
@@ -110,8 +103,6 @@ const hasBoardFields = shape<MyBoard>({
 const isMyBoard = (x: unknown): x is MyBoard =>
   hasBoardFields(x) && (Object.keys(x.l).length > 0 || x.m !== undefined || x.n !== undefined);
 
-const isGoneBoard = shape<GoneBoard>({ r: validRoomId, at: isTime });
-
 const isMyAi = shape<MyAi>({
   c: validConnectionId,
   x: stamped(isSecret32),
@@ -120,6 +111,15 @@ const isMyAi = shape<MyAi>({
   at: isTime,
   off: oneOf(undefined, true),
 });
+
+const areMyBoards = shape({
+  boards: entries("r", isMyBoard),
+  gone: entries("r", shape<GoneBoard>({ r: validRoomId, at: isTime })),
+  ai: entries("c", isMyAi),
+});
+
+// checkMyBoards reads a list that is no text by the same rules, and repairs text no reader may see (§4.2).
+export const checkMyBoards = (list: unknown): MyBoards => parseMyBoards(encodeUtf8(JSON.stringify(list)));
 
 // fitMyBoards makes a list ready to be written: the oldest removed boards above 200, the oldest
 // boards without a link above 200 boards and the oldest disconnected AI apps above 20 entries are left
@@ -160,8 +160,7 @@ function withoutOldest<T>(
 // formatMyBoards writes the JSON text of fitMyBoards(list). A list that is over a limit throws
 // ListFullError, one that parseMyBoards would refuse bad_blob.
 export function formatMyBoards(list: MyBoards): string {
-  // Read back what is written: this checks every entry and repairs text no reader may see (§4.2).
-  const text = JSON.stringify(parseMyBoards(new TextEncoder().encode(JSON.stringify(fitMyBoards(list)))));
+  const text = JSON.stringify(checkMyBoards(fitMyBoards(list))); // read back what is written
   padRecord("my-boards", text); // only to check the length
   return text;
 }

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { applyPendingFocus, focusAfterRender, hasLabelManager, onPanelClose, openLabelManager, rerenderPanel, setPanelHost } from "./panel-host";
+import { applyPendingFocus, focusAfterRender, onPanelClose, openLabelManager, rerenderPanel, setPanelHost } from "./panel-host";
 
 afterEach(() => {
   setPanelHost(null);
@@ -25,15 +25,14 @@ describe("panel-host", () => {
     expect(order).toEqual(["first", "second"]);
   });
 
-  it("hasLabelManager follows the host; openLabelManager calls it when present", () => {
+  it("openLabelManager calls the host's when it has one", () => {
     const manager = vi.fn();
-    expect(hasLabelManager()).toBe(false);
     openLabelManager(); // no host: nothing happens
     expect(manager).not.toHaveBeenCalled();
     setPanelHost({ rerender: () => {}, openLabelManager: null });
-    expect(hasLabelManager()).toBe(false);
+    openLabelManager();
+    expect(manager).not.toHaveBeenCalled();
     setPanelHost({ rerender: () => {}, openLabelManager: manager });
-    expect(hasLabelManager()).toBe(true);
     openLabelManager();
     expect(manager).toHaveBeenCalledTimes(1);
   });

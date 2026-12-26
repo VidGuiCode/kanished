@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { historyAddress, memoryAddress, pageOfPath, roomPath } from "./page-address";
+import { historyAddress, pageOfPath, roomPath } from "./page-address";
 import type { RoomPage } from "./page-address";
 
 const ROOM = "AAAAAAAAAAAAAAAAAAAAAA";
@@ -35,40 +35,6 @@ describe("pageOfPath / roomPath", () => {
     expect(roomPath(ROOM, "tokens")).toBe("/r/AAAAAAAAAAAAAAAAAAAAAA/tokens");
     expect(pageOfPath(roomPath(ROOM, "tokens"))).toBe("tokens");
     expect(pageOfPath(roomPath(ROOM, "board"))).toBe("board");
-  });
-});
-
-describe("memoryAddress", () => {
-  it("starts on the board, or on the page it is given", () => {
-    expect(memoryAddress().current()).toBe("board");
-    expect(memoryAddress("tokens").current()).toBe("tokens");
-  });
-
-  it("show changes the page and tells every listener; a removed listener hears nothing more", () => {
-    const address = memoryAddress();
-    const a: RoomPage[] = [];
-    const b: RoomPage[] = [];
-    const stopA = address.onChange((p) => a.push(p));
-    address.onChange((p) => b.push(p));
-    address.show("tokens");
-    expect(address.current()).toBe("tokens");
-    stopA();
-    address.show("board");
-    expect(address.current()).toBe("board");
-    expect(a).toEqual(["tokens"]);
-    expect(b).toEqual(["tokens", "board"]);
-  });
-
-  it("a listener that changes the page again is followed", () => {
-    const address = memoryAddress();
-    const seen: RoomPage[] = [];
-    address.onChange((p) => {
-      seen.push(p);
-      if (p === "tokens") address.show("board"); // a view link has no tokens page
-    });
-    address.show("tokens");
-    expect(address.current()).toBe("board");
-    expect(seen).toEqual(["tokens", "board"]);
   });
 });
 
@@ -165,5 +131,21 @@ describe("historyAddress", () => {
     stop();
     address.changed();
     expect(seen).toEqual(["tokens"]);
+  });
+
+  it("a listener that changes the page again is followed", async () => {
+    history.replaceState(null, "", `/r/${ROOM}`);
+    const address = historyAddress(ROOM);
+    const seen: RoomPage[] = [];
+    address.onChange((p) => {
+      seen.push(p);
+      if (p === "tokens") address.show("board"); // a view link has no tokens page
+    });
+    const step = popped();
+    address.show("tokens");
+    await step;
+    address.changed(); // the room view, when the router rendered
+    expect(address.current()).toBe("board");
+    expect(seen).toEqual(["tokens", "board"]);
   });
 });

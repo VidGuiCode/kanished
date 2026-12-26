@@ -22,7 +22,7 @@ describe("sealed records", () => {
   });
 
   it("an empty text is refused, one over the limit is too long", () => {
-    expect(() => padRecord("my-boards", "")).toThrow("malformed blob: empty list");
+    expect(() => padRecord("my-boards", "")).toThrow("bad_blob");
     for (const purpose of ["ai-list", "my-boards"] as const) {
       const limit = maxRecordBytes[purpose];
       expect(padRecord(purpose, "x".repeat(limit))).toHaveLength(limit);
@@ -49,6 +49,6 @@ describe("sealed records", () => {
     const nested = (n: number): Uint8Array =>
       new TextEncoder().encode(`{"v":1,"x":${"[".repeat(n)}${"]".repeat(n)}}`);
     expect(parseList(nested(9_999)).v).toBe(1);
-    expect(() => parseList(nested(10_000))).toThrow("malformed blob");
+    expect(() => parseList(nested(10_000))).toThrow("bad_blob");
   });
 });

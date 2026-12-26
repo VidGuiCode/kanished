@@ -2,8 +2,9 @@
 // one prompt to set or remove the limit. The reducer never refuses a card event because of the
 // limit — the check lives here, at the UI, so the user can confirm going over.
 import { columnOf } from "../model/records";
+import { announce } from "../ui/announce";
 import { confirmDialog, promptDialog } from "../ui/dialog";
-import { showToast } from "../ui/toast";
+import { showRefusal } from "../ui/toast";
 import { columnCount } from "../model/derived";
 import { T_COLUMN_UPDATED } from "../model/types";
 import type { BoardState, Column } from "../model/types";
@@ -45,8 +46,16 @@ export async function confirmRestore(session: RoomSession, columnId: string): Pr
 export function saysOtherColumn(session: RoomSession, columnId: string, title: string, undone = "The card was not moved."): boolean {
   const now = columnOf(session.state, columnId);
   if (now?.title === title) return false;
-  showToast({ text: now === undefined ? "That column was deleted." : `“${title}” is now “${now.title}”. ${undone}`, alert: true });
+  showRefusal(now === undefined ? "That column was deleted." : `“${title}” is now “${now.title}”. ${undone}`);
   return true;
+}
+
+// mayMove asks what stands before a move of a card to another column: whether a full one takes it, and
+// whether it still is the column that had this title when it was chosen.
+export async function mayMove(session: RoomSession, cardId: string, columnId: string, title: string): Promise<boolean> {
+  if (await confirmColumnLimit(session.state, columnId, cardId)) return !saysOtherColumn(session, columnId, title);
+  announce("Move cancelled.");
+  return false;
 }
 
 // promptColumnLimit asks for the column's card limit (1–999, empty for none) and sends
@@ -75,9 +84,9 @@ export async function promptColumnLimit(session: RoomSession, columnId: string):
   if (now === limit) return;
   if (now !== col.limit) {
     const theirs = now === null ? "no limit" : `a limit of ${String(now)}`;
-    showToast({ text: `Someone else gave “${col.title}” ${theirs} meanwhile. Your limit was not saved.`, alert: true });
+    showRefusal(`Someone else gave “${col.title}” ${theirs} meanwhile. Your limit was not saved.`);
     return;
   }
   const res = await session.send(T_COLUMN_UPDATED, { columnId, limit });
-  if (!res.ok) showToast({ text: res.message, alert: true });
+  if (!res.ok) showRefusal(res.message);
 }

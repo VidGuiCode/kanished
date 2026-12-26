@@ -1,15 +1,14 @@
 // Calendar date helpers (P2-10, PROTOCOL.md §1 "Date"): dates are YYYY-MM-DD strings with no
 // time zone. They compare as plain strings. Pure — no locale APIs.
 
+import { isStr } from "./json";
+
 // isCalendarDate reports whether v is a calendar date string: exactly YYYY-MM-DD, a real day of
 // its month (Gregorian leap years), and a year from 0001 to 9999. Year 0000 is refused — the same
 // rule as Go IsCalendarDate.
 export function isCalendarDate(v: unknown): v is string {
-  if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
-  const [y, m, d] = partsOf(v);
-  // Day 0 of the next month is the last day of this one. The calendar repeats every 400 years, and
-  // Date reads the years 0 to 99 as 1900 to 1999.
-  return y >= 1 && m >= 1 && m <= 12 && d >= 1 && d <= new Date(Date.UTC(2000 + (y % 400), m, 0)).getUTCDate();
+  // A date reads as itself only when the day exists: JSON has null for 30 February, or the day it rolled over to.
+  return isStr(v) && /^\d{4}-\d{2}-\d{2}$/.test(v) && v >= "0001" && new Date(v).toJSON()?.startsWith(v) === true;
 }
 
 // partsOf takes year, month and day out of a date.

@@ -371,7 +371,7 @@ compaction to delete old events and reclaim space. New events must fit the room 
 ### D-035 Our own QR encoder; qrcode-generator only checks it
 - **Date:** 2026-12-24 · **Task:** P3-21 · **Status:** accepted · supersedes D-013
 - **Decision:** `web/src/ui/qr-code.ts` makes the QR codes: bytes only, error correction level M, versions 1 to
-  40. `ui/qr.ts` draws them with `createElementNS` as before. `qrcode-generator` 2.0.4 is a dev dependency; the
+  20 (40 before P4-FIX-01). `ui/qr.ts` draws them with `createElementNS` as before. `qrcode-generator` 2.0.4 is a dev dependency; the
   tests compare every module with it, for the shortest and the longest text of every version and for 200 random
   texts.
 - **Reason:** the library took 8 KB of the 150 KB the web app may have, most of it for things the app does not use:
@@ -379,8 +379,8 @@ compaction to delete old events and reclaim space. New events must fit the room 
   dependency left. The risk that D-013 names, a wrong encoder, is what the comparison is for.
 - **Consequences:** the picture of a link is the same as before. For that the encoder keeps two habits of the
   library: a character is one byte (Latin-1; links are ASCII), and the points that choose the mask differ a little
-  from the standard, which changes the picture but not whether it can be read. A text of more than 2331 characters
-  throws an error; no link is near that.
+  from the standard, which changes the picture but not whether it can be read. A text of more than 666 characters
+  throws an error; the longest link of a server with the longest possible name has less than 450.
 
 ### D-036 One sign-in per AI connection, and its tokens are kept by the app only
 - **Date:** 2026-12-24 · **Task:** P3-08b · **Status:** accepted

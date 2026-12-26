@@ -3,7 +3,8 @@
 // sessionStorage per room — never in the URL (the fragment holds the room key, the query string
 // reaches the server's logs).
 import { addDays, localDate } from "./dates";
-import { isObject } from "./json";
+import { isObject, isStr } from "./json";
+import { texts } from "./shape";
 import { codePoints } from "./validate";
 import { PRIORITIES, type Priority } from "./types";
 
@@ -40,9 +41,7 @@ export function activeFilterCount(f: CardFilter): number {
 // weekRange returns the Monday and Sunday (inclusive) of the ISO week that contains today
 // (OQ-03: past days of the week included, not only today onward).
 export function weekRange(today: string): { start: string; end: string } {
-  const day = localDate(today).getDay(); // 0 = Sunday
-  const back = day === 0 ? 6 : day - 1; // days since Monday
-  const start = addDays(today, -back);
+  const start = addDays(today, -((localDate(today).getDay() + 6) % 7)); // getDay: 0 = Sunday
   return { start, end: addDays(start, 6) };
 }
 
@@ -64,7 +63,7 @@ export function loadFilterState(roomId: string): FilterState {
   }
   if (!isObject(saved)) return { filter, sort: "manual" };
   const f = isObject(saved.filter) ? saved.filter : {};
-  if (typeof f.text === "string" && codePoints(f.text) <= MAX_TEXT) filter.text = f.text;
+  if (isStr(f.text) && codePoints(f.text) <= MAX_TEXT) filter.text = f.text;
   filter.assignees = strings(f.assignees);
   filter.labels = strings(f.labels);
   filter.priorities = strings(f.priorities).filter((x): x is Priority => PRIORITIES.has(x));
@@ -84,7 +83,7 @@ export function saveFilterState(roomId: string, s: FilterState): void {
 
 // strings returns v when it is a list of texts, else an empty one.
 function strings(v: unknown): string[] {
-  return Array.isArray(v) && v.every((x) => typeof x === "string") ? v : [];
+  return texts(v) ? (v as string[]) : [];
 }
 
 // choice returns v when it is one of the choices, else the first of them, which is the default.

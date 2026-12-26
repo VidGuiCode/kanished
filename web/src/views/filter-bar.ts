@@ -9,13 +9,13 @@ import { memberIdsSorted } from "./members";
 import { sortedLabels } from "../model/labels";
 import { memberLabel, PRIORITY_ORDER } from "../model/derived";
 import { activeFilterCount, emptyFilter } from "../model/filter";
-import type { BlockedFilter, CardFilter, CardSort, DueFilter } from "../model/filter";
+import type { CardFilter, CardSort } from "../model/filter";
 import type { BoardState, LabelColor } from "../model/types";
 import type { RoomSession } from "../room/session";
 import { announce } from "../ui/announce";
 import { clear, h, textButton } from "../ui/dom";
 import { openDrawer } from "../ui/drawer";
-import { captureFocus, focusOr, restoreFocus } from "../ui/focus-keep";
+import { captureFocus, focusOr, nothingFocused, restoreFocus } from "../ui/focus-keep";
 import { placeMenu, watchMenu } from "../ui/menu";
 import { layerAbove, registerPanel } from "../ui/panels";
 import { renderLabelChip } from "../ui/label-chip";
@@ -23,19 +23,12 @@ import { isPhoneLayout, onLayoutChange } from "../ui/media";
 import { capital, countWords } from "../ui/text";
 
 const DEBOUNCE_MS = 150;
-const DUE_OPTIONS: [DueFilter, string][] = [["any", "Any"], ["overdue", "Overdue"], ["week", "This week"], ["none", "No due date"]];
-const BLOCKED_OPTIONS: [BlockedFilter, string][] = [["any", "Any"], ["blocked", "Blocked"], ["unblocked", "Not blocked"]];
-
 export const SORT_LABELS: Record<CardSort, string> = { manual: "Manual order", priority: "Priority", due: "Due date" };
 
-type MenuKind = "assignee" | "label" | "priority" | "due" | "blocked";
-const KINDS: [MenuKind, string][] = [
-  ["assignee", "Assignee"],
-  ["label", "Label"],
-  ["priority", "Priority"],
-  ["due", "Due"],
-  ["blocked", "Blocked"],
-];
+// Option is one choice of a menu: its value, its name and, for a label, its colour.
+type Option = [value: string, name: string, color?: LabelColor];
+// Menu is one filter: a list of values, of which several can be on, or one value ("any": the filter is off).
+type Menu = { kind: string; label: string; field: Exclude<keyof CardFilter, "text">; options: () => Option[]; empty?: string };
 
 // One filter menu at a time, like ui/menu.ts. `rebuild` lets update(state) refresh an open
 // menu's member or label list without closing it.
@@ -96,18 +89,38 @@ export function renderFilterBar(
   };
   const search = searchField();
 
-  const buttons = KINDS.map(([kind, label]) => {
+  const members = (): Option[] => memberIdsSorted(session).map((id) => [id, memberLabel(state, id, session.isRevoked)]);
+  const menus: Menu[] = [
+    { kind: "assignee", label: "Assignee", field: "assignees", options: () => [["none", "Unassigned"], ["ai", "Any agent (@ai)"], ...members()] },
+    { kind: "label", label: "Label", field: "labels", options: () => sortedLabels(state).map((l) => [l.labelId, l.name, l.color]), empty: "No labels yet." },
+    { kind: "priority", label: "Priority", field: "priorities", options: () => PRIORITY_ORDER.map((p) => [p, capital(p)]) },
+    { kind: "due", label: "Due", field: "due", options: () => [["any", "Any"], ["overdue", "Overdue"], ["week", "This week"], ["none", "No due date"]] },
+    { kind: "blocked", label: "Blocked", field: "blocked", options: () => [["any", "Any"], ["blocked", "Blocked"], ["unblocked", "Not blocked"]] },
+  ];
+  const several = ({ field }: Menu): boolean => Array.isArray(filter[field]);
+  const isOn = ({ field }: Menu, value: string): boolean => {
+    const now: string | string[] = filter[field];
+    return Array.isArray(now) ? now.includes(value) : now === value;
+  };
+  const pick = ({ field }: Menu, value: string): void => {
+    const now: string | string[] = filter[field];
+    const next = !Array.isArray(now) ? value : now.includes(value) ? now.filter((v) => v !== value) : [...now, value];
+    Object.assign(filter, { [field]: next });
+  };
+  const face = ([, name, color]: Option): HTMLElement | string => (color === undefined ? name : renderLabelChip({ name, color }));
+
+  const buttons = menus.map((menu) => {
     const b = h("button", {
       class: "filter-menu-button",
       "aria-haspopup": "menu",
       "aria-expanded": "false",
-      "aria-controls": `${barId}-menu-${kind}`,
-      on: { click: () => openMenuFor(kind, b) },
-    }, label);
-    return [kind, label, b] as const;
+      "aria-controls": `${barId}-menu-${menu.kind}`,
+      on: { click: () => openMenuFor(menu, b) },
+    }, menu.label);
+    return b;
   });
   // The controls of the desktop layout. A phone hides them and has the filter sheet (openSheet).
-  const groups = h("div", "filter-groups", search, ...buttons.map(([, , b]) => b));
+  const groups = h("div", "filter-groups", search, ...buttons);
   el.append(groups);
 
   const sortSelect = h("select", { class: "filter-sort-select", "aria-label": "Sort cards" });
@@ -151,115 +164,45 @@ export function renderFilterBar(
   };
   const stopLayout = onLayoutChange(applyLayout);
 
-  // One entry of a menu: value is the assignee/label/priority id or the due/blocked value.
-  type Entry = {
-    value: string;
-    label: string;
-    chip?: boolean; // label entries render a chip next to the name
-    checked: () => boolean;
-    pick: () => void; // a checkbox entry toggles its value, a radio entry sets it
-  };
-
-  // anyOf makes the checkbox entries of a filter that holds a list: values are pairs of value and label.
-  function anyOf(field: "assignees" | "labels" | "priorities", values: [string, string][], chip = false): Entry[] {
-    const list = (): string[] => filter[field];
-    return values.map(([value, label]) => ({
-      value,
-      label,
-      chip,
-      checked: () => list().includes(value),
-      pick: () => {
-        const i = list().indexOf(value);
-        if (i >= 0) list().splice(i, 1);
-        else list().push(value);
-      },
-    }));
-  }
-
-  // oneOf makes the radio entries of a filter that holds one value.
-  function oneOf<K extends "due" | "blocked">(field: K, options: [CardFilter[K], string][]): Entry[] {
-    return options.map(([value, label]) => ({
-      value,
-      label,
-      checked: () => filter[field] === value,
-      pick: () => {
-        filter[field] = value;
-      },
-    }));
-  }
-
-  // entries lists the choices of a menu. multi: several can be on, a menu of checkboxes.
-  function entries(kind: MenuKind): { multi: boolean; list: Entry[]; empty?: string } {
-    switch (kind) {
-      case "assignee": {
-        const members = memberIdsSorted(session).map((id): [string, string] => [id, memberLabel(state, id, session.isRevoked)]);
-        return { multi: true, list: anyOf("assignees", [["none", "Unassigned"], ["ai", "Any agent (@ai)"], ...members]) };
-      }
-      case "label":
-        return { multi: true, list: anyOf("labels", sortedLabels(state).map((l) => [l.labelId, l.name]), true), empty: "No labels yet." };
-      case "priority":
-        return { multi: true, list: anyOf("priorities", PRIORITY_ORDER.map((p) => [p, capital(p)])) };
-      case "due":
-        return { multi: false, list: oneOf("due", DUE_OPTIONS) };
-      case "blocked":
-        return { multi: false, list: oneOf("blocked", BLOCKED_OPTIONS) };
-    }
-  }
-
-  // entriesKey changes when an option would look different: its value, its name or its colour.
-  function entriesKey(list: Entry[]): string {
-    return JSON.stringify(list.map((e) => [e.value, e.label, e.chip === true ? labelColorOf(e.value) : ""]));
-  }
-
-  function openMenuFor(kind: MenuKind, anchor: HTMLButtonElement): void {
+  function openMenuFor(menu: Menu, anchor: HTMLButtonElement): void {
     closeMenu();
     anchor.setAttribute("aria-expanded", "true");
     const popup = h(
       "div",
-      { class: "menu filter-menu", role: "menu", id: `${barId}-menu-${kind}` },
+      { class: "menu filter-menu", role: "menu", id: `${barId}-menu-${menu.kind}` },
     );
     const itemButtons: HTMLButtonElement[] = [];
-    let values: string[] = []; // what each of them stands for
     let placed = false;
-    let built: string | null = null;
+    let built = "";
 
     // fill makes the options again when a member or a label changed, and only then: an option that
     // is being pressed must stay, or a change by someone else takes the click away (P2-FIX-57).
     const fill = (): void => {
-      const { multi, list, empty } = entries(kind);
-      const next = entriesKey(list);
+      const options = menu.options();
+      const next = JSON.stringify(options);
       if (next === built) return;
       built = next;
       const focused = itemButtons.indexOf(document.activeElement as HTMLButtonElement);
-      const focusedValue = values[focused];
+      const focus = captureFocus(popup);
       const at = popup.scrollTop;
-      clear(popup);
-      itemButtons.length = 0;
-      values = list.map((e) => e.value);
-      if (empty !== undefined && list.length === 0) {
-        popup.append(h("p", "menu-empty", empty));
-        placeMenu(popup, anchor);
-        return;
-      }
-      for (const e of list) {
-        const b = h(
-          "button",
-          {
-            role: multi ? "menuitemcheckbox" : "menuitemradio",
-            class: "menu-item",
-          },
-          e.chip === true ? renderLabelChip({ name: e.label, color: labelColorOf(e.value) }) : h("span", "menu-label", e.label),
-        );
-        b.setAttribute("aria-checked", String(e.checked()));
-        b.addEventListener("click", () => {
-          e.pick();
-          if (multi) b.setAttribute("aria-checked", String(e.checked()));
+      const multi = several(menu);
+      itemButtons.splice(0, Infinity, ...options.map((option) => {
+        const [value] = option;
+        const text = face(option);
+        const click = (): void => {
+          pick(menu, value);
+          if (multi) b.setAttribute("aria-checked", String(isOn(menu, value)));
           else closeMenu();
           commit();
-        });
-        itemButtons.push(b);
-        popup.append(b);
-      }
+        };
+        const b = h(
+          "button",
+          { role: multi ? "menuitemcheckbox" : "menuitemradio", class: "menu-item", "aria-checked": String(isOn(menu, value)), "data-focus-key": `filter-menu:${value}`, on: { click } },
+          typeof text === "string" ? h("span", "menu-label", text) : text,
+        );
+        return b;
+      }));
+      popup.replaceChildren(...(options.length > 0 ? itemButtons : [h("p", "menu-empty", menu.empty)]));
       // Its rows make its size. A menu that is open stays where the person points at it, unless its
       // new rows run out of the window (P2-FIX-50).
       const box = popup.getBoundingClientRect();
@@ -267,9 +210,8 @@ export function renderFilterBar(
       placed = true;
       // The focus stays on its option, also when another one came before it. When it is gone, the one
       // in its place takes the focus.
-      const again = focusedValue === undefined ? -1 : values.indexOf(focusedValue);
-      const restore = focused >= 0 ? itemButtons[again >= 0 ? again : Math.min(focused, itemButtons.length - 1)] : null;
-      if (restore !== null && restore !== undefined && popup.isConnected) restore.focus({ preventScroll: true });
+      restoreFocus(popup, focus);
+      if (focused >= 0 && nothingFocused()) itemButtons.at(Math.min(focused, itemButtons.length - 1))?.focus({ preventScroll: true });
       popup.scrollTop = at;
     };
 
@@ -320,11 +262,11 @@ export function renderFilterBar(
       h("div", "filter-sheet-foot", show),
     );
 
-    let chips: { button: HTMLButtonElement; checked: () => boolean }[] = [];
+    let chips: (() => void)[] = []; // each shows whether it is on
     let built = "";
     let counted = "";
     const refreshSheet = (): void => {
-      for (const c of chips) c.button.setAttribute("aria-pressed", String(c.checked()));
+      for (const refreshChip of chips) refreshChip();
       const active = activeFilterCount(filter) > 0;
       clearAll.disabled = !active;
       const { shown } = o.visibleCount();
@@ -338,30 +280,30 @@ export function renderFilterBar(
     // rebuild makes the chips again when a member or a label changed, and only then: a chip that is
     // being pressed must stay.
     const rebuild = (): void => {
-      const groups = KINDS.map(([kind, label]) => ({ kind, label, ...entries(kind) }));
-      const next = groups.map((g) => entriesKey(g.list)).join("\n");
+      const all = menus.map((menu) => menu.options());
+      const next = JSON.stringify(all);
       if (next !== built) {
         built = next;
         const focus = captureFocus(choices);
         clear(choices);
         chips = [];
-        for (const g of groups) {
+        menus.forEach((menu, i) => {
           const row = h("div", "filter-chips");
-          for (const e of g.list) {
-            if (e.value === "any") continue; // no chip pressed means "Any"
-            const b = textButton(e.chip === true ? renderLabelChip({ name: e.label, color: labelColorOf(e.value) }) : e.label, "filter-chip secondary-button", () => {
+          for (const option of all[i] ?? []) {
+            const [value] = option;
+            if (value === "any") continue; // no chip pressed means "Any"
+            const b = textButton(face(option), "filter-chip secondary-button", () => {
               // A pressed chip of one value goes back to "Any".
-              const entry = !g.multi && e.checked() ? g.list.find((x) => x.value === "any") : e;
-              entry?.pick();
+              pick(menu, !several(menu) && isOn(menu, value) ? "any" : value);
               commit();
-            }, `filter:${g.kind}:${e.value}`);
-            chips.push({ button: b, checked: e.checked });
+            }, `filter:${menu.kind}:${value}`);
+            chips.push(() => b.setAttribute("aria-pressed", String(isOn(menu, value))));
             row.append(b);
           }
-          if (g.list.length === 0) row.append(h("p", "hint", g.empty ?? ""));
-          const heading = h("h3", { id: `${id}-${g.kind}`, class: "filter-choice-title" }, g.label);
+          if (all[i]?.length === 0) row.append(h("p", "hint", menu.empty));
+          const heading = h("h3", { id: `${id}-${menu.kind}`, class: "filter-choice-title" }, menu.label);
           choices.append(h("div", { role: "group", "aria-labelledby": heading.id }, heading, row));
-        }
+        });
         restoreFocus(choices, focus);
       }
       refreshSheet();
@@ -396,10 +338,6 @@ export function renderFilterBar(
     c.close();
   }
 
-  function labelColorOf(labelId: string): LabelColor {
-    return state.labels[labelId]?.color ?? "gray";
-  }
-
   // commit tells the board about the new state and refreshes the bar's own labels.
   function commit(): void {
     o.onChange({ filter: structuredClone(filter), sort });
@@ -412,19 +350,13 @@ export function renderFilterBar(
   }
 
   function refresh(): void {
-    const { assignees, labels, priorities, due, blocked } = filter;
-    const counts: Record<MenuKind, number> = {
-      assignee: assignees.length,
-      label: labels.length,
-      priority: priorities.length,
-      due: Number(due !== "any"),
-      blocked: Number(blocked !== "any"),
-    };
-    for (const [kind, label, b] of buttons) {
-      const n = counts[kind];
-      b.textContent = n > 0 ? `${label} (${n})` : label;
-      b.classList.toggle("is-active", n > 0);
-    }
+    menus.forEach(({ field, label }, i) => {
+      const now = filter[field];
+      const n = Array.isArray(now) ? now.length : Number(now !== "any");
+      const b = buttons[i];
+      if (b !== undefined) b.textContent = n > 0 ? `${label} (${n})` : label;
+      b?.classList.toggle("is-active", n > 0);
+    });
     const count = activeFilterCount(filter);
     const active = count > 0;
     clearBtn.style.display = active ? "" : "none";

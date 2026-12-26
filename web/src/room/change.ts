@@ -1,7 +1,7 @@
 // One own change as the session and the views talk about it: the event type and its data, without
 // the envelope. A change that was refused goes back to the view in this form, so the text a person
 // typed can go back into its field.
-import { columnOf } from "../model/records";
+import { columnOf, getOwn } from "../model/records";
 import { T_CARD_ARCHIVED, T_CARD_ASSIGNED, T_CARD_DELETED, T_CARD_LABELED, T_CARD_RESTORED, T_CARD_UNASSIGNED, T_CARD_UNLABELED, T_CARD_UPDATED, T_CHECKLIST_DELETED, T_CHECKLIST_UPDATED, T_COLUMN_DELETED, T_COLUMN_RENAMED, T_COMMENT_DELETED, T_COMMENT_EDITED, T_DEPENDENCY_ADDED, T_DEPENDENCY_REMOVED, T_LABEL_DELETED, T_LINK_DELETED } from "../model/types";
 import type { BoardState } from "../model/types";
 
@@ -18,7 +18,7 @@ export type SeenTexts = Record<string, string[]>;
 // A change that replaces no typed text has none.
 export function replacedTexts(state: BoardState, change: Change): Record<string, string> {
   const { type, data } = change;
-  const card = typeof data.cardId === "string" && Object.hasOwn(state.cards, data.cardId) ? state.cards[data.cardId] : undefined;
+  const card = getOwn(state.cards, String(data.cardId));
   let now: Record<string, string | undefined> = {};
   if (type === T_CARD_UPDATED) now = { title: card?.title, description: card?.description };
   else if (type === T_COMMENT_EDITED) now = { text: card?.comments.find((c) => c.commentId === data.commentId)?.text };
@@ -79,7 +79,7 @@ export function isRelated(a: Change, b: Change): boolean {
 // (PROTOCOL.md §4.5), and its author got what they asked for.
 export function isDone(state: BoardState, change: Change): boolean {
   const { type, data } = change;
-  const card = Object.hasOwn(state.cards, String(data.cardId)) ? state.cards[String(data.cardId)] : undefined;
+  const card = getOwn(state.cards, String(data.cardId));
   switch (type) {
     case T_COLUMN_DELETED:
       return columnOf(state, data.columnId) === undefined;

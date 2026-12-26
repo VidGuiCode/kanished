@@ -25,14 +25,14 @@ import { hashSecret } from "./secrets";
 
 const utf8 = (s: string): Uint8Array => new TextEncoder().encode(s);
 
-// codeOf returns the code of the CryptoError that f throws. Its message must be a fixed text: words
-// and nothing of the input.
+// codeOf returns the code of the CryptoError that f throws. Its message must be the code alone,
+// so it holds nothing of the input.
 async function codeOf(f: () => unknown): Promise<CryptoErrorCode> {
   try {
     await f();
   } catch (e) {
     expect(e).toBeInstanceOf(CryptoError);
-    expect((e as CryptoError).message).toMatch(/^[a-z0-9 ]+(: [a-z ]+)?$/);
+    expect((e as CryptoError).message).toBe((e as CryptoError).code);
     return (e as CryptoError).code;
   }
   return expect.unreachable("nothing was thrown");

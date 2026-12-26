@@ -1,7 +1,8 @@
 // Random keys, secrets and ids, secret hashing and id validation (PROTOCOL.md §1–2).
 // Randomness comes only from crypto.getRandomValues, never from a non-cryptographic source.
-import { isStr } from "../model/json";
-import { asBuffer, b64u, fromB64u } from "./b64u";
+import { encodeUtf8, isStr } from "../model/json";
+import { asBuffer, b64u } from "./b64u";
+import { CryptoError } from "./errors";
 
 export { validShortId } from "../model/validate";
 
@@ -17,7 +18,7 @@ export function newSecret(): Uint8Array {
 
 // newId returns a random id: b64u of 8 random bytes (11 characters) or 16 (22 characters).
 export function newId(byteLength: 8 | 16): string {
-  if (byteLength !== 8 && byteLength !== 16) throw new Error("invalid id length");
+  if (byteLength !== 8 && byteLength !== 16) throw new CryptoError("bad_room_id");
   return b64u(crypto.getRandomValues(new Uint8Array(byteLength)));
 }
 
@@ -25,18 +26,18 @@ export function newId(byteLength: 8 | 16): string {
 // (PROTOCOL.md §2).
 export async function hashSecret(secret: Uint8Array): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", asBuffer(secret));
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+  return toHex(new Uint8Array(digest));
+}
+
+// toHex writes bytes in lowercase hex.
+export function toHex(bytes: Uint8Array): string {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 // validRoomId reports whether s is a room id: exactly 22 base64url characters decoding to 16
-// bytes, like Go's ValidRoomID.
+// bytes, like Go's ValidRoomID. The last character has four bits that no byte uses, and they are zero.
 export function validRoomId(s: unknown): s is string {
-  if (!isStr(s) || s.length !== 22) return false;
-  try {
-    return fromB64u(s).length === 16;
-  } catch {
-    return false;
-  }
+  return isStr(s) && /^[\w-]{21}[AQgw]$/.test(s);
 }
 
 // maxLinkVersion is the highest link version deriveLinkSecret accepts (1 … 1 000 000),
@@ -54,10 +55,8 @@ export async function deriveLinkSecret(
   role: "edit" | "view",
   version: number,
 ): Promise<Uint8Array> {
-  if (owner.length !== 32) throw new Error("owner secret must be 32 bytes");
-  if (role !== "edit" && role !== "view") throw new Error("unknown link role");
-  if (!Number.isInteger(version) || version < 1 || version > maxLinkVersion) {
-    throw new Error("link version must be an integer in 1..1000000");
+  if (owner.length !== 32 || (role !== "edit" && role !== "view") || !Number.isInteger(version) || version < 1 || version > maxLinkVersion) {
+    throw new Error("bad link input");
   }
   return hkdf32(owner, "kanished link secret v1", `${role}/${version}`);
 }
@@ -69,8 +68,8 @@ export async function hkdf32(secret: Uint8Array, salt: string, info: string): Pr
     {
       name: "HKDF",
       hash: "SHA-256",
-      salt: new TextEncoder().encode(salt),
-      info: new TextEncoder().encode(info),
+      salt: encodeUtf8(salt),
+      info: encodeUtf8(info),
     },
     key,
     256,

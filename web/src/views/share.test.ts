@@ -99,15 +99,15 @@ describe("shareLinks", () => {
       linkVersions: { view: 0, edit: 0 },
     });
     expect(links).toEqual([
-      { role: "edit", link: null, reason: "legacy" },
-      { role: "view", link: null, reason: "legacy" },
+      { role: "edit", link: null },
+      { role: "view", link: null },
     ]);
   });
 
   it("owner without linkVersions → error (the dialog shows the error state)", async () => {
     await expect(
       shareLinks({ roomId: TEST_ROOM, host: HOST, key: KEY, role: "owner", secret: OWNER }),
-    ).rejects.toThrowError("linkVersions missing for the owner");
+    ).rejects.toThrowError("no link versions");
   });
 
   it("member (edit) gets exactly one entry: its own join link; viewer its own view link", async () => {
@@ -1511,7 +1511,7 @@ describe("openShareDialog reset link (P2-18)", () => {
     await fail();
     expect(statusOf("edit")).toBe(`${CONFLICT}Reload`);
     const alert = document.querySelector(".alert-region") as HTMLElement;
-    expect(alert.textContent).toBe(CONFLICT);
+    await waitUntil(() => alert.textContent === CONFLICT, "the spoken message"); // set in the next frame
     alert.textContent = "";
     server.gate = null;
     versions.open();
@@ -1734,10 +1734,9 @@ describe("openShareDialog reset link (P2-18)", () => {
     const { answerNow } = await openHanging();
     expect(document.querySelectorAll(".share-copy")).toHaveLength(2);
     answerNow();
-    await waitUntil(() => document.querySelector(".share-check") === null, "the answer");
-    await waitUntil(() => rowOf("edit").isConnected, "the rows");
-    await settled();
-    await linkIs("edit", 2);
+    const newLink = b64u(await deriveLinkSecret(OWNER, "edit", 2));
+    await waitUntil(() => secretOf(shownLink("edit")) === newLink, "the new join link");
+    expect(document.querySelector(".share-check")).toBeNull();
     await linkIs("view", 1);
   });
 

@@ -24,14 +24,14 @@ describe("AI token", () => {
   });
 
   it("refuses to write a token of another length", () => {
-    expect(() => formatAiToken(new Uint8Array(31))).toThrow("invalid token");
-    expect(() => formatAiToken(new Uint8Array(0))).toThrow("invalid token");
+    expect(() => formatAiToken(new Uint8Array(31))).toThrow("bad_token");
+    expect(() => formatAiToken(new Uint8Array(0))).toThrow("bad_token");
   });
 
   it("an error holds nothing of the token", () => {
     const text = formatAiToken(newAiToken());
     for (const bad of [text.slice(1), text.slice(0, -1), `${text}x`, text.replace("_ai_", "_AI_")]) {
-      expect(() => parseAiToken(bad)).toThrow(/^invalid token$/);
+      expect(() => parseAiToken(bad)).toThrow(/^bad_token$/);
     }
   });
 });

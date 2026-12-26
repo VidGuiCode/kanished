@@ -54,35 +54,18 @@ export function renderActivityPanel(session: RoomSession, o: ActivityPanelOpts):
   return sp.panel;
 }
 
-// renderLine is one activity line: the actor in strong, the phrase (the card title part becomes a
-// button that opens the card), the relative time (title = the absolute one) and the via note.
+// renderLine is one activity line: the actor in strong, the phrase, the relative time (title = the
+// absolute one) and the via note. The quoted title of the card in the phrase is a button while the card
+// exists (ActivityLine.cardId is null otherwise).
 function renderLine(session: RoomSession, line: ActivityLine, o: ActivityPanelOpts): HTMLElement {
-  const li = h("li", "activity-line");
-  li.append(h("strong", {}, line.who), " ");
-  appendTextWithCardButton(session, li, line, o);
-  li.append(h("span", "line-sep", " · "), renderWhen("activity", line, o.now()));
-  return li;
-}
-
-// appendTextWithCardButton splits the phrase around the concerned card's quoted title and makes
-// that part a button when the card still exists (ActivityLine.cardId is null otherwise).
-function appendTextWithCardButton(
-  session: RoomSession,
-  li: HTMLElement,
-  line: ActivityLine,
-  o: ActivityPanelOpts,
-): void {
-  const title = line.cardId === null ? null : (session.state.cards[line.cardId]?.title ?? null);
-  const quoted = title === null ? null : quotedCardTitle(title);
+  const { cardId, cardAt: at, text } = line;
+  const title = cardId === null ? undefined : session.state.cards[cardId]?.title;
+  const quoted = title === undefined ? "" : quotedCardTitle(title);
   // The line says where its card stands (cardAt): a checklist item or a label with the same text
   // as the card's title, earlier in the line, is not the card (P2-FIX-36).
-  const at = line.cardAt;
-  if (quoted === null || at < 0 || !line.text.startsWith(quoted, at)) {
-    li.append(line.text);
-    return;
-  }
-  li.append(line.text.slice(0, at));
-  const btn = textButton(quoted, "activity-card", () => o.openCard(line.cardId!), undefined, `Open ${quoted}`);
-  li.append(btn);
-  li.append(line.text.slice(at + quoted.length));
+  const words =
+    cardId === null || quoted === "" || at < 0 || !text.startsWith(quoted, at)
+      ? [text]
+      : [text.slice(0, at), textButton(quoted, "activity-card", () => o.openCard(cardId), undefined, `Open ${quoted}`), text.slice(at + quoted.length)];
+  return h("li", "activity-line", h("strong", {}, line.who), " ", ...words, h("span", "line-sep", " · "), renderWhen("activity", line, o.now()));
 }

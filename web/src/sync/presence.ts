@@ -3,7 +3,7 @@
 // it. Names travel encrypted and are never logged or stored here either.
 import { open, seal } from "../crypto/aead";
 import { validShortId } from "../crypto/secrets";
-import { isStr, wellFormed } from "../model/json";
+import { compareTexts, encodeUtf8, isStr, wellFormed } from "../model/json";
 import { isNum, oneOf, shape } from "../model/shape";
 import { codePoints, trimAscii } from "../model/validate";
 
@@ -18,7 +18,7 @@ const MAX_NAME = 40; // code points (PROTOCOL.md §7)
 
 // encodePresence seals a presence payload with the room key, purpose "presence".
 export async function encodePresence(key: CryptoKey, roomId: string, p: PresencePayload): Promise<string> {
-  const bytes = new TextEncoder().encode(JSON.stringify(wellFormed(p)));
+  const bytes = encodeUtf8(JSON.stringify(wellFormed(p)));
   return seal(key, roomId, "presence", bytes);
 }
 
@@ -83,23 +83,12 @@ export class OnlineList {
   // online returns the live entries: yourself first, then people by name, then viewers ("" names).
   // Entries past the TTL are deleted, so the map never grows with members who left (P2-FIX-03b).
   online(now: number): OnlineEntry[] {
-    const live: OnlineEntry[] = [];
-    for (const [id, e] of [...this.#entries]) {
-      if (!e.self && now - e.lastSeen > this.#ttlMs) {
-        this.#entries.delete(id);
-        continue;
-      }
-      live.push(e);
+    for (const [id, e] of this.#entries) {
+      if (!e.self && now - e.lastSeen > this.#ttlMs) this.#entries.delete(id);
     }
-    live.sort((a, b) => {
-      if (a.self !== b.self) return a.self ? -1 : 1;
-      const av = a.name === "" ? 1 : 0;
-      const bv = b.name === "" ? 1 : 0;
-      if (av !== bv) return av - bv; // viewers last
-      if (a.name !== b.name) return a.name < b.name ? -1 : 1;
-      return a.memberId < b.memberId ? -1 : a.memberId > b.memberId ? 1 : 0;
-    });
-    return live;
+    const group = (e: OnlineEntry): number => (e.self ? 0 : e.name === "" ? 2 : 1);
+    return [...this.#entries.values()].sort((a, b) =>
+      group(a) - group(b) || compareTexts(a.name, b.name) || compareTexts(a.memberId, b.memberId));
   }
 }
 

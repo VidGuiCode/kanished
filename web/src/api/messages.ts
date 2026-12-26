@@ -25,7 +25,6 @@ const texts: Record<string, string> = {
   storage_full: "The server's storage is full. Your change was not saved.",
   internal: "Something went wrong on the server.",
   storage_unavailable: "The server cannot save data right now.",
-  web_not_built: "The server was built without the web app.",
   network: "Cannot reach the server. Check your connection.",
   timeout: "The server took too long to answer.",
   bad_response: "The server sent an answer the app cannot read.",

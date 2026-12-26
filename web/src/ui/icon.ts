@@ -92,16 +92,16 @@ const ICONS: Record<IconName, readonly Shape[]> = {
 };
 
 // renderIcon builds the icon `name`. The stylesheet sizes it with the text around it (.icon); a
-// place that needs a fixed size (a menu row, a header button) gives the icon a class of its own.
-export function renderIcon(name: IconName): SVGSVGElement {
+// place that needs a fixed size (a menu row, a header button) gives the icon a class of its own, look.
+export function renderIcon(name: IconName, ...look: string[]): SVGSVGElement {
   const parts = ICONS[name].map((shape) => {
     if (typeof shape === "string") return svg("path", { d: shape });
     if (shape.length === 3) return svg("circle", { cx: shape[0], cy: shape[1], r: shape[2] });
     const [x, y, width, height, rx] = shape;
     return svg("rect", { x, y, width, height, rx });
   });
-  const look = { fill: "none", stroke: "currentColor", "stroke-width": 1.5, "stroke-linecap": "round", "stroke-linejoin": "round" };
-  return svg("svg", { class: `icon icon-${name}`, viewBox: "0 0 16 16", width: 12, height: 12, ...look, "aria-hidden": "true", focusable: "false" }, ...parts);
+  const lines = { fill: "none", stroke: "currentColor", "stroke-width": 1.5, "stroke-linecap": "round", "stroke-linejoin": "round" };
+  return svg("svg", { class: ["icon", `icon-${name}`, ...look].join(" "), viewBox: "0 0 16 16", width: 12, height: 12, ...lines, "aria-hidden": "true", focusable: "false" }, ...parts);
 }
 
 // renderDot is the small dot before a state: "live" for online or active, "ember" for "this needs you". It is

@@ -19,7 +19,7 @@ import { formatMyBoards, MAX_AI, openMyBoards, parseMyBoards, sealMyBoards } fro
 import type { MyAi, MyBoards } from "../crypto/my-boards";
 import { recordId } from "../crypto/record";
 import { hashSecret } from "../crypto/secrets";
-import { changeAiStore, dropNewSecrets, keepNewSecrets, planNewSecrets, readAiStore, stepsForList } from "./ai-store";
+import { changeAiStore, dropNewSecrets, isOn, keepNewSecrets, planNewSecrets, readAiStore, stepsForList } from "./ai-store";
 import { changeCode, forgetCode, noteChange, readCode, staysHere, useOf } from "./code";
 import type { CodeStore } from "./code";
 import {
@@ -27,11 +27,12 @@ import {
   settleRooms, takeLink,
 } from "./code-rules";
 import type { LinkInUse, Works } from "./code-rules";
-import { DeviceError } from "./errors";
+import { DeviceError, orElse } from "./errors";
 import { mergeMyBoards } from "./merge";
 import { changeRooms, getRoom, listRooms, removeRoomNow, roleRank, updateRoomNow } from "./rooms";
 import type { DeviceRoom } from "./rooms";
 import { Again, codeOf, inStorage, isOffline, oneAtATime, quietly, refused, retry } from "./run";
+import { encodeUtf8 } from "../model/json";
 
 // MAX_PROOFS is how many boards are shown to the server, one after the other, to make the first list.
 const MAX_PROOFS = 5;
@@ -112,7 +113,7 @@ async function syncOnce(api: ApiClient): Promise<Synced> {
     const all = { code: s.code, next: s.next, base, sent, left, apps, list: base, isNew: false };
     try {
       const text = formatMyBoards({ ...made, ai: apps.ai });
-      all.list = parseMyBoards(new TextEncoder().encode(text)); // as every browser reads it, and kept as our copy
+      all.list = parseMyBoards(encodeUtf8(text)); // as every browser reads it, and kept as our copy
       all.isNew = text !== found?.text;
     } catch (failed) {
       return { ...all, failed }; // the list is full
@@ -257,7 +258,7 @@ async function sendFirst(api: ApiClient, next: string, list: MyBoards): Promise<
 // code can know the secrets of the AI connections in the list, so each gets a new one after it. It returns
 // the server's answer when that takes no new code for now, which can last a day.
 async function sendUnderNew(api: ApiClient, found: FoundOnServer, next: string, list: MyBoards): Promise<ApiError | undefined> {
-  const apps = list.ai.filter((a) => a.off !== true);
+  const apps = list.ai.filter(isOn);
   if (apps.length > 0) readAiStore(); // when it cannot be read, nobody knows whether one that stays here is meant
   await inStorage(() => planNewSecrets(apps.filter((a) => !staysHere(a.c))));
   const { client } = await keysOf(api, found.code);
@@ -327,8 +328,7 @@ export function settle(
 ): boolean {
   const s = readCode();
   if (s === null || s.code !== code) return false;
-  let apps: string[] | null = null; // cannot be read
-  void quietly(() => (apps = activeApps().map((a) => a.c)));
+  const apps = orElse(null, () => activeApps().map((a) => a.c));
   let after = s;
   const written = changeRooms((rooms) => {
     const settled = settleRooms({ ...s, only: [...new Set([...s.only, ...stay])] }, rooms, list, sent, left, apps, works);
@@ -352,25 +352,19 @@ export function settle(
 }
 
 export function activeApps(): MyAi[] {
-  return readAiStore().ai.filter((a) => a.off !== true);
+  return readAiStore().ai.filter(isOn);
 }
 
 // activeHere is activeApps, and none when they cannot be read.
 function activeHere(): MyAi[] {
-  let apps: MyAi[] = [];
-  void quietly(() => (apps = activeApps()));
-  return apps;
+  return orElse([], activeApps);
 }
 
 // addedApps returns the AI apps that stay on this device although another device put them into the list: from
 // now on they belong to it like any other. One that the person removed here is not in the store, and stays away.
 function addedApps(s: CodeStore, server: MyBoards): string[] {
-  let added: string[] = [];
-  void quietly(() => {
-    const listed = new Set(server.ai.map((a) => a.c));
-    added = readAiStore().ai.map((a) => a.c).filter((c) => listed.has(c) && s.only.includes(c));
-  });
-  return added;
+  const listed = new Set(server.ai.map((a) => a.c));
+  return orElse([], () => readAiStore().ai.map((a) => a.c).filter((c) => listed.has(c) && s.only.includes(c)));
 }
 
 // aliveApps returns apps without those that ended, although the list does not say it: when it has 20 entries,
@@ -419,9 +413,7 @@ export function countUnsent(s: CodeStore): number {
   const { ai, stay } = withApps(s, s.list);
   const noPlace = activeHere().filter((a) => ![...s.only, ...stay].includes(a.c) && !listed.has(a.c));
   const apps = new Set([...ai.filter((a) => !listed.has(JSON.stringify(a))), ...noPlace].map((a) => a.c));
-  void quietly(() => {
-    for (const { c } of stepsForList(s.only)) apps.add(c);
-  });
+  for (const { c } of orElse([], () => stepsForList(s.only))) apps.add(c);
   const codes = s.code !== undefined && s.next !== undefined ? 1 : 0;
   return boards.length + gone.length + missing(s.list, listRooms(), s).length + apps.size + codes;
 }
@@ -614,10 +606,7 @@ export function removeFailed(failed: Link): Promise<boolean> {
 // refused: then removeFailed takes the board off no other device.
 export function hasOtherLink(failed: Link): boolean {
   const secret = b64u(failed.secret);
-  let links: string[] = [];
-  void quietly(() => {
-    const l = readCode()?.list.boards.find((b) => b.r === failed.roomId)?.l ?? {};
-    if (l.owner?.[1] !== secret) links = ROLES.map((role) => l[role]?.[1] ?? "");
-  });
-  return links.some((link) => link !== "" && link !== secret && !deadLinks.has(link));
+  const l = orElse(null, readCode)?.list.boards.find((b) => b.r === failed.roomId)?.l ?? {};
+  if (l.owner?.[1] === secret) return false;
+  return ROLES.map((role) => l[role]?.[1] ?? "").some((link) => link !== "" && link !== secret && !deadLinks.has(link));
 }

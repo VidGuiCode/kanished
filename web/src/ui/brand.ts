@@ -3,28 +3,19 @@
 // light and dark themes with zero external assets.
 import { svg } from "./svg";
 
-type RectSpec = {
-  class: string;
-  x: string;
-  y: string;
-  width: string;
-  height: string;
-  rx: string;
-};
-
 // Three kanban columns progressing from solid work on the left to a fading card and spark on the
 // right (ephemeral board identity).
-const MARK_SHAPES: readonly RectSpec[] = [
-  { class: "brand-mark-solid", x: "2", y: "3", width: "5", height: "18", rx: "1.75" },
-  { class: "brand-mark-solid", x: "9.5", y: "3", width: "5", height: "10", rx: "1.75" },
-  { class: "brand-mark-mid", x: "9.5", y: "15", width: "5", height: "6", rx: "1.75" },
-  { class: "brand-mark-fade", x: "17", y: "3", width: "5", height: "8", rx: "1.75" },
-  { class: "brand-mark-spark", x: "17.5", y: "13.5", width: "4", height: "4", rx: "1.2" },
+const MARK_SHAPES: readonly (readonly [look: string, x: number, y: number, width: number, height: number, rx: number])[] = [
+  ["solid", 2, 3, 5, 18, 1.75],
+  ["solid", 9.5, 3, 5, 10, 1.75],
+  ["mid", 9.5, 15, 5, 6, 1.75],
+  ["fade", 17, 3, 5, 8, 1.75],
+  ["spark", 17.5, 13.5, 4, 4, 1.2],
 ];
 
 // renderBrandMark builds a decorative SVG icon of the Kanished mark at size × size px.
 // It is aria-hidden because the surrounding heading or button always carries the real text label.
 export function renderBrandMark(size = 24): SVGSVGElement {
   const look = { class: "brand-mark", width: size, height: size, viewBox: "0 0 24 24", "aria-hidden": "true", focusable: "false" };
-  return svg("svg", look, ...MARK_SHAPES.map((shape) => svg("rect", shape)));
+  return svg("svg", look, ...MARK_SHAPES.map(([name, x, y, width, height, rx]) => svg("rect", { class: `brand-mark-${name}`, x, y, width, height, rx })));
 }

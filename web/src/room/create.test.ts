@@ -263,7 +263,7 @@ describe("RoomCreator.run", () => {
     it(`fails at ${step}, then run() again still creates exactly one room and two events`, async () => {
       const server = fakeServer({ failAt: step });
       const creator = new RoomCreator(INPUT, { api: new ApiClient({ fetchFn: server.fetchFn }) });
-      await expect(creator.run()).rejects.toThrow("network request failed"); // the client wraps fetch rejections
+      await expect(creator.run()).rejects.toMatchObject({ code: "network" }); // the client wraps fetch rejections
       const created = await creator.run();
       expect(server.rooms.size).toBe(1);
       const room = [...server.rooms.values()][0];
@@ -303,7 +303,6 @@ describe("RoomCreator retry after a flush timeout (P2-FIX-03b)", () => {
     await expect(creator.run()).rejects.toMatchObject({
       // "Cannot reach the server." and not "This change is not valid": nothing refused the room's name.
       code: "network",
-      message: expect.stringContaining("the first events were not stored in time"),
     });
     expect(server.rooms.size).toBe(1);
     expect([...server.rooms.values()][0]?.events.length).toBe(0); // nothing was stored

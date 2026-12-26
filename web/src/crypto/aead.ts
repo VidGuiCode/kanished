@@ -3,6 +3,7 @@
 import { asBuffer, b64u, fromB64u } from "./b64u";
 import { CryptoError } from "./errors";
 import { validRoomId } from "./secrets";
+import { encodeUtf8 } from "../model/json";
 
 // Purpose is one of the eight encryption purposes: four of a room (PROTOCOL.md §3) and four of the
 // sealed records (§3.1), whose id takes the place of the room id.
@@ -35,7 +36,7 @@ export function isPurpose(p: string): p is Purpose {
 // aad returns the additional data of a blob: the UTF-8 of "kanished/1/<roomId>/<purpose>".
 // Pure formatting, no validation.
 export function aad(roomId: string, purpose: string): Uint8Array {
-  return new TextEncoder().encode(`kanished/1/${roomId}/${purpose}`);
+  return encodeUtf8(`kanished/1/${roomId}/${purpose}`);
 }
 
 // importKey imports a raw 32-byte key for AES-GCM (not extractable). Any other length throws
@@ -67,7 +68,7 @@ export async function sealWithNonce(
 ): Promise<string> {
   if (!isPurpose(purpose)) throw new CryptoError("bad_purpose");
   if (!validRoomId(roomId)) throw new CryptoError("bad_room_id");
-  if (nonce.length !== 12) throw new CryptoError("bad_blob", "nonce must be 12 bytes");
+  if (nonce.length !== 12) throw new CryptoError("bad_blob");
   const ct = await crypto.subtle.encrypt(
     { name: "AES-GCM", iv: asBuffer(nonce), additionalData: asBuffer(aad(roomId, purpose)), tagLength: 128 },
     key,

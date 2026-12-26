@@ -13,10 +13,10 @@ export type FocusSnapshot = {
   scrollTop: number;
 };
 
-// focusKeySelector builds the selector for one data-focus-key. The key is escaped the way
-// board.ts does it (jsdom has no CSS.escape).
-export function focusKeySelector(key: string): string {
-  return `[data-focus-key="${key.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"]`;
+// byFocusKey finds the element with one data-focus-key in root. The key is escaped by hand (jsdom has no
+// CSS.escape).
+export function byFocusKey(key: string, root: ParentNode = document): HTMLElement | null {
+  return root.querySelector(`[data-focus-key="${key.replace(/["\\]/g, "\\$&")}"]`);
 }
 
 // captureFocus records the focused field of container, or null when nothing inside it is focused
@@ -28,42 +28,28 @@ export function captureFocus(container: ParentNode): FocusSnapshot | null {
   const key = active.getAttribute("data-focus-key");
   if (key === null) return null;
 
-  let start: number | null = null;
-  let end: number | null = null;
-  let direction: FocusSnapshot["direction"] = null;
-  if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
-    try {
-      // Some input types (email, number) throw on selection access.
-      start = active.selectionStart;
-      end = active.selectionEnd;
-      direction = active.selectionDirection;
-    } catch {
-      start = null;
-      end = null;
-      direction = null;
-    }
-  }
-  return { key, start, end, direction, scrollTop: active.scrollTop };
+  const isField = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement;
+  return {
+    key,
+    // null for an input type without a caret (email, number)
+    start: isField ? active.selectionStart : null,
+    end: isField ? active.selectionEnd : null,
+    direction: isField ? active.selectionDirection : null,
+    scrollTop: active.scrollTop,
+  };
 }
 
 // restoreFocus focuses the rebuilt element with the snapshot's key and gives back its caret and
 // scroll position. No-op for a null snapshot or a key that is no longer in the container.
 export function restoreFocus(container: ParentNode, snap: FocusSnapshot | null): void {
   if (snap === null) return;
-  const el = container.querySelector(focusKeySelector(snap.key));
-  if (!(el instanceof HTMLElement)) return;
+  const el = byFocusKey(snap.key, container);
+  if (el === null) return;
   // preventScroll: the new element is already where the user looks; the browser must not jump.
   el.focus({ preventScroll: true });
   if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
     if (snap.start !== null) {
-      const len = el.value.length;
-      const start = Math.min(snap.start, len);
-      const end = Math.min(snap.end ?? snap.start, len);
-      try {
-        el.setSelectionRange(start, end, snap.direction ?? "none");
-      } catch {
-        // The input type refuses a selection range; the focus alone is the best we can do.
-      }
+      el.setSelectionRange(snap.start, snap.end, snap.direction ?? "none"); // cut to the length of the text
     }
     el.scrollTop = snap.scrollTop;
   }
@@ -104,17 +90,9 @@ export function isRebuilding(): boolean {
 // when the kept one is detached (the board rebuilds its tiles on every change). False when neither
 // exists.
 export function refocus(el: HTMLElement | null, key: string | null): boolean {
-  if (el !== null && el.isConnected) {
-    el.focus();
-    return true;
-  }
-  if (key === null) return false;
-  const found = document.querySelector(focusKeySelector(key));
-  if (found instanceof HTMLElement) {
-    found.focus();
-    return true;
-  }
-  return false;
+  const target = el?.isConnected === true ? el : key === null ? null : byFocusKey(key);
+  target?.focus();
+  return target !== null;
 }
 
 // nothingFocused reports whether the focus has fallen to the page itself, which happens when the

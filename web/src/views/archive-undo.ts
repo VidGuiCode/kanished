@@ -6,9 +6,9 @@ import { columnOf } from "../model/records";
 import { T_CARD_ARCHIVED, T_CARD_MOVED } from "../model/types";
 import type { RoomSession } from "../room/session";
 import { announce } from "../ui/announce";
-import { focusKeySelector } from "../ui/focus-keep";
+import { byFocusKey } from "../ui/focus-keep";
 import { finishBoardMotion } from "../ui/motion";
-import { showToast } from "../ui/toast";
+import { showRefusal, showToast } from "../ui/toast";
 import { restoreCard } from "./archived";
 
 // archiveCard archives a card with save, the caller's way to send a change; done runs before the toast,
@@ -35,7 +35,7 @@ export async function archiveCard(
       onSelect: () => {
         void restoreCard(session, cardId, async (message) => {
           if (message !== "") {
-            showToast({ text: message, alert: true });
+            showRefusal(message);
             return;
           }
           announce("Card restored.");
@@ -47,7 +47,7 @@ export async function archiveCard(
           // The Undo button is gone with its toast: the restored tile takes the focus, or the board. Only now, and
           // not on its way there: the focus scrolls a long column to where the tile is drawn.
           finishBoardMotion();
-          const tile = document.querySelector<HTMLElement>(focusKeySelector(`card:${cardId}`));
+          const tile = byFocusKey(`card:${cardId}`);
           (tile ?? document.querySelector<HTMLElement>("main.board"))?.focus();
         });
       },

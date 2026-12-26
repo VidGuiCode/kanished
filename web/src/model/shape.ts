@@ -48,3 +48,14 @@ export function record(isId: Check, isGood: Check): Check {
 
 // texts is the check of a list of texts.
 export const texts = list(isStr);
+
+// noneTwice reports whether every id is there only once.
+export function noneTwice(ids: readonly string[]): boolean {
+  return new Set(ids).size === ids.length;
+}
+
+// entries is the check of a list of objects of which no two have the same id, the text in the field key.
+export function entries(key: string, isGood: Check, max?: number): Check {
+  const isList = list(isGood, max);
+  return (v) => isList(v) && noneTwice((v as Record<string, string>[]).map((x) => x[key] ?? ""));
+}

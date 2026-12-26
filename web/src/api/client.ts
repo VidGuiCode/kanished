@@ -20,9 +20,8 @@ function retryAfterSeconds(res: Response): number | undefined {
   return Number.isSafeInteger(seconds * 1000) ? seconds : undefined;
 }
 
-// ApiError is every failure of an API call. status 0 means the request never got a response.
-// message is the server's sentence. Of an error that the client itself found in an answer or an argument it
-// is "": people see the text of the code (messages.ts).
+// ApiError is every failure of an API call. status 0 means the request never got a response. message is
+// the sentence of the server, or "" when the failure was found here.
 // retryAfter is the Retry-After header of a 429 answer in seconds, when present.
 export class ApiError extends Error {
   readonly status: number;
@@ -239,15 +238,13 @@ async function readText(res: Response, onPiece: () => void): Promise<string> {
   if (res.body === null) return "";
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
-  const parts: string[] = [];
+  let text = "";
   for (;;) {
     const { done, value } = await reader.read();
-    if (done) break;
+    if (done) return text + decoder.decode();
     onPiece();
-    parts.push(decoder.decode(value, { stream: true }));
+    text += decoder.decode(value, { stream: true });
   }
-  parts.push(decoder.decode());
-  return parts.join("");
 }
 
 type RequestOpts = { keepalive?: boolean; timeoutMs?: number };
@@ -502,7 +499,7 @@ export class ApiClient {
     try {
       res = await this.#fetch(path, { method: "GET", headers: { Accept: "text/event-stream" }, signal });
     } catch {
-      throw new ApiError(0, "network", "network request failed");
+      throw new ApiError(0, "network");
     }
     if (res.status === 200) return res;
     throw refusal(res, await res.text().catch(() => ""));
@@ -603,8 +600,8 @@ export class ApiClient {
       });
       if (res.status !== 204) text = await readText(res, wait);
     } catch {
-      if (timedOut) throw new ApiError(0, "timeout", "request timed out");
-      throw new ApiError(0, "network", "network request failed");
+      if (timedOut) throw new ApiError(0, "timeout");
+      throw new ApiError(0, "network");
     } finally {
       clearTimeout(timer);
     }

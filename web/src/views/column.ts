@@ -12,14 +12,13 @@ import { paperOf } from "../model/paper";
 import { blockers } from "../model/dependencies";
 import { MAX_CARD_TITLE, MAX_COLUMN_TITLE, T_CARD_CREATED, T_COLUMN_DELETED, T_COLUMN_MOVED, T_COLUMN_RENAMED, T_COLUMN_UPDATED } from "../model/types";
 import { newId } from "../crypto/secrets";
-import type { Role } from "../api/client";
 import { canEdit } from "../room/session";
 import type { RoomSession } from "../room/session";
 import { confirmDialog } from "../ui/dialog";
 import { h, textButton, type Child } from "../ui/dom";
-import { draftErrorSlot, fieldError } from "../ui/field-error";
-import type { FieldError } from "../ui/field-error";
-import { focusKeySelector, isRebuilding, nothingFocused } from "../ui/focus-keep";
+import { fieldError } from "../ui/field-error";
+import type { FieldErrorSlot } from "../ui/field-error";
+import { byFocusKey, isRebuilding, nothingFocused, refocus } from "../ui/focus-keep";
 import { onEnter, onEscape, withoutShift } from "../ui/keys";
 import { closeMenu, isMenuOpenFor, menuHead, moreButton, openMenu } from "../ui/menu";
 import type { MenuItem, MenuOptions } from "../ui/menu";
@@ -29,7 +28,7 @@ import { openMoveDialog } from "./move-dialog";
 import { columnChoices } from "./quick-move";
 import { isPhoneLayout } from "../ui/media";
 import { announce } from "../ui/announce";
-import { showToast } from "../ui/toast";
+import { showRefusal, showToast } from "../ui/toast";
 import { confirmColumnLimit, promptColumnLimit, saysOtherColumn } from "./column-limit";
 import { archiveCard } from "./archive-undo";
 import { askOverwrite, followStored, inEditorNote, renderChangedNote, wouldOverwrite } from "./card/overwrite";
@@ -38,20 +37,20 @@ import type { TextEdit } from "./card/overwrite";
 // What a Done column is, in its menu and under the pointer on its tag.
 const DONE_MEANS = "Cards here count as finished";
 
+// BoardForm is an inline form of the board: a new card, a new column or the name of a column. It lives with the
+// board, so a rebuild on a change keeps its text and its message (P2-FIX-21).
+export type BoardForm = TextEdit & FieldErrorSlot & {
+  open: boolean;
+  // A render never moves the focus by itself: the render that builds the field takes this request (P2-FIX-04b).
+  wantsFocus: boolean;
+};
+
 // ColumnCtx is the slice of the board view a column needs.
 export interface ColumnCtx {
   session: RoomSession;
-  role: Role;
   state: BoardState;
   save: (type: string, data: Record<string, unknown>, eventId?: string) => Promise<boolean>;
-  formOpen: (key: string) => boolean;
-  setFormOpen: (key: string, open: boolean) => void;
-  draft: (key: string) => string;
-  setDraft: (key: string, value: string) => void;
-  // A render never moves the focus by itself: ask for it, and the render that builds the field
-  // takes the request (P2-FIX-04b).
-  requestFocus: (key: string) => void;
-  consumeFocusRequest: (key: string) => boolean;
+  form: (key: string) => BoardForm; // the form with that key, a closed one at first
   onCardGone: () => void;
   onManageLabels?: (cardId: string) => void; // the board's label manager (P2-09)
   today: string; // the board's local date, refreshed daily (P2-10)
@@ -59,59 +58,81 @@ export interface ColumnCtx {
   clearFilters: () => void;
 }
 
-// formError builds the error line of the inline form `key`. Its message is kept with the board's
-// form drafts, so the board's rebuild on every change does not drop it (P2-FIX-21); typing in the
-// field clears it, and so does closing the form.
-export function formError(ctx: ColumnCtx, key: string, field: HTMLElement): FieldError {
-  const store = `error:${key}`;
-  return fieldError(
-    draftErrorSlot(
-      () => ctx.draft(store),
-      (message) => ctx.setDraft(store, message),
-    ),
-    field,
-  );
-}
-
 // closeForm closes the inline form `key` and gives up what was typed in it.
-export function closeForm(ctx: ColumnCtx, key: string): void {
-  ctx.setFormOpen(key, false);
-  ctx.setDraft(key, "");
-  ctx.setDraft(`error:${key}`, "");
+function closeForm(ctx: ColumnCtx, key: string): void {
+  Object.assign(ctx.form(key), { open: false, message: "", value: "" });
   ctx.rerender();
 }
 
-// renameEdit is the open rename of a column. Its text, the name it started from and the name the
-// person was told about live with the board's form drafts, like the text of every inline form.
-function renameEdit(ctx: ColumnCtx, key: string): TextEdit {
-  return {
-    get value() {
-      return ctx.draft(key);
-    },
-    set value(v: string) {
-      ctx.setDraft(key, v);
-    },
-    get base() {
-      return ctx.draft(`base:${key}`);
-    },
-    set base(v: string) {
-      ctx.setDraft(`base:${key}`, v);
-    },
-    get told() {
-      return ctx.draft(`told:${key}`);
-    },
-    set told(v: string | null) {
-      ctx.setDraft(`told:${key}`, v ?? "");
-    },
+// renderAddForm is the inline form that adds a card or a column with the title typed in input. ready can ask
+// something before the title is taken; add saves it. A refused title comes back into the form, unless there is
+// another one by then (P2-FIX-04b).
+export function renderAddForm(
+  ctx: ColumnCtx,
+  what: "card" | "column",
+  key: string,
+  input: HTMLInputElement | HTMLTextAreaElement,
+  max: number,
+  add: (title: string) => Promise<boolean>,
+  ready?: () => Promise<boolean>,
+): HTMLElement {
+  const form = ctx.form(key);
+  input.value = form.value;
+  const err = fieldError(form, input);
+  const submit = async (): Promise<void> => {
+    if (addButton.disabled) return;
+    const raw = input.value;
+    const c = checkText(raw.replace(/\n/g, " "), max, true, `Enter a ${what} title.`);
+    const refusal = c.ok ? checkCanCreate(ctx.state, ctx.session.limits, what) : c.message;
+    if (!c.ok || refusal) {
+      form.value = raw;
+      err.show(refusal ?? "");
+      input.focus();
+      return;
+    }
+    err.clear();
+    addButton.disabled = true;
+    if (ready === undefined || (await ready())) {
+      input.value = form.value = "";
+      input.focus(); // the form stays open for the next one
+      const ok = await add(c.value);
+      const now = ctx.form(key);
+      if (!ok && now.value === "") {
+        now.value = raw;
+        now.open = true; // it may be closed by now
+        ctx.rerender();
+      }
+    }
+    addButton.disabled = false;
   };
+  const addButton = textButton("Add", `add-${what}-submit`, () => void submit());
+  // After the first card there is nothing left to cancel: the button says "Done". With a title
+  // in the field it says "Cancel" again, because it throws that title away (P2-FIX-50).
+  const leaveWord = (): string => (addedIn === key && input.value.trim() === "" ? "Done" : "Cancel");
+  const cancel = textButton(leaveWord(), `add-${what}-cancel`, () => closeForm(ctx, key));
+  input.addEventListener("input", () => {
+    form.value = input.value;
+    cancel.textContent = leaveWord();
+  });
+  // Focus the field only when nothing else is focused: a re-render while the user works
+  // elsewhere (the card panel, another column) must not steal the focus.
+  queueMicrotask(() => {
+    if (nothingFocused()) input.focus();
+  });
+  const isCard = what === "card";
+  onEnter(input, () => void submit(), isCard ? withoutShift : undefined);
+  onEscape(input, () => {
+    // For a card Escape only puts the box away: the title is in it again the next time. Cancel gives it up.
+    const { value } = form;
+    closeForm(ctx, key);
+    if (isCard) form.value = value;
+  });
+  return h("div", `add-${what}-form`, input, err.el, h("div", "add-card-actions", addButton, cancel));
 }
 
 // startRename opens the rename input of a column with its name, which it selects.
-function startRename(ctx: ColumnCtx, col: Column): void {
-  const key = `rename:${col.columnId}`;
-  Object.assign(renameEdit(ctx, key), { value: col.title, base: col.title, told: null });
-  ctx.setFormOpen(key, true);
-  ctx.requestFocus(key);
+function startRename(ctx: ColumnCtx, { columnId, title }: Column): void {
+  Object.assign(ctx.form(`rename:${columnId}`), { value: title, base: title, told: null, open: true, wantsFocus: true });
   ctx.rerender();
 }
 
@@ -206,7 +227,7 @@ export function closeStaleColumnMenu(columns: readonly Column[]): void {
       : now.title !== shown.title
         ? `“${shown.title}” is now “${now.title}”.`
         : "The columns changed. Open the menu again.";
-  showToast({ text, alert: true });
+  showRefusal(text);
 }
 
 // A board with more columns than this has too many rows for the sheet: "Move to…" lists them.
@@ -225,7 +246,7 @@ let addedIn: string | null = null;
 // showTile scrolls a long column to the card that was just added at its end (P2-FIX-50). A card that the
 // filter hides would seem to be lost, so a line says where it is and how to see it.
 function showTile(ctx: ColumnCtx, cardId: string): void {
-  const find = (): HTMLElement | null => document.querySelector(focusKeySelector(`card:${cardId}`));
+  const find = (): HTMLElement | null => byFocusKey(`card:${cardId}`);
   if (find() === null && ctx.state.cards[cardId]?.archived === false) {
     const onSelect = (): void => {
       ctx.clearFilters();
@@ -254,9 +275,7 @@ async function deleteColumn(ctx: ColumnCtx, columnId: string): Promise<void> {
       message:
         n === 0
           ? "It has no cards."
-          : n === 1
-            ? "Its 1 card is archived; you can restore it from Archived."
-            : `Its ${n} cards are archived; you can restore them from Archived.`,
+          : `Its ${countWords(n, "card")} ${n === 1 ? "is" : "are"} archived; you can restore ${n === 1 ? "it" : "them"} from Archived.`,
       confirmLabel: "Delete column",
       danger: true,
     });
@@ -268,8 +287,7 @@ async function deleteColumn(ctx: ColumnCtx, columnId: string): Promise<void> {
   const left = ctx.session.state.columns;
   const next = left[Math.min(at, left.length - 1)];
   if (next !== undefined && nothingFocused()) {
-    const key = isPhoneLayout() ? "column-tabs-menu" : `col-menu:${next.columnId}`;
-    document.querySelector<HTMLElement>(focusKeySelector(key))?.focus();
+    refocus(null, isPhoneLayout() ? "column-tabs-menu" : `col-menu:${next.columnId}`);
   }
 }
 
@@ -336,17 +354,17 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
   // Header: title (or rename input), card count, menu.
   const header = h("header", "column-header");
   const renameKey = `rename:${col.columnId}`;
-  if (ctx.formOpen(renameKey)) {
+  const edit = ctx.form(renameKey);
+  if (edit.open) {
     const input = h("input", {
       class: "column-rename",
       type: "text",
       "aria-label": `Rename column ${col.title}`,
       "data-focus-key": `col-rename:${col.columnId}`,
     });
-    const edit = renameEdit(ctx, renameKey);
     const changed = followStored(edit, col.title, "name");
     input.value = edit.value || col.title;
-    const err = formError(ctx, renameKey, input);
+    const err = fieldError(edit, input);
     const commit = (byKey: boolean) => {
       const raw = input.value;
       const c = checkText(raw, MAX_COLUMN_TITLE, raw !== edit.base, "Enter a column title.");
@@ -363,13 +381,13 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
         // stays with the note. Enter asks.
         if (byKey) {
           void askOverwrite(edit, stored, "name").then((ok) => {
-            if (ok && ctx.formOpen(renameKey)) commit(true);
+            if (ok && ctx.form(renameKey).open) commit(true); // another form when the column is gone
           });
         }
         return;
       }
-      ctx.setFormOpen(renameKey, false);
-      ctx.setDraft(renameKey, "");
+      edit.open = false;
+      edit.value = "";
       if (c.value === stored || c.value === base) {
         ctx.rerender(); // nothing changed: just close the input
         return;
@@ -377,13 +395,10 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
       // The name stays out of the board until the save is accepted; a refusal reopens the input
       // with the typed name (P2-FIX-04b).
       void ctx.save(T_COLUMN_RENAMED, { columnId: col.columnId, title: c.value }, newId(16)).then((ok) => {
-        if (!ok && !ctx.formOpen(renameKey)) {
-          edit.value = raw;
-          edit.base = base;
-          ctx.setFormOpen(renameKey, true);
-          ctx.requestFocus(renameKey);
-          ctx.rerender();
-        }
+        const now = ctx.form(renameKey); // another one when the column is gone
+        if (ok || now.open) return;
+        Object.assign(now, { value: raw, base, open: true, wantsFocus: true });
+        ctx.rerender();
       });
     };
     onEnter(input, () => commit(true));
@@ -392,11 +407,14 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
     input.addEventListener("blur", (ev) => {
       if (!isRebuilding() && !inEditorNote((ev as FocusEvent).relatedTarget)) commit(false);
     });
-    input.addEventListener("input", () => ctx.setDraft(renameKey, input.value));
+    input.addEventListener("input", () => {
+      edit.value = input.value;
+    });
     header.append(input, err.el);
     if (changed) header.append(renderChangedNote(renameKey, "name", col.title, () => startRename(ctx, col)));
     queueMicrotask(() => {
-      if (!ctx.consumeFocusRequest(renameKey)) return;
+      if (!edit.wantsFocus) return;
+      edit.wantsFocus = false;
       input.focus();
       input.select();
     });
@@ -441,6 +459,8 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
   }
   section.append(header);
 
+  const addKey = `addcard:${col.columnId}`;
+  const addForm = ctx.form(addKey);
   // Cards: the visible order when the filter bar gave one, else the column's own.
   const list = h("ol", "cards");
   for (const cardId of shown) {
@@ -463,7 +483,7 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
       openCardPanel(ctx.session, cardId, {
         returnFocus: () => {
           for (const key of focusKeys) {
-            const el = document.querySelector<HTMLElement>(focusKeySelector(key));
+            const el = byFocusKey(key);
             if (el !== null) return el;
           }
           return null;
@@ -526,96 +546,37 @@ export function renderColumn(ctx: ColumnCtx, col: Column, visible?: readonly str
   section.append(list);
   // "No cards yet" goes while the new-card box is open: the box is the answer to it (P2-FIX-34). Cards
   // that a filter hides are there: the filter bar says that none matches.
-  if (col.cards.length + shown.length === 0 && !ctx.formOpen(`addcard:${col.columnId}`)) section.append(h("p", "empty-note", "No cards yet"));
+  if (col.cards.length + shown.length === 0 && !addForm.open) section.append(h("p", "empty-note", "No cards yet"));
 
   // Add card.
   if (canEdit(ctx.session)) {
-    const addKey = `addcard:${col.columnId}`;
-    if (ctx.formOpen(addKey)) {
-      const ta = h("textarea", {
+    if (addForm.open) {
+      const field = h("textarea", {
         class: "add-card-input",
         rows: 2,
         placeholder: "Card title",
         "aria-label": `New card in ${col.title}`,
         "data-focus-key": addKey,
       });
-      ta.value = ctx.draft(addKey);
-      const err = formError(ctx, addKey, ta);
-      const add = textButton("Add", "add-card-submit", () => submit());
-      // After the first card there is nothing left to cancel: the button says "Done". With a title
-      // in the field it says "Cancel" again, because it throws that title away (P2-FIX-50).
-      const leaveWord = (): string => (addedIn === addKey && ta.value.trim() === "" ? "Done" : "Cancel");
-      const cancel = textButton(leaveWord(), "add-card-cancel", () => closeForm(ctx, addKey));
-      const submit = () => {
-        if (add.disabled) return;
-        const raw = ta.value;
-        const title = raw.replace(/\n/g, " ");
-        const c = checkText(title, MAX_CARD_TITLE, true, "Enter a card title.");
-        if (!c.ok) {
-          err.show(c.message);
-          ta.focus();
-          return;
-        }
-        const refusal = checkCanCreate(ctx.session.state, ctx.session.limits, "card");
-        if (refusal) {
-          ctx.setDraft(addKey, raw);
-          err.show(refusal);
-          ta.focus();
-          return;
-        }
-        err.clear();
-        add.disabled = true;
-        void (async () => {
-          // A column WIP target still allows an explicit override.
-          if (!(await confirmColumnLimit(ctx.state, col.columnId))) return;
-          // The title stays in the form: it was meant for the column with the name of before.
-          if (saysOtherColumn(ctx.session, col.columnId, col.title, "The card was not added.")) return;
-          ta.value = "";
-          const lastCard = columnOf(ctx.state, col.columnId)?.cards.at(-1) ?? null;
-          // Clear the submitted draft immediately. A refusal restores it unless the user
-          // has already typed another card (P2-FIX-04b).
-          ctx.setDraft(addKey, "");
-          const cardId = newId(8);
-          addedIn = addKey; // before the save: the board shows the card and the form at once
-          const ok = await ctx.save(
-            T_CARD_CREATED,
-            { cardId, columnId: col.columnId, title: c.value, after: lastCard },
-            newId(16),
-          );
-          if (ok) showTile(ctx, cardId);
-          if (!ok && ctx.draft(addKey) === "") {
-            ctx.setDraft(addKey, raw);
-            ctx.setFormOpen(addKey, true); // it may be closed by now
-            ctx.rerender();
-          }
-        })().finally(() => { add.disabled = false; });
+      const add = async (title: string): Promise<boolean> => {
+        const cardId = newId(8);
+        addedIn = addKey; // before the save: the board shows the card and the form at once
+        const after = columnOf(ctx.state, col.columnId)?.cards.at(-1) ?? null;
+        const ok = await ctx.save(T_CARD_CREATED, { cardId, columnId: col.columnId, title, after }, newId(16));
+        if (ok) showTile(ctx, cardId);
+        return ok;
       };
-      ta.addEventListener("input", () => {
-        ctx.setDraft(addKey, ta.value);
-        cancel.textContent = leaveWord();
-      });
-      onEnter(ta, submit, withoutShift);
-      // Escape only puts the box away: the title is in it again the next time. Cancel gives it up.
-      onEscape(ta, () => {
-        ctx.setFormOpen(addKey, false);
-        ctx.setDraft(`error:${addKey}`, "");
-        ctx.rerender();
-      });
-      section.append(
-        h("div", "add-card-form", ta, err.el, h("div", "add-card-actions", add, cancel)),
-      );
-      // Focus the field only when nothing else is focused: a re-render while the user works
-      // elsewhere (the card panel, another column) must not steal the focus.
-      queueMicrotask(() => {
-        if (nothingFocused()) ta.focus();
-      });
+      // A column WIP target still allows an explicit override. The title stays in the form when the column has
+      // another name now: it was meant for the one of before.
+      const ready = async (): Promise<boolean> =>
+        (await confirmColumnLimit(ctx.state, col.columnId)) && !saysOtherColumn(ctx.session, col.columnId, col.title, "The card was not added.");
+      section.append(renderAddForm(ctx, "card", addKey, field, MAX_CARD_TITLE, add, ready));
     } else {
-      const addBtn = textButton("+ Add card", "add-card", () => {
+      section.append(textButton("+ Add card", "add-card", () => {
         addedIn = null;
-        ctx.setFormOpen(addKey, true);
+        addForm.open = true;
         ctx.rerender();
-      }, addKey);
-      section.append(addBtn);
+      }, addKey));
     }
   }
   return section;

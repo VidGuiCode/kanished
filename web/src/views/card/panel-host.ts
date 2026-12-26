@@ -2,7 +2,7 @@
 // board's label manager instead of each registering its own hook with card-panel.ts, and each
 // section registers its reset once at module top level; setPanelHost(null) runs them all when the
 // panel closes.
-import { focusKeySelector } from "../../ui/focus-keep";
+import { byFocusKey } from "../../ui/focus-keep";
 import type { RenderHold } from "../../ui/render-hold";
 
 // PanelHost is what the open panel offers its sections: its render function and the board's "open
@@ -25,17 +25,14 @@ let pendingFocus: { keys: string[]; renders: number } | null = null;
 // the card went read-only, the comment was deleted by someone else).
 const FOCUS_RENDERS = 4;
 
-const resets: Array<() => void> = [];
+const resets = new Set<() => void>();
 
 // onPanelClose registers a section's reset; it runs when the panel closes (setPanelHost(null)),
 // in registration order. The board registers here too, whoever opened the card. The returned
 // function takes the registration back; a section stays registered for good.
 export function onPanelClose(reset: () => void): () => void {
-  resets.push(reset);
-  return () => {
-    const i = resets.indexOf(reset);
-    if (i >= 0) resets.splice(i, 1);
-  };
+  resets.add(reset);
+  return () => resets.delete(reset);
 }
 
 // setPanelHost installs the open panel's host, or clears it on close and runs every reset.
@@ -43,7 +40,7 @@ export function setPanelHost(next: PanelHost | null): void {
   host = next;
   pendingFocus = null;
   if (next !== null) return;
-  for (const reset of Array.from(resets)) reset();
+  for (const reset of [...resets]) reset();
 }
 
 // rerenderPanel asks the panel to re-render; a no-op while no panel is open.
@@ -68,11 +65,6 @@ export function openLabelManager(): void {
   host?.openLabelManager?.();
 }
 
-// hasLabelManager reports whether the open panel can open the label manager.
-export function hasLabelManager(): boolean {
-  return host?.openLabelManager != null;
-}
-
 // focusAfterRender asks for the focus on the first of keys that the next renders show.
 export function focusAfterRender(...keys: string[]): void {
   pendingFocus = { keys, renders: 0 };
@@ -84,8 +76,8 @@ export function applyPendingFocus(panel: ParentNode): boolean {
   const want = pendingFocus;
   if (want === null) return false;
   for (const key of want.keys) {
-    const el = panel.querySelector(focusKeySelector(key));
-    if (el instanceof HTMLElement) {
+    const el = byFocusKey(key, panel);
+    if (el !== null) {
       pendingFocus = null;
       el.focus({ preventScroll: true });
       return true;

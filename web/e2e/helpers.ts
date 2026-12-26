@@ -393,10 +393,9 @@ export async function expectOneSidePanelPerPair(page: Page, phone: boolean): Pro
 // every change, so the element can be briefly detached and boundingBox() returns null. Poll until
 // the box is there instead of throwing (P2-FIX-12, shared since P2-FIX-26).
 export async function boxOf(loc: Locator): Promise<{ x: number; y: number; width: number; height: number }> {
-  await expect.poll(() => loc.boundingBox()).not.toBeNull();
-  const box = await loc.boundingBox();
-  if (box === null) throw new Error("element not visible");
-  return box;
+  let box: Awaited<ReturnType<Locator["boundingBox"]>> = null;
+  await expect.poll(async () => (box = await loc.boundingBox())).not.toBeNull(); // this box: a second look can miss it
+  return box as unknown as { x: number; y: number; width: number; height: number };
 }
 
 // ringOutside says by how many px the focus ring of a control reaches over the edge of the board, which cuts it

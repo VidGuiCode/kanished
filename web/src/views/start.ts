@@ -114,7 +114,6 @@ export function renderStartView(root: HTMLElement): void {
     try {
       const created: CreatedRoom = await creator.run(createPassword);
       passwordDialog?.close();
-      passwordDialog = null;
       showCreatedRoom(root, created); // the board at once, no key card (P2-03)
     } catch (err) {
       setBusy(false);
@@ -131,7 +130,6 @@ export function renderStartView(root: HTMLElement): void {
         return;
       }
       passwordDialog?.close();
-      passwordDialog = null;
       showError(creator, err);
     }
   }
@@ -178,7 +176,6 @@ function openPasswordDialog(
   const input = h("input", { type: "password", id, autocomplete: "new-password" });
   let closed = false;
   const finish = (): void => {
-    if (closed) return;
     closed = true;
     input.value = "";
     onClosed();
@@ -192,15 +189,9 @@ function openPasswordDialog(
     if (await isPersonalCode(password)) wrong(NOT_THE_CODE);
     else if (!closed) await onSubmit(password);
   };
-  let busy = false;
   const submit = (): void => {
-    if (busy) return;
-    busy = true;
     dialog.lock(true);
-    void send(input.value).finally(() => {
-      busy = false;
-      dialog.lock(false);
-    });
+    void send(input.value).finally(() => dialog.lock(false));
   };
   // A plain error line: the message is spoken once through announceAlert (P2-FIX-24).
   const dialog = openField({ title: "Password needed", lead: h("p", {}, message), label: "Room creation password", input, confirmLabel: "Create room", submit, onCancel: finish });

@@ -5,7 +5,7 @@
 import { listen } from "../listen";
 import { ApiClient, ApiError, permanentCode } from "../api/client";
 import { isStr, tryJson } from "../model/json";
-import { int, isBool, isNum, orNull, pick, shape, type Fields } from "../model/shape";
+import { int, isBool, isNum, orNull, shape } from "../model/shape";
 import type { Envelope } from "../model/types";
 import { backoffDelay } from "./backoff";
 
@@ -55,14 +55,14 @@ export type RoomMessage = {
   webConnectorSince: number | null;
 };
 
-const roomMessage: Fields<RoomMessage> = {
+const isRoomMessage = shape<RoomMessage>({
   expiresAt: isNum,
   inactivityDays: isNum,
   webConnectorActive: isBool,
   webConnectorSince: orNull(isNum),
-};
+});
 type PresenceMessage = { actor: string; blob: string };
-const presenceMessage: Fields<PresenceMessage> = { actor: isStr, blob: isStr };
+const isPresence = shape<PresenceMessage>({ actor: isStr, blob: isStr });
 const isReset = shape<{ lastSeq: number }>({ lastSeq: int(0) });
 const isEnvelope = shape<Envelope>({ seq: int(1), id: isStr, actor: isStr, ts: isNum, blob: isStr });
 
@@ -93,14 +93,12 @@ export class EventStream {
   #browserOffline = false;
   #attempt = 0;
   #rateLimitUntil = 0;
-  #status: StreamStatus = "connecting";
-  #statusInit = false;
+  #status: StreamStatus | null = null; // null: nobody was told yet
   #ctrl: AbortController | null = null;
   #backoffTimer: ReturnType<typeof setTimeout> | undefined;
   #offlineTimer: ReturnType<typeof setTimeout> | undefined;
   #watchdog: ReturnType<typeof setTimeout> | undefined;
   #stopListening = (): void => {};
-  #dropped = 0;
 
   readonly #onWindowOffline = (): void => {
     this.#browserOffline = true;
@@ -121,11 +119,6 @@ export class EventStream {
 
   constructor(o: EventStreamOptions) {
     this.#o = o;
-  }
-
-  // droppedMessages counts stream messages that were malformed and dropped.
-  get droppedMessages(): number {
-    return this.#dropped;
   }
 
   // start begins connecting; it is idempotent.
@@ -152,9 +145,8 @@ export class EventStream {
   }
 
   #setStatus(s: StreamStatus): void {
-    if (this.#status === s && this.#statusInit) return;
+    if (this.#status === s) return;
     this.#status = s;
-    this.#statusInit = true;
     this.#o.onStatus(s);
   }
 
@@ -222,13 +214,10 @@ export class EventStream {
     const superseded = (): boolean => this.#ctrl !== ctrl;
     this.#resetWatchdog();
     // The watchdog, window-offline, stop() and a newer connect abort this one: catch decides.
-    const checkAborted = (): void => {
-      if (signal.aborted) throw new Error("aborted");
-    };
     void (async () => {
       try {
         const res = await this.#o.api.openStream(this.#o.roomId, this.#o.after(), signal);
-        checkAborted();
+        signal.throwIfAborted();
         this.#attempt = 0;
         this.#clearOfflineTimer();
         this.#setStatus("online");
@@ -236,17 +225,17 @@ export class EventStream {
         this.#resetWatchdog();
         const parser = createSseParser((m) => this.#onSse(m));
         const reader = res.body?.getReader();
-        if (reader === undefined) throw new Error("no body");
+        if (reader === undefined) throw new ApiError(res.status, "bad_response");
         const dec = new TextDecoder();
         // Race every read against the abort signal: the watchdog, window-offline and stop() abort
         // the controller, and the read loop must notice even when the body itself never errors.
         const aborted = new Promise<never>((_, reject) => {
-          signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
         });
         for (;;) {
           const { done, value } = await Promise.race([reader.read(), aborted]);
           if (done) break;
-          checkAborted();
+          signal.throwIfAborted();
           this.#resetWatchdog();
           parser.push(dec.decode(value, { stream: true }));
         }
@@ -265,22 +254,14 @@ export class EventStream {
     })();
   }
 
+  // A malformed message is dropped, and so is one with another name: after "burned" the stream ends, and
+  // the next answer is 404.
   #onSse(m: SseMessage): void {
     if (!this.#running) return;
     const raw = tryJson(m.data);
-    if (m.event === "event") {
-      if (isEnvelope(raw)) return this.#o.onEvent(raw);
-    } else if (m.event === "presence") {
-      const msg = pick(raw, presenceMessage);
-      if (msg !== null) return this.#o.onPresence(msg);
-    } else if (m.event === "room") {
-      const msg = pick(raw, roomMessage);
-      if (msg !== null) return this.#o.onRoom?.(msg);
-    } else if (m.event === "reset") {
-      if (isReset(raw)) return this.#o.onReset?.(raw.lastSeq);
-    } else {
-      return; // other names are ignored (after "burned" the stream ends, and the next answer is 404)
-    }
-    this.#dropped += 1;
+    if (m.event === "event" && isEnvelope(raw)) this.#o.onEvent(raw);
+    if (m.event === "presence" && isPresence(raw)) this.#o.onPresence(raw);
+    if (m.event === "room" && isRoomMessage(raw)) this.#o.onRoom?.(raw);
+    if (m.event === "reset" && isReset(raw)) this.#o.onReset?.(raw.lastSeq);
   }
 }

@@ -12,32 +12,22 @@ import type { ChecklistItem } from "../../model/types";
 import { newId } from "../../crypto/secrets";
 import { h, textButton } from "../../ui/dom";
 import { fieldError } from "../../ui/field-error";
-import type { FieldErrorSlot } from "../../ui/field-error";
-import { focusKeySelector } from "../../ui/focus-keep";
+import { refocus } from "../../ui/focus-keep";
 import { onEnter, withoutShift } from "../../ui/keys";
 import { moreButton, openMenu } from "../../ui/menu";
 import { checkText } from "../../ui/text";
 import type { TextCheck } from "../../ui/text";
 import { getOwn } from "../../model/records";
 import type { CardSectionContext } from "./context";
-import { cardSection, renderSection } from "./context";
-import { sectionSender } from "./send";
-import { onPanelClose } from "./panel-host";
-import { clearDraft, getDraft, setDraft } from "./drafts";
+import { renderSection } from "./context";
+import { draftField, sectionSender } from "./send";
 import { entryEditor } from "./editor";
 
 const MAX_TEXT = 500; // code points (PROTOCOL.md §4.3)
 
-// The panel is the only place a checklist is edited and there is at most one panel (card-panel.ts),
-// so the section keeps the last refusal message here. It is reset when another card's section
-// renders. The typed text itself (the add field, an item being edited) is a draft of the card in
-// card/drafts.ts and outlives the panel (P2-FIX-31).
-// The message under the add field; it leaves when the person types in it again.
-const addError: FieldErrorSlot = { message: "" };
-let stateCardId = "";
+// The refusal messages and the typed text live in send.ts and drafts.ts.
 const changes = sectionSender();
 
-const ADD_FIELD = "checklist-add";
 const checkItem = (value: string): TextCheck => checkText(value, MAX_TEXT, true, "Enter some text.", "Use at most 500 characters.");
 
 const menuButtonKey = (itemId: string): string => `checklist:menu:${itemId}`;
@@ -52,24 +42,16 @@ const editor = entryEditor({
   key: "checklist:edit:",
   actions: "checklist-item-actions",
   opener: menuButtonKey,
+  entries: (card) => card.checklist.map((it) => ({ id: it.itemId, text: it.text })),
+  save: (ctx, itemId, text, giveBack) => void changes.send(ctx, T_CHECKLIST_UPDATED, { itemId, text }, giveBack),
   check: checkItem,
   saves: withoutShift,
-});
-
-onPanelClose(() => {
-  addError.message = "";
-  stateCardId = "";
 });
 
 // renderChecklistSection renders the checklist of the card in ctx.
 export function renderChecklistSection(ctx: CardSectionContext): HTMLElement {
   const items = ctx.card.checklist;
-  if (stateCardId !== ctx.cardId) {
-    stateCardId = ctx.cardId;
-    changes.reset();
-    addError.message = "";
-    editor.start(ctx, items.map((it) => ({ id: it.itemId, text: it.text })));
-  }
+  editor.start(ctx);
   const body: Node[] = [];
 
   if (items.length > 0) {
@@ -94,51 +76,33 @@ export function renderChecklistSection(ctx: CardSectionContext): HTMLElement {
 
   // Add field (editable sessions only).
   if (ctx.editable) {
-    const input = h("input", {
+    const input = draftField(ctx, "checklist-add", "input", {
       type: "text",
       class: "checklist-add-input",
       "aria-label": "Add a checklist item",
       placeholder: "Add an item",
       "data-focus-key": "checklist:add",
     });
-    input.value = getDraft(ctx.session, ctx.cardId, ADD_FIELD) ?? "";
-    input.addEventListener("input", () => {
-      setDraft(ctx.session, ctx.cardId, ADD_FIELD, input.value);
-    });
-    const row = h("div", "checklist-add-row");
-    const err = fieldError(addError, input);
-    const add = textButton("Add", "checklist-add-button", () => submitAdd());
-    const submitAdd = () => {
-      if (add.disabled) return;
-      if (trimAscii(input.value) === "") return;
+    const err = fieldError(changes.form, input);
+    const submit = (): void => {
+      if (add.disabled || trimAscii(input.value) === "") return;
       const c = checkItem(input.value);
       if (!c.ok) {
         err.show(c.message);
         row.after(err.el);
         input.focus();
         // The line can be under the panel's sticky footer when the field is just above it.
-        if (typeof err.el.scrollIntoView === "function") err.el.scrollIntoView({ block: "nearest" });
+        err.el.scrollIntoView?.({ block: "nearest" });
         return;
       }
-      const after = items.length > 0 ? (items[items.length - 1]?.itemId ?? null) : null;
-      const raw = input.value;
-      add.disabled = true;
-      input.value = "";
-      clearDraft(ctx.session, ctx.cardId, ADD_FIELD);
-      void changes.send(ctx, T_CHECKLIST_ADDED, { cardId: ctx.cardId, itemId: newId(8), text: c.value, after }, () => {
-        // A refused save gives the draft back to the field (P2-FIX-04a).
-        if (getDraft(ctx.session, ctx.cardId, ADD_FIELD) === undefined) setDraft(ctx.session, ctx.cardId, ADD_FIELD, raw);
-      }).then((ok) => {
-        add.disabled = false;
-        if (!ok) return;
-        const again = cardSection("checklist")?.querySelector<HTMLInputElement>(".checklist-add-input");
-        again?.focus(); // keeps focus on the add field
-      });
+      const after = items.at(-1)?.itemId ?? null;
+      void changes.sendForm(ctx, add, { "checklist-add": input }, T_CHECKLIST_ADDED, { itemId: newId(8), text: c.value, after });
     };
-    onEnter(input, submitAdd);
-    row.append(input, add);
+    const add = textButton("Add", "checklist-add-button", submit);
+    onEnter(input, submit);
+    const row = h("div", "checklist-add-row", input, add);
     body.push(row);
-    if (addError.message !== "") body.push(err.el); // the line is on the page only while it says something
+    if (changes.form.message !== "") body.push(err.el); // the line is on the page only while it says something
   }
 
   return renderSection("Checklist", ...body, changes.errorLine());
@@ -149,15 +113,9 @@ export function renderChecklistSection(ctx: CardSectionContext): HTMLElement {
 function renderItem(ctx: CardSectionContext, item: ChecklistItem, index: number, items: ChecklistItem[]): HTMLElement {
   const li = h("li", { class: "checklist-item", "data-item-id": item.itemId });
 
-  // The stored text when a handler runs: the panel can be older while a rebuild waits.
-  const storedNow = (): string =>
-    getOwn(ctx.session.state.cards, ctx.cardId)?.checklist.find((it) => it.itemId === item.itemId)?.text ?? item.text;
-
   if (ctx.editable && editor.isOpen(item.itemId)) {
     li.classList.add("is-editing");
-    editor.fill(li, ctx, item.itemId, item.text, storedNow, (text, giveBack) => {
-      void changes.send(ctx, T_CHECKLIST_UPDATED, { cardId: ctx.cardId, itemId: item.itemId, text }, giveBack);
-    });
+    editor.fill(li, ctx, item.itemId);
     return li;
   }
 
@@ -173,7 +131,7 @@ function renderItem(ctx: CardSectionContext, item: ChecklistItem, index: number,
     checkbox.disabled = true; // view link or offline: visible but read-only
   } else {
     checkbox.addEventListener("change", () => {
-      void changes.send(ctx, T_CHECKLIST_UPDATED, { cardId: ctx.cardId, itemId: item.itemId, done: checkbox.checked });
+      void changes.send(ctx, T_CHECKLIST_UPDATED, { itemId: item.itemId, done: checkbox.checked });
     });
   }
   // The box itself is its tap area: on a phone the stylesheet draws it inside 44 px (P2-FIX-33,
@@ -198,38 +156,30 @@ function renderItem(ctx: CardSectionContext, item: ChecklistItem, index: number,
       const at = ids.indexOf(item.itemId);
       return at < 0 ? null : { ids, index: at };
     };
-    const startEdit = (): void => {
-      if (place() !== null) editor.open(ctx, item.itemId, storedNow());
-    };
     const move = (by: -1 | 1): void => {
       const now = place();
       if (now === null) return;
       const to = now.index + by;
       if (to < 0 || to >= now.ids.length) return;
       // The menu gave the focus back to its button; the item moves and its button keeps it.
-      void changes.send(ctx, T_CHECKLIST_MOVED, { cardId: ctx.cardId, itemId: item.itemId, after: afterForIndex(now.ids, item.itemId, to) }).then(() =>
-        focusMenuButton(item.itemId),
-      );
+      void changes.send(ctx, T_CHECKLIST_MOVED, { itemId: item.itemId, after: afterForIndex(now.ids, item.itemId, to) }).then(() => refocus(null, menuButtonKey(item.itemId)));
     };
     const remove = (): void => {
       const now = place();
       if (now === null) return;
       const next = now.ids[now.index + 1];
-      void changes.send(ctx, T_CHECKLIST_DELETED, { cardId: ctx.cardId, itemId: item.itemId }).then((ok) => {
+      void changes.send(ctx, T_CHECKLIST_DELETED, { itemId: item.itemId }).then((ok) => {
         if (!ok) return;
         // The item and its button are gone: the focus goes to the next item's tick box, else to
         // the add field.
-        const root = cardSection("checklist");
-        if (root === null) return;
-        const target = next !== undefined ? root.querySelector<HTMLElement>(focusKeySelector(`checklist:item:${next}`)) : null;
-        (target ?? root.querySelector<HTMLElement>(".checklist-add-input"))?.focus();
+        if (next === undefined || !refocus(null, `checklist:item:${next}`)) refocus(null, "checklist:add");
       });
     };
     more.addEventListener("click", () => {
       openMenu(
         more,
         [
-          { label: "Edit", icon: "pencil", className: "checklist-menu-edit", onSelect: startEdit },
+          { label: "Edit", icon: "pencil", className: "checklist-menu-edit", onSelect: () => editor.open(ctx, item.itemId) },
           { label: "Move up", icon: "up", className: "checklist-menu-up", disabled: index === 0, onSelect: () => move(-1) },
           { label: "Move down", icon: "down", className: "checklist-menu-down", disabled: index === items.length - 1, onSelect: () => move(1) },
           { label: "Delete", icon: "trash", className: "checklist-menu-delete", danger: true, separator: true, onSelect: remove },
@@ -241,9 +191,4 @@ function renderItem(ctx: CardSectionContext, item: ChecklistItem, index: number,
     li.append(more);
   }
   return li;
-}
-
-// focusMenuButton gives the focus to the menu button of an item, in the section as it is now.
-function focusMenuButton(itemId: string): void {
-  cardSection("checklist")?.querySelector<HTMLElement>(focusKeySelector(menuButtonKey(itemId)))?.focus();
 }

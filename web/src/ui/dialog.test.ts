@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { closeAllDialogs, closeDialogsOf, confirmDialog, openDialog, promptDialog } from "./dialog";
 import { h } from "./dom";
-import { showToast } from "./toast";
+import { closeToast, showToast } from "./toast";
 
 // A test that leaves a dialog open would leak into the next one: close everything after each test.
 afterEach(() => {
@@ -20,14 +20,14 @@ it("a short message of before goes when a dialog opens, one of the dialog stays 
   showToast({ text: "2 boards are here now." });
   openDialog("t", h("div", {}, h("button", {}, "Close")), () => null, () => undefined);
   expect(document.querySelector(".toast")).toBeNull();
-  const close = showToast({ text: "Copied" });
+  showToast({ text: "Copied" });
   expect(document.querySelector(".toast")).not.toBeNull();
-  close();
+  closeToast();
   // One with a button stays: it can be the only way back to a text that was refused.
-  const closeAction = showToast({ text: "This room is full", action: { label: "Show text", onSelect: () => undefined } });
+  showToast({ text: "This room is full", action: { label: "Show text", onSelect: () => undefined } });
   openDialog("t", h("div", {}, h("button", {}, "Close")), () => null, () => undefined);
   expect(document.querySelector(".toast-action")?.textContent).toBe("Show text");
-  closeAction();
+  closeToast();
 });
 
 describe("confirmDialog", () => {

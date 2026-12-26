@@ -39,7 +39,7 @@ const LEGACY_PREFIX = "kanished.member."; // Phase 1 per-room member id, adopted
 // withStorage runs f with localStorage, and returns failed when there is none or it refuses.
 function withStorage<T>(failed: T, f: (s: Storage) => T): T {
   try {
-    return typeof localStorage === "undefined" ? failed : f(localStorage);
+    return f(localStorage);
   } catch {
     return failed;
   }
@@ -134,13 +134,24 @@ export function getRoom(roomId: string): DeviceRoom | null {
   }
 }
 
-// replaceRoom writes all rooms after the person changed one of them from before to after (null: it is
-// not there). byLink: the person opened it by a link.
-function replaceRoom(all: DeviceRoom[], before: DeviceRoom | null, after: DeviceRoom | null, byLink: boolean): boolean {
-  const undo = noteRoom(before, after, byLink);
-  if (undo === null) return false;
-  if (writeRaw(JSON.stringify(all))) return true;
-  undo();
+// changeRoom writes the rooms after the person changed one of them. change gets the record, or null when
+// there is none, and gives the new one: null removes it, undefined changes nothing. byLink: the person
+// opened the room by a link. The answer is false when nothing was written.
+function changeRoom(roomId: string, change: (before: DeviceRoom | null) => DeviceRoom | null | undefined, byLink = false): boolean {
+  try {
+    const all = readAll();
+    const before = all.find((r) => r.roomId === roomId) ?? null;
+    const after = change(before);
+    if (after === undefined || (after !== null && parseEntry(after) === null)) return false;
+    const undo = noteRoom(before, after, byLink);
+    if (undo === null) return false;
+    const others = all.filter((r) => r.roomId !== roomId); // a damaged list can hold a room twice
+    if (after !== null) others.splice(before === null ? others.length : all.indexOf(before), 0, after);
+    if (writeRaw(JSON.stringify(others))) return true;
+    undo();
+  } catch {
+    // storage is blocked
+  }
   return false;
 }
 
@@ -160,48 +171,21 @@ export function changeRooms(change: (rooms: DeviceRoom[]) => DeviceRoom[]): bool
 // storage fails. Neither it nor updateRoom or removeRoom ever rejects.
 export const saveRoom = (room: DeviceRoom): Promise<boolean> => inStorage(() => saveRoomNow(room));
 
-export function saveRoomNow(room: DeviceRoom): boolean {
-  try {
-    if (parseEntry(room) === null) return false;
-    const all = readAll();
-    const before = all.find((r) => r.roomId === room.roomId) ?? null;
-    const after = wellFormed(room); // the names are sent again with the presence
-    return replaceRoom([...all.filter((r) => r.roomId !== room.roomId), after], before, after, false);
-  } catch {
-    return false;
-  }
-}
+// The names are sent again with the presence, so they are made well-formed.
+export const saveRoomNow = (room: DeviceRoom): boolean => changeRoom(room.roomId, () => wellFormed(room));
 
 // updateRoom patches the stored record of roomId (roomId itself cannot change). byLink: the person has
 // just opened the room by a link. The answer is false when there is no record or storage fails.
 export const updateRoom = (roomId: string, patch: RoomPatch, byLink?: boolean): Promise<boolean> =>
   inStorage(() => updateRoomNow(roomId, patch, byLink));
 
-export function updateRoomNow(roomId: string, patch: RoomPatch, byLink = false): boolean {
-  try {
-    const all = readAll();
-    const before = all.find((r) => r.roomId === roomId);
-    if (before === undefined) return false;
-    const after = wellFormed({ ...before, ...patch, roomId });
-    if (parseEntry(after) === null) return false;
-    return replaceRoom(all.map((r) => (r === before ? after : r)), before, after, byLink);
-  } catch {
-    return false;
-  }
-}
+export const updateRoomNow = (roomId: string, patch: RoomPatch, byLink?: boolean): boolean =>
+  changeRoom(roomId, (before) => (before === null ? undefined : wellFormed({ ...before, ...patch, roomId })), byLink);
 
 // removeRoom deletes the record of roomId. The answer is false when storage fails.
 export const removeRoom = (roomId: string): Promise<boolean> => inStorage(() => removeRoomNow(roomId));
 
-export function removeRoomNow(roomId: string): boolean {
-  try {
-    const all = readAll();
-    const before = all.find((r) => r.roomId === roomId) ?? null;
-    return replaceRoom(all.filter((r) => r.roomId !== roomId), before, null, false);
-  } catch {
-    return false;
-  }
-}
+export const removeRoomNow = (roomId: string): boolean => changeRoom(roomId, () => null);
 
 // roleRank orders roles by power: view 0, edit 1, owner 2.
 export function roleRank(r: DeviceRole): number {

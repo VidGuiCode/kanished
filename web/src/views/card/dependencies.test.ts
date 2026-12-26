@@ -334,7 +334,8 @@ describe("renderDependenciesSection", () => {
     await flush();
     expect(root.querySelector(".field-error")).not.toBeNull();
 
-    // A card panel section for another card starts without the message.
+    // Another card opens in a panel of its own, which starts without the message.
+    setPanelHost(null);
     const other = buildSectionContext(session, B);
     if (other === null) throw new Error("no card");
     root.replaceChildren(renderDependenciesSection(other));

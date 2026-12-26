@@ -417,15 +417,10 @@ describe("P2-FIX-25 — entryDetail from real events, through cardHistory and ro
   it("entryDetail: null for events that need no detail and for malformed payloads", () => {
     const s = initialState();
     expect(entryDetail(s, s, { type: "card.moved", data: { cardId: card } })).toBeNull();
-    expect(entryDetail(s, s, null)).toBeNull();
-    expect(entryDetail(s, s, { type: "card.assigned" })).toBeNull();
-    expect(entryDetail(s, s, { type: "card.assigned", data: [] })).toBeNull();
-    expect(entryDetail(s, s, { type: "card.assigned", data: { memberId: 7 } })).toBeNull();
     expect(entryDetail(s, s, { type: "card.updated", data: { cardId: card } })).toBeNull();
     // The member, column or label is unknown to the states: no names to show.
     expect(entryDetail(s, s, { type: "member.renamed", data: { memberId: B, name: "Bo" } })).toBeNull();
     expect(entryDetail(s, s, { type: "member.renamed", data: { memberId: 1 } })).toBeNull();
-    expect(entryDetail(s, s, { type: "member.joined", data: { memberId: 1 } })).toBeNull();
     expect(entryDetail(s, s, { type: "column.renamed", data: { columnId: todo, title: "X" } })).toBeNull();
     expect(entryDetail(s, s, { type: "column.updated", data: { columnId: todo, done: true } })).toBeNull();
     expect(entryDetail(s, s, { type: "label.updated", data: { labelId: label, name: "x" } })).toBeNull();

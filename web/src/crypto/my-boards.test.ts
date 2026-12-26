@@ -56,7 +56,7 @@ describe("a person's list of boards", () => {
 
   it("an API token is no member of a person", () => {
     const list = { ...empty, boards: [{ ...board(1), m: [6, "tok_memberAna01", "Ana"] }] };
-    expect(() => parse(JSON.stringify(list))).toThrow("invalid boards");
+    expect(() => parse(JSON.stringify(list))).toThrow("bad_blob");
   });
 
   it("the number limits are not checked while reading", () => {
@@ -132,11 +132,9 @@ describe("a person's list of boards", () => {
 
   it("a list that no reader accepts is not written, and the error holds nothing of it", () => {
     for (const bad of [{ ...board(1), n: [1, " x"] }, { ...board(1), k: "" }, { ...board(1), l: { admin: [1, ""] } }]) {
-      expect(() => formatMyBoards({ ...empty, boards: [bad as unknown as MyBoard] })).toThrow(
-        /^malformed blob: invalid boards$/,
-      );
+      expect(() => formatMyBoards({ ...empty, boards: [bad as unknown as MyBoard] })).toThrow(/^bad_blob$/);
     }
-    expect(() => formatMyBoards({ ...empty, boards: [board(1), board(1)] })).toThrow("an id is in it twice");
+    expect(() => formatMyBoards({ ...empty, boards: [board(1), board(1)] })).toThrow("bad_blob");
   });
 
   it("half an emoji in a name is written as U+FFFD", () => {

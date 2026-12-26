@@ -3,6 +3,7 @@
 // the panel's own 60 s re-render (P2-FIX-04a); the "Show all" depth survives those re-renders
 // (it is kept per open card).
 import { h, clear, textButton } from "../../ui/dom";
+import { refocus } from "../../ui/focus-keep";
 import { renderIcon } from "../../ui/icon";
 import { formatDateTime, formatRelative, isoDateTime } from "../../ui/time";
 import { cardHistory } from "../../model/activity";
@@ -61,7 +62,7 @@ function buildContent(
     expandedCard = ctx.cardId;
     render();
     // The button is gone once every line is shown: the list itself takes the focus (P2-REVIEW).
-    document.querySelector<HTMLElement>(`[data-focus-key="history:list:${ctx.cardId}"]`)?.focus();
+    refocus(null, `history:list:${ctx.cardId}`);
   }, "history:more");
   return [
     lines.length === 0

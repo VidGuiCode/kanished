@@ -21,8 +21,7 @@ export interface ColumnTabs {
   // heading is that column while the board is on its way, or null. A board that is built again
   // meanwhile goes there at once.
   heading(): string | null;
-  // watch follows the columns container's scroll position: an IntersectionObserver where the
-  // browser has one, else a throttled scroll handler. Returns the cleanup function.
+  // watch follows the scroll position of the columns container and returns the cleanup function.
   watch(container: HTMLElement): () => void;
 }
 
@@ -32,7 +31,6 @@ const pagesOf = (board: Element): Element[] => [...columnsOf(board), ...board.qu
 const pageIdOf = (page: Element): string => columnIdOf(page) || ADD_PAGE;
 
 const OBSERVER_THRESHOLD = 0.6;
-const SCROLL_THROTTLE_MS = 100;
 // A part of the next tab stays in sight beside the tab the strip scrolled to.
 const REVEAL_PX = 24;
 const SLIDE_MS = 1200; // longer than any browser's smooth scroll
@@ -51,41 +49,30 @@ export function renderColumnTabs(
   const el = h("nav", { class: "column-tabs", "aria-label": "Columns" });
   const buttons = new Map<string, HTMLButtonElement>();
 
-  const cardsIn = (columnId: string): number => {
-    return Object.values(state.cards).filter((card) => card.columnId === columnId && !card.archived).length;
-  };
-  const countOf = (columnId: string): number => o.counts?.[columnId] ?? cardsIn(columnId);
-
   for (const col of state.columns) {
-    const b = h("button", { class: "column-tab", "data-column-id": col.columnId, "data-focus-key": `column-tab:${col.columnId}` });
+    const { columnId, title, done, limit } = col;
+    const inside = Object.values(state.cards).filter((card) => card.columnId === columnId && !card.archived).length;
+    const shown = o.counts?.[columnId] ?? inside;
+    // "3 / 2" is read as a fraction and the tick is a picture: the name says both in words, like the
+    // column header.
+    const words = limit === null ? `${title} (${shown})` : `${title}, ${inside} of ${countWords(limit, "card")}${inside >= limit ? ", column is full" : ""}`;
     // The name and the count are two parts (P2-FIX-33): a long name is cut with an ellipsis by
-    // CSS and the count stays in view. The text of the button is still "<name> (<count>)", so the
-    // whole name is its accessible name.
-    const setText = (count: string): void => {
-      b.append(h("span", "column-tab-name", col.title), h("span", "column-tab-count", ` (${count})`));
-    };
-    if (col.done) {
-      const tick = renderIcon("check");
-      tick.classList.add("column-tab-done");
-      b.append(tick);
-      b.title = "Cards here count as finished";
-    }
-    if (col.limit === null) {
-      setText(String(countOf(col.columnId)));
-      // The tick is a picture: the name says it in words.
-      if (col.done) b.setAttribute("aria-label", `${col.title} (${String(countOf(col.columnId))}), done column`);
-    } else {
-      const n = cardsIn(col.columnId);
-      const full = n >= col.limit;
-      setText(`${n} / ${col.limit}`);
-      // "3 / 2" is read as a fraction: the name says it in words, like the column header.
-      b.setAttribute(
-        "aria-label",
-        `${col.title}, ${n} of ${countWords(col.limit, "card")}${full ? ", column is full" : ""}${col.done ? ", done column" : ""}`,
-      );
-    }
-    b.addEventListener("click", () => o.scrollTo(col.columnId));
-    buttons.set(col.columnId, b);
+    // CSS and the count stays in view.
+    const b = h(
+      "button",
+      {
+        class: "column-tab",
+        "data-column-id": columnId,
+        "data-focus-key": `column-tab:${columnId}`,
+        title: done ? "Cards here count as finished" : null,
+        "aria-label": done ? `${words}, done column` : limit === null ? null : words,
+        on: { click: () => o.scrollTo(columnId) },
+      },
+      done && renderIcon("check", "column-tab-done"),
+      h("span", "column-tab-name", title),
+      h("span", "column-tab-count", ` (${limit === null ? shown : `${inside} / ${limit}`})`),
+    );
+    buttons.set(columnId, b);
   }
   if (o.canAdd) {
     const add = textButton("+", "column-tab-add", () => o.scrollTo(ADD_PAGE), `column-tab:${ADD_PAGE}`, "Add column");
@@ -95,8 +82,7 @@ export function renderColumnTabs(
   el.append(...buttons.values());
 
   // reveal scrolls the strip, and nothing else, until the tab of the column in view is seen.
-  const reveal = (b: HTMLElement | undefined): void => {
-    if (b === undefined) return;
+  const reveal = (b: HTMLElement): void => {
     const strip = el.getBoundingClientRect();
     const box = b.getBoundingClientRect();
     if (box.right > strip.right) el.scrollLeft += Math.min(box.right - strip.right + REVEAL_PX, box.left - strip.left);
@@ -109,9 +95,10 @@ export function renderColumnTabs(
       if (id === columnId) b.setAttribute("aria-current", "true");
       else b.removeAttribute("aria-current");
     }
-    if (columnId !== activeId && buttons.has(columnId)) {
+    const tab = buttons.get(columnId);
+    if (columnId !== activeId && tab !== undefined) {
       activeId = columnId;
-      reveal(buttons.get(columnId));
+      reveal(tab);
       o.onActive?.(columnId);
     }
   };
@@ -141,72 +128,29 @@ export function renderColumnTabs(
   };
 
   const watch = (container: HTMLElement): (() => void) => {
-    // The column whose left edge is closest to the container's left edge.
-    const nearest = (): string => {
-      const left = container.getBoundingClientRect().left;
-      let bestId = "";
-      let best = Number.POSITIVE_INFINITY;
-      for (const col of pagesOf(container)) {
-        const distance = Math.abs(col.getBoundingClientRect().left - left);
-        if (distance < best) {
-          best = distance;
-          bestId = pageIdOf(col);
-        }
-      }
-      return bestId;
+    const seen = new Map<Element, number>();
+    const ratioOf = (page: Element): number => seen.get(page) ?? 0;
+    inView = (): string => {
+      const page = pagesOf(container)
+        .filter((p) => ratioOf(p) >= OBSERVER_THRESHOLD)
+        .sort((a, b) => ratioOf(a) - ratioOf(b))
+        .pop();
+      return page === undefined ? "" : pageIdOf(page);
     };
-
     // Someone who takes over with a finger or the wheel ends the slide.
-    inView = nearest;
     const stopTouch = listen(container, "pointerdown wheel", slideOver, { passive: true });
-    const stopSlide = (): void => {
+    const observer = window.IntersectionObserver && new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) seen.set(entry.target, entry.intersectionRatio);
+        seenInView(inView());
+      },
+      { root: container, threshold: [OBSERVER_THRESHOLD] },
+    );
+    for (const page of pagesOf(container)) observer?.observe(page);
+    return () => {
+      observer?.disconnect();
       clearTimeout(slide);
       stopTouch();
-    };
-
-    if (typeof IntersectionObserver === "function") {
-      const seen = new Map<Element, number>();
-      inView = (): string => {
-        let bestId = "";
-        let best = OBSERVER_THRESHOLD;
-        for (const col of pagesOf(container)) {
-          const ratio = seen.get(col) ?? 0;
-          if (ratio >= best) {
-            best = ratio;
-            bestId = pageIdOf(col);
-          }
-        }
-        return bestId;
-      };
-      const observer = new IntersectionObserver(
-        (entries) => {
-          for (const entry of entries) seen.set(entry.target, entry.intersectionRatio);
-          seenInView(inView());
-        },
-        { root: container, threshold: [OBSERVER_THRESHOLD] },
-      );
-      for (const col of pagesOf(container)) observer.observe(col);
-      return () => {
-        observer.disconnect();
-        stopSlide();
-      };
-    }
-
-    // No IntersectionObserver: a throttled scroll handler follows the scroll position.
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const onScroll = (): void => {
-      if (timer !== undefined) return;
-      timer = setTimeout(() => {
-        timer = undefined;
-        seenInView(nearest());
-      }, SCROLL_THROTTLE_MS);
-    };
-    const stopScroll = listen(container, "scroll", onScroll, { passive: true });
-    seenInView(nearest());
-    return () => {
-      stopSlide();
-      stopScroll();
-      clearTimeout(timer);
     };
   };
 

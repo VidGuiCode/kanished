@@ -23,13 +23,13 @@ import { formatMyBoards } from "../crypto/my-boards";
 import type { MyAi, MyBoard, MyBoards } from "../crypto/my-boards";
 import { newId } from "../crypto/secrets";
 import { finishForList, openToApps } from "./ai";
-import { changeAiStore, dropNewSecrets } from "./ai-store";
+import { changeAiStore, dropNewSecrets, isOn } from "./ai-store";
 import { CHANGED, changeCode, CODE_KEY, forgetCode, readCode, staysHere, useOf } from "./code";
 import type { CodeStore, CodeUse } from "./code";
 import { applyTodo, compareForCode, EMPTY, isShared, joinAi, linkInUse, missing, otherLink, pendingOf, settleRooms, takeLink } from "./code-rules";
 import { activeApps, aliveApps, askLinks, countUnsent, isBetter, isGone, keysOf, readList, remindOfOwnerKeys, settle, syncList, withCode } from "./code-sync";
 import type { FoundOnServer } from "./code-sync";
-import { DeviceError } from "./errors";
+import { DeviceError, orElse } from "./errors";
 import { changeRooms, getRoom, listRooms, roleRank, ROOMS_KEY, updateRoomNow } from "./rooms";
 import type { DeviceRoom } from "./rooms";
 import { codeOf, failure, inStorage, oneAtATime, quietly, refused } from "./run";
@@ -120,23 +120,18 @@ export function codeState(): CodeState {
 }
 
 function onlyHereOf(s: CodeStore): OnlyHere {
-  let apps: OnlyHere["apps"] = [];
-  try {
-    apps = activeApps().filter((a) => s.only.includes(a.c)).map((a) => ({ id: a.c, name: a.n }));
-  } catch {
-    // their page says that they cannot be read
-  }
-  return { boards: listRooms().filter((r) => s.only.includes(r.roomId)).map((r) => ({ id: r.roomId, name: r.name })), apps };
+  const stays = (id: string): boolean => s.only.includes(id);
+  return {
+    boards: listRooms().filter((r) => stays(r.roomId)).map((r) => ({ id: r.roomId, name: r.name })),
+    // When they cannot be read, their page says so.
+    apps: orElse([], activeApps).filter((a) => stays(a.c)).map((a) => ({ id: a.c, name: a.n })),
+  };
 }
 
 // inUse names the list and the code that this browser uses.
 function inUse(): string {
-  try {
-    const s = readCode();
-    return `${s?.id} ${s?.code}`;
-  } catch {
-    return "";
-  }
+  const s = orElse(null, readCode);
+  return `${s?.id} ${s?.code}`;
 }
 
 const problemNow = (): CodeState["problem"] => (problemWith === inUse() ? problem : null);
@@ -155,49 +150,33 @@ function problemOf(err: unknown): { code: string; message: string } {
 // shownCode returns the code that opens the list now, as it is shown to the person, or null. After "ended" it is
 // the code that the person had not saved: nobody else has it, and the server can have the list again later.
 export function shownCode(): string | null {
-  try {
-    const s = readCode();
-    return s?.code ?? s?.unsaved ?? null;
-  } catch {
-    return null;
-  }
+  const s = orElse(null, readCode);
+  return s?.code ?? s?.unsaved ?? null;
 }
 
 // sentCode returns the new code that the server has not confirmed yet (changing), or null.
 export function sentCode(): string | null {
-  try {
-    const s = readCode();
-    return (s?.code !== undefined && s.next) || null;
-  } catch {
-    return null;
-  }
+  const s = orElse(null, readCode);
+  return (s?.code !== undefined && s.next) || null;
 }
 
 // boardKept reports whether the code opens a board of this device as well as this device does. "soon": such
 // a link of it waits, and nothing speaks against the next sync. "no": also as long as the person has not
 // saved the code.
 export function boardKept(roomId: string): "yes" | "soon" | "no" {
-  try {
-    const s = readCode();
-    const room = getRoom(roomId);
-    if (s?.code === undefined || !s.saved || room === null || room.host !== location.origin || s.only.includes(roomId)) return "no";
-    if (compareForCode(s.list, room) === "shared") return "yes";
-    const noted = linkInUse(s.todo.boards.find((b) => b.r === roomId));
-    const waits = (noted !== null && roleRank(noted.role) >= roleRank(room.role)) || missing(s.list, [room], s).length > 0;
-    return waits && problemNow() === null ? "soon" : "no";
-  } catch {
-    return "no";
-  }
+  const s = orElse(null, readCode);
+  const room = getRoom(roomId);
+  if (s?.code === undefined || !s.saved || room === null || room.host !== location.origin || s.only.includes(roomId)) return "no";
+  if (compareForCode(s.list, room) === "shared") return "yes";
+  const noted = linkInUse(s.todo.boards.find((b) => b.r === roomId));
+  const waits = (noted !== null && roleRank(noted.role) >= roleRank(room.role)) || missing(s.list, [room], s).length > 0;
+  return waits && problemNow() === null ? "soon" : "no";
 }
 
 // isOnlyHere reports whether a board stays on this device while a code is in use. For a page with many
 // boards codeState().onlyHere has them all at once.
 export function isOnlyHere(roomId: string): boolean {
-  try {
-    return staysHere(roomId);
-  } catch {
-    return false;
-  }
+  return orElse(false, () => staysHere(roomId));
 }
 
 // watchMyBoards calls changed when something of codeState or the rooms of this device may have changed,
@@ -336,7 +315,7 @@ export function lookUpCode(typed: string, api = new ApiClient()): Promise<CodeRe
     }
     const { list } = await openCode(api, code);
     const boards = list.boards.filter((b) => linkInUse(b) !== null).map((b) => b.n?.[1] ?? "");
-    const apps = list.ai.filter((a) => a.off !== true).map((a) => a.n);
+    const apps = list.ai.filter(isOn).map((a) => a.n);
     return { same: false as const, found: { code, list, names: { boards, apps } } };
   });
 }
@@ -609,16 +588,12 @@ async function sync(api: ApiClient): Promise<unknown> {
 }
 
 function result(err: unknown): CodeResult & { ok: false } {
-  const { code, message, roomId, unsure } = failure(err);
+  const failed = failure(err);
   const retryAfter = err instanceof ApiError ? err.retryAfter : undefined;
   return {
-    ok: false,
-    code,
-    message,
+    ...failed,
     ...(retryAfter !== undefined ? { retryAfter } : {}),
-    ...(roomId !== undefined ? { roomId } : {}),
-    ...(unsure === true ? { unsure } : {}),
-    ...(code === "code_unsent" ? { waiting: codeState().waiting } : {}),
+    ...(failed.code === "code_unsent" ? { waiting: codeState().waiting } : {}),
   };
 }
 

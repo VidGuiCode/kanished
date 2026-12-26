@@ -13,7 +13,7 @@ import type { RoomInfo, SnapshotBody, TokenInfo } from "../api/client";
 import { messageFor } from "../api/messages";
 import { checkCanCreate } from "../model/limits";
 import type { BoardLimits } from "../model/limits";
-import { decodeUtf8 } from "../model/json";
+import { decodeUtf8, encodeUtf8 } from "../model/json";
 import { apply, applyToDraft, DEFAULT_LIMITS, draftOf, initialState } from "../model/reducer";
 import { decryptEnvelope, encryptPayload, isFutureEvent, validatePayload } from "../model/codec";
 import { wellFormed } from "../model/json";
@@ -59,10 +59,10 @@ const TOKEN_MEMBER_PREFIX_LENGTH = "tok_".length;
 
 // SessionError is a room-level failure with a stable code (see api/messages.ts).
 export class SessionError extends Error {
-  readonly code: "key_mismatch" | "read_only" | "no_member" | "invalid_event" | "storage_full" | "room_full" | "bad_origin";
+  readonly code: "key_mismatch" | "read_only" | "no_member" | "invalid_event" | "storage_full" | "room_full" | "bad_origin" | "log_replaced";
 
-  constructor(code: SessionError["code"], reason?: string) {
-    super(reason === undefined ? code : `${code}: ${reason}`);
+  constructor(code: SessionError["code"]) {
+    super(code);
     this.name = "SessionError";
     this.code = code;
   }
@@ -72,20 +72,31 @@ export class SessionError extends Error {
 // code and a plain-words message.
 export type SendResult = { ok: true; id: string } | { ok: false; code: string; message: string };
 
-// FetchResult is the outcome of one event fetch, built in local variables so that a failure leaves
+// Batch is what a run of stored events makes of a state. It is built apart, so that a failure leaves
 // the session unchanged.
-type FetchResult = {
-  state: BoardState;
-  cursor: number;
-  lastMark: string | null; // markOf the event at cursor
+type Batch = {
+  state: BoardState; // a draft: nobody sees it before the batch is taken
+  lastMark: string | null; // markOf the event at state.lastSeq
+  gapFrom: number | null;
   fetched: number;
   decryptFails: number;
   unreadable: number;
-  gapFrom: number | null;
   details: Map<number, EntryDetail>;
-  ignored: string[];
-  seen: Map<string, number>; // the fetched events: id to seq
+  ignored: string[]; // the ids of the events the reducer did not apply
+  seen: Map<string, number>; // the events: id to seq
 };
+
+const batchOn = (base: BoardState, lastMark: string | null, gapFrom: number | null): Batch => ({
+  state: draftOf(base),
+  lastMark,
+  gapFrom,
+  fetched: 0,
+  decryptFails: 0,
+  unreadable: 0,
+  details: new Map(),
+  ignored: [],
+  seen: new Map(),
+});
 
 // changeOf is a queued item as a change.
 const changeOf = ({ payload: { type, data }, seen }: PendingItem): Change => ({ type, data, seen });
@@ -96,24 +107,15 @@ function markOf(env: Envelope): string {
   return `${env.id}@${env.ts}`;
 }
 
-// applyRecording applies one event to a draft (draftOf) and, when the reducer applied it, records
-// what the event says beyond its stored entry (the assignee, the changed fields, old and new name,
-// the column setting) under its seq in details (P2-FIX-25). The id of an event the reducer ignored
-// is added to ignored.
-function applyRecording(
-  draft: BoardState,
-  env: Envelope,
-  payload: unknown,
-  details: Map<number, EntryDetail>,
-  ignored?: string[],
-): void {
+// applyRecording applies one event to a draft (draftOf), or returns false when the reducer ignores it. It
+// records in details what the event says beyond its stored entry (the assignee, the changed fields, old
+// and new name, the column setting) under its seq (P2-FIX-25).
+function applyRecording(draft: BoardState, env: Envelope, payload: Payload, details: Map<number, EntryDetail>): boolean {
   const before = entryBefore(draft, payload);
-  if (!applyToDraft(draft, env, payload)) {
-    ignored?.push(env.id);
-    return;
-  }
+  if (!applyToDraft(draft, env, payload)) return false;
   const d = entryDetail(before, draft, payload);
   if (d !== null) details.set(env.seq, d);
+  return true;
 }
 
 // canEdit reports whether the session's role may change the board (edit or owner). A view link is
@@ -182,7 +184,6 @@ export class RoomSession {
   private _status: StreamStatus = "online";
   #memberId: string | null = null;
   #unreadable = 0;
-  private cursor = 0;
   // lastMark is markOf the event at lastSeq, by which the page knows its log again (PROTOCOL.md §7);
   // null when the log did not show that event.
   #lastMark: string | null = null;
@@ -206,7 +207,6 @@ export class RoomSession {
   #snapshotRetryAt = 0; // Date.now() before which a failed write is not repeated
   #snapshotTooLarge = false;
   #historyGapFrom: number | null = null;
-  #snapshotFailed = false;
   #snapshotDecrypted = false;
   readonly #listeners = new Set<(e: SessionEvent) => void>();
   #sendChain: Promise<unknown> = Promise.resolve();
@@ -219,9 +219,9 @@ export class RoomSession {
   // outdated is set when the server's format version is newer than this page's: no snapshot is
   // written any more and the board asks the user to reload (PROTOCOL.md §4.6).
   #outdated = false;
-  // formatCheck is the running GET room info that decides whether an unknown event came from a
-  // newer format version, or null.
-  #formatCheck: Promise<void> | null = null;
+  // checksFormat: a request is running that decides whether an unknown event came from a newer format
+  // version.
+  #checksFormat = false;
   // futureSeen is set by an event that decrypted but has an unknown type or version; while it is
   // set, no snapshot is written (PROTOCOL.md §4.6).
   #futureSeen = false;
@@ -265,15 +265,12 @@ export class RoomSession {
         this.#rateLimitMessage = message;
         if (!this.#stopped) this.#emit({ kind: "sync" });
       },
-      onNetworkError: () => {
-        // The stream owns the connection status; the queue just retries in the background.
-      },
     });
   }
 
   // open imports the room key, fetches the room info, loads the newest snapshot when there is one
   // and then the events after it (PROTOCOL.md §6.3), and loads the rest of the log. A broken
-  // snapshot is ignored (snapshotFailed) and the board loads from the events; when the newest one
+  // snapshot is ignored and the board loads from the events; when the newest one
   // cannot be read, the one behind it is tried. A server of a newer format version makes the
   // session outdated. When the snapshot and every fetched event fail to decrypt with this key, the
   // link's key is wrong for the room and open throws SessionError("key_mismatch").
@@ -292,7 +289,6 @@ export class RoomSession {
     const restored = await session.#loadSnapshot();
     if (restored !== null) {
       session._confirmed = restored.state;
-      session.cursor = restored.upToSeq;
       session.#snapshotSeq = restored.upToSeq;
     }
     await session.#loadNow();
@@ -319,8 +315,7 @@ export class RoomSession {
 
   // Use the latest room info, including a refresh after an unknown event.
   get limits(): BoardLimits {
-    const { maxCardsPerRoom, maxColumnsPerBoard } = this.#info.limits ?? DEFAULT_LIMITS;
-    return { maxCardsPerRoom, maxColumnsPerBoard };
+    return this.#info.limits ?? DEFAULT_LIMITS;
   }
 
   get role(): RoomInfo["role"] {
@@ -411,12 +406,6 @@ export class RoomSession {
   // complete.
   get historyGapFrom(): number | null {
     return this.#historyGapFrom;
-  }
-
-  // snapshotFailed reports that the server had a snapshot but it could not be decrypted or parsed;
-  // the board then loaded from the events.
-  get snapshotFailed(): boolean {
-    return this.#snapshotFailed;
   }
 
   // snapshotTooLarge reports that this board is too large for a snapshot (PROTOCOL.md §6.3): the
@@ -572,7 +561,7 @@ export class RoomSession {
   // ("" for a view link, shown as "Viewer") and this page's clock.
   #buildPresence(): Promise<string> {
     const memberId = this.#memberId;
-    if (memberId === null) return Promise.reject(new Error("no member id yet"));
+    if (memberId === null) return Promise.reject(new SessionError("no_member"));
     const name = getRoom(this.roomId)?.memberName ?? "";
     return encodePresence(this.#key, this.roomId, { v: 1, memberId, name, at: this.#now() });
   }
@@ -629,90 +618,80 @@ export class RoomSession {
     return this.#checkedOpen === this.#opens;
   }
 
-  // load fetches every event after the cursor and applies them in seq order, then notifies the
+  // load fetches every event after lastSeq and applies them in seq order, then notifies the
   // subscribers once. A network error rejects and leaves the session unchanged.
   load(): Promise<void> {
     return this.#enqueue(() => this.#loadNow());
   }
 
-  // fetchEvents loads every event after cursor onto base, without touching the session; a network
-  // error rejects and leaves the session unchanged. An event that fails to decrypt counts as
-  // unreadable and still moves lastSeq on, so one bad event never blocks the rest (FR-E2E-05).
-  // When the first stored event is beyond cursor + 1 the older events were compacted: gapFrom is
-  // set (PROTOCOL.md §6.3). Every page also holds the event at the cursor, which lastMark names
-  // (null: not known yet). null when the log does not hold it: an older backup was restored since.
-  async #fetchEvents(base: BoardState, cursor: number, lastMark: string | null, gapFrom: number | null): Promise<FetchResult | null> {
-    const state = draftOf(base); // one copy for all pages; nobody sees it before the fetch is done
-    let cur = cursor;
-    let last = lastMark;
-    let after = Math.max(0, cur - 1);
-    let gap = gapFrom;
-    let fetched = 0;
-    let decryptFails = 0;
-    let unreadable = 0;
-    const details = new Map<number, EntryDetail>();
-    const ignored: string[] = [];
-    const seen = new Map<string, number>();
+  // fetchEvents loads every event after base onto it, without touching the session; a network
+  // error rejects and leaves the session unchanged. When the first stored event is beyond the next seq
+  // the older events were compacted: gapFrom is set (PROTOCOL.md §6.3). Every page also holds the event
+  // at lastSeq, which lastMark names (null: not known yet). null when the log does not hold it: an older
+  // backup was restored since.
+  async #fetchEvents(base: BoardState, lastMark: string | null, gapFrom: number | null): Promise<Batch | null> {
+    const b = batchOn(base, lastMark, gapFrom); // one copy for all pages
+    let after = Math.max(0, base.lastSeq - 1);
     for (;;) {
+      const start = b.state.lastSeq;
       const page = await this.#api.getEvents(this.roomId, after, 500);
-      const at = page.events.find((env) => env.seq === cur);
-      if (page.lastSeq < cur || (after < cur && last !== null && (at === undefined || markOf(at) !== last))) return null;
-      if (at !== undefined) last = markOf(at);
-      const start = cur;
+      const at = page.events.find((env) => env.seq === start);
+      const mark = at === undefined ? null : markOf(at);
+      if (page.lastSeq < start || (after < start && b.lastMark !== null && mark !== b.lastMark)) return null;
+      b.lastMark = mark ?? b.lastMark;
       for (const env of page.events) {
-        if (env.seq <= cur) continue;
-        if (env.seq > cur + 1 && gap === null) gap = env.seq;
-        cur = env.seq;
-        last = markOf(env);
-        fetched += 1;
-        seen.set(env.id, env.seq);
-        const failure = await this.#applyStored(state, env, details, ignored);
-        if (failure !== null) unreadable += 1;
-        if (failure instanceof CryptoError && failure.code === "decrypt") decryptFails += 1;
+        if (env.seq <= b.state.lastSeq) continue;
+        if (env.seq > b.state.lastSeq + 1) b.gapFrom ??= env.seq;
+        await this.#applyStored(b, env);
       }
-      if (page.events.length === 0 || cur >= page.lastSeq) break;
-      after = cur > start ? cur - 1 : cur; // a page with nothing new is not asked for again
+      const { lastSeq } = b.state;
+      if (page.events.length === 0 || lastSeq >= page.lastSeq) return b;
+      after = lastSeq > start ? lastSeq - 1 : lastSeq; // a page with nothing new is not asked for again
     }
-    return { state, cursor: cur, lastMark: last, fetched, decryptFails, unreadable, gapFrom: gap, details, ignored, seen };
   }
 
-  // applyStored applies one event of the log to a draft. It returns null, or why the event could not
-  // be read; lastSeq moves on then too, and the board shows "Some data could not be read".
-  async #applyStored(draft: BoardState, env: Envelope, details: Map<number, EntryDetail>, ignored: string[]): Promise<unknown> {
+  // applyStored applies one event of the log to a batch. An event that cannot be read counts as
+  // unreadable and still moves lastSeq on, so one bad event never blocks the rest (FR-E2E-05): the
+  // board shows "Some data could not be read".
+  async #applyStored(b: Batch, env: Envelope): Promise<void> {
+    b.fetched += 1;
+    b.lastMark = markOf(env);
+    b.seen.set(env.id, env.seq);
     try {
       const payload = await decryptEnvelope(this.#key, this.roomId, env);
       // The log is in the order of the server, so what an own change finds here is what it replaces.
       const items = this.#queue.items();
       const own = items.find((x) => x.id === env.id);
-      if (own !== undefined) own.replaced = unseenTexts(replacedTexts(draft, changeOf(own)), own.seen, items.map(changeOf));
-      applyRecording(draft, env, payload, details, ignored);
-      return null;
+      if (own !== undefined) own.replaced = unseenTexts(replacedTexts(b.state, changeOf(own)), own.seen, items.map(changeOf));
+      if (!applyRecording(b.state, env, payload, b.details)) b.ignored.push(env.id);
     } catch (err) {
-      draft.lastSeq = Math.max(draft.lastSeq, env.seq);
+      b.state.lastSeq = Math.max(b.state.lastSeq, env.seq);
+      b.unreadable += 1;
+      if (err instanceof CryptoError && err.code === "decrypt") b.decryptFails += 1;
       this.#onUnreadable(err);
-      return err;
     }
+  }
+
+  // take makes a batch the confirmed state. A seq names one event for ever, so a detail never goes stale.
+  #take(b: Batch): void {
+    this._confirmed = b.state;
+    for (const [seq, d] of b.details) this.#confirmedDetails.set(seq, d);
+    this.#lastMark = b.lastMark;
+    this.#historyGapFrom = b.gapFrom;
+    this.#fetchedTotal += b.fetched;
+    this.#decryptFailsTotal += b.decryptFails;
+    this.#unreadable += b.unreadable;
   }
 
   // loadNow is load inside the apply chain: applies the fetched events, confirms the own events
   // they cover, rebuilds the displayed state and triggers the background snapshot write.
   async #loadNow(): Promise<void> {
     const open = this.#opens;
-    const r = await this.#fetchEvents(this._confirmed, this.cursor, this.#lastMark, this.#historyGapFrom);
-    if (r === null) {
-      await this.#reloadFromSnapshot(true);
-      return;
-    }
-    this._confirmed = r.state;
-    this.#keepDetails(r.details);
-    this.cursor = r.cursor;
-    this.#lastMark = r.lastMark;
+    const b = await this.#fetchEvents(this._confirmed, this.#lastMark, this.#historyGapFrom);
+    if (b === null) return this.#reloadFromSnapshot(true);
+    this.#take(b);
     this.#checkedOpen = open;
-    this.#historyGapFrom = r.gapFrom;
-    this.#fetchedTotal += r.fetched;
-    this.#decryptFailsTotal += r.decryptFails;
-    this.#unreadable += r.unreadable;
-    this.#settle(r.ignored);
+    this.#settle(b.ignored);
     this.#snapshotRetryAt = 0; // a load is a new start: it does not wait out an earlier failure
     this.#maybeWriteSnapshot();
   }
@@ -749,17 +728,11 @@ export class RoomSession {
     if (env.seq > this.lastSeq + 1) await this.#catchUpNow();
     if (this.#restores !== restores) return; // it is from the log that is gone, or the reload read it
     if (env.seq <= this.lastSeq) return; // the catch-up applied it already
-    if (this.#isReplaced(env)) {
-      await this.#reloadFromSnapshot(true);
-      return;
-    }
-    const ignored: string[] = [];
-    const next = draftOf(this._confirmed);
-    if ((await this.#applyStored(next, env, this.#confirmedDetails, ignored)) !== null) this.#unreadable += 1;
-    this._confirmed = next;
-    this.cursor = Math.max(this.cursor, env.seq);
-    this.#lastMark = markOf(env);
-    this.#settle(ignored, new Map([[env.id, env.seq]]));
+    if (this.#isReplaced(env)) return this.#reloadFromSnapshot(true);
+    const b = batchOn(this._confirmed, this.#lastMark, this.#historyGapFrom);
+    await this.#applyStored(b, env);
+    this.#take(b);
+    this.#settle(b.ignored, b.seen);
     this.#maybeWriteSnapshot();
   }
 
@@ -803,33 +776,20 @@ export class RoomSession {
       const lastMark = at === undefined ? this.#lastMark : markOf(at);
       const otherLast = this.#lastMark !== null && lastMark !== this.#lastMark;
       if (end < start || otherLast || answered.some((x) => (x.sentSeq ?? 0) > end) || newer.some((env) => this.#isReplaced(env))) {
-        await this.#reloadFromSnapshot(true);
-        return;
+        return this.#reloadFromSnapshot(true);
       }
       // Without the event at lastSeq nothing shows that this is still the same log.
       const lastGone = after < start && at === undefined && this.#lastMark !== null;
-      if (lastGone || (newer.length > 0 && newer[0]!.seq > start + 1)) {
-        await this.#reloadFromSnapshot(false);
-        return;
-      }
+      if (lastGone || (newer.length > 0 && newer[0]!.seq > start + 1)) return this.#reloadFromSnapshot(false);
       this.#lastMark = lastMark;
       if (checkOnly) {
         this.#checkedOpen = open;
         return;
       }
-      // The page goes into one draft, which becomes the confirmed state when it is complete.
-      const next = draftOf(this._confirmed);
-      const ignored: string[] = [];
-      const seen = new Map<string, number>();
-      for (const env of newer) {
-        if ((await this.#applyStored(next, env, this.#confirmedDetails, ignored)) !== null) this.#unreadable += 1;
-        seen.set(env.id, env.seq);
-      }
-      const newest = newer.at(-1);
-      if (newest !== undefined) this.#lastMark = markOf(newest);
-      this._confirmed = next;
-      this.cursor = Math.max(this.cursor, next.lastSeq);
-      this.#settle(ignored, seen);
+      const b = batchOn(this._confirmed, lastMark, this.#historyGapFrom);
+      for (const env of newer) await this.#applyStored(b, env);
+      this.#take(b);
+      this.#settle(b.ignored, b.seen);
       if (page.events.length === 0 || this.lastSeq >= page.lastSeq) break;
       after = newer.length > 0 ? this.lastSeq - 1 : this.lastSeq; // a page with nothing new is not asked for again
     }
@@ -847,31 +807,23 @@ export class RoomSession {
     // The same loader as the first load: the newest snapshot, else the one behind it, else the
     // events (PROTOCOL.md §6.3).
     const restored = await this.#loadSnapshot();
-    const base = restored?.state ?? initialState(this.#info.limits);
-    const cursor = restored?.upToSeq ?? 0;
-    const r = await this.#fetchEvents(base, cursor, null, null);
-    if (r === null) throw new Error("the log was replaced while it was read");
-    const passed = await this.#stillStored(r.seen, cursor);
+    const upToSeq = restored?.upToSeq ?? 0;
+    const b = await this.#fetchEvents(restored?.state ?? initialState(this.#info.limits), null, null);
+    if (b === null) throw new SessionError("log_replaced");
+    const passed = await this.#stillStored(b.seen, upToSeq);
     // After a restored backup neither the old snapshot position nor the old details hold.
-    const wentBack = restoredLog || r.state.lastSeq < this.lastSeq;
-    const snapSeq = restored?.upToSeq ?? (wentBack ? 0 : this.#snapshotSeq);
-    if (wentBack) this.#confirmedDetails.clear();
-    this._confirmed = r.state;
-    this.#keepDetails(r.details);
-    this.cursor = r.cursor;
-    this.#lastMark = r.lastMark;
-    this.#checkedOpen = open;
+    const wentBack = restoredLog || b.state.lastSeq < this.lastSeq;
     if (wentBack) {
+      this.#confirmedDetails.clear();
       this.#restores += 1;
       this.#revoked.clear(); // a token that was revoked since the backup works again
     }
-    this.#snapshotSeq = snapSeq;
-    this.#historyGapFrom = r.gapFrom;
-    this.#unreadable = r.unreadable; // the count of the reloaded range
+    if (restored !== null || wentBack) this.#snapshotSeq = upToSeq;
+    this.#unreadable = 0; // only the reloaded range counts
+    this.#take(b);
+    this.#checkedOpen = open;
     this.#passed = passed;
-    this.#fetchedTotal += r.fetched;
-    this.#decryptFailsTotal += r.decryptFails;
-    this.#settle(r.ignored, r.seen, wentBack);
+    this.#settle(b.ignored, b.seen, wentBack);
     if (wentBack) void this.checkTokens(); // a check that is on its way asks again by itself
     this.#maybeWriteSnapshot();
   }
@@ -982,13 +934,11 @@ export class RoomSession {
       this.#snapshotSeen = true;
       if (snap.formatVersion > FORMAT_VERSION) {
         // A newer app wrote it: this page cannot read it and an older snapshot would not be better.
-        this.#snapshotFailed = true;
         this.#markOutdated();
         return null;
       }
       const state = await this.#readSnapshot(snap);
       if (state !== null) return { state, upToSeq: snap.upToSeq };
-      this.#snapshotFailed = true;
       before = snap.upToSeq;
     }
     return null;
@@ -1022,22 +972,17 @@ export class RoomSession {
   // an unknown kind (PROTOCOL.md §4.6). A newer version makes this page outdated; the same version
   // means the event was junk and snapshots resume. A failed request keeps them stopped until the
   // next unknown event tries again.
-  #checkFormat(): Promise<void> {
-    if (this.#formatCheck !== null) return this.#formatCheck;
-    const run = (async () => {
-      try {
-        const info = await this.#api.getRoom(this.roomId);
-        this.#info = info;
-        if ((info.formatVersion ?? 1) > FORMAT_VERSION) this.#markOutdated();
-        else this.#futureSeen = false;
-      } catch {
-        // Unreachable server: futureSeen stays set, so no snapshot is written meanwhile.
-      } finally {
-        this.#formatCheck = null;
-      }
-    })();
-    this.#formatCheck = run;
-    return run;
+  async #checkFormat(): Promise<void> {
+    if (this.#checksFormat) return;
+    this.#checksFormat = true;
+    try {
+      this.#info = await this.#api.getRoom(this.roomId);
+      if ((this.#info.formatVersion ?? 1) > FORMAT_VERSION) this.#markOutdated();
+      else this.#futureSeen = false;
+    } catch {
+      // Unreachable server: futureSeen stays set, so no snapshot is written meanwhile.
+    }
+    this.#checksFormat = false;
   }
 
   // markOutdated records once that this page is older than the server's format version and tells
@@ -1064,12 +1009,6 @@ export class RoomSession {
     });
     this.#displayed = s;
     this.#pendingDetails = pending;
-  }
-
-  // keepDetails adds the details of fetched events to the confirmed ones. A seq names one event
-  // for ever, so a detail never goes stale and a reload only adds.
-  #keepDetails(details: Map<number, EntryDetail>): void {
-    for (const [seq, d] of details) this.#confirmedDetails.set(seq, d);
   }
 
   // entryDetail returns what the event with that seq said beyond its stored history or audit
@@ -1195,7 +1134,7 @@ export class RoomSession {
     if (this.#historyGapFrom !== null) return;
     // This page is out of date, or an event of an unknown kind is not resolved yet: the snapshot
     // could lack a change this page skipped (PROTOCOL.md §4.6).
-    if (this.#outdated || this.#futureSeen || this.#formatCheck !== null) return;
+    if (this.#outdated || this.#futureSeen) return;
     if (this._confirmed.lastSeq - this.#snapshotSeq < SNAPSHOT_WRITE_THRESHOLD) return;
     if (this._confirmed.lastSeq < this.#snapshotSkipUntil || Date.now() < this.#snapshotRetryAt) return;
     const state = this._confirmed;
@@ -1203,13 +1142,13 @@ export class RoomSession {
     const lastMark = this.#lastMark;
     const run = (async () => {
       try {
-        const blob = await seal(this.#key, this.roomId, "snapshot", new TextEncoder().encode(serializeState(state)));
+        const blob = await seal(this.#key, this.roomId, "snapshot", encodeUtf8(serializeState(state)));
         if (blob.length > MAX_SNAPSHOT_BLOB) {
           this.#setSnapshotTooLarge(upToSeq);
           return;
         }
         const { events } = await this.#api.getEvents(this.roomId, upToSeq - 1, 1);
-        if (events[0]?.seq !== upToSeq || markOf(events[0]) !== lastMark) throw new Error("the log was replaced");
+        if (events[0]?.seq !== upToSeq || markOf(events[0]) !== lastMark) throw new SessionError("log_replaced");
         await this.#api.putSnapshot(this.roomId, { upToSeq, blob, formatVersion: FORMAT_VERSION });
         this.#snapshotSeq = upToSeq;
         this.#setSnapshotTooLarge(null);
@@ -1283,14 +1222,13 @@ export class RoomSession {
     const id = eventId ?? newId(16);
     // Optimistic check: would the reducer apply it on the displayed state?
     const env = this.#pendingEnvelope(id, payload, this.#queue.items().length);
-    if (!apply(this.#displayed, env, payload).applied) return this.#refuse("ignored", "This change is not possible right now.");
+    if (!apply(this.#displayed, env, payload).applied) return this.#refuse("ignored");
     let blob: string;
     try {
       blob = await encryptPayload(this.#key, this.roomId, v.payload);
     } catch {
-      const message = "Some data could not be encrypted.";
-      this.#emit({ kind: "rejected", message });
-      return this.#refuse("encrypt", message);
+      this.#emit({ kind: "rejected", message: messageFor("encrypt") });
+      return this.#refuse("encrypt");
     }
     // The server would refuse it after the form let go of the text; here the form still keeps it.
     if (blob.length > MAX_EVENT_BLOB) return this.#refuse("payload_too_large");
@@ -1315,9 +1253,7 @@ export class RoomSession {
   async join(name: string, kind: "human" | "agent" = "human"): Promise<void> {
     const memberId = newId(8);
     const res = await this.send(T_MEMBER_JOINED, { memberId, name, kind });
-    if (!res.ok) {
-      throw new SessionError(res.code === "forbidden" ? "read_only" : "invalid_event", res.message);
-    }
+    if (!res.ok) throw new SessionError(res.code === "forbidden" ? "read_only" : "invalid_event");
     this.#memberId = memberId;
     await updateRoom(this.roomId, { memberId, memberName: name, joined: true });
   }

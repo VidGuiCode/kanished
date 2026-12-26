@@ -2,14 +2,10 @@
 // does not depend on order: browsers that merge the same lists in any order and grouping, also more
 // than once, end with the same list. device/merge.test.ts proves it with random lists.
 import type {
-  BoardLinks,
   GoneBoard,
   MyAi,
   MyBoard,
   MyBoards,
-  StampedMember,
-  StampedName,
-  StampedSecret,
 } from "../crypto/my-boards";
 
 type Fields = Record<string, unknown>;
@@ -41,14 +37,9 @@ export function mergeMyBoards(a: MyBoards, b: MyBoards): MyBoards {
 // mergeById merges the entries with the same id and returns all of them sorted by id. An entry that
 // only one side has is merged with itself, which only puts its fields in order.
 function mergeById<T>(a: readonly T[], b: readonly T[], id: (e: T) => string, merge: (x: T, y: T) => T): T[] {
-  const others = new Map(b.map((e) => [id(e), e]));
-  const out = a.map((x): [string, T] => {
-    const y = others.get(id(x)) ?? x;
-    others.delete(id(x));
-    return [id(x), merge(x, y)];
-  });
-  for (const [key, y] of others) out.push([key, merge(y, y)]);
-  return out.sort(([x], [y]) => (x < y ? -1 : 1)).map(([, e]) => e);
+  const out = new Map<string, T>();
+  for (const e of [...a, ...b]) out.set(id(e), merge(out.get(id(e)) ?? e, e));
+  return [...out].sort(([x], [y]) => (x < y ? -1 : 1)).map(([, e]) => e);
 }
 
 function mergeGone(a: GoneBoard, b: GoneBoard): GoneBoard {
@@ -62,39 +53,34 @@ function mergeBoard(a: MyBoard, b: MyBoard): MyBoard {
   const newer = latest(a) - latest(b);
   const x = newer < 0 ? b : a;
   const y = newer > 0 ? a : b;
-  return board(
-    a.r,
-    larger(x.k, y.k),
-    [later(a.l.view, b.l.view), later(a.l.edit, b.l.edit), later(a.l.owner, b.l.owner)],
-    later(a.m, b.m),
-    later(a.n, b.n),
-    mergeUnknown(x, y, BOARD_FIELDS),
-  );
+  return buildBoard(a.r, larger(x.k, y.k), (of) => later(of(a), of(b)), mergeUnknown(x, y, BOARD_FIELDS));
 }
 
 // withoutRemoved removes every value that is not later than the removal of the board.
 function withoutRemoved(x: MyBoard, goneAt: number | undefined): MyBoard {
   if (goneAt === undefined) return x;
-  const keep = <T extends Stamped>(v: T | undefined): T | undefined => (v !== undefined && v[0] > goneAt ? v : undefined);
-  const { r, k, l, m, n, ...unknown } = x;
-  return board(r, k, [keep(l.view), keep(l.edit), keep(l.owner)], keep(m), keep(n), unknown);
+  return buildBoard(x.r, x.k, (of) => {
+    const v = of(x);
+    return v !== undefined && v[0] > goneAt ? v : undefined;
+  }, mergeUnknown(x, x, BOARD_FIELDS));
 }
 
-// board builds an entry with its fields in the fixed order and without those that have no value.
-function board(
+// buildBoard builds an entry with its fields in the fixed order. value gives each link, the member and the
+// name, which of reads from an entry; one without a value is left out.
+export function buildBoard(
   r: string,
   k: string,
-  [view, edit, owner]: (StampedSecret | undefined)[],
-  m: StampedMember | undefined,
-  n: StampedName | undefined,
-  unknown: Fields,
+  value: <T extends Stamped>(of: (from: MyBoard) => T | undefined) => T | undefined,
+  unknown: Fields = {},
 ): MyBoard {
-  const l: BoardLinks = {};
-  if (view) l.view = view;
-  if (edit) l.edit = edit;
-  if (owner) l.owner = owner;
-  const out: MyBoard = { r, k, l };
+  const out: MyBoard = { r, k, l: {} };
+  for (const role of ["view", "edit", "owner"] as const) {
+    const link = value((b) => b.l[role]);
+    if (link) out.l[role] = link;
+  }
+  const m = value((b) => b.m);
   if (m) out.m = m;
+  const n = value((b) => b.n);
   if (n) out.n = n;
   return { ...out, ...unknown };
 }
@@ -136,11 +122,9 @@ function larger<T>(a: T, b: T): T {
 // is. The names are sorted. fromEntries and the spreads above define own fields, so a field called
 // "__proto__" is an ordinary one.
 function mergeUnknown(a: Fields, b: Fields, known: readonly string[]): Fields {
-  const names = Object.keys(a).filter((name) => !known.includes(name));
-  for (const name of Object.keys(b)) if (!known.includes(name) && !names.includes(name)) names.push(name);
-  if (names.length === 0) return {};
+  const names = [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((name) => !known.includes(name)).sort();
   return Object.fromEntries(
-    names.sort().map((name) => {
+    names.map((name) => {
       if (!Object.hasOwn(a, name)) return [name, b[name]];
       if (!Object.hasOwn(b, name)) return [name, a[name]];
       return [name, larger(a[name], b[name])];

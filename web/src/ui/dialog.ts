@@ -22,6 +22,7 @@ import { onEnter } from "./keys";
 import { addLayer } from "./layers";
 import { leave } from "./motion";
 import { topPanel } from "./panels";
+import { keepTab, tabStops } from "./tab-stops";
 import { closeNote } from "./toast";
 import { codePoints, trimAscii, trimName } from "../model/validate";
 
@@ -69,7 +70,7 @@ export function closeDialogsOf(panel: HTMLElement): void {
 // useful control.
 function focusInto(entry: OpenDialog, back: boolean): void {
   const last = back && entry.last !== null && entry.last.isConnected && entry.dialog.contains(entry.last) ? entry.last : null;
-  const target = last ?? entry.initial() ?? focusableOf(entry.dialog)[0] ?? null;
+  const target = last ?? entry.initial() ?? tabStops(entry.dialog)[0] ?? null;
   target?.focus();
 }
 
@@ -86,9 +87,9 @@ function onFocusIn(ev: FocusEvent): void {
   focusInto(top, true);
 }
 
-// onDocumentKeyDown answers Escape and Tab for the dialog on top, in the capture phase: before a
-// panel's or a view's own Escape, and also while the focus is not in the dialog.
-function onDocumentKeyDown(ev: KeyboardEvent): void {
+// onKeyDown answers Escape and Tab for the dialog on top, in the capture phase: before a panel's or a view's
+// own Escape, and also while the focus is not in the dialog.
+function onKeyDown(ev: KeyboardEvent): void {
   const top = topDialog();
   if (top === undefined) return;
   if (ev.key === "Escape") {
@@ -97,21 +98,8 @@ function onDocumentKeyDown(ev: KeyboardEvent): void {
     top.cancel();
     return;
   }
-  if (ev.key !== "Tab") return;
-  const els = focusableOf(top.dialog);
-  if (els.length === 0) return;
-  ev.preventDefault();
-  ev.stopPropagation();
-  // The focus can be on a text that Tab does not reach (tabindex="-1", for a dialog that is read from its
-  // first sentence), so the next control is found by its place in the dialog, not by its number in the list.
-  const active = document.activeElement;
-  const from = top.dialog.contains(active) ? active : null;
-  const beside = (where: number): HTMLElement[] =>
-    from === null ? [] : els.filter((el) => (from.compareDocumentPosition(el) & where) !== 0);
-  const next = ev.shiftKey
-    ? (beside(Node.DOCUMENT_POSITION_PRECEDING).pop() ?? els[els.length - 1])
-    : (beside(Node.DOCUMENT_POSITION_FOLLOWING)[0] ?? els[0]);
-  next?.focus();
+  if (ev.key === "Tab") ev.stopPropagation();
+  keepTab(ev, top.dialog, true);
 }
 
 // watch adds the two document listeners while a dialog is open and removes them with the last.
@@ -120,16 +108,7 @@ function watch(): void {
   for (const stop of stops) stop();
   stops = openDialogs.length === 0
     ? []
-    : [listen(document, "keydown", onDocumentKeyDown, true), listen(document, "focusin", onFocusIn)];
-}
-
-// focusableOf lists what Tab may reach, in DOM order: buttons, inputs, selects, textareas, links
-// and tabindex elements (a select or a textarea used to be skipped, so the Move dialog's Position
-// list could not be reached, P2-FIX-05). A hidden one cannot take the focus: Tab stayed in front of it for
-// ever (the link field of the owner-key dialog, P3-21).
-function focusableOf(dialog: HTMLElement): HTMLElement[] {
-  const els = dialog.querySelectorAll<HTMLElement>("button, input, select, textarea, a[href], [tabindex]");
-  return Array.from(els).filter((el) => !el.hasAttribute("disabled") && el.tabIndex !== -1 && el.closest("[hidden]") === null);
+    : [listen(document, "keydown", onKeyDown, true), listen(document, "focusin", onFocusIn)];
 }
 
 // openDialog builds the overlay, moves focus in and keeps it there (the rule at the top of this
@@ -159,7 +138,6 @@ export function openDialog(
     body,
   );
   const overlay = h("div", "dialog-backdrop", dialog);
-  let closed = false;
   const entry: OpenDialog = {
     dialog,
     cancel: () => {
@@ -178,15 +156,13 @@ export function openDialog(
   // first useful control instead, also when the rebuild put the old control back (Share's Close
   // button, which had the focus only because no Copy button existed yet).
   const observer = new MutationObserver(() => {
-    if (closed || topDialog() !== entry) return;
-    if (!dialog.contains(document.activeElement)) focusInto(entry, false);
+    if (topDialog() === entry && !dialog.contains(document.activeElement)) focusInto(entry, false);
   });
   const close = () => {
-    if (closed) return;
-    closed = true;
-    observer.disconnect();
     const at = openDialogs.indexOf(entry);
-    if (at >= 0) openDialogs.splice(at, 1);
+    if (at < 0) return;
+    openDialogs.splice(at, 1);
+    observer.disconnect();
     gone();
     watch();
     leave(overlay, "fade");
@@ -268,13 +244,14 @@ export function openField(o: {
   input.className = "dialog-input";
   input.setAttribute("aria-describedby", error.id);
   input.addEventListener("input", () => input.removeAttribute("aria-invalid"));
-  onEnter(input, o.submit);
+  onEnter(input, () => confirm.click()); // nothing while it is locked
+  const confirm = textButton(o.confirmLabel, "dialog-confirm", o.submit);
   const buttons = [
     textButton("Cancel", "dialog-cancel", () => {
       close();
       o.onCancel();
     }),
-    textButton(o.confirmLabel, "dialog-confirm", o.submit),
+    confirm,
   ];
   const label = h("label", { class: "dialog-label", for: input.id }, o.label);
   const { close } = openDialog(o.title, h("div", "dialog-body", o.lead, label, input, error, h("div", "dialog-actions", ...buttons)), input, o.onCancel);

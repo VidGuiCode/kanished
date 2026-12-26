@@ -315,14 +315,15 @@ export class FakeLocks {
 
 // watchWrites notes every write of the app to the rooms, the code or the AI apps that is not inside inStorage
 // (device/run.ts): another tab could write at the same moment. What a test stores itself, straight by one of the
-// three modules, does not count. locks are those of the browser that is on, undefined when it has none.
+// three modules, does not count (errors.ts is only the way there). locks are those of the browser that is
+// on, undefined when it has none.
 export function watchWrites(locks: () => FakeLocks | undefined): { unlocked: string[]; stop(): void } {
   const { setItem, removeItem } = Storage.prototype;
   const unlocked: string[] = [];
   const check = (key: string): void => {
     if (!["kanished.rooms.v1", "kanished.code.v1", "kanished.ai.v1"].includes(key) || locks()?.isHeld("kanished.storage") !== false) return;
     const frames = (new Error().stack ?? "").split("\n").filter((line) => line.includes("/src/") && !line.includes("ai-server.ts"));
-    const caller = frames.find((line) => !/device\/(rooms|code|ai-store)\.ts/.test(line)) ?? "";
+    const caller = frames.find((line) => !/device\/(rooms|code|ai-store|errors)\.ts/.test(line)) ?? "";
     if (!caller.includes(".test.ts")) unlocked.push(`${key} ${caller.trim()}`);
   };
   Storage.prototype.setItem = function (this: Storage, key: string, value: string): void {

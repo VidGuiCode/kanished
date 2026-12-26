@@ -22,10 +22,8 @@
   --leading: 1.45;
   --tracking-tight: -0.012em;
 
-  /* Paper and its two tints. */
+  /* Paper. */
   --bg: #f7f3e9;
-  --bg-tint-a: #fbf8f0;
-  --bg-tint-b: #f2ecde;
 
   /* ---- Surfaces. --------------------------------------------------------------------------- */
   /* The burst when a card reaches Done. */
@@ -49,10 +47,8 @@
   --bg-raised: #fffdf7;
   --bg-raised-2: #f7f4eb;
   --surface: #eee9dc;
-  --surface-hover: #e4dece;
   --field: #fffef9;
   --glass: #fffdf7;
-  --glass-solid: #fffdf7;
   --glass-edge: #b9b4a4;
 
   --text: #202e26;
@@ -90,10 +86,6 @@
   --highlight: #fffef9;
   --edge: #6d6552;
 
-  /* ---- QR codes stay black on white in both themes (P2-19a). ------------------------------- */
-  --qr-fg: #000000;
-  --qr-bg: #ffffff;
-
   /* ---- Label chips (P2-09) and priority badges (P2-10): a soft tint per hue with dark text;
      every pair is 4.5:1 or more. ------------------------------------------------------------ */
   --label-gray-bg: #e7e5e4;
@@ -114,23 +106,6 @@
   --label-purple-fg: #5b21b6;
   --label-pink-bg: #fce7f3;
   --label-pink-fg: #9d174d;
-
-  --priority-low-bg: #e7e5e4;
-  --priority-low-fg: #44403c;
-  --priority-medium-bg: #fef3c7;
-  --priority-medium-fg: #854d0e;
-  --priority-high-bg: #ffedd5;
-  --priority-high-fg: #9a3412;
-  --priority-urgent-bg: #fee2e2;
-  --priority-urgent-fg: #991b1b;
-
-  /* ---- Spacing: a 4 px grid. --space keeps its old value for the existing rules. ----------- */
-  --space: 0.75rem;
-  --space-2: 0.5rem;
-  --space-3: 0.75rem;
-  --space-4: 1rem;
-  --space-5: 1.5rem;
-  --space-6: 2rem;
 
   /* ---- Radii: the radius grows with the size of the thing. --------------------------------- */
   --radius-sm: 6px; /* badges, small buttons, menu items */
@@ -162,12 +137,9 @@
   --elev-pressed: inset 0 0 0 1px var(--edge-2);
   --elev-accent: 0 1px 2px var(--sh-2);
 
-  /* The ground of menus, dialogs and drawers. It is solid: without a blur, text under it would
-     shine through (P2-FIX-50). */
-  --glass-bg: color-mix(in srgb, var(--glass) 100%, transparent);
-  --glass-bg-strong: color-mix(in srgb, var(--glass) 100%, transparent);
+  /* The edge of menus, dialogs and drawers. Their ground, --glass, is solid: without a blur, text
+     under it would shine through (P2-FIX-50). */
   --glass-border: color-mix(in srgb, var(--glass-edge) 75%, transparent);
-  --canvas: linear-gradient(var(--bg), var(--bg));
 
   /* The dim under a drawer or a dialog. */
   --backdrop: color-mix(in srgb, var(--scrim) 42%, transparent);
@@ -191,8 +163,6 @@
   :root {
     /* Charcoal paper, cream type and sage actions. */
     --bg: #191c19;
-    --bg-tint-a: #1d201c;
-    --bg-tint-b: #171a17;
 
     --confetti-1: #ff796a;
     --confetti-2: #ffc650;
@@ -212,10 +182,8 @@
     --bg-raised: #292d27;
     --bg-raised-2: #242822;
     --surface: #20241e;
-    --surface-hover: #363c32;
     --field: #1b1f1b;
     --glass: #252a24;
-    --glass-solid: #252a24;
     --glass-edge: #585e50;
 
     --text: #f6f0df;
@@ -248,9 +216,6 @@
     --highlight: #666a5e;
     --edge: #b9b49f;
 
-    --qr-fg: #000000;
-    --qr-bg: #ffffff;
-
     --label-gray-bg: #2e2a27;
     --label-gray-fg: #e7e5e4;
     --label-red-bg: #450a0a;
@@ -269,14 +234,5 @@
     --label-purple-fg: #ddd6fe;
     --label-pink-bg: #500724;
     --label-pink-fg: #fbcfe8;
-
-    --priority-low-bg: #2e2a27;
-    --priority-low-fg: #e7e5e4;
-    --priority-medium-bg: #422006;
-    --priority-medium-fg: #fef08a;
-    --priority-high-bg: #431407;
-    --priority-high-fg: #fed7aa;
-    --priority-urgent-bg: #450a0a;
-    --priority-urgent-fg: #fecaca;
   }
 }

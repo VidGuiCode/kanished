@@ -24,7 +24,7 @@ describe("personal code", () => {
   it("a wrong code is refused with a fixed text that holds nothing of it", async () => {
     const code = await formatCode(newCode());
     for (const bad of ["", code.slice(1), `${code}0`, code.replace("-", "."), `${code}\n`]) {
-      await expect(parseCode(bad)).rejects.toThrow(/^invalid code$/);
+      await expect(parseCode(bad)).rejects.toThrow(/^bad_code$/);
       await expect(parseCode(bad)).rejects.toBeInstanceOf(CryptoError);
     }
   });

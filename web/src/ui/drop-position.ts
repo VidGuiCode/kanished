@@ -4,9 +4,7 @@ import { afterForIndex } from "../model/order";
 // dropIndex returns how many of the given midpoints (of the OTHER items, in order, the dragged
 // item excluded) are < pointer: the insertion index into that list.
 export function dropIndex(midpoints: number[], pointer: number): number {
-  let i = 0;
-  while (i < midpoints.length && (midpoints[i] ?? 0) < pointer) i += 1;
-  return i;
+  return midpoints.filter((middle) => middle < pointer).length;
 }
 
 // afterFor returns the id before the insertion index in ids (the target list WITHOUT the
@@ -25,11 +23,8 @@ export function isNoop(
   targetSameList: boolean,
   after: string | null,
 ): boolean {
-  if (!targetSameList) return false;
   const i = sourceIds.indexOf(draggedId);
-  if (i < 0) return false;
-  const currentPredecessor = i === 0 ? null : (sourceIds[i - 1] ?? null);
-  return after === currentPredecessor;
+  return targetSameList && i >= 0 && after === (sourceIds[i - 1] ?? null);
 }
 
 // columnUnderPointer returns the id of the column under x: the rect containing x, else the
@@ -38,16 +33,7 @@ export function columnUnderPointer(
   rects: { id: string; left: number; right: number }[],
   x: number,
 ): string | null {
-  if (rects.length === 0) return null;
-  let best: string | null = null;
-  let bestDist = Infinity;
-  for (const r of rects) {
-    if (x >= r.left && x <= r.right) return r.id;
-    const d = x < r.left ? r.left - x : x - r.right;
-    if (d < bestDist) {
-      bestDist = d;
-      best = r.id;
-    }
-  }
-  return best;
+  const distance = (r: { left: number; right: number }): number => Math.max(r.left - x, x - r.right, 0);
+  const nearest = rects.reduce<(typeof rects)[number] | null>((best, r) => (best !== null && distance(best) <= distance(r) ? best : r), null);
+  return nearest?.id ?? null;
 }

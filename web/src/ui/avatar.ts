@@ -6,16 +6,11 @@ import { h } from "./dom";
 // uppercased ("Ana Lima" → "AL", "bo" → "B"); "?" when the name has none. Brackets, quotes and other
 // ASCII punctuation in front of a word are skipped ("Ana (Berlin)" → "AB").
 export function initials(name: string): string {
-  const words = name
+  const letters = name
     .split(" ")
-    .map((w) => w.replace(/^[!-/:-@[-`{-~]+/, ""))
-    .filter((w) => w.length > 0);
-  const firstWord = words[0] ?? "";
-  const secondWord = words[1] ?? "";
-  if (firstWord === "") return "?";
-  const first = [...firstWord][0] ?? "?";
-  const second = words.length > 1 ? [...secondWord][0] ?? "" : "";
-  return (first + second).toUpperCase();
+    .map((word) => [...word.replace(/^[!-/:-@[-`{-~]+/, "")][0])
+    .filter((letter) => letter !== undefined);
+  return letters.slice(0, 2).join("").toUpperCase() || "?";
 }
 
 // isAgentId says whether a member id belongs to an agent: the shared "ai" member or the member of

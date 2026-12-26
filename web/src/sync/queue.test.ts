@@ -13,15 +13,13 @@ function item(id: string): PendingItem {
 
 function makeQueue(post: (id: string, blob: string) => Promise<{ seq: number }>) {
   const outcomes: QueueOutcome[] = [];
-  const networkErrors: number[] = [];
   const notices: (string | null)[] = [];
   const q = new PendingQueue({
     post,
     onOutcome: (o) => outcomes.push(o),
-    onNetworkError: () => networkErrors.push(1),
     onRateLimit: (message) => notices.push(message),
   });
-  return { q, outcomes, networkErrors, notices };
+  return { q, outcomes, notices };
 }
 
 describe("PendingQueue", () => {
@@ -57,7 +55,7 @@ describe("PendingQueue", () => {
   it("network error twice then 201 → three posts with identical id and blob", async () => {
     const posts: { id: string; blob: string }[] = [];
     let n = 0;
-    const { q, outcomes, networkErrors } = makeQueue((id, blob) => {
+    const { q, outcomes } = makeQueue((id, blob) => {
       posts.push({ id, blob });
       n += 1;
       if (n <= 2) return Promise.reject(new ApiError(0, "network", "x"));
@@ -73,7 +71,6 @@ describe("PendingQueue", () => {
     expect(posts[0]).toEqual(posts[1]);
     expect(posts[1]).toEqual(posts[2]);
     expect(outcomes).toEqual([{ kind: "stored", id: "CCCCCCCCCCCCCCCCCCCCCC", seq: 5 }]);
-    expect(networkErrors.length).toBe(2);
     // The stored item stays queued until confirm.
     expect(q.items().length).toBe(1);
     expect(q.confirm("CCCCCCCCCCCCCCCCCCCCCC")).toBe(true);
@@ -333,20 +330,23 @@ describe("PendingQueue", () => {
     q.stop();
   });
 
-  it("a fired wait timer leaves no stale waiter behind (P2-REVIEW)", async () => {
-    const { q } = makeQueue(() => Promise.reject(new ApiError(503, "internal", "x")));
-    // The waiters are private; read them through a cast, as the other tests do with session fields.
-    const waiting = (): number => (q as unknown as { waiters: Array<() => void> }).waiters.length;
+  it("a wait that is over leaves nothing behind: a retry sends once and starts one new wait (P2-REVIEW)", async () => {
+    let posts = 0;
+    const { q } = makeQueue(() => {
+      posts++;
+      return Promise.reject(new ApiError(503, "internal", "x"));
+    });
     q.enqueue(item("AAAAAAAAAAAAAAAAAAAAAA"));
     await vi.advanceTimersByTimeAsync(0);
-    expect(waiting()).toBe(1); // the first backoff wait is pending
     await vi.advanceTimersByTimeAsync(1300); // attempt 0: 1.0–1.25 s
-    expect(waiting()).toBe(1); // it fired and the next one replaced it
     await vi.advanceTimersByTimeAsync(2600); // attempt 1: 2.0–2.5 s
-    expect(waiting()).toBe(1);
-    await vi.advanceTimersByTimeAsync(6000); // attempt 2, 3: 4–5 s, 8–10 s
-    expect(waiting()).toBe(1); // a long retry run does not grow the list
+    expect(posts).toBe(3);
+    q.retryNow();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(posts).toBe(4);
+    expect(vi.getTimerCount()).toBe(1);
     q.stop();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("retryNow posts at once during a backoff wait, without advancing the clock", async () => {

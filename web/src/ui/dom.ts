@@ -32,11 +32,7 @@ export function h<K extends keyof HTMLElementTagNameMap>(
   for (const [name, value] of Object.entries(typeof attrs === "string" ? { class: attrs } : attrs ?? {})) {
     if (name === "on") {
       if (value === null || value === undefined) continue;
-      if (typeof value !== "object") throw new TypeError("on must be an object of listeners");
-      for (const [event, listener] of Object.entries(value)) {
-        if (typeof listener !== "function") throw new TypeError(`listener for ${event} is not a function`);
-        el.addEventListener(event, listener);
-      }
+      for (const [event, listener] of Object.entries(value)) el.addEventListener(event, listener as EventListener);
       continue;
     }
     if (bannedAttrs.has(name.toLowerCase()) || (name.startsWith("on") && name.length > 2)) {

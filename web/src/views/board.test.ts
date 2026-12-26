@@ -9,7 +9,7 @@ import { closeAllDialogs, confirmDialog } from "../ui/dialog";
 import { rebuilding } from "../ui/focus-keep";
 import { closeMenu } from "../ui/menu";
 import { closeAllPanels } from "../ui/panels";
-import { makeCard, makeFakeSession, makeState, stubMediaQuery, TEST_ROOM } from "../testutil/fakes";
+import { makeCard, makeFakeSession, makeState, memoryAddress, stubMediaQuery, TEST_ROOM } from "../testutil/fakes";
 import { closeToast, showToast } from "../ui/toast";
 import { formatLink } from "../crypto/link";
 import { b64u } from "../crypto/b64u";
@@ -20,7 +20,6 @@ import { stopCode } from "../device/my-boards";
 import { getRoom, saveRoom } from "../device/rooms";
 import type { DeviceRoom } from "../device/rooms";
 import * as datesModule from "../model/dates";
-import { memoryAddress } from "./page-address";
 import type { PageAddress } from "./page-address";
 import type { Change } from "../room/change";
 import { waitUntil } from "../testutil/wait";
@@ -41,8 +40,8 @@ vi.mock("../model/dates", async (importOriginal) => {
 // Every board is taken down after its test: a board that stays keeps its listeners on the window,
 // and its unsaved text would answer the "beforeunload" of the next test.
 const openBoards: Array<() => void> = [];
-function renderBoard(...args: Parameters<typeof render>): () => void {
-  const cleanup = render(...args);
+function renderBoard(root: HTMLElement, session: Parameters<typeof render>[1], o: Partial<Parameters<typeof render>[2]> = {}): () => void {
+  const cleanup = render(root, session, { address: memoryAddress(), ...o });
   let open = true;
   const once = (): void => {
     if (open) cleanup();
@@ -1688,6 +1687,29 @@ describe("a refused text whose editor was opened again meanwhile", () => {
     expect(document.querySelector(".dialog")?.textContent).toContain("Replace the changed name?");
     expect(session.send).not.toHaveBeenCalled();
   });
+
+  it("Replace sends no name for a column that was deleted while the question was open (P4-FIX-01)", async () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const session = makeFakeSession(makeState());
+    renderBoard(root, session);
+    root.querySelector<HTMLElement>(".column-title")?.click();
+    const input = root.querySelector(".column-rename") as HTMLInputElement;
+    input.value = "Mine";
+    input.dispatchEvent(new Event("input"));
+    Object.assign(session.state.columns[0] ?? {}, { title: "Hers" });
+    session.notify();
+    root.querySelector(".column-rename")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await flush();
+    session.state.columns.shift();
+    session.notify();
+    const replace = document.querySelector<HTMLButtonElement>(".dialog-confirm");
+    expect(replace?.closest(".dialog")?.textContent).toContain("Replace the changed name?");
+    replace?.click();
+    await flush();
+    expect(session.send).not.toHaveBeenCalled();
+    expect([...root.querySelectorAll<HTMLTextAreaElement>(".unsaved-text-value")].map((t) => t.value)).toEqual(["Mine"]);
+  });
 });
 
 describe("what was typed for a card or a column that changes meanwhile (P2-FIX-58)", () => {
@@ -2362,7 +2384,7 @@ describe("renderBoard teardown and panels (P2-FIX-05)", () => {
     expect(document.querySelectorAll(".dialog-backdrop").length).toBe(0);
   });
 
-  it("pressing People again keeps one panel, moves it last in the body and focuses its close button", () => {
+  it("pressing People again keeps one panel, last in the body, with the focus on its close button", async () => {
     const root = document.createElement("div");
     document.body.append(root);
     const session = makeFakeSession(makeState());
@@ -2370,7 +2392,6 @@ describe("renderBoard teardown and panels (P2-FIX-05)", () => {
 
     const people = root.querySelector(".people-stack-button") as HTMLElement;
     people.click();
-    const aside = document.querySelector(".members-panel") as HTMLElement;
     // The panels live on document.body, not inside the board's root.
     expect(root.querySelector(".members-panel")).toBeNull();
     expect(document.querySelectorAll(".members-panel").length).toBe(1);
@@ -2379,8 +2400,10 @@ describe("renderBoard teardown and panels (P2-FIX-05)", () => {
     (root.querySelector('.card-open[data-focus-key="card:card1"]') as HTMLElement).click();
     expect(document.body.lastElementChild?.classList.contains("card-panel")).toBe(true);
 
-    people.click(); // again: the same panel comes back to the front
+    people.click(); // again: the panel comes back to the front
+    await Promise.resolve(); // the frame focuses in a microtask
     expect(document.querySelectorAll(".members-panel").length).toBe(1);
+    const aside = document.querySelector(".members-panel") as HTMLElement;
     expect(document.body.lastElementChild).toBe(aside);
     expect(document.activeElement).toBe(aside.querySelector(".members-close"));
     cleanup();

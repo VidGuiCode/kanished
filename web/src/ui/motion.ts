@@ -64,13 +64,6 @@ function nameOf(el: Element): string {
   return `card:${cardIdOf(el.matches("[data-card-id]") ? el : el.querySelector("[data-card-id]"))}`;
 }
 
-// orderOf writes down which cards stand in which columns, in order.
-function orderOf(board: HTMLElement): string {
-  return columnsOf(board)
-    .map((column) => `${columnIdOf(column)}:${cardsOf(column).map(cardIdOf).join(",")}`)
-    .join(";");
-}
-
 // Under is an animation of the board before a rebuild, and whether its card was crossing the board.
 type Under = Running & { flies: boolean };
 
@@ -90,17 +83,6 @@ function goOn(el: Element, { frames, ms, easing, began, flies }: Under, scrolls 
   if (at >= ms) return;
   const animation = flies && !scrolls ? fly(el, frames, began) : play(el, frames, ms, easing, began);
   animation.currentTime = at;
-}
-
-// goOnAll does that for the whole board.
-function goOnAll(board: HTMLElement): void {
-  const old = takeRunning();
-  // The lists are read before the first animation starts: a card under way counts as overflow.
-  const scrolling = Array.from(board.querySelectorAll(".cards")).filter(scrollsNow);
-  for (const el of Array.from(board.querySelectorAll("section.column, .column-count, .card-item"))) {
-    const under = old.get(nameOf(el));
-    if (under !== undefined) goOn(el, under, scrolling.some((list) => list.contains(el)));
-  }
 }
 
 function scrollsNow(list: Element): boolean {
@@ -133,14 +115,13 @@ const near = (a: Place, b: Place): boolean => Math.abs(a.left - b.left) <= 1 && 
 export type BoardSnapshot = {
   cards: Map<string, Spot & { columnId: string }>;
   columns: Map<string, Spot & { count: string }>;
-  order: string;
 };
 
 // captureBoard reads the positions before the rebuild. While an animation runs it reads where the
 // card is seen right now, so a second change continues the movement instead of jumping.
 export function captureBoard(board: HTMLElement): BoardSnapshot | null {
   if (!canAnimate() || !board.isConnected || board.offsetWidth === 0) return null;
-  const snapshot: BoardSnapshot = { cards: new Map(), columns: new Map(), order: orderOf(board) };
+  const snapshot: BoardSnapshot = { cards: new Map(), columns: new Map() };
   for (const column of columnsOf(board)) {
     const columnId = columnIdOf(column);
     snapshot.columns.set(columnId, { ...spotOf(column, [column]), count: countOf(column)?.textContent ?? "" });
@@ -159,14 +140,9 @@ export function playBoard(board: HTMLElement, from: BoardSnapshot | null, droppe
     finishBoardMotion(); // what still runs belongs to a board that is gone
     return;
   }
-  // The server's answer to a change builds the board again a moment later, with every card where it
-  // was: what moves goes on, and does not start over (P2-FIX-50).
-  if (dropped === null && running.length > 0 && from.order === orderOf(board)) {
-    goOnAll(board);
-    return;
-  }
-  // Another change came while something moves. What is on its way to the same place goes on; what has
-  // another place now goes there from where it is seen.
+  // The server's answer to a change builds the board again a moment later, and another change can come
+  // while something moves. What is on its way to the same place goes on and does not start over
+  // (P2-FIX-50); what has another place now goes there from where it is seen.
   const old = takeRunning();
   if (dropped !== null) {
     const before = from.cards.get(dropped.cardId);
@@ -210,8 +186,8 @@ export function playBoard(board: HTMLElement, from: BoardSnapshot | null, droppe
         continue;
       }
       const under = dropped?.cardId === id ? undefined : old.get(`card:${id}`);
-      if (under !== undefined && seen.columnId === columnId && near(seen.home, spot)) {
-        moves.push(() => goOn(item, under, scrolls));
+      if (dropped?.cardId !== id && seen.columnId === columnId && near(seen.home, spot)) {
+        if (under !== undefined) moves.push(() => goOn(item, under, scrolls));
         continue;
       }
       const x = seen.left - spot.left - columnX;

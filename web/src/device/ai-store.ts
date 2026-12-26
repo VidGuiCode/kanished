@@ -6,18 +6,18 @@
 // token an AI app gets is never stored. The functions here that change the store and return no promise are
 // called only inside inStorage (device/run.ts).
 import { listen } from "../listen";
-import { b64u } from "../crypto/b64u";
+import { b64u, isSecret32 } from "../crypto/b64u";
 import type { MyAi } from "../crypto/my-boards";
-import { fitMyBoards, parseMyBoards } from "../crypto/my-boards";
-import { isSecret32, ListFullError } from "../crypto/record";
+import { checkMyBoards, fitMyBoards } from "../crypto/my-boards";
+import { ListFullError } from "../crypto/record";
 import { validConnectionId } from "../crypto/ai";
 import { newId, newSecret, validRoomId, validShortId } from "../crypto/secrets";
 import { isObject, isStr, tryJson } from "../model/json";
 import { int, list, maybe, oneOf, record, shape, type Check } from "../model/shape";
 import { readCode } from "./code";
-import { joinAi } from "./code-rules";
-import { DeviceError } from "./errors";
-import { inStorage, quietly } from "./run";
+import { EMPTY, joinAi } from "./code-rules";
+import { DeviceError, orElse, orThrow } from "./errors";
+import { inStorage } from "./run";
 
 const KEY = "kanished.ai.v1";
 
@@ -55,25 +55,10 @@ export interface AiStore {
 // readAiStore reads what is stored; nothing or text that is no JSON object reads as empty. Something a
 // newer version wrote throws list_newer, so that this version never writes over it.
 export function readAiStore(): AiStore {
-  let raw: string | null;
-  try {
-    raw = localStorage.getItem(KEY);
-  } catch {
-    throw new DeviceError("browser_storage");
-  }
-  const x = tryJson(raw ?? "");
+  const x = tryJson(orThrow("browser_storage", () => localStorage.getItem(KEY)) ?? "");
   if (!isObject(x)) return { v: 1, ai: [], known: {}, steps: [] };
   if (x.v !== 1 || !isKnown(x.known) || !areSteps(x.steps)) throw new DeviceError("list_newer");
-  return { ...x, v: 1, ai: parseAi(x.ai), known: x.known, steps: x.steps };
-}
-
-// parseAi checks the connections by the rules of the person's list.
-function parseAi(ai: unknown): MyAi[] {
-  try {
-    return parseMyBoards(new TextEncoder().encode(JSON.stringify({ v: 1, boards: [], gone: [], ai }))).ai;
-  } catch {
-    throw new DeviceError("list_newer");
-  }
+  return { ...x, v: 1, ai: orThrow("list_newer", () => checkMyBoards({ ...EMPTY, ai: x.ai })).ai, known: x.known, steps: x.steps };
 }
 
 const token = { r: validRoomId, t: validShortId, n: isStr };
@@ -105,28 +90,24 @@ const areSteps = list((x) => isAnyStep(x) && shape(STEPS[x.do] ?? {})(x)) as (x:
 export function changeAiStore(change: (store: AiStore) => void): void {
   const store = readAiStore();
   change(store);
-  const inList = new Set<string>();
-  void quietly(() => {
-    const s = readCode();
-    for (const a of s?.list.ai ?? []) if (a.off !== true && s?.only.includes(a.c) === false) inList.add(a.c);
-  });
-  const isUnsentEnd = (a: MyAi): boolean => a.off === true && inList.has(a.c);
+  const code = orElse(null, readCode);
+  const isUnsentEnd = (a: MyAi): boolean =>
+    a.off === true && code?.only.includes(a.c) === false && code.list.ai.some((x) => x.c === a.c && isOn(x));
   try {
-    const fit = new Set(fitMyBoards({ v: 1, boards: [], gone: [], ai: store.ai.filter((a) => !isUnsentEnd(a)) }).ai);
+    const fit = new Set(fitMyBoards({ ...EMPTY, ai: store.ai.filter((a) => !isUnsentEnd(a)) }).ai);
     store.ai = store.ai.filter((a) => fit.has(a) || isUnsentEnd(a));
   } catch (err) {
     throw err instanceof ListFullError ? new DeviceError("ai_full") : err;
   }
   // What belongs to a connection goes with it. A token that is still open stays until it is closed.
-  const active = new Set(store.ai.filter((a) => a.off !== true).map((a) => a.c));
+  const active = new Set(store.ai.filter(isOn).map((a) => a.c));
   store.known = Object.fromEntries(Object.entries(store.known).filter(([c]) => active.has(c)));
   store.steps = store.steps.filter((s) => s.do === "connect" || s.do === "token" || active.has(s.c));
-  try {
-    localStorage.setItem(KEY, JSON.stringify(store));
-  } catch {
-    throw new DeviceError("browser_storage");
-  }
+  orThrow("browser_storage", () => localStorage.setItem(KEY, JSON.stringify(store)));
 }
+
+// isOn says that an AI app is connected; one that was disconnected stays in the store and the list for a while.
+export const isOn = (a: MyAi): boolean => a.off !== true;
 
 // changeApps is changeAiStore for a change that stands alone.
 export const changeApps = (change: (store: AiStore) => void): Promise<void> => inStorage(() => changeAiStore(change));

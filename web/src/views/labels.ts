@@ -13,7 +13,7 @@ import { confirmDialog, promptDialog } from "../ui/dialog";
 import { h, textButton } from "../ui/dom";
 import { onEnter } from "../ui/keys";
 import { fieldError } from "../ui/field-error";
-import { focusKeySelector } from "../ui/focus-keep";
+import { byFocusKey } from "../ui/focus-keep";
 import { renderLabelChip } from "../ui/label-chip";
 import { hasTouchKeyboard } from "../ui/media";
 import { capital, countWords } from "../ui/text";
@@ -61,7 +61,6 @@ export function renderLabelManager(session: RoomSession, o: { onClose: () => voi
           // entry reads the label as it is when it is pressed; a label that is gone does nothing.
           const open = colourOpen === l.labelId;
           const now = (): Label | undefined => getOwn(session.state.labels, l.labelId);
-          const menuKey = focusKeySelector(`label:menu:${l.labelId}`);
           const rename = (): void => {
             const label = now();
             if (label !== undefined) void renameLabel(session, l.labelId, label.name, refresh, error);
@@ -74,7 +73,7 @@ export function renderLabelManager(session: RoomSession, o: { onClose: () => voi
             refresh();
             // Opened: the chosen dot takes the focus, so the arrow keys work at once. Closed: the
             // menu's button keeps it.
-            sp.panel.querySelector<HTMLElement>(opens ? ".label-row-colours input:checked" : menuKey)?.focus();
+            (opens ? sp.panel.querySelector<HTMLElement>(".label-row-colours input:checked") : byFocusKey(`label:menu:${l.labelId}`))?.focus();
           };
           const remove = (): void => {
             const label = now();

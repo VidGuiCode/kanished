@@ -51,11 +51,7 @@ export function offlineBannerLines(pendingCount = 0): string[] {
 // role="status" box that comes back is read again. The board speaks the lines once when the
 // connection goes (views/board.ts).
 export function renderOfflineBanner(pendingCount = 0): HTMLElement {
-  const [title, pending] = offlineBannerLines(pendingCount);
-  const box = h("div", "banner-offline");
-  box.append(h("div", "banner-offline-title", title ?? ""));
-  if (pending !== undefined) box.append(h("div", "banner-offline-pending", pending));
-  return box;
+  return h("div", "banner-offline", ...offlineBannerLines(pendingCount).map((line, i) => h("div", i === 0 ? "banner-offline-title" : "banner-offline-pending", line)));
 }
 
 // renderSyncBanner renders the banner shown while live sync keeps failing (P2-FIX-03b): the board
@@ -63,10 +59,7 @@ export function renderOfflineBanner(pendingCount = 0): HTMLElement {
 // the offline banner: every failed retry builds it again, and the board speaks it once. "Retry
 // now" is a secondary button, like every retry (P2-FIX-28).
 export function renderSyncBanner(onRetry: () => void): HTMLElement {
-  const box = h("div", "banner-sync");
-  box.append(h("div", {}, SYNC_BANNER_TEXT));
-  box.append(textButton("Retry now", "banner-sync-retry secondary-button", () => onRetry()));
-  return box;
+  return h("div", "banner-sync", h("div", {}, SYNC_BANNER_TEXT), textButton("Retry now", "banner-sync-retry secondary-button", () => onRetry()));
 }
 
 // watchOnline calls onChange once with the current state and then on every online/offline

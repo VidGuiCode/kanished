@@ -12,54 +12,44 @@ import { h, textButton } from "../../ui/dom";
 // with it later still sees a change made meanwhile (card/overwrite.ts).
 type Draft = { text: string; base: string };
 
-// One Map per session. A WeakMap, so the drafts of a room go away with its session.
-const stores = new WeakMap<object, Map<string, Draft>>();
+// The drafts of a session by card and field. A WeakMap, so the drafts of a room go away with its session.
+const stores = new WeakMap<object, Map<string, Map<string, Draft>>>();
 
-// A card id is 11 base64url characters and a field name never holds a line break, so the pair
-// cannot collide with another pair.
-function slot(cardId: string, field: string): string {
-  return `${cardId}\n${field}`;
+// fieldsOf returns the drafts of one card. A card without a draft has no entry.
+function fieldsOf(session: object, cardId: string): Map<string, Draft> | undefined {
+  return stores.get(session)?.get(cardId);
 }
 
 // getDraft returns the unsaved text of one field of one card, or undefined when there is none.
 export function getDraft(session: object, cardId: string, field: string): string | undefined {
-  return stores.get(session)?.get(slot(cardId, field))?.text;
+  return fieldsOf(session, cardId)?.get(field)?.text;
 }
 
 // getDraftBase returns the stored text the draft was typed over, or undefined without a draft.
 export function getDraftBase(session: object, cardId: string, field: string): string | undefined {
-  return stores.get(session)?.get(slot(cardId, field))?.base;
+  return fieldsOf(session, cardId)?.get(field)?.base;
 }
 
 // setDraft keeps text as the unsaved text of a field. `base` is what the field held when its
 // editor started (the stored title, "" for an add field): text equal to it is no draft, and
 // neither is a field without any text, because nothing typed would be lost.
 export function setDraft(session: object, cardId: string, field: string, text: string, base = ""): void {
-  if (text === base || text.trim() === "") {
-    clearDraft(session, cardId, field);
-    return;
-  }
-  let store = stores.get(session);
-  if (store === undefined) {
-    store = new Map();
-    stores.set(session, store);
-  }
-  store.set(slot(cardId, field), { text, base });
+  if (text === base || text.trim() === "") return clearDraft(session, cardId, field);
+  const store = stores.get(session) ?? new Map<string, Map<string, Draft>>();
+  stores.set(session, store);
+  store.set(cardId, (store.get(cardId) ?? new Map<string, Draft>()).set(field, { text, base }));
 }
 
 // clearDraft forgets the unsaved text of one field: it was saved, or the person discarded it.
 export function clearDraft(session: object, cardId: string, field: string): void {
-  stores.get(session)?.delete(slot(cardId, field));
+  const fields = fieldsOf(session, cardId);
+  fields?.delete(field);
+  if (fields?.size === 0) clearCardDrafts(session, cardId);
 }
 
 // clearCardDrafts forgets every draft of a card that no longer exists.
 export function clearCardDrafts(session: object, cardId: string): void {
-  const store = stores.get(session);
-  if (store === undefined) return;
-  const prefix = `${cardId}\n`;
-  for (const key of Array.from(store.keys())) {
-    if (key.startsWith(prefix)) store.delete(key);
-  }
+  stores.get(session)?.delete(cardId);
 }
 
 // The cards that are being deleted on this page, and whether each has left the board yet. Who deletes
@@ -97,20 +87,13 @@ export function settleGivenUp(session: object, shown: (cardId: string) => boolea
 
 // draftCards lists the cards that hold a draft.
 export function draftCards(session: object): string[] {
-  return [...new Set(Array.from(stores.get(session)?.keys() ?? [], (key) => key.slice(0, key.indexOf("\n"))))];
+  return [...(stores.get(session)?.keys() ?? [])];
 }
 
 // draftFields lists the fields of a card that hold a draft and start with prefix, in the order
 // they were typed (the checklist looks for "checklist-edit:", the comments for "comment-edit:").
 export function draftFields(session: object, cardId: string, prefix: string): string[] {
-  const store = stores.get(session);
-  if (store === undefined) return [];
-  const start = `${cardId}\n${prefix}`;
-  const out: string[] = [];
-  for (const key of store.keys()) {
-    if (key.startsWith(start)) out.push(key.slice(cardId.length + 1));
-  }
-  return out;
+  return [...(fieldsOf(session, cardId)?.keys() ?? [])].filter((field) => field.startsWith(prefix));
 }
 
 // renderDraftNote is the line under an editor that opened with a draft in it: it says where the

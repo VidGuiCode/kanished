@@ -21,7 +21,7 @@ import { fieldError } from "../ui/field-error";
 import { qrToggle } from "../ui/qr-toggle";
 import { renderLoading } from "../ui/states";
 import { formatDate } from "../ui/time";
-import { showToast } from "../ui/toast";
+import { showRefusal, showToast } from "../ui/toast";
 import { codeGroups } from "./code-field";
 import { CODE_SAVING, NOT_READY } from "./code-notice";
 import { countWords } from "../ui/text";
@@ -377,7 +377,7 @@ export function openNewCode(o: { made?: NewCode; used?: "tried" | "saved"; onClo
       said = is;
       const wasRefused = r.code === "code_pending" ? OLD_WORKS : `${r.message} Nothing changed. Your old code still works.`;
       const text = is === "other" ? NOT_THIS_ONE : is === "gone" ? r.message : is === "old" ? wasRefused : `${r.message} ${KEEP_BOTH}`;
-      if (!d.isOpen()) showToast({ text, alert: true });
+      if (!d.isOpen()) showRefusal(text);
       else if (is === "other" || is === "gone") tell(text);
       else {
         error.show(text);

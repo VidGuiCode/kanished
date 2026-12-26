@@ -223,15 +223,9 @@ describe("renderAssigneesSection", () => {
     const session = sessionWith([ME, BO, ZOE, "ai", TOK]);
     const colCtx: ColumnCtx = {
       session,
-      role: "edit",
       state: session.state,
       save: () => Promise.resolve(true),
-      setDraft: () => {},
-      draft: () => "",
-      formOpen: () => false,
-      setFormOpen: () => {},
-      requestFocus: () => {},
-      consumeFocusRequest: () => false,
+      form: () => ({ open: false, wantsFocus: false, value: "", base: "", told: null, message: "" }),
       rerender: () => {},
       clearFilters: () => {},
       onCardGone: () => {},

@@ -5,7 +5,8 @@
 // screen (P2-FIX-39).
 import { listen } from "../listen";
 import { h } from "./dom";
-import { focusKeySelector, focusOr, refocus } from "./focus-keep";
+import type { Attrs, Child } from "./dom";
+import { byFocusKey, focusOr, refocus } from "./focus-keep";
 import { renderDot, renderIcon } from "./icon";
 import type { IconName } from "./icon";
 import { addLayer } from "./layers";
@@ -63,15 +64,14 @@ let current: {
   owner: HTMLElement | null; // the drawer the menu was opened from, or null on the plain page
 } | null = null;
 
-function closeCurrent(): void {
+// closeMenu closes the open menu, if any (a view that is replaced calls it, P2-FIX-05).
+export function closeMenu(): void {
   const c = current;
   if (c === null) return;
   current = null;
   c.anchor.setAttribute("aria-expanded", "false");
   const key = c.anchor.getAttribute("data-focus-key");
-  if (key !== null && !c.anchor.isConnected) {
-    document.querySelector(focusKeySelector(key))?.setAttribute("aria-expanded", "false");
-  }
+  if (key !== null) byFocusKey(key)?.setAttribute("aria-expanded", "false"); // the anchor that was built meanwhile
   // A sheet goes down the way it came (P2-FIX-50); a small menu is just gone.
   if (c.scrim !== null) {
     leave(c.scrim, "fade");
@@ -87,18 +87,13 @@ function closeCurrent(): void {
 // closeMenuOf closes the menu that was opened from panel. A drawer calls it when it closes, so a
 // menu never stands alone over the board after its card is gone (P2-FIX-50).
 export function closeMenuOf(panel: HTMLElement): void {
-  if (current?.owner === panel) closeCurrent();
+  if (current?.owner === panel) closeMenu();
 }
 
 // isMenuOpenFor reports whether the open menu belongs to the control with this focus key: a view
 // that builds the control again gives it its aria-expanded.
 export function isMenuOpenFor(focusKey: string): boolean {
   return current?.anchor.getAttribute("data-focus-key") === focusKey;
-}
-
-// closeMenu closes the open menu, if any (a view that is replaced calls it, P2-FIX-05).
-export function closeMenu(): void {
-  closeCurrent();
 }
 
 // placeMenu puts a menu that is in the page under its anchor and inside the window. An anchor low in
@@ -179,88 +174,65 @@ export function watchMenu(
 
 // openMenu opens a menu under anchor. The anchor must have aria-haspopup="menu".
 export function openMenu(anchor: HTMLElement, items: MenuItem[], o: MenuOptions = {}): void {
-  closeCurrent();
+  closeMenu();
   anchor.setAttribute("aria-expanded", "true");
-  const classes = ["menu"];
-  if (o.sheet === true) classes.push("menu-sheet");
-  if (o.className !== undefined) classes.push(o.className);
-  const menu = h("div", { class: classes.join(" "), role: "menu" });
-  if (o.label !== undefined) menu.setAttribute("aria-label", o.label);
-  // The grip says "this came up from the bottom", and a finger pulls the sheet down by it.
-  if (o.sheet === true) menu.append(h("div", { class: "menu-grip", "aria-hidden": "true" }));
-  if (o.head !== undefined) menu.append(o.head);
+  const isSheet = o.sheet === true;
+  const classes = (...names: (string | false | undefined)[]): string => names.filter(Boolean).join(" ");
+  const menu = h(
+    "div",
+    { class: classes("menu", isSheet && "menu-sheet", o.className), role: "menu", "aria-label": o.label },
+    // The grip says "this came up from the bottom", and a finger pulls the sheet down by it.
+    isSheet && h("div", { class: "menu-grip", "aria-hidden": "true" }),
+    o.head,
+  );
   const buttons: HTMLButtonElement[] = [];
-  const select = (b: HTMLButtonElement, onSelect: () => void): void => {
-    b.addEventListener("click", () => {
-      closeCurrent();
+  const button = (onSelect: () => void, attrs: Attrs, ...children: Child[]): HTMLButtonElement => {
+    const click = (): void => {
+      closeMenu();
       onSelect();
-    });
+    };
+    const b = h("button", { ...attrs, on: { click } }, ...children);
     buttons.push(b);
+    return b;
   };
   for (const item of items) {
+    const { checked, side } = item;
     if (item.separator === true) menu.append(h("div", { class: "menu-separator", role: "separator" }));
-    const role = item.checked === undefined ? "menuitem" : item.radio === true ? "menuitemradio" : "menuitemcheckbox";
-    const cls = ["menu-item"];
-    if (item.danger === true) cls.push("danger");
-    if (item.className !== undefined) cls.push(item.className);
-    // The words of an item stand in one block, so a row with an icon or a meta text keeps the
-    // label and its hint together between them.
-    const words = h(
-      "span",
-      "menu-words",
-      h("span", "menu-label", item.label),
-      item.hint !== undefined ? h("span", "menu-hint", item.hint) : null,
+    const row = button(
+      item.onSelect,
+      {
+        role: checked === undefined ? "menuitem" : item.radio === true ? "menuitemradio" : "menuitemcheckbox",
+        class: classes("menu-item", item.danger && "danger", item.className),
+        disabled: item.disabled,
+        "aria-checked": checked === undefined ? null : String(checked),
+        "aria-current": item.current === true ? "page" : null,
+      },
+      item.icon && renderIcon(item.icon, "menu-icon"),
+      // The words of an item stand in one block, so a row with an icon or a meta text keeps the
+      // label and its hint together between them.
+      h("span", "menu-words", h("span", "menu-label", item.label), item.hint && h("span", "menu-hint", item.hint)),
+      item.meta && h("span", "menu-meta", item.dot && renderDot(item.dot), item.meta),
     );
-    const b = h("button", { role, class: cls.join(" "), disabled: item.disabled === true });
-    if (item.icon !== undefined) {
-      const icon = renderIcon(item.icon);
-      icon.classList.add("menu-icon");
-      b.append(icon);
-    }
-    b.append(words);
-    if (item.meta !== undefined) {
-      b.append(
-        h(
-          "span",
-          "menu-meta",
-          item.dot !== undefined ? renderDot(item.dot) : null,
-          item.meta,
-        ),
-      );
-    }
-    if (item.checked !== undefined) b.setAttribute("aria-checked", String(item.checked));
-    if (item.current === true) b.setAttribute("aria-current", "page");
-    select(b, item.onSelect);
-    if (item.side === undefined) {
-      menu.append(b);
-      continue;
-    }
-    const side = h(
-      "button",
-      { role: "menuitem", class: `menu-side ${item.side.className ?? ""}`.trim() },
-      item.side.label,
-    );
-    select(side, item.side.onSelect);
-    menu.append(h("div", { class: "menu-row", role: "none" }, b, side));
+    // Its second action is a menu item of its own.
+    menu.append(side === undefined ? row : h("div", { class: "menu-row", role: "none" }, row, button(side.onSelect, { role: "menuitem", class: classes("menu-side", side.className) }, side.label)));
   }
   // A sheet dims the page behind it, and the dim takes every press that misses the sheet. It
   // closes on the click, not on the press: a finger's click arrives after the press, and with the
   // dim already gone it would land on the card or the button under it.
   let scrim: HTMLElement | null = null;
-  if (o.sheet === true) {
-    scrim = h("div", "menu-scrim");
-    scrim.addEventListener("click", () => closeCurrent());
+  if (isSheet) {
+    scrim = h("div", { class: "menu-scrim", on: { click: closeMenu } });
     // The strip with the grip and the head line pull the sheet down; a row is a button.
-    enableSheetDrag(menu, { isHandle: (el) => el.closest(".menu-grip, .menu-head") !== null, close: () => closeCurrent() });
+    enableSheetDrag(menu, { isHandle: (el) => el.closest(".menu-grip, .menu-head") !== null, close: closeMenu });
     document.body.append(scrim);
   }
   document.body.append(menu);
-  if (o.sheet !== true) placeMenu(menu, anchor, o.align);
+  if (!isSheet) placeMenu(menu, anchor, o.align);
 
-  const stopWatch = watchMenu(menu, buttons, [anchor, scrim], closeCurrent, dialogOpen);
+  const stopWatch = watchMenu(menu, buttons, [anchor, scrim], closeMenu, dialogOpen);
   // The place and the form of a menu belong to the layout it was opened in: a turned phone or a
   // resized window closes it (P2-FIX-53).
-  const stopLayout = onLayoutChange(closeCurrent);
+  const stopLayout = onLayoutChange(closeMenu);
   const stop = (): void => {
     stopWatch();
     stopLayout();

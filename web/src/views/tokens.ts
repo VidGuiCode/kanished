@@ -413,21 +413,13 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
     const kind = isApp ? "AI app" : "token";
     const what = name === UNREADABLE_TOKEN_NAME ? `this ${kind}` : `the ${kind} “${name}”`;
     const revoke = textButton(word, "token-revoke danger-button compact-button", () => {
-      void (async () => {
-        let yes: boolean;
-        try {
-          // The question names the token once: in its title (P3-FIX-03).
-          yes = await confirmDialog({
-            title: `${word} ${what}?`,
-            message: isApp ? "The AI app can't open this board any more." : "AI apps that use it stop working at once.",
-            confirmLabel: word,
-            danger: true,
-          });
-        } catch {
-          return;
-        }
-        if (yes && !closed) await doRevoke();
-      })();
+      // The question names the token once: in its title (P3-FIX-03).
+      void confirmDialog({
+        title: `${word} ${what}?`,
+        message: isApp ? "The AI app can't open this board any more." : "AI apps that use it stop working at once.",
+        confirmLabel: word,
+        danger: true,
+      }).then((yes) => (yes && !closed ? doRevoke() : undefined));
     }, undefined, `${word} ${what}`);
     const problem = h("span", "token-row-error");
     const doRevoke = async (): Promise<void> => {

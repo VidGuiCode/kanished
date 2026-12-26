@@ -10,15 +10,10 @@ import { newId } from "../crypto/secrets";
 import { MAX_MEMBER_NAME, MAX_ROOM_NAME } from "../model/types";
 import { cut } from "../model/validate";
 import type { CodeStore } from "./code";
-import { latest, mergeMyBoards } from "./merge";
+import { buildBoard, latest, mergeMyBoards } from "./merge";
 import type { DeviceRole, DeviceRoom } from "./rooms";
 
-export const EMPTY: Readonly<MyBoards> = Object.freeze({
-  v: 1,
-  boards: Object.freeze([]) as unknown as MyBoard[],
-  gone: Object.freeze([]) as unknown as GoneBoard[],
-  ai: Object.freeze([]) as unknown as MyAi[],
-});
+export const EMPTY: Readonly<MyBoards> = { v: 1, boards: [], gone: [], ai: [] };
 export const ROLES: readonly DeviceRole[] = ["owner", "edit", "view"]; // the highest first
 
 // Works says whether a link opened its board when the server was asked; undefined: nobody knows.
@@ -306,14 +301,7 @@ function landed(sent: MyBoard | undefined, list: MyBoards, from: 0 | 1): MyBoard
   if (sent === undefined || inList === undefined) return undefined;
   const same = <T extends readonly unknown[]>(a?: T, b?: T): T | undefined =>
     JSON.stringify(a?.slice(from)) === JSON.stringify(b?.slice(from)) ? b : undefined;
-  const { r, k } = sent;
-  const l: BoardLinks = {};
-  for (const role of ROLES) {
-    const link = same(sent.l[role], inList.l[role]);
-    if (link !== undefined) l[role] = link;
-  }
-  const [m, n] = [same(sent.m, inList.m), same(sent.n, inList.n)];
-  return { r, k, l, ...(m && { m }), ...(n && { n }) };
+  return buildBoard(sent.r, sent.k, (of) => same(of(sent), of(inList)));
 }
 
 // sendingOf returns what of sent is in a list that goes to the server now (CodeStore.sending).
@@ -338,14 +326,13 @@ export function afterLost({ list: copy, todo }: CodeStore, sending: MyBoards, li
 // change would give way to the older one of the same device.
 function afterSent(change: MyBoard, done: MyBoard | undefined): MyBoard {
   if (done === undefined) return change;
-  const next = { ...change, l: { ...change.l } };
-  for (const role of ROLES) {
-    const [now, link] = [done.l[role], change.l[role]];
-    if (now && link) next.l[role] = [Math.max(link[0], now[0]), link[1]];
-  }
-  if (change.m && done.m) next.m = [Math.max(change.m[0], done.m[0]), change.m[1], change.m[2]];
-  if (change.n && done.n) next.n = [Math.max(change.n[0], done.n[0]), change.n[1]];
-  return next;
+  return {
+    ...change,
+    ...buildBoard(change.r, change.k, (of) => {
+      const [value, known] = [of(change), of(done)];
+      return value && known ? ([Math.max(value[0], known[0]), ...value.slice(1)] as typeof value) : value;
+    }),
+  };
 }
 
 // goneAfterSent is afterSent for a removal: it knows the links that this device sent, but still gives way

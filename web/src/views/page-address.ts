@@ -5,7 +5,7 @@
 // in the fragment, which a browser never sends to a server.
 //
 // The board follows a PageAddress and never touches the history itself: views/room.ts gives it
-// the address of the browser, a test (or a board without a router) the one that lives in memory.
+// the address of the browser, a test the one that lives in memory (memoryAddress, testutil/fakes.ts).
 
 import { leavePage, onPage } from "../ui/layers";
 
@@ -39,35 +39,6 @@ export function roomPath(roomId: string, page: RoomPage): string {
   return page === "tokens" ? `/r/${roomId}/tokens` : `/r/${roomId}`;
 }
 
-function listenerSet(): { add: PageAddress["onChange"]; tell: (page: RoomPage) => void } {
-  const listeners = new Set<(page: RoomPage) => void>();
-  return {
-    add(listener) {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    tell(page) {
-      for (const listener of Array.from(listeners)) listener(page);
-    },
-  };
-}
-
-// memoryAddress is an address without a browser history: show changes the page at once.
-export function memoryAddress(initial: RoomPage = "board"): PageAddress {
-  let page = initial;
-  const listeners = listenerSet();
-  return {
-    current: () => page,
-    show(next) {
-      page = next;
-      listeners.tell(next);
-    },
-    onChange: listeners.add,
-  };
-}
-
 // The mark on a history entry that show("tokens") added. Only from such an entry does
 // show("board") go one step back: the entry before it is the board of the same room.
 const PUSHED = "kanishedPage";
@@ -78,33 +49,28 @@ function pushedHere(state: unknown): boolean {
 
 // historyAddress is the address in the browser's address bar for the room roomId.
 export function historyAddress(roomId: string): HistoryAddress {
-  const listeners = listenerSet();
+  const listeners = new Set<(page: RoomPage) => void>();
   const current = (): RoomPage => pageOfPath(location.pathname);
+  const changed = (): void => {
+    for (const listener of [...listeners]) listener(current());
+  };
   return {
     current,
     show: (page) => onPage(() => {
-      if (page === current()) {
-        listeners.tell(page);
-        return;
-      }
-      if (page === "tokens") {
-        history.pushState({ [PUSHED]: "tokens" }, "", roomPath(roomId, "tokens") + location.hash);
-        listeners.tell("tokens");
-        return;
-      }
-      if (pushedHere(history.state)) {
+      if (page !== current()) {
+        if (page === "tokens") history.pushState({ [PUSHED]: "tokens" }, "", roomPath(roomId, "tokens") + location.hash);
         // The board is one step back. The browser reports the step (popstate), the router renders
         // and the room view calls changed().
-        leavePage();
-        return;
+        else if (pushedHere(history.state)) return leavePage();
+        // The tokens page was opened by its address: there is no board entry to go back to.
+        else history.replaceState(null, "", roomPath(roomId, "board") + location.hash);
       }
-      // The tokens page was opened by its address: there is no board entry to go back to.
-      history.replaceState(null, "", roomPath(roomId, "board") + location.hash);
-      listeners.tell("board");
+      changed();
     }),
-    onChange: listeners.add,
-    changed() {
-      listeners.tell(current());
+    onChange(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
     },
+    changed,
   };
 }

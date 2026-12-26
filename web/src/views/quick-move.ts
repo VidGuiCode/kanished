@@ -2,12 +2,11 @@
 // panel and the "Move to" rows of a card's menu on a phone. A position inside a column is chosen in
 // the "Move to…" dialog (move-dialog.ts) or by dragging.
 import { columnOf } from "../model/records";
-import { announce } from "../ui/announce";
 import type { MenuItem } from "../ui/menu";
-import { showToast } from "../ui/toast";
+import { showRefusal } from "../ui/toast";
 import { T_CARD_MOVED } from "../model/types";
 import type { RoomSession } from "../room/session";
-import { confirmColumnLimit, saysOtherColumn } from "./column-limit";
+import { mayMove, saysOtherColumn } from "./column-limit";
 import { sayMoved } from "./move-dialog";
 
 // columnChoices lists the columns as menu items, with the card's own one ticked.
@@ -31,18 +30,14 @@ export function columnChoices(session: RoomSession, cardId: string): MenuItem[] 
 export async function moveToColumn(session: RoomSession, cardId: string, columnId: string): Promise<void> {
   if (session.state.cards[cardId]?.columnId === columnId) return;
   const title = columnOf(session.state, columnId)?.title ?? "";
-  if (!(await confirmColumnLimit(session.state, columnId, cardId))) {
-    announce("Move cancelled.");
-    return;
-  }
+  if (!(await mayMove(session, cardId, columnId, title))) return;
   const card = session.state.cards[cardId];
-  if (saysOtherColumn(session, columnId, title)) return;
   if (card === undefined || card.archived) {
-    showToast({ text: "This card is no longer on the board.", alert: true });
+    showRefusal("This card is no longer on the board.");
     return;
   }
   const rest = (columnOf(session.state, columnId)?.cards ?? []).filter((id) => id !== cardId);
   const res = await session.send(T_CARD_MOVED, { cardId, columnId, after: rest[rest.length - 1] ?? null });
   if (res.ok) sayMoved(session, cardId, columnId, true);
-  else showToast({ text: res.message, alert: true });
+  else showRefusal(res.message);
 }

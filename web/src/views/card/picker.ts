@@ -3,21 +3,17 @@
 // open.
 import { listen } from "../../listen";
 import { h } from "../../ui/dom";
-import { focusKeySelector, nothingFocused } from "../../ui/focus-keep";
+import { byFocusKey, nothingFocused } from "../../ui/focus-keep";
 import { cardSection } from "./context";
 import { onPanelClose, rerenderPanel } from "./panel-host";
 
 export interface SectionPicker {
   isOpen(): boolean;
-  // start begins a render of the section for a card; the picker does not go along to another card.
-  start(cardId: string): void;
   // toggle builds the button. onOpen runs before the render that shows the picker.
   toggle(label: string, className: string, onOpen?: () => void): HTMLElement;
   // check builds one checkbox; onChange sends what the person chose.
   check(id: string, className: string, checked: boolean, onChange: (on: boolean) => void): HTMLInputElement;
   onKeyDown(ev: KeyboardEvent): void;
-  // finish ends a render: the click outside is watched only while the picker is open.
-  finish(): void;
 }
 
 // sectionPicker makes the picker of the section named name, once for the page: at most one card panel
@@ -25,26 +21,15 @@ export interface SectionPicker {
 // first the control that takes the focus when it opens.
 export function sectionPicker(name: string, parts: string, first: string): SectionPicker {
   let isOpen = false;
-  let cardId = "";
-  let stopWatch: (() => void) | null = null;
-  const toggleInDom = (): HTMLElement | null =>
-    cardSection(name)?.querySelector<HTMLElement>(focusKeySelector(`${name}:toggle`)) ?? null;
+  const toggleInDom = (): HTMLElement | null => byFocusKey(`${name}:toggle`);
 
-  const finish = (): void => {
-    if (!isOpen) {
-      stopWatch?.();
-      stopWatch = null;
-    } else if (stopWatch === null) {
-      // Capture: the picker goes before the clicked control answers, so it still closes when that
-      // control rebuilds the card. The click that opened the picker is past this phase already.
-      stopWatch = listen(document, "click", onClick, true);
-    }
-  };
   // A click outside takes the picker out of the card and leaves the rest of the card as it is. A
   // rebuild here would replace the control under the click, and a tick or a press on it would be
   // lost (P2-FIX-53). The focus stays where the click put it; it goes to the toggle only when nothing
-  // has it.
+  // has it. Capture: the picker goes before the clicked control answers, so it still closes when that
+  // control rebuilds the card. The click that opens the picker is past this phase already.
   const onClick = (ev: Event): void => {
+    if (!isOpen) return;
     const target = ev.target;
     const section = cardSection(name);
     if (!(target instanceof Element) || section === null || section.contains(target)) return;
@@ -55,13 +40,10 @@ export function sectionPicker(name: string, parts: string, first: string): Secti
     const toggle = toggleInDom();
     toggle?.setAttribute("aria-expanded", "false");
     if (nothingFocused()) toggle?.focus({ preventScroll: true });
-    finish();
   };
-  // Closing the panel discards the picker and its click listener.
+  listen(document, "click", onClick, true);
   onPanelClose(() => {
     isOpen = false;
-    cardId = "";
-    finish();
   });
   const onKeyDown = (ev: KeyboardEvent): void => {
     if (ev.key !== "Escape") return;
@@ -73,10 +55,6 @@ export function sectionPicker(name: string, parts: string, first: string): Secti
 
   return {
     isOpen: () => isOpen,
-    start: (id) => {
-      if (cardId !== id) isOpen = false;
-      cardId = id;
-    },
     toggle: (label, className, onOpen) => {
       const click = (): void => {
         isOpen = !isOpen;
@@ -97,6 +75,5 @@ export function sectionPicker(name: string, parts: string, first: string): Secti
       return box;
     },
     onKeyDown,
-    finish,
   };
 }

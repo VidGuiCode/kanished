@@ -17,3 +17,21 @@ export class DeviceError extends Error {
     this.unsure = more.unsure;
   }
 }
+
+// orThrow does work, and throws a DeviceError with code when that fails.
+export function orThrow<T>(code: string, work: () => T): T {
+  try {
+    return work();
+  } catch {
+    throw new DeviceError(code);
+  }
+}
+
+// orElse is what read gives, or other when this browser's storage cannot be read.
+export function orElse<T>(other: T, read: () => T): T {
+  try {
+    return read();
+  } catch {
+    return other;
+  }
+}

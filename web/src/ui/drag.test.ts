@@ -303,7 +303,8 @@ describe("enableDrag on the phone layout (P2-FIX-19)", () => {
     vi.restoreAllMocks();
   });
 
-  // scrollable gives the board a working scrollLeft (jsdom keeps it at 0), clamped to [0, max].
+  // scrollable gives the board a working scrollLeft (jsdom keeps it at 0), clamped to [0, max]. What lies
+  // in it moves along.
   function scrollable(board: HTMLElement, max: number): () => number {
     let left = 0;
     Object.defineProperty(board, "scrollLeft", {
@@ -313,6 +314,10 @@ describe("enableDrag on the phone layout (P2-FIX-19)", () => {
         left = Math.max(0, Math.min(max, v));
       },
     });
+    for (const el of board.querySelectorAll("section, button.card")) {
+      const at = el.getBoundingClientRect();
+      el.getBoundingClientRect = () => new DOMRect(at.x - left, at.y, at.width, at.height);
+    }
     return () => left;
   }
 
@@ -362,6 +367,34 @@ describe("enableDrag on the phone layout (P2-FIX-19)", () => {
     board.dispatchEvent(pe("pointerup", 300, 130, "touch"));
     expect(onCardDrop).toHaveBeenCalledTimes(1);
     expect(onCardDrop.mock.calls[0]?.[1]).toBe("colC");
+  });
+
+  it("a drop between two columns shows the one that took the card, also when the board is built again (P4-FIX-01)", async () => {
+    const { board, colB, card1 } = buildBoard();
+    rect(board, { left: 0, right: 330, top: 0, bottom: 600 });
+    const scrollLeft = scrollable(board, 1000);
+    const realStyle = window.getComputedStyle.bind(window);
+    vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) =>
+      el === board ? ({ scrollSnapType: "x mandatory" } as CSSStyleDeclaration) : realStyle(el, pseudo),
+    );
+    const onCardDrop = vi.fn();
+    // The board draws its columns again when a drag ends. A column that is off the page has no place.
+    const onDragStateChange = (on: boolean): void => {
+      if (on) return;
+      const again = colB.sec.cloneNode(true) as HTMLElement;
+      rect(again, { left: 310 - scrollLeft(), right: 610 - scrollLeft(), top: 0, bottom: 600 });
+      colB.sec.replaceWith(again);
+      rect(colB.sec, { left: 0, right: 0, top: 0, bottom: 0 });
+    };
+    enableDrag(board, { canEdit: () => true, onCardDrop, onColumnDrop: vi.fn(), onDragStateChange });
+    card1.dispatchEvent(pe("pointerdown", 10, 120, "touch"));
+    await wait(350);
+    board.dispatchEvent(pe("pointermove", 300, 130, "touch"));
+    await advanceUntil(() => scrollLeft() >= 100, "scroll towards colB");
+    expect(scrollLeft()).toBeLessThan(310); // still on the way
+    board.dispatchEvent(pe("pointerup", 300, 130, "touch"));
+    expect(onCardDrop.mock.calls[0]?.[1]).toBe("colB");
+    expect(scrollLeft()).toBe(310); // colB starts where a column in view starts
   });
 
   it("a list that goes on under the window scrolls the page (P2-FIX-50)", async () => {

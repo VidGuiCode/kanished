@@ -2,6 +2,7 @@
 // trimming with ASCII-only case folding — never String.prototype.toLowerCase, which also folds
 // non-ASCII letters and would disagree with Go's LabelKey.
 import type { BoardState, LabelColor } from "./types";
+import { compareTexts } from "./json";
 import { trimAscii } from "./validate";
 
 // labelKey is the comparison key of a label name: ASCII-trimmed, then A–Z folded to a–z; every
@@ -22,15 +23,7 @@ export type SortedLabel = { labelId: string; name: string; color: LabelColor };
 // sortedLabels returns the room's labels sorted by labelKey, ties by labelId — the one order used
 // everywhere (the manager, the card picker).
 export function sortedLabels(state: BoardState): SortedLabel[] {
-  const out: SortedLabel[] = Object.entries(state.labels).map(([labelId, l]) => ({
-    labelId,
-    name: l.name,
-    color: l.color,
-  }));
-  out.sort((a, b) => {
-    const ka = labelKey(a.name);
-    const kb = labelKey(b.name);
-    return ka < kb ? -1 : ka > kb ? 1 : a.labelId < b.labelId ? -1 : a.labelId > b.labelId ? 1 : 0;
-  });
-  return out;
+  return Object.entries(state.labels)
+    .map(([labelId, { name, color }]) => ({ labelId, name, color }))
+    .sort((a, b) => compareTexts(labelKey(a.name), labelKey(b.name)) || compareTexts(a.labelId, b.labelId));
 }

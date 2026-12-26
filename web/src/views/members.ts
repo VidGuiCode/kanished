@@ -63,7 +63,6 @@ export function renderMembersPanel(session: RoomSession, o: { onClose: () => voi
       h("span", "member-name", name),
       h("span", "member-meta", online ? onlineMark() : null, online ? " · " : null, h("span", "member-kind", kind)),
     );
-  let stopPresence = (): void => {};
   const sp = renderSidePanel({
     name: "members",
     label: "People",
@@ -110,27 +109,21 @@ export function renderMembersPanel(session: RoomSession, o: { onClose: () => voi
       return [list, h("p", "hint", "Assign a card to “Any agent” (@ai) to let any AI agent pick it up.")];
     },
     onClose: () => {
-      stopPresence();
+      stopPresence?.();
       o.onClose();
     },
   });
   // Someone came or went: the marks follow. The frame keeps the focus and the scroll position.
-  let shown = onlineKey(o.presence);
-  if (o.presence !== undefined) {
-    const presence = o.presence;
-    stopPresence = presence.subscribe(() => {
-      const next = onlineKey(presence);
-      if (next === shown) return;
-      shown = next;
-      sp.refresh();
-    });
-  }
+  // One string names who is online, so the panel is built again only when that changed.
+  const online = (): string => (o.presence?.people() ?? []).map((p) => p.memberId).join(" ");
+  let shown = online();
+  const stopPresence = o.presence?.subscribe(() => {
+    const next = online();
+    if (next === shown) return;
+    shown = next;
+    sp.refresh();
+  });
   return sp.panel;
-}
-
-// onlineKey names who is online in one string, so the panel is built again only when that changed.
-function onlineKey(presence: Presence | undefined): string {
-  return presence === undefined ? "" : presence.people().map((p) => p.memberId).join(" ");
 }
 
 // changeName asks for the new name and sends member.renamed; on success the device record's

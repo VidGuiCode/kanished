@@ -3,13 +3,13 @@
 // yet, and what stays on this device. device/rooms.ts notes every change of a room here before it writes
 // the room, so a closed tab or a lost connection leaves the change for the next sync. The functions here that
 // change the store are called only inside inStorage (device/run.ts).
-import { parseMyBoards } from "../crypto/my-boards";
+import { checkMyBoards } from "../crypto/my-boards";
 import type { MyBoards } from "../crypto/my-boards";
 import { newId } from "../crypto/secrets";
 import { isObject, isStr, tryJson } from "../model/json";
 import { int, isBool, maybe, oneOf, shape, texts } from "../model/shape";
 import { EMPTY, missing, noteInto, ROLES } from "./code-rules";
-import { DeviceError } from "./errors";
+import { DeviceError, orThrow } from "./errors";
 import type { DeviceRoom } from "./rooms";
 
 export const CODE_KEY = "kanished.code.v1";
@@ -66,29 +66,11 @@ export function readCode(): CodeStore | null {
   return { ...x, v: 1, id, saved, only, list: parse(list), todo: parse(todo), ...(sending !== undefined && { sending: parse(sending) }) };
 }
 
-function parse(list: unknown): MyBoards {
-  try {
-    return parseMyBoards(new TextEncoder().encode(JSON.stringify(list)));
-  } catch {
-    throw new DeviceError("list_newer");
-  }
-}
+const parse = (list: unknown): MyBoards => orThrow("list_newer", () => checkMyBoards(list));
 
-function readRaw(): string | null {
-  try {
-    return localStorage.getItem(CODE_KEY);
-  } catch {
-    throw new DeviceError("code_storage");
-  }
-}
+const readRaw = (): string | null => orThrow("code_storage", () => localStorage.getItem(CODE_KEY));
 
-function write(store: CodeStore): void {
-  try {
-    localStorage.setItem(CODE_KEY, JSON.stringify(store));
-  } catch {
-    throw new DeviceError("code_storage");
-  }
-}
+const write = (store: CodeStore): void => orThrow("code_storage", () => localStorage.setItem(CODE_KEY, JSON.stringify(store)));
 
 // changeCode reads what is stored now, applies change and writes it back. When nothing is stored, change gets a
 // store without a code. Only inside inStorage no other tab writes in between.
@@ -100,11 +82,7 @@ export function changeCode(change: (store: CodeStore) => void): void {
 
 // forgetCode removes the code and everything that belongs to it from this browser. The rooms stay.
 export function forgetCode(): void {
-  try {
-    localStorage.removeItem(CODE_KEY);
-  } catch {
-    throw new DeviceError("code_storage");
-  }
+  orThrow("code_storage", () => localStorage.removeItem(CODE_KEY));
 }
 
 // CodeUse says how this browser uses a code. "pending": the first one is not confirmed by the server.

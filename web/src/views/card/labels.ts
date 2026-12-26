@@ -15,7 +15,6 @@ const picker = sectionPicker("labels", ".label-picker, .label-picker-empty, .lab
 
 // renderLabelsSection renders the card's labels and the picker.
 export function renderLabelsSection(ctx: CardSectionContext): HTMLElement {
-  picker.start(ctx.cardId);
   const body: Node[] = [];
   let action: HTMLElement | null = null;
 
@@ -51,7 +50,5 @@ export function renderLabelsSection(ctx: CardSectionContext): HTMLElement {
   if (ctx.card.labels.length === 0) body.push(h("p", "hint", "No labels."));
   body.push(chips);
 
-  const section = withAction(renderSection("Labels", ...body), action);
-  picker.finish();
-  return section;
+  return withAction(renderSection("Labels", ...body), action);
 }

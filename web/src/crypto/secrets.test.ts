@@ -66,21 +66,13 @@ describe("secrets", () => {
 
   it("deriveLinkSecret throws on bad inputs without leaking the owner bytes", async () => {
     const owner = newSecret();
-    await expect(deriveLinkSecret(new Uint8Array(31), "edit", 1)).rejects.toThrowError(
-      "owner secret must be 32 bytes",
-    );
+    await expect(deriveLinkSecret(new Uint8Array(31), "edit", 1)).rejects.toThrow("bad link input");
     await expect(
       deriveLinkSecret(owner, "owner" as "edit", 1),
-    ).rejects.toThrowError("unknown link role");
-    await expect(deriveLinkSecret(owner, "edit", 0)).rejects.toThrowError(
-      "link version must be an integer in 1..1000000",
-    );
-    await expect(deriveLinkSecret(owner, "edit", 1_000_001)).rejects.toThrowError(
-      "link version must be an integer in 1..1000000",
-    );
-    await expect(deriveLinkSecret(owner, "edit", 1.5)).rejects.toThrowError(
-      "link version must be an integer in 1..1000000",
-    );
+    ).rejects.toThrow("bad link input");
+    await expect(deriveLinkSecret(owner, "edit", 0)).rejects.toThrow("bad link input");
+    await expect(deriveLinkSecret(owner, "edit", 1_000_001)).rejects.toThrow("bad link input");
+    await expect(deriveLinkSecret(owner, "edit", 1.5)).rejects.toThrow("bad link input");
     // The error text never contains the owner secret (base64url or hex form).
     const { b64u } = await import("./b64u");
     try {

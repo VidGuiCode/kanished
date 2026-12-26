@@ -106,6 +106,17 @@ describe("device/rooms", () => {
     expect(getRoom(ROOM_B)).not.toBeNull();
   });
 
+  it("a damaged list that holds a room twice: save keeps one, remove keeps none (P4-FIX-01)", async () => {
+    const other = room({ roomId: ROOM_B, link: linkOf(ROOM_B) });
+    const twice = JSON.stringify([other, room({ name: "One" }), room({ name: "Two" })]);
+    localStorage.setItem("kanished.rooms.v1", twice);
+    expect(await saveRoom(room({ name: "New" }))).toBe(true);
+    expect(listRooms().map((r) => r.name).sort()).toEqual(["Alpha", "New"]);
+    localStorage.setItem("kanished.rooms.v1", twice);
+    expect(await removeRoom(ROOM_A)).toBe(true);
+    expect(listRooms().map((r) => r.roomId)).toEqual([ROOM_B]);
+  });
+
   it("invalid JSON reads as []; non-array reads as []", () => {
     localStorage.setItem("kanished.rooms.v1", "{not json");
     expect(listRooms()).toEqual([]);

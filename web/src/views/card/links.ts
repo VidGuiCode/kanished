@@ -2,7 +2,6 @@
 // (http and https only, PROTOCOL.md §4.3 "Link URL rule"), each with its host in muted text;
 // editable sessions add and delete links. Read-only sessions see the anchors without controls.
 import { h, textButton } from "../../ui/dom";
-import type { Attrs } from "../../ui/dom";
 import { fieldError } from "../../ui/field-error";
 import { isLinkUrl, linkHost } from "../../model/links";
 import { codePoints, trimAscii } from "../../model/validate";
@@ -11,40 +10,28 @@ import type { CardLink } from "../../model/types";
 import { newId } from "../../crypto/secrets";
 import type { CardSectionContext } from "./context";
 import { renderSection } from "./context";
-import { sectionSender } from "./send";
+import { draftField, sectionSender } from "./send";
 import { onEnter, onEscape } from "../../ui/keys";
 import { focusAfterRender, onPanelClose, rerenderPanel } from "./panel-host";
-import { clearDraft, getDraft, setDraft } from "./drafts";
+import { clearDraft, getDraft } from "./drafts";
 
-// The panel is the only place links are edited and there is at most one panel (card-panel.ts), so
-// the section keeps the add form's own error message (P2-FIX-21: it must outlive a re-render) and
-// the last refusal message here. Both are reset when another card's section renders or the panel
-// closes. What was typed into the two fields is a draft of the card in card/drafts.ts and
-// outlives the panel (P2-FIX-31).
-const formError = { message: "" };
-let stateCardId = "";
+// The refusal messages and the typed text live in send.ts and drafts.ts.
 const changes = sectionSender();
 // The add form stands behind an "Add link" button (P2-FIX-50): most cards have no links, and two
-// empty fields made every card longer. A card with a kept draft opens with the form.
-let formOpen = false;
+// empty fields made every card longer. A card with a kept draft opens with the form (null: not
+// decided yet).
+let formOpen: boolean | null = null;
 
 const URL_FIELD = "link-url";
 const TITLE_FIELD = "link-title";
 
-// Closing the panel drops the messages (P2-FIX-04a); the typed text stays as a draft.
 onPanelClose(() => {
-  formError.message = "";
-  stateCardId = "";
+  formOpen = null;
 });
 
 // renderLinksSection renders the card's links and, on editable sessions, the add form.
 export function renderLinksSection(ctx: CardSectionContext): HTMLElement {
-  if (stateCardId !== ctx.cardId) {
-    stateCardId = ctx.cardId;
-    changes.reset();
-    formError.message = "";
-    formOpen = hasDraft(ctx);
-  }
+  formOpen ??= [URL_FIELD, TITLE_FIELD].some((field) => getDraft(ctx.session, ctx.cardId, field) !== undefined);
   const body: Node[] = [];
 
   if (ctx.card.links.length === 0) {
@@ -58,10 +45,6 @@ export function renderLinksSection(ctx: CardSectionContext): HTMLElement {
   if (ctx.editable) body.push(formOpen ? renderAddForm(ctx) : renderOpenButton(ctx));
 
   return renderSection("Links", ...body, changes.errorLine());
-}
-
-function hasDraft(ctx: CardSectionContext): boolean {
-  return [URL_FIELD, TITLE_FIELD].some((field) => (getDraft(ctx.session, ctx.cardId, field) ?? "") !== "");
 }
 
 // renderOpenButton is the button that shows the add form and puts the cursor into it.
@@ -91,7 +74,7 @@ function renderLink(ctx: CardSectionContext, l: CardLink): HTMLElement {
   if (l.title !== "") li.append(h("span", "link-host", linkHost(l.url)));
   if (ctx.editable) {
     const del = textButton("Delete", "link-delete remove-button", () => {
-      void changes.send(ctx, T_LINK_DELETED, { cardId: ctx.cardId, linkId: l.linkId });
+      void changes.send(ctx, T_LINK_DELETED, { linkId: l.linkId });
     }, `links:delete:${l.linkId}`, `Delete link ${l.title !== "" ? l.title : linkHost(l.url)}`);
     li.append(del);
   }
@@ -102,14 +85,7 @@ function renderLink(ctx: CardSectionContext, l: CardLink): HTMLElement {
 // message and send nothing; on success both fields clear and the URL field keeps the focus.
 function renderAddForm(ctx: CardSectionContext): HTMLElement {
   const form = h("div", "link-form panel-form");
-  // draftInput is a field that keeps what is typed as a draft of the card.
-  const draftInput = (field: string, attrs: Attrs): HTMLInputElement => {
-    const input = h("input", attrs);
-    input.value = getDraft(ctx.session, ctx.cardId, field) ?? "";
-    input.addEventListener("input", () => setDraft(ctx.session, ctx.cardId, field, input.value));
-    return input;
-  };
-  const url = draftInput(URL_FIELD, {
+  const url = draftField(ctx, URL_FIELD, "input", {
     type: "url",
     inputmode: "url",
     class: "link-url-input",
@@ -117,7 +93,7 @@ function renderAddForm(ctx: CardSectionContext): HTMLElement {
     placeholder: "https://example.com",
     "data-focus-key": "links:url",
   });
-  const title = draftInput(TITLE_FIELD, {
+  const title = draftField(ctx, TITLE_FIELD, "input", {
     type: "text",
     class: "link-title-input",
     "aria-label": "Title (optional)",
@@ -125,20 +101,17 @@ function renderAddForm(ctx: CardSectionContext): HTMLElement {
     "data-focus-key": "links:title",
   });
   // Built from the kept message on every render; typing in either field clears it.
-  const err = fieldError(formError, url, title);
-  const aboutUrl = (): boolean => formError.message !== "" && !formError.message.includes("for the title");
+  const err = fieldError(changes.form, url, title);
+  const aboutUrl = (): boolean => changes.form.message !== "" && !changes.form.message.includes("for the title");
 
-  const add = textButton("Add link", "link-add-button", () => submit());
   const submit = (): void => {
     if (add.disabled) return;
-    const u = url.value;
-    const t = title.value;
-    const address = trimAscii(u);
-    const name = trimAscii(t);
+    const address = trimAscii(url.value);
+    const name = trimAscii(title.value);
     const refusal =
       address === "" ? "Enter a link."
       : codePoints(address) > MAX_LINK_URL ? "This link is too long."
-      : !isLinkUrl(u) ? "Links must start with http:// or https://."
+      : !isLinkUrl(url.value) ? "Links must start with http:// or https://."
       : codePoints(name) > MAX_LINK_TITLE ? "Use at most 200 characters for the title."
       : "";
     err.show(refusal);
@@ -148,27 +121,11 @@ function renderAddForm(ctx: CardSectionContext): HTMLElement {
       field.focus();
       return;
     }
-    add.disabled = true;
-    url.value = "";
-    title.value = "";
-    clearDraft(ctx.session, ctx.cardId, URL_FIELD);
-    clearDraft(ctx.session, ctx.cardId, TITLE_FIELD);
-    void changes.send(ctx, T_LINK_ADDED, { cardId: ctx.cardId, linkId: newId(8), url: address, title: name }, () => {
-      // A refused save gives both drafts back to the form (P2-FIX-04a).
+    void changes.sendForm(ctx, add, { [URL_FIELD]: url, [TITLE_FIELD]: title }, T_LINK_ADDED, { linkId: newId(8), url: address, title: name }, () => {
       formOpen = true;
-      if (getDraft(ctx.session, ctx.cardId, URL_FIELD) === undefined &&
-          getDraft(ctx.session, ctx.cardId, TITLE_FIELD) === undefined) {
-        setDraft(ctx.session, ctx.cardId, URL_FIELD, u);
-        setDraft(ctx.session, ctx.cardId, TITLE_FIELD, t);
-      }
-    }).then((ok) => {
-      add.disabled = false;
-      if (!ok) return; // send kept a refusal message for the section
-      // Success: the fields are cleared and the URL field keeps the focus.
-      const again = document.querySelector<HTMLInputElement>(".card-panel .link-url-input");
-      again?.focus();
     });
   };
+  const add = textButton("Add link", "link-add-button", submit);
   onEnter(url, submit);
   onEnter(title, submit);
 
@@ -176,7 +133,7 @@ function renderAddForm(ctx: CardSectionContext): HTMLElement {
   // the panel (P2-FIX-31). Cancel gives it up.
   const leave = (): void => {
     formOpen = false;
-    formError.message = "";
+    changes.form.message = "";
     focusAfterRender("links:open");
     rerenderPanel();
   };

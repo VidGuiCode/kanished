@@ -31,14 +31,14 @@ import type { MyAi } from "../crypto/my-boards";
 import { ListFullError } from "../crypto/record";
 import { hashSecret, newId, newKey, newSecret } from "../crypto/secrets";
 import { encryptPayload } from "../model/codec";
-import { wellFormed } from "../model/json";
+import { encodeUtf8, wellFormed } from "../model/json";
 import { MAX_MEMBER_NAME, MAX_ROOM_NAME, T_MEMBER_JOINED } from "../model/types";
 import { codePoints, cut } from "../model/validate";
-import { changeAiStore, changeApps, dropStep, nextAt, readAiStore, saveStep, stepsForList, takeSecret } from "./ai-store";
+import { changeAiStore, changeApps, dropStep, isOn, nextAt, readAiStore, saveStep, stepsForList, takeSecret } from "./ai-store";
 import type { AiStep, AiStore, KnownBoard } from "./ai-store";
 import { changeCode, noteChange, readCode, staysHere, useOf } from "./code";
 import { hasApp, syncList } from "./code-sync";
-import { DeviceError } from "./errors";
+import { DeviceError, orElse } from "./errors";
 import { getRoom } from "./rooms";
 import type { DeviceRoom } from "./rooms";
 import { Again, codeOf, failure, inStorage, isConflict, isOffline, oneAtATime, quietly, refused, retry } from "./run";
@@ -115,7 +115,7 @@ export interface AiAppState {
 export function listAiApps(): { ok: true; apps: AiApp[] } | AiFailure {
   try {
     const { ai, steps } = readAiStore();
-    const active = ai.filter((a) => a.off !== true).sort((a, b) => b.at - a.at || (a.c < b.c ? -1 : 1));
+    const active = ai.filter(isOn).sort((a, b) => b.at - a.at || (a.c < b.c ? -1 : 1));
     const ending = new Set(steps.filter((s) => s.do === "disconnect").map((s) => s.c));
     return { ok: true, apps: active.map((a) => ({ id: a.c, name: a.n, address: a.u, connectedAt: a.at, ending: ending.has(a.c) })) };
   } catch (err) {
@@ -136,23 +136,19 @@ export function mayEnd(roomId: string): boolean {
 
 // appsOn returns the names of the connected AI apps that have a board, as far as this browser knows.
 export function appsOn(roomId: string): string[] {
-  const names: string[] = [];
-  void quietly(() => {
+  return orElse([], () => {
     const { ai, known } = readAiStore();
-    for (const a of ai) if (a.off !== true && known[a.c]?.some((b) => b.r === roomId)) names.push(a.n || DEFAULT_NAME);
+    return ai.filter((a) => isOn(a) && known[a.c]?.some((b) => b.r === roomId)).map((a) => a.n || DEFAULT_NAME);
   });
-  return names;
 }
 
 // appTokens returns the ids of the tokens that the connected AI apps have on their boards, as far as this browser
 // knows.
 export function appTokens(): Set<string> {
-  const ids = new Set<string>();
-  void quietly(() => {
+  return orElse(new Set(), () => {
     const { ai, known } = readAiStore();
-    for (const a of ai) if (a.off !== true) for (const b of known[a.c] ?? []) ids.add(b.t);
+    return new Set(ai.filter(isOn).flatMap((a) => (known[a.c] ?? []).map((b) => b.t)));
   });
-  return ids;
 }
 
 // freeName is a name that no other app has: “Claude”, then “Claude 2”.
@@ -247,7 +243,7 @@ export function connectAiApp(
     const x = newSecret();
     const step: StepOf<"connect"> = { id: newId(8), do: "connect", c, at: Date.now(), x: b64u(x) };
     await changeApps((store) => {
-      if (store.ai.filter((a) => a.off !== true).length >= MAX_AI) throw new DeviceError("ai_full");
+      if (store.ai.filter(isOn).length >= MAX_AI) throw new DeviceError("ai_full");
       store.steps.push(step);
     });
     const made: StepOf<"token">[] = [];
@@ -457,11 +453,7 @@ export function disconnectAiApp(id: string, api = new ApiClient(), remove = fals
 // hasAiSteps reports whether an operation left something undone, or is still at work: after
 // finishAiSteps the apps have to be read again.
 export function hasAiSteps(): boolean {
-  try {
-    return readAiStore().steps.length > 0;
-  } catch {
-    return false;
-  }
+  return orElse(false, () => readAiStore().steps.length > 0);
 }
 
 // finishAiSteps finishes or takes back what an earlier visit left undone: a closed tab, or a server
@@ -503,9 +495,7 @@ export async function finishForList(api: ApiClient): Promise<boolean> {
     return stepsForList(s.only).filter((x) => x.do === "disconnect" || s.next === undefined);
   };
   let changed = false;
-  let idle = true; // nothing to do, or it cannot be read
-  void quietly(() => (idle = open().length === 0));
-  if (idle) return false;
+  if (orElse(0, () => open().length) === 0) return false;
   await run(async () => {
     changed = await finishSteps(api, open());
     return {};
@@ -527,7 +517,7 @@ type Opened = Found & { list: AiList; listKey: CryptoKey; raw: Uint8Array }; // 
 
 // connection returns the stored entry of a connected AI app.
 function connection(id: string): MyAi {
-  const entry = readAiStore().ai.find((a) => a.c === id && a.off !== true);
+  const entry = readAiStore().ai.find((a) => a.c === id && isOn(a));
   if (entry === undefined) throw new DeviceError("ai_gone");
   return entry;
 }
@@ -598,7 +588,7 @@ export async function openToApps(api: ApiClient, ai: readonly MyAi[], here: read
     }
     for (const b of boards) if (!here.includes(b.r) || !isOver(await checkBoard(api, b))) rooms.add(b.r);
   };
-  await Promise.all(ai.filter((a) => a.off !== true).map(look));
+  await Promise.all(ai.filter(isOn).map(look));
   return { rooms, read };
 }
 
@@ -754,7 +744,7 @@ async function openBoard(
   const key = await importKey(link.key);
   const secret = newSecret();
   const name = cut(appName, MAX_MEMBER_NAME) || DEFAULT_NAME;
-  const nameBlob = await seal(key, roomId, "token-name", new TextEncoder().encode(JSON.stringify({ name })));
+  const nameBlob = await seal(key, roomId, "token-name", encodeUtf8(JSON.stringify({ name })));
   const secretHash = await hashSecret(secret);
   const n = cut(room.name, MAX_ROOM_NAME);
   const step: StepOf<"token"> = { id: newId(8), do: "token", c, at: Date.now(), r: roomId, n, t: "", b: nameBlob };
@@ -862,7 +852,7 @@ async function finishStep(api: ApiClient, step: AiStep): Promise<boolean> {
 // answer got lost, or the tab closed when everything was done. It throws when nobody can say, also when
 // the server does not know this browser's secret: the app may work on.
 async function hasToken(api: ApiClient, step: StepOf<"token">): Promise<boolean> {
-  const entry = readAiStore().ai.find((a) => a.c === step.c && a.off !== true);
+  const entry = readAiStore().ai.find((a) => a.c === step.c && isOn(a));
   // Its id was never known, or this browser never finished the connection or ended it: no list has it.
   if (step.t === "" || entry === undefined) return false;
   const { list } = await openForChange(api, step.c);

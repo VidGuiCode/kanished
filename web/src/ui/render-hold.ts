@@ -40,8 +40,7 @@ export function renderHold(container: HTMLElement, render: () => void, o: { pres
   const reasons = new Set<string>();
   let missed = false;
   let destroyed = false;
-  let imeTimer: ReturnType<typeof setTimeout> | undefined;
-  let pressTimer: ReturnType<typeof setTimeout> | undefined;
+  const timers: Record<string, ReturnType<typeof setTimeout>> = {};
   let pressed: EventTarget | null = null;
   let pressId: number | undefined;
 
@@ -55,33 +54,25 @@ export function renderHold(container: HTMLElement, render: () => void, o: { pres
     flush();
   };
 
-  const onCompositionStart = (): void => {
-    clearTimeout(imeTimer);
-    reasons.add(IME);
+  const begin = (reason: string): void => {
+    clearTimeout(timers[reason]);
+    reasons.add(reason);
   };
-  // One task later: some browsers send the last "input" event after the end of the composition,
-  // and the view reads the field's text from that event.
-  const onCompositionEnd = (): void => {
-    clearTimeout(imeTimer);
-    imeTimer = setTimeout(() => release(IME), 0);
-  };
-  // A field that loses the focus has no conversion left, whether the browser said so or not.
-  const onFocusOut = (): void => {
-    if (reasons.has(IME)) onCompositionEnd();
+  // One task later: some browsers send the last "input" event after the end of a composition, and the
+  // view reads the field's text from that event; the click of a release comes after it too.
+  const end = (reason: string): void => {
+    if (!reasons.has(reason)) return;
+    clearTimeout(timers[reason]);
+    timers[reason] = setTimeout(() => release(reason), 0);
   };
 
   const onPointerDown = (ev: PointerEvent): void => {
     if (ev.button !== 0) return;
-    clearTimeout(pressTimer);
     pressed = ev.target;
     pressId = ev.pointerId;
-    reasons.add(PRESS);
+    begin(PRESS);
   };
-  const onPointerEnd = (): void => {
-    if (!reasons.has(PRESS)) return;
-    clearTimeout(pressTimer);
-    pressTimer = setTimeout(() => release(PRESS), 0); // after the click of this release
-  };
+  const onPointerEnd = (): void => end(PRESS);
   // Only the pressed control counts: a press on a button takes the focus out of the field that had
   // it, and that field sends its "change" and "focusout" while the button is still down.
   const onPressedEvent = (ev: Event): void => {
@@ -91,7 +82,7 @@ export function renderHold(container: HTMLElement, render: () => void, o: { pres
     if (!isListOpen(pressed)) onPointerEnd();
   };
   const onPointerMove = (e: PointerEvent): void => {
-    if (reasons.has(PRESS) && e.pointerId === pressId && e.buttons === 0 && !isListOpen(pressed)) onPointerEnd();
+    if (e.pointerId === pressId && e.buttons === 0 && !isListOpen(pressed)) onPointerEnd();
   };
   // The click's own handlers render at once and look for the new elements; only the render that
   // waited runs after them.
@@ -100,9 +91,9 @@ export function renderHold(container: HTMLElement, render: () => void, o: { pres
   };
 
   const stops = [
-    listen(container, "compositionstart", onCompositionStart),
-    listen(container, "compositionend", onCompositionEnd),
-    listen(container, "focusout", onFocusOut),
+    listen(container, "compositionstart", () => begin(IME)),
+    // A field that loses the focus has no conversion left, whether the browser said so or not.
+    listen(container, "compositionend focusout", () => end(IME)),
   ];
   if (o.press === true) {
     stops.push(
@@ -130,8 +121,7 @@ export function renderHold(container: HTMLElement, render: () => void, o: { pres
     release,
     destroy(): void {
       destroyed = true;
-      clearTimeout(imeTimer);
-      clearTimeout(pressTimer);
+      for (const timer of Object.values(timers)) clearTimeout(timer);
       for (const stop of stops) stop();
     },
   };

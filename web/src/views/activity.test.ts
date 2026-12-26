@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderActivityPanel } from "./activity";
 import { renderBoard } from "./board";
-import { makeCard, makeFakeSession, makeState } from "../testutil/fakes";
+import { makeCard, makeFakeSession, makeState, memoryAddress } from "../testutil/fakes";
 import type { BoardState, AuditEntry } from "../model/types";
 
 function stateWithAudit(n: number): BoardState {
@@ -41,7 +41,7 @@ describe("Activity in the Room menu is owner-only", () => {
     for (const role of ["owner", "edit", "view"] as const) {
       const root = document.createElement("div");
       document.body.append(root);
-      const cleanup = renderBoard(root, makeFakeSession(makeState(), role));
+      const cleanup = renderBoard(root, makeFakeSession(makeState(), role), { address: memoryAddress() });
       // The header's own Activity button became an item of the Room menu (P2-FIX-39).
       (root.querySelector(".room-menu-button") as HTMLElement).click();
       expect(document.querySelector(".menu .menu-people"), role).not.toBeNull(); // the menu is open

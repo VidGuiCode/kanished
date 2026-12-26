@@ -112,7 +112,7 @@ test.describe("the card drawer (P2-FIX-40)", () => {
       await expectOnTop(panel.locator(".card-panel-delete"));
       await expect(panel.locator(".card-panel-move"), to).toBeInViewport();
     }
-    expect(await footer.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(await tokenColour(page, "--glass-solid"));
+    expect(await footer.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(await tokenColour(page, "--glass"));
     // A field that takes the focus by keyboard is not left under the row.
     await panel.evaluate((el) => el.scrollTo(0, 0));
     await panel.locator(".comment-add-input").focus();

@@ -94,11 +94,7 @@ describe("showToast", () => {
     expect(politeText()).toBe("");
   });
 
-  it("the returned function and closeToast both remove it; closing twice is harmless", () => {
-    const close = showToast({ text: "One" });
-    close();
-    close();
-    expect(document.querySelector(".toast")).toBeNull();
+  it("closeToast removes it; closing twice is harmless", () => {
     showToast({ text: "Two" });
     closeToast("One"); // only a toast that says this
     expect(document.querySelector(".toast")?.textContent).toBe("Two");

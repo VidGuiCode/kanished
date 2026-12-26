@@ -8,11 +8,11 @@ import { h, textButton } from "../ui/dom";
 import { openDialog } from "../ui/dialog";
 import { announce } from "../ui/announce";
 import { fieldError } from "../ui/field-error";
-import { focusKeySelector } from "../ui/focus-keep";
+import { byFocusKey } from "../ui/focus-keep";
 import { isPhoneLayout } from "../ui/media";
 import { topPanel } from "../ui/panels";
-import { showToast } from "../ui/toast";
-import { confirmColumnLimit, saysOtherColumn } from "./column-limit";
+import { showRefusal, showToast } from "../ui/toast";
+import { mayMove } from "./column-limit";
 import { quotedCardTitle } from "../model/activity";
 import { positionOf } from "../model/moves";
 import { columnOf, getOwn } from "../model/records";
@@ -110,7 +110,7 @@ export function openMoveDialog(session: RoomSession, cardId: string): Promise<vo
       dialog.close(); // before any confirm dialog, which needs the dialog slot
       void (async () => {
         if (from === null) {
-          showToast({ text: "This card is no longer on the board.", alert: true });
+          showRefusal("This card is no longer on the board.");
           return;
         }
         if (from.columnId === columnId && afterOf(columnId, position) === currentAfter()) {
@@ -118,21 +118,15 @@ export function openMoveDialog(session: RoomSession, cardId: string): Promise<vo
           return;
         }
         // FR-BOARD-08: going over the target column's limit needs the user's confirm first.
-        if (!(await confirmColumnLimit(session.state, columnId, cardId))) {
-          announce("Move cancelled.");
-          return;
-        }
-        if (saysOtherColumn(session, columnId, title)) {
-          return;
-        }
+        if (!(await mayMove(session, cardId, columnId, title))) return;
         const after = afterOf(columnId, position); // again: the question can have been open for long
         if (after === undefined) {
-          showToast({ text: `${goneText(session, position)} The card was not moved.`, alert: true });
+          showRefusal(`${goneText(session, position)} The card was not moved.`);
           return;
         }
         const res = await session.send(T_CARD_MOVED, { cardId, columnId, after });
         if (res.ok) sayMoved(session, cardId, columnId, from.columnId !== columnId);
-        else showToast({ text: res.message, alert: true });
+        else showRefusal(res.message);
       })().then(resolve);
     });
     const cancel = textButton("Cancel", "dialog-cancel", () => {
@@ -188,7 +182,7 @@ export function sayMoved(session: RoomSession, cardId: string, columnId: string,
               );
               tab?.click();
               // The button that had the focus is gone with the toast.
-              const tile = document.querySelector<HTMLElement>(focusKeySelector(`card:${cardId}`));
+              const tile = byFocusKey(`card:${cardId}`);
               if (tile !== null) revealInList(tile);
               (tile ?? tab)?.focus({ preventScroll: true });
             },

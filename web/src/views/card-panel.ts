@@ -20,8 +20,9 @@ import { confirmDialog } from "../ui/dialog";
 import { h, clear, textButton } from "../ui/dom";
 import { openDrawer } from "../ui/drawer";
 import { renderIcon } from "../ui/icon";
+import type { IconName } from "../ui/icon";
 import { isTopPanel } from "../ui/panels";
-import { captureFocus, captureScroll, focusKeySelector, isRebuilding, nothingFocused, rebuilding, refocus, restoreFocus } from "../ui/focus-keep";
+import { byFocusKey, captureFocus, captureScroll, isRebuilding, nothingFocused, rebuilding, refocus, restoreFocus } from "../ui/focus-keep";
 import { onEnter, onEscape } from "../ui/keys";
 import { renderHold } from "../ui/render-hold";
 import { renderOfflineBanner } from "../ui/states";
@@ -60,13 +61,7 @@ export type CardPanelOpts = {
 
 // current keeps the open panel's options too: a card opened from inside the panel (a blocker, a
 // blocked card) must behave like the panel it came from (P2-FIX-06).
-let current: { panel: HTMLElement; unsub: () => void; close: () => void; opts: CardPanelOpts } | null = null;
-
-function columnTitle(session: RoomSession, cardId: string): string {
-  const card = session.state.cards[cardId];
-  const col = columnOf(session.state, card?.columnId);
-  return col?.title ?? "";
-}
+let current: { close: () => void; opts: CardPanelOpts } | null = null;
 
 // openCardPanel opens the panel for cardId. One panel at a time; opening another replaces it.
 export function openCardPanel(session: RoomSession, cardId: string, opts: CardPanelOpts): void {
@@ -143,7 +138,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
     closeDrawer();
     document.body.classList.remove("sheet-open");
     stopKeys();
-    if (current?.panel === panel) current = null;
+    current = null;
     const target = typeof opts.returnFocus === "function" ? opts.returnFocus() : opts.returnFocus;
     // The tile may have been rebuilt away; then the board itself takes the focus back.
     if (!refocus(target, null)) document.querySelector<HTMLElement>("main.board")?.focus();
@@ -155,42 +150,36 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
   const closeDrawer = openDrawer(panel, close);
   // Escape closes the panel — in the bubble phase, so a section (an open edit, the assignee
   // picker) or a dialog can handle Escape itself with preventDefault first.
-  const onKeyDown = (ke: KeyboardEvent) => {
-    if (ke.key !== "Escape") return;
-    if (ke.defaultPrevented) return; // handled by a section or a dialog
-    // A panel opened after this one is on top and answers Escape itself (P2-FIX-05).
-    if (!isTopPanel(panel)) return;
+  const stopKeys = listen(document, "keydown", (ke: KeyboardEvent) => {
+    // Handled by a section or a dialog, or a panel that was opened after this one is on top and
+    // answers Escape itself (P2-FIX-05).
+    if (ke.key !== "Escape" || ke.defaultPrevented || !isTopPanel(panel)) return;
     ke.preventDefault();
     close();
-  };
-  const stopKeys = listen(document, "keydown", onKeyDown);
+  });
 
   let sendErrorCode: string | null = null;
   let parked: ReturnType<typeof captureFocus> = null;
   // save sends one event; false means the session refused it locally (offline, ignored, bad
   // request, no member) and the caller keeps the text in the editor.
-  const save = async (type: string, data: Record<string, unknown>, eventId?: string): Promise<boolean> => {
+  const save = async (type: string, data: Record<string, unknown>, eventId = newId(16)): Promise<boolean> => {
     sendErrorCode = null;
-    const res = await session.send(type, data, eventId ?? newId(16));
-    if (!res.ok) {
-      sendErrorCode = res.code;
-      // Spoken once, here: the line below is plain text, because every render builds it again and
-      // a rebuilt role="alert" is read again (P2-FIX-27).
-      announceAlert(messageFor(res.code));
-      render();
-      return false;
-    }
-    return true;
+    const res = await session.send(type, data, eventId);
+    if (res.ok) return true;
+    sendErrorCode = res.code;
+    // Spoken once, here: the line below is plain text, because every render builds it again and
+    // a rebuilt role="alert" is read again (P2-FIX-27).
+    announceAlert(messageFor(res.code));
+    render();
+    return false;
   };
 
   // renderWhere says where the card is. Who may edit gets a button that moves the card to another
   // column (P2-FIX-50). An archived card is in no column: the line says where it was (P2-FIX-35).
   const renderWhere = (card: Card, editable: boolean): HTMLElement => {
-    const column = columnTitle(session, cardId);
-    if (card.archived) {
-      return h("p", "card-panel-column", column !== "" ? `Was in ${column}` : "Was in a deleted column");
-    }
-    if (!editable) return h("p", "card-panel-column", `In ${column}`);
+    const column = columnOf(session.state, card.columnId)?.title ?? "";
+    const where = !card.archived ? `In ${column}` : column !== "" ? `Was in ${column}` : "Was in a deleted column";
+    if (card.archived || !editable) return h("p", "card-panel-column", where);
     const button = h(
       "button",
       {
@@ -200,7 +189,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
         title: "Move to another column",
         "data-focus-key": "panel:column",
       },
-      h("span", "card-panel-column-name", `In ${column}`),
+      h("span", "card-panel-column-name", where),
       renderIcon("chevron-down"),
     );
     button.addEventListener("click", () => {
@@ -242,22 +231,15 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
     // title and every other control, so nobody edits it as if it were on the board. The panel
     // stays open after a restore.
     if (card.archived) {
-      const banner = h("div", "archived-banner", h("p", {}, "This card is archived."));
-      if (editable) {
-        const restore = textButton("Restore", "archived-banner-restore secondary-button", () => {
-          void (async () => {
-            // The target column may be full — confirm first, like every restore (P2-13).
-            if (!(await confirmRestore(session, card.columnId))) return;
-            // The banner and its button go with the restore: Close takes the focus. A refused
-            // restore leaves the button, and the focus on it.
-            focusAfterRender("panel:close");
-            const ok = await save(T_CARD_RESTORED, { cardId });
-            if (!ok) panel.querySelector<HTMLElement>(focusKeySelector("panel:restore"))?.focus();
-          })();
-        }, "panel:restore");
-        banner.append(restore);
-      }
-      panel.append(banner);
+      const restore = editable && textButton("Restore", "archived-banner-restore secondary-button", async () => {
+        // The target column may be full — confirm first, like every restore (P2-13).
+        if (!(await confirmRestore(session, card.columnId))) return;
+        // The banner and its button go with the restore: Close takes the focus. A refused
+        // restore leaves the button, and the focus on it.
+        focusAfterRender("panel:close");
+        if (!(await save(T_CARD_RESTORED, { cardId }))) refocus(null, "panel:restore");
+      }, "panel:restore");
+      panel.append(h("div", "archived-banner", h("p", {}, "This card is archived."), restore));
     }
 
     const closeBtn = textButton("×", "card-panel-close icon-button", close, "panel:close", "Close");
@@ -299,13 +281,12 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
         });
       }
     } else {
-      const title = h("h2", { id: titleId, class: "card-panel-title" }, card.title);
+      const title = h("h2", { id: titleId, class: editable ? "card-panel-title is-editable" : "card-panel-title" }, card.title);
       heading.append(title);
       if (editable) {
         // A click on the title starts the edit too (P2-FIX-35). The title is no button: the
         // "Edit title" button next to it is the way for the keyboard and a screen reader. A click
         // that ends a text selection is not a wish to edit.
-        title.classList.add("is-editable");
         title.addEventListener("click", () => {
           if ((window.getSelection()?.toString() ?? "") === "") startEdit("title");
         });
@@ -351,21 +332,11 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
       onEscape(editor, () => leave(false));
       panel.append(editor);
       if (focusEditor) queueMicrotask(() => ta.focus());
-    } else {
-      if (card.description.trim() === "") {
-        if (editable) {
-          const addDesc = textButton("Add a description", "card-panel-add-desc muted-button", () => startEdit("description"), "panel:add-desc");
-          panel.append(addDesc);
-        }
-      } else {
-        const md = h("div", "md");
-        md.append(renderMarkdown(card.description));
-        panel.append(md);
-        if (editable) {
-          const edit = textButton("Edit", "card-panel-edit-desc quiet-button", () => startEdit("description"), "panel:edit-desc", "Edit description");
-          descHead.append(edit);
-        }
-      }
+    } else if (card.description.trim() !== "") {
+      panel.append(h("div", "md", renderMarkdown(card.description)));
+      if (editable) descHead.append(textButton("Edit", "card-panel-edit-desc quiet-button", () => startEdit("description"), "panel:edit-desc", "Edit description"));
+    } else if (editable) {
+      panel.append(textButton("Add a description", "card-panel-add-desc muted-button", () => startEdit("description"), "panel:add-desc"));
     }
 
     // The composed sections of the panel in the fixed order of context.ts: priority and dates
@@ -388,55 +359,40 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
 
     // The card's own actions sit in one row with the normal gap, after every section (P2-FIX-23).
     // The row stays at the lower edge of the drawer while the card scrolls (P2-FIX-40).
-    const footer = h("div", "card-panel-footer");
-
-    // Move to… (P2-16): the keyboard-accessible move, also available while the board is sorted.
-    if (editable && !card.archived) {
-      const moveTo = textButton(renderIcon("move"), "card-panel-move secondary-button", () => void openMoveDialog(session, cardId), "panel:move");
-      moveTo.append("Move to…");
-      footer.append(moveTo);
-    }
-
-    // Archive (P2-13): reversible, so no confirm; the panel closes and the focus goes to the
-    // next card tile in the column, or the column's "Add card" button.
-    if (editable && !card.archived) {
-      const archive = h(
-        "button",
-        { class: "card-panel-archive secondary-button", "data-focus-key": "panel:archive" },
-        renderIcon("archive"),
-        "Archive",
-      );
-      archive.addEventListener("click", () => {
-        // The message of a refusal stays in the panel.
-        void archiveCard(session, cardId, save, () => {
-          close();
-          // The board re-rendered without this tile: the column's first tile, or its add form.
-          document.querySelector<HTMLElement>(`section.column[data-column-id="${card.columnId}"] :is(.card, .add-card)`)?.focus();
-        });
+    // Move to… (P2-16) is the keyboard-accessible move, also available while the board is sorted.
+    // Archive (P2-13) is reversible, so no confirm; the panel closes and the focus goes to the next
+    // card tile in the column, or the column's "Add card" button.
+    const action = (name: string, icon: IconName, text: string, click: () => void): HTMLElement =>
+      h("button", { class: `card-panel-${name} secondary-button`, "data-focus-key": `panel:${name}`, on: { click } }, renderIcon(icon), text);
+    const archive = (): void => {
+      // The message of a refusal stays in the panel.
+      void archiveCard(session, cardId, save, () => {
+        close();
+        // The board re-rendered without this tile: the column's first tile, or its add form.
+        document.querySelector<HTMLElement>(`section.column[data-column-id="${card.columnId}"] :is(.card, .add-card)`)?.focus();
       });
-      footer.append(archive);
-    }
-
-    // Delete.
+    };
+    const remove = async (): Promise<void> => {
+      const yes = await confirmDialog({
+        title: "Delete card?",
+        message: `“${card.title}” will be deleted for everyone. This cannot be undone.`,
+        confirmLabel: "Delete card",
+        danger: true,
+      });
+      if (!yes) return;
+      giveUpDrafts(session, cardId, true);
+      if (await save(T_CARD_DELETED, { cardId })) close();
+      else giveUpDrafts(session, cardId, false);
+    };
     if (editable) {
-      const del = textButton("Delete card", "card-panel-delete danger danger-button", () => {
-        void confirmDialog({
-          title: "Delete card?",
-          message: `“${card.title}” will be deleted for everyone. This cannot be undone.`,
-          confirmLabel: "Delete card",
-          danger: true,
-        }).then((ok) => {
-          if (!ok) return;
-          giveUpDrafts(session, cardId, true);
-          void save(T_CARD_DELETED, { cardId }).then((deleted) => {
-            if (deleted) close();
-            else giveUpDrafts(session, cardId, false);
-          });
-        });
-      }, "panel:delete");
-      footer.append(del);
+      panel.append(h(
+        "div",
+        "card-panel-footer",
+        !card.archived && action("move", "move", "Move to…", () => void openMoveDialog(session, cardId)),
+        !card.archived && action("archive", "archive", "Archive", archive),
+        textButton("Delete card", "card-panel-delete danger danger-button", remove, "panel:delete"),
+      ));
     }
-    if (footer.childElementCount > 0) panel.append(footer);
 
     // Give the panel its scroll position and the field being edited its focus, caret and scroll
     // back (P2-FIX-04a).
@@ -458,7 +414,7 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
     if (e.kind === "status" && sendErrorCode === "offline") sendErrorCode = null;
     if (e.kind === "state" || e.kind === "rejected" || e.kind === "status") render();
   });
-  current = { panel, unsub, close, opts };
+  current = { close, opts };
   setPanelHost({ rerender: render, openLabelManager: opts.onManageLabels === undefined ? null : () => opts.onManageLabels?.(cardId), hold });
   // The 60 s refresh of the relative times belongs to the panel now, not to the comments section.
   const refresh = setInterval(render, 60_000);
@@ -470,10 +426,9 @@ export function openCardPanel(session: RoomSession, cardId: string, opts: CardPa
 // keeps the panel's own callbacks: a card deleted by someone else still reports it, and "Manage
 // labels" still opens the board's label manager (P2-FIX-06).
 export function openRelatedCard(session: RoomSession, cardId: string): void {
-  const onCardGone = current?.opts.onCardGone;
-  const onManageLabels = current?.opts.onManageLabels;
+  const { onCardGone, onManageLabels } = current?.opts ?? {};
   openCardPanel(session, cardId, {
-    returnFocus: () => document.querySelector<HTMLElement>(focusKeySelector(`card:${cardId}`)),
+    returnFocus: () => byFocusKey(`card:${cardId}`),
     onCardGone,
     onManageLabels,
   });

@@ -479,7 +479,6 @@ describe("RoomSession snapshots", () => {
 
     fake.mocks.getEvents.mockClear();
     const s2 = await openWith(keyBytes, fake);
-    expect(s2.snapshotFailed).toBe(false);
     expect(s2.historyGapFrom).toBeNull();
     expect(fake.mocks.getEvents.mock.calls.length).toBe(1);
     expect(fake.mocks.getEvents.mock.calls[0]?.[1]).toBe(2); // after = upToSeq - 1: the page learns which event is at 3
@@ -556,7 +555,6 @@ describe("RoomSession snapshots", () => {
     await pushN(key, fake.events, 2);
     const s = await openWith(keyBytes, fake);
     expect(fake.mocks.getSnapshot).toHaveBeenCalledTimes(1); // answered blob: null
-    expect(s.snapshotFailed).toBe(false);
     expect(s.state.lastSeq).toBe(2);
     expect(s.historyGapFrom).toBeNull();
   });
@@ -582,7 +580,7 @@ describe("RoomSession snapshots", () => {
       await pushN(key, fake.events, 3);
       fake.setSnapshot(snap);
       const s = await openWith(keyBytes, fake);
-      expect(s.snapshotFailed, name).toBe(true);
+      expect(fake.mocks.getEvents.mock.calls[0]?.[1], name).toBe(0); // from the first event
       expect(s.state.lastSeq, name).toBe(3);
       expect(s.state.name, name).toBe("r");
       expect(s.historyGapFrom, name).toBeNull();
@@ -601,7 +599,6 @@ describe("RoomSession snapshots", () => {
     const fake = fakeApi("edit"); // the events are gone: only the snapshot holds the board
     fake.setSnapshot(await sealSnapshot(keyBytes, 3, { raw: serializeState(st) }));
     const s = await openWith(keyBytes, fake);
-    expect(s.snapshotFailed).toBe(false);
     expect(s.state.lastSeq).toBe(3);
     expect(Object.values(s.state.labels).map((l) => l.name)).toEqual(["\ufffd", "\ufffd"]);
   });
@@ -630,7 +627,6 @@ describe("RoomSession snapshots", () => {
     await pushEvent(key, fake.events, payload("column.created", MEMBER, { columnId: "BBBBBBBBBBB", title: "X", after: null }), { seq: 3, wrongKey: true });
     const s = await openWith(keyBytes, fake);
     expect(s.unreadable).toBe(1);
-    expect(s.snapshotFailed).toBe(false);
     expect(s.state.lastSeq).toBe(3);
   });
 
@@ -2338,7 +2334,7 @@ describe("RoomSession room limits (P2-FIX-02)", () => {
       limits: { maxCardsPerRoom: 2, maxColumnsPerBoard: 2, maxRoomSize: 52428800 },
     });
     const { s } = await openRoomWithCard(newKey(), fake);
-    expect(s.limits).toEqual({ maxCardsPerRoom: 2, maxColumnsPerBoard: 2 });
+    expect(s.limits).toMatchObject({ maxCardsPerRoom: 2, maxColumnsPerBoard: 2 });
     const [first, second, third, fourth] = await Promise.all([
       s.send("card.created", { cardId: cardId(1), columnId: COL, title: "A", after: null }),
       s.send("card.created", { cardId: cardId(2), columnId: COL, title: "B", after: null }),
@@ -2910,7 +2906,6 @@ describe("RoomSession format version (P2-FIX-09b)", () => {
     fake.addSnapshot({ upToSeq: 4, blob: broken.blob });
 
     const s = await openWith(keyBytes, fake);
-    expect(s.snapshotFailed).toBe(true); // the newest one could not be read
     expect(fake.mocks.getSnapshot.mock.calls.length).toBe(2);
     expect(fake.mocks.getSnapshot.mock.calls[1]).toEqual([ROOM, 4]); // the one behind it
     expect(s.lastSeq).toBe(4);
@@ -2932,7 +2927,6 @@ describe("RoomSession format version (P2-FIX-09b)", () => {
     expect(fake.mocks.getSnapshot.mock.calls.length).toBe(2);
     expect(fake.mocks.getEvents.mock.calls[0]?.[1]).toBe(0); // from the first event
     expect(s.lastSeq).toBe(4);
-    expect(s.snapshotFailed).toBe(true);
   });
 
   it("a snapshot written by a newer format is not applied and marks the page outdated", async () => {
@@ -2950,7 +2944,6 @@ describe("RoomSession format version (P2-FIX-09b)", () => {
 
     const s = await openWith(keyBytes, fake);
     expect(s.outdated).toBe(true);
-    expect(s.snapshotFailed).toBe(true);
     expect(s.state.name).toBe("r"); // the events, not the snapshot
     expect(fake.mocks.getSnapshot.mock.calls.length).toBe(1); // no older one is tried
   });

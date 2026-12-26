@@ -1,6 +1,6 @@
 // Derived board flags (PROTOCOL.md §5 "Derived"), a port of Go internal/events/state.go
 // Blocked/Overdue. today is a YYYY-MM-DD string; dates compare as strings.
-import { wellFormed } from "./json";
+import { compareTexts, wellFormed } from "./json";
 import type { BoardState, Card, Priority } from "./types";
 import { isCalendarDate, localToday } from "./dates";
 import { columnOf, getOwn } from "./records";
@@ -49,14 +49,11 @@ export function isColumnFull(state: BoardState, columnId: string): boolean {
 // archivedCards lists the ids of the archived cards, newest archive first (P2-13): by the `at` of
 // the card's last history entry, ties by id descending. A card without history sorts oldest.
 export function archivedCards(state: BoardState): string[] {
-  const at = (id: string): number => {
-    const h = getOwn(state.cards, id)?.history;
-    return h !== undefined && h.length > 0 ? h[h.length - 1]!.at : -1;
-  };
+  const at = (id: string): number => getOwn(state.cards, id)?.history.at(-1)?.at ?? -1;
   return Object.entries(state.cards)
     .filter(([, c]) => c.archived)
     .map(([id]) => id)
-    .sort((a, b) => at(b) - at(a) || (a < b ? 1 : a > b ? -1 : 0));
+    .sort((a, b) => at(b) - at(a) || compareTexts(b, a));
 }
 
 // memberLabel is the plain-words name of a member id for comments, assignees and history: "ai"
@@ -137,7 +134,7 @@ function sortCards(state: BoardState, ids: string[], sort: CardSort): string[] {
   if (sort === "manual") return ids;
   const keyed = ids.map((id) => {
     const { priority, dueDate } = state.cards[id] as Card;
-    return { id, key: sort === "priority" ? PRIORITY_ORDER.indexOf(priority) : dueDate ?? "no date" }; // after every digit
+    return { id, key: sort === "priority" ? String(PRIORITY_ORDER.indexOf(priority)) : dueDate ?? "no date" }; // after every digit
   });
-  return keyed.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)).map((k) => k.id);
+  return keyed.sort((a, b) => compareTexts(a.key, b.key)).map((k) => k.id);
 }

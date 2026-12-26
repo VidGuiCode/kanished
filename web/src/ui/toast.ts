@@ -35,40 +35,35 @@ export function closeNote(): void {
   if (current?.hasAction === false) closeToast();
 }
 
-// showToast shows a toast and returns the function that closes it.
-export function showToast(opts: ToastOpts): () => void {
+// showRefusal shows why something did not happen, and speaks it at once.
+export function showRefusal(text: string): void {
+  showToast({ text, alert: true });
+}
+
+// showToast shows a toast.
+export function showToast({ text, action, ms = DEFAULT_MS, alert = false }: ToastOpts): void {
   closeToast();
-  const el = h("div", opts.alert === true ? "toast toast-alert" : "toast", h("span", "toast-text", opts.text));
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  let closed = false;
+  const button = action && textButton(action.label, "toast-action", () => {
+    entry.close();
+    action.onSelect();
+  });
+  const el = h("div", alert ? "toast toast-alert" : "toast", h("span", "toast-text", text), button);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const hold = (): void => clearTimeout(timer);
   const entry = {
-    text: opts.text,
-    hasAction: opts.action !== undefined,
+    text,
+    hasAction: action !== undefined,
     close: (): void => {
-      if (closed) return;
-      closed = true;
-      if (timer !== null) clearTimeout(timer);
+      hold();
+      if (current !== entry) return; // it is gone already
+      current = null;
       leave(el, "fade");
-      if (current === entry) current = null;
     },
   };
   const start = (): void => {
-    if (closed) return;
-    if (timer !== null) clearTimeout(timer);
-    timer = setTimeout(entry.close, opts.ms ?? DEFAULT_MS);
+    hold();
+    timer = setTimeout(entry.close, ms);
   };
-  const hold = (): void => {
-    if (timer !== null) clearTimeout(timer);
-    timer = null;
-  };
-  if (opts.action !== undefined) {
-    const action = opts.action;
-    const button = textButton(action.label, "toast-action", () => {
-      entry.close();
-      action.onSelect();
-    });
-    el.append(button);
-  }
   el.addEventListener("pointerenter", hold);
   el.addEventListener("pointerleave", start);
   el.addEventListener("focusin", hold);
@@ -76,8 +71,5 @@ export function showToast(opts: ToastOpts): () => void {
   document.body.append(el);
   current = entry;
   start();
-  const spoken = opts.action !== undefined ? `${opts.text}. ${opts.action.label} is available.` : opts.text;
-  if (opts.alert === true) announceAlert(spoken);
-  else announce(spoken);
-  return entry.close;
+  (alert ? announceAlert : announce)(action === undefined ? text : `${text}. ${action.label} is available.`);
 }

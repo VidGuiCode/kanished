@@ -2,7 +2,7 @@
 // internal/crypto/token.go. The JSON key order is fixed: u, r, t, s, k.
 import { b64u, decode32, fromB64u } from "./b64u";
 import { CryptoError } from "./errors";
-import { isObject } from "../model/json";
+import { encodeUtf8, isObject } from "../model/json";
 import { parseOrigin } from "./link";
 import { validRoomId, validShortId } from "./secrets";
 
@@ -24,7 +24,7 @@ export type ApiToken = {
 //  3. u is a bare origin (parseOrigin), r a valid room id, t an 11-character id, s and k
 //     base64url decoding to 32 bytes each.
 export function parseToken(s: string): ApiToken {
-  if (new TextEncoder().encode(s).length > 2048) throw new CryptoError("bad_token");
+  if (encodeUtf8(s).length > 2048) throw new CryptoError("bad_token");
   let kind: "local" | "web";
   let rest: string;
   if (s.startsWith("kan_local_")) {
@@ -80,5 +80,5 @@ export function formatToken(t: ApiToken): string {
     s: b64u(t.secret),
     k: b64u(t.key),
   });
-  return `kan_${t.kind}_${b64u(new TextEncoder().encode(json))}`;
+  return `kan_${t.kind}_${b64u(encodeUtf8(json))}`;
 }
