@@ -7,7 +7,7 @@ import { listen } from "../listen";
 import { HOUR_MS } from "../room/timer";
 import { columnOf } from "../model/records";
 import { errorCode, messageFor } from "../api/messages";
-import { ApiClient } from "../api/client";
+import type { ApiClient } from "../api/client";
 import { newColumnId, paperOf } from "../model/paper";
 import { boardKept, watchMyBoards } from "../device/my-boards";
 import { getRoom, updateRoom } from "../device/rooms";
@@ -50,6 +50,7 @@ import { renderMembersPanel } from "./members";
 import { renderLabelManager } from "./labels";
 import { renderArchivedPanel } from "./archived";
 import { renderActivityPanel } from "./activity";
+import { openBurnDialog } from "./burn";
 import { openExportDialog } from "./export";
 import { openCardPanel } from "./card-panel";
 import { unsavedDates } from "./card/dates";
@@ -128,9 +129,11 @@ export function renderBoard(
   const device = getRoom(session.roomId);
   let reminderDismissed = false;
   // unkept says that this browser cannot open the room again and its owner has not saved the key: the
-  // storage refuses, or the record was removed or cleared while the board is open.
+  // storage refuses, or the record was removed or cleared while the board is open. A room that is burned has
+  // nothing to keep.
   let keySaved = device?.ownerKeySaved === true;
-  const unkept = (): boolean => session.role === "owner" && !keySaved && getRoom(session.roomId) === null;
+  const unkept = (): boolean =>
+    session.role === "owner" && !keySaved && session.fatalCode === null && !session.whenGone && getRoom(session.roomId) === null;
   const { address } = o;
   const stops: (() => void)[] = []; // what ends with the board
   let tokensView: TokensView | null = null; // the open API tokens page
@@ -200,6 +203,7 @@ export function renderBoard(
           : undefined,
       export: () => openExportDialog(session),
       keep,
+      burn: session.role === "owner" ? () => openBurnDialog(session, tokenWarning()) : undefined,
     },
   });
   stops.push(listen(document, "kanished:export", () => openExportDialog(session))); // "Export now" (views/room-timer.ts)
@@ -252,7 +256,7 @@ export function renderBoard(
     closeMenu();
     closeAllPanels();
     if (picked !== null) cancelPickup();
-    const api = o.tokensApi ?? new ApiClient({ secret: session.link.secret });
+    const api = o.tokensApi ?? session.api;
     showPart(true);
     // "Back to board" is a step in the address; the page closes when the address has changed.
     tokensView = renderTokensView(tokensSlot, session, api, () => address.show("board"), () => guard.leave(() => navigate("/my-boards")));
@@ -1124,6 +1128,9 @@ export function renderBoard(
   let closed = false;
   let leaving = false;
   const holdsToken = (): boolean => tokensView?.holdsToken() === true;
+  // tokenWarning is for what ends the room, and this page with it.
+  const tokenWarning = (): HTMLElement | null =>
+    holdsToken() ? h("p", "dialog-warning", "This page shows a new token, and only this once. If you need it for another room, cancel and copy it first.") : null;
   const holdsWork = (): boolean => session.unsentCount > 0 || unsavedTexts().length > 0;
   const guard: LeaveGuard = {
     needed: () => !closed && (holdsToken() || holdsWork() || unkept()),

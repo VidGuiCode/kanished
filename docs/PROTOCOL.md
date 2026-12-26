@@ -431,7 +431,7 @@ kept in memory in between).
 | `POST /rooms` | none (open) | `{secretHashes:{view,edit,owner}, linkVersion?, createPassword?}` → `201 {roomId}`; `linkVersion` omitted → 0, `1` → 1, anything else → `400 bad_request` "linkVersion must be 0 or 1". `linkVersion` is stored on the `view` and `edit` credentials (the owner row keeps 0). `createPassword`: any string, compared byte for byte (no normalization), at most 256 bytes; required when the server has a create password, else ignored. Missing or wrong → `403 create_password_required` ("This server needs a password to create rooms. Ask the server's operator for it." / "The room creation password is not correct."), checked before every other field |
 | `GET /rooms/{id}` | view | → `{roomId, role, createdAt, lastActivityAt, expiresAt, inactivityDays, webConnectorActive, webConnectorSince, limits:{maxCardsPerRoom,maxColumnsPerBoard,maxRoomSize}, sizeBytes, formatVersion}` (`formatVersion` is the server's format version, §4.6, for every role; `webConnectorSince` is ms or `null`: the time of the room's first `web` token, never cleared; the request itself is room activity, so `lastActivityAt` and `expiresAt` already count it); **only when the caller's role is owner** the response additionally has `linkVersions:{view, edit}` (the stored link versions; other roles never see the field); `rights` (`read` or `edit`) and `activeTokens` (the ids of the active API tokens of the room, the same tokens as in `GET …/tokens`; an older server leaves it out) are present only when the caller is an API token |
 | `PATCH /rooms/{id}` | owner | `{inactivityDays}` (7, 30, 90, 180; anything else → `400 bad_request` "inactivityDays must be 7, 30, 90 or 180") → `200` room info. Every open stream gets a `room` message. It is room activity, so the new time counts from now |
-| `DELETE /rooms/{id}` (added by P4-04) | owner | → `204` (burn, §8) |
+| `DELETE /rooms/{id}` | owner link only (a token never) | → `204`: the room is burned (§8). A body is not read. Any other link or token of the room → `403 forbidden`; a second call → `404 room_not_found`. `500 files_remain` when a file of the room could not be deleted yet: the room is burned for everybody all the same, and the server tries again every minute. With `?ifLastSeq=<seq>` (a whole number ≥ 0, else `400`) the room is burned only when it has no event newer than `seq`: otherwise `409 conflict`, and nothing is deleted. A write that is in progress ends first and counts, and no other one gets between the look and the deletion |
 | `POST /rooms/{id}/events` | edit | `{id, blob}` → `201 {seq, ts}` (or `200` same if `id` exists) |
 | `POST /rooms/{id}/events/batch` | edit | `{events:[{id, blob}]}` (1–500 events, body limit 4 MiB) → `201 {results:[{seq, ts}]}` (one result per event, in order) |
 | `GET /rooms/{id}/events?after=<seq>&limit=<n>` | view | → `{events:[envelope…], lastSeq}` (`limit` 1–1000, default 500). A page ends at `limit` events or at 1 MiB of blobs, whichever comes first, but holds at least one event when there is one: a short page is **not** the end of the log. The client reads on with `after` = the last `seq` it got until that reaches `lastSeq` |
@@ -724,9 +724,9 @@ data: {}
 - **Burned** (`event: burned`): the room was deleted (§8). It is the last message; the stream ends after it.
   Messages that waited for a slow client are dropped for it. A stream that is still sending stored events
   can end without it.
-- On `burned` or `404 room_not_found`, the client stops reconnecting and shows the burned/expired page.
-  The web app does not read `burned` yet (P4-04): its stream ends, it connects once more after about a
-  second, and the `404` is final. `401`, `403` and `404` are final only with the server's own error code (`unauthorized`,
+- On `burned`, or on `404 room_not_found` from any request about the room, the client stops all requests for
+  it and shows that the room no longer exists. The answer is the same for burned, expired and unknown rooms, so
+  the page names both ways. `401`, `403` and `404` are final only with the server's own error code (`unauthorized`,
   `forbidden`, `room_not_found`, §10). Any other body with that status comes from a proxy in front
   of the server, and the client reconnects with backoff.
 - A link reset or a token revoke ends the credential's streams at once, also one that is just being
@@ -742,7 +742,7 @@ data: {}
 
 ## 8. Timer and burn
 
-The server deletes expired rooms by itself. The burn by the owner (`DELETE /rooms/{id}`) is added by P4-04.
+The server deletes expired rooms by itself, and the owner link can burn a room (`DELETE /rooms/{id}`, §6.1).
 
 - `expiresAt = lastActivityAt + inactivityDays` (default 30; allowed 7, 30, 90, 180).
   `lastActivityAt` changes only on the activities listed in §6 ("Room activity"), written at most
@@ -783,7 +783,9 @@ The server deletes expired rooms by itself. The burn by the owner (`DELETE /room
   the room for that much longer.
 - Burn and expiry use one path: close the room, delete its file (and `-wal`, `-shm`), drop all
   credentials, send `burned` to open streams. Afterwards every request for the room returns
-  `404 room_not_found`.
+  `404 room_not_found`. A request that is using the room at that moment finishes, and the files go when it ends.
+- **Files that stay:** when a file cannot be deleted, the room is gone for everybody at once and the server tries
+  again every minute and when it stops. If that never works, the room is there again after the next start.
 
 ## 9. API tokens, AI connections and personal codes
 
@@ -1109,7 +1111,10 @@ idempotent: browsers that merge the same lists in any order end with the same on
 - **Ending access never waits for a note:** when the browser cannot store a step, a removal and a disconnect
   go on without it. Everything that opens a board needs its step first.
 - **A board that this browser cannot close:** "End access" is offered only when this browser has a join or owner
-  link of one of the boards that are named. For the others the page says that it needs one of these links.
+  link of one of the boards that are named. For the others the page says that it needs one of these links. Of a board
+  without such a link the browser first asks `GET /rooms/{id}` with the secret of the app's token, or with a random one
+  when it does not know that secret. `404 room_not_found` says that the board was burned or expired, so nothing of it is
+  open and it is not named; every other answer changes nothing.
 - **Removing a board from the browser** ends no access. So the question before it names the connected AI apps that
   have the board in `known`, and says to end that first. Reading an app takes the boards whose token has ended out
   of `known`.
@@ -1291,13 +1296,14 @@ idempotent: browsers that merge the same lists in any order end with the same on
 | 404 | `room_not_found` | unknown, burned or expired room |
 | 404 | `not_found` | other resources, also a sealed record that is unknown, deleted or expired (§6.6) (`no_snapshot` is not used: a missing snapshot is `200` with `blob: null`, §6.1) |
 | 405 | `method_not_allowed` | `HEAD` on the stream (§7); any method but `POST` on `/mcp`, with a valid token (§11.2); the wrong method for an address of §12 |
-| 409 | `conflict` | e.g. snapshot `upToSeq` greater than `lastSeq` or below the newest stored snapshot, or a link reset whose `version` is not the stored one + 1; a sealed record whose `ifVersion` is not the stored version, or a hash or connection id in use (§6.6; the message tells the two apart) |
+| 409 | `conflict` | e.g. snapshot `upToSeq` greater than `lastSeq` or below the newest stored snapshot; a burn with `ifLastSeq` of a room with a newer event (§6.1); a link reset whose `version` is not the stored one + 1; a sealed record whose `ifVersion` is not the stored version, or a hash or connection id in use (§6.6; the message tells the two apart) |
 | 409 | `outdated_client` | a snapshot from an older format version (§4.6); message "This page is out of date. Reload to continue." |
 | 410 | `gone` | a personal code that was replaced or deleted (§6.5) |
 | 413 | `payload_too_large` | body or blob over its limit |
 | 415 | `unsupported_media_type` | `POST /oauth/consent` without `Content-Type: application/json` (§12) |
 | 429 | `rate_limited` | any rate or daily creation limit in DESIGN.md §Limits, new sealed records and new codes (§6.6), too many open streams (§7), or an upload over 8 KiB that finds no free memory, arrives too slowly while others need it, or gives way to an older one. `Retry-After` gives the seconds to wait. `POST /oauth/register` and `POST /oauth/token` have a form of their own (§12) |
 | 507 | `room_full` / `storage_full` | room size or total storage limit |
+| 500 | `files_remain` | the room is burned and opens for nobody, but the server could not delete its files yet and keeps trying (§6.1, §8) |
 | 500 | `internal` | anything else (message never contains details) |
 | 503 | `storage_unavailable` / `web_not_built` | the data folder, or `instance.db` (§6.6), cannot be used, or a sealed record is over its time while the clock is in doubt (§6.6, §8) (`POST /oauth/token` has a form of its own, §12) / the web app is missing in this build |
 

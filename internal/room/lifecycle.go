@@ -2,6 +2,7 @@ package room
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -39,13 +40,22 @@ func (l *Lifecycle) Meta(ctx context.Context, roomID string) (store.RoomMeta, er
 func (l *Lifecycle) ExpiresAt(m store.RoomMeta) int64 { return ExpiresAt(m, l.unusedTTL) }
 
 // Burn deletes the room with all its links and tokens and ends its open streams. An unknown room →
-// store.ErrRoomNotFound.
+// store.ErrRoomNotFound. With store.ErrFilesRemain the room is burned all the same.
 func (l *Lifecycle) Burn(ctx context.Context, roomID string) error {
-	if err := l.st.DeleteRoom(ctx, roomID); err != nil {
-		return err
+	return l.told(roomID, l.st.DeleteRoom(ctx, roomID))
+}
+
+// BurnAt is Burn for a room without an event after lastSeq. With a newer one the room stays → store.ErrConflict.
+func (l *Lifecycle) BurnAt(ctx context.Context, roomID string, lastSeq int64) error {
+	return l.told(roomID, l.st.DeleteRoomAt(ctx, roomID, lastSeq))
+}
+
+// told ends the streams of the room when err says that it is burned, and returns err.
+func (l *Lifecycle) told(roomID string, err error) error {
+	if err == nil || errors.Is(err, store.ErrFilesRemain) {
+		l.burned(roomID)
 	}
-	l.burned(roomID)
-	return nil
+	return err
 }
 
 // BurnIf is Burn for a room of which over says that its time is over (store.DeleteRoomIf). A room that

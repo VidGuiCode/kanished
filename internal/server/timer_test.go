@@ -265,23 +265,23 @@ func TestTouchErrors(t *testing.T) {
 	}
 }
 
-func TestBurnedRoomAllCredentials404(t *testing.T) {
-	s := newTestServerWithLog(t, &bytes.Buffer{})
-	roomID, secrets := newTestRoom(t, s)
-	_, token := mustToken(t, s, roomID, secrets[store.RoleOwner], "local", "edit")
-	credentials := map[string][]byte{"token": token}
-	for role, secret := range secrets {
-		credentials[string(role)] = secret
-	}
-	base := "/api/v1/rooms/" + roomID
-	if err := s.lifecycle.Burn(t.Context(), roomID); err != nil {
-		t.Fatal(err)
-	}
-	for name, secret := range credentials {
-		for _, r := range [][2]string{{"GET", ""}, {"PATCH", ""}, {"GET", "/events"}, {"POST", "/events"}, {"GET", "/snapshot"},
-			{"PUT", "/snapshot"}, {"GET", "/stream"}, {"POST", "/presence"}, {"GET", "/tokens"}, {"POST", "/links/edit"}} {
-			wantError(t, name+" "+r[0]+" "+r[1], doReq(t, s, r[0], base+r[1], []byte(`{}`), bearer(secret)), 404, "room_not_found")
+// wantBurned waits for the end of the stream; its last message has to say that the room is burned.
+func (c *sseConn) wantBurned(t *testing.T) {
+	t.Helper()
+	select {
+	case err := <-c.errs:
+		if !errors.Is(err, io.EOF) {
+			t.Errorf("end of the stream: %v", err)
 		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream does not end")
+	}
+	var last sseMsg // all messages were read before the end
+	for len(c.msgs) > 0 {
+		last = <-c.msgs
+	}
+	if last.event != "burned" || last.data != "{}" {
+		t.Errorf("last message %+v, want burned {}", last)
 	}
 }
 
@@ -293,25 +293,11 @@ func TestStreamGetsBurned(t *testing.T) {
 		conns = append(conns, c)
 	}
 	waitFor(t, 2*time.Second, func() bool { return s.hub.Subscribers(roomID) == 3 }, "streams subscribed")
-	if err := s.lifecycle.Burn(t.Context(), roomID); err != nil {
-		t.Fatal(err)
+	if rec := doReq(t, s, "DELETE", "/api/v1/rooms/"+roomID, nil, bearer(secrets[store.RoleOwner])); rec.Code != 204 {
+		t.Fatalf("burn: %d", rec.Code)
 	}
 	for _, c := range conns {
-		select {
-		case err := <-c.errs:
-			if !errors.Is(err, io.EOF) {
-				t.Errorf("end of the stream: %v", err)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("the stream does not end")
-		}
-		var last sseMsg // all messages were read before the end
-		for len(c.msgs) > 0 {
-			last = <-c.msgs
-		}
-		if last.event != "burned" || last.data != "{}" {
-			t.Errorf("last message %+v, want burned {}", last)
-		}
+		c.wantBurned(t)
 	}
 	waitFor(t, 2*time.Second, func() bool { return s.streams.Load() == 0 }, "the handlers ended")
 	resp := getStream(t, ts, roomID, bearer(secrets[store.RoleView]), "")

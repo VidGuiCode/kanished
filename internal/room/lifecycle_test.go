@@ -161,6 +161,49 @@ func TestLifecycleBurn(t *testing.T) {
 	}
 }
 
+// TestLifecycleBurnAt: a room with a newer event stays, and its streams go on.
+func TestLifecycleBurnAt(t *testing.T) {
+	r := newRig(t)
+	id := r.room(t, 3)
+	if err := r.lc.BurnAt(t.Context(), id, 2); !errors.Is(err, store.ErrConflict) {
+		t.Errorf("BurnAt an older event = %v, want ErrConflict", err)
+	}
+	if m, err := r.lc.Meta(t.Context(), id); err != nil || m.LastSeq != 3 || len(r.burned) != 0 {
+		t.Errorf("the room that stays: %+v, %v, notified %v", m, err, r.burned)
+	}
+	if err := r.lc.BurnAt(t.Context(), id, 3); err != nil {
+		t.Errorf("BurnAt = %v", err)
+	}
+	if left := r.files(t, id); len(left) != 0 || !slices.Equal(r.burned, []string{id}) {
+		t.Errorf("files left: %v, notified %v", left, r.burned)
+	}
+}
+
+// TestLifecycleBurnFilesRemain: a room is burned for everybody, and its streams are told, also when a file
+// cannot be removed yet. The caller hears of it.
+func TestLifecycleBurnFilesRemain(t *testing.T) {
+	r := newRig(t)
+	id, expired := r.room(t, 3), r.room(t, 3)
+	for _, room := range []string{id, expired} {
+		if err := os.MkdirAll(filepath.Join(r.dir, "rooms", room+".db-journal", "x"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.lc.Burn(t.Context(), id); !errors.Is(err, store.ErrFilesRemain) {
+		t.Errorf("Burn = %v, want ErrFilesRemain", err)
+	}
+	if err := r.lc.Burn(t.Context(), id); !errors.Is(err, store.ErrRoomNotFound) {
+		t.Errorf("second Burn = %v, want ErrRoomNotFound", err)
+	}
+	burned, err := r.lc.BurnIf(t.Context(), expired, func(store.RoomMeta) bool { return true })
+	if !burned || err != nil {
+		t.Errorf("BurnIf = %v, %v", burned, err)
+	}
+	if !slices.Equal(r.burned, []string{id, expired}) {
+		t.Errorf("notified %v, want each once", r.burned)
+	}
+}
+
 func TestLifecycleTouch(t *testing.T) {
 	r := newRig(t)
 	id := r.room(t, 3)

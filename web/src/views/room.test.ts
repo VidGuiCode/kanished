@@ -88,7 +88,7 @@ describe("openRoom / renderRoomView", () => {
     const root = document.createElement("div");
     openRoom(root, TEST_ROOM, "");
     expect(root.querySelector(".problem-page h2")?.textContent).toBe("This link has no key");
-    expect(root.querySelector(".problem-page p")?.textContent).toBe("Open this room with its whole link, including the part after #. Or enter your personal code, if this room is in your list.");
+    expect(root.querySelector(".problem-page p")?.textContent).toBe("Open this room with its whole link, including the part after #. Or enter your personal code, if this room is in your list. If it was burned or moved, no link opens it any more.");
     const buttons = [...root.querySelectorAll<HTMLButtonElement>(".problem-actions button")];
     expect(buttons.map((b) => b.textContent)).toEqual(["Enter my code", "Back to start"]);
     expect(buttons[1]?.className).toBe("problem-back secondary-button"); // P2-FIX-28
@@ -105,7 +105,7 @@ describe("openRoom / renderRoomView", () => {
     const root = document.createElement("div");
     openRoom(root, TEST_ROOM, "");
     expect([...root.querySelectorAll(".problem-actions button")].map((b) => b.textContent)).toEqual(["Back to start"]);
-    expect(root.querySelector(".problem-page p")?.textContent).toBe("Open this room with its whole link, including the part after #.");
+    expect(root.querySelector(".problem-page p")?.textContent).toBe("Open this room with its whole link, including the part after #. If it was burned or moved, no link opens it any more.");
   });
 
   it("no fragment but a record → opens with the stored link", async () => {
@@ -298,8 +298,10 @@ describe("openRoom / renderRoomView", () => {
     openRoom(root, TEST_ROOM, FRAG);
     await flush();
     expect(root.querySelector("h1")?.textContent).toBe("Kanished");
-    expect(root.querySelector(".problem-page h2")?.textContent).toBe("This room does not exist");
-    expect(root.querySelector(".problem-page p")?.textContent).toBe("It may have been burned, or it expired after a time without activity.");
+    expect(root.querySelector(".problem-page h2")?.textContent).toBe("This room no longer exists");
+    expect(root.querySelector(".problem-page p")?.textContent).toBe(
+      "It was burned by its owner, it expired after a time without activity, or the link has a mistake. Check that you have the whole link.",
+    );
     // Opening the same link again cannot bring the room back: one way on.
     const buttons = Array.from(root.querySelectorAll(".problem-actions button"));
     expect(buttons.map((b) => b.textContent)).toEqual(["Back to start"]);
@@ -551,7 +553,7 @@ describe("the link stops working on the join screen", () => {
   it("a room that is gone shows its page", async () => {
     const { root, session } = await joinScreen();
     session.notify({ kind: "fatal", code: "room_not_found" });
-    expect(root.querySelector(".problem-page h2")?.textContent).toBe("This room does not exist");
+    expect(root.querySelector(".problem-page h2")?.textContent).toBe("This room no longer exists");
   });
 
   it("a link that dies while the name is sent opens no board", async () => {
@@ -688,6 +690,25 @@ describe("showCreatedRoom", () => {
     expect(chip.querySelector(".key-chip-open")?.textContent).toContain("This browser does not keep this room. Save the owner key now");
     expect(root.querySelector(".board")).not.toBeNull();
   });
+});
+
+it("a reload after the own burn says again that this person burned the room, and only there (P4-04)", () => {
+  const root = document.createElement("div");
+  document.body.append(root);
+  const session = makeFakeSession(makeState(), "owner");
+  (session as unknown as { link: unknown }).link = { host: HOST, roomId: TEST_ROOM };
+  showCreatedRoom(root, { roomId: TEST_ROOM, links: { owner: HREF, edit: "e", view: "v" }, session, saved: true } as unknown as CreatedRoom);
+  session.end("burned-by-you");
+  leaveRoom(root);
+  openRoom(root, TEST_ROOM, ""); // the entry in the history is the same after a reload
+  expect(root.querySelector(".problem-page")?.textContent).toContain("You burned this room.");
+  root.querySelector<HTMLElement>(".problem-back")!.click();
+  expect(location.pathname).toBe("/");
+  history.replaceState(null, "", `/r/${TEST_ROOM}`);
+  openRoom(root, TEST_ROOM, "");
+  expect(root.querySelector(".problem-page h2")?.textContent).toBe("This link has no key");
+  root.remove();
+  history.replaceState(null, "", "/");
 });
 
 // P2-FIX-05: leaving a room tears it down, and an open that finishes late gives up instead of

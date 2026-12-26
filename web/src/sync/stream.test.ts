@@ -65,12 +65,12 @@ describe("createSseParser", () => {
 
 // --- EventStream ---
 
-function sseBody(chunks: string[]): ReadableStream<Uint8Array> {
+function sseBody(chunks: string[], ends = true): ReadableStream<Uint8Array> {
   const enc = new TextEncoder();
   return new ReadableStream<Uint8Array>({
     start(c) {
       for (const ch of chunks) c.enqueue(enc.encode(ch));
-      c.close();
+      if (ends) c.close();
     },
   });
 }
@@ -350,18 +350,17 @@ describe("EventStream", () => {
     stream.stop();
   });
 
-  it("a burned room: the stream ends, and one more request gets the final 404", async () => {
-    let requests = 0;
-    const api = fakeApiWith(async () => {
-      if (++requests > 1) throw new ApiError(404, "room_not_found", "x");
-      return res200(sseBody([`: ok\n\n`, `event: burned\ndata: {}\n\n`]));
-    });
-    const { stream, fatals } = makeStream({ api });
+  it.each([true, false])("burned: the stream ends for good, without another request (the server ends it too: %s)", async (ends) => {
+    const env = JSON.stringify({ seq: 1, id: "AAAAAAAAAAAAAAAAAAAAAA", actor: "link:edit", ts: 5, blob: "AQxx" });
+    const parts = [`: ok\n\n`, `event: burned\ndata: {}\n\nevent: event\ndata: ${env}\n\n`];
+    const api = fakeApiWith(async () => res200(sseBody(parts, ends)));
+    const { stream, fatals, events } = makeStream({ api });
     stream.start();
     await vi.advanceTimersByTimeAsync(10);
-    expect(requests).toBe(1); // it waits before it connects again
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(requests).toBe(2);
+    expect([fatals, events]).toEqual([["room_not_found"], []]); // what comes after it counts no more
+    window.dispatchEvent(new Event("online"));
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(api.openStream.mock.calls.length).toBe(1);
     expect(fatals).toEqual(["room_not_found"]);
     stream.stop();
   });

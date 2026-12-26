@@ -170,6 +170,7 @@ func New(cfg config.Config, log *slog.Logger, webFS fs.FS, st *store.Store) *Ser
 	mux.HandleFunc("POST /api/v1/rooms", s.handleCreateRoom)
 	mux.HandleFunc("GET /api/v1/rooms/{id}", s.handleRoomInfo)
 	mux.HandleFunc("PATCH /api/v1/rooms/{id}", s.handlePatchRoom)
+	mux.HandleFunc("DELETE /api/v1/rooms/{id}", s.handleDeleteRoom)
 	mux.HandleFunc("POST /api/v1/rooms/{id}/events", s.handlePostEvent)
 	mux.HandleFunc("POST /api/v1/rooms/{id}/events/batch", s.handlePostEventsBatch)
 	mux.HandleFunc("GET /api/v1/rooms/{id}/events", s.handleListEvents)

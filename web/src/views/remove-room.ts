@@ -1,6 +1,6 @@
 // The question before a board leaves this browser. A board of the person's list leaves it on every device, so
-// the question says which of the two it is (FR-CODE). Used by the list on the start page and by the page of a
-// link that was replaced.
+// the question says which of the two it is (FR-CODE). Used by the list on the start page and by the pages of a
+// link that was replaced and of a room that is deleted.
 import { appsOn } from "../device/ai";
 import { codeState } from "../device/my-boards";
 import { getRoom, roomTitle, updateRoom } from "../device/rooms";
@@ -17,18 +17,22 @@ export function onlyHere({ state, onlyHere: { boards } } = codeState()): (r: Dev
 }
 
 // askRemoveRoom asks before a room is removed. isHere says whether that changes this browser only. When another
-// tab changed that while the question was open, it is asked again: the answer was about something else.
-export async function askRemoveRoom(r: DeviceRoom, isHere: () => boolean): Promise<boolean> {
+// tab changed that while the question was open, it is asked again: the answer was about something else. gone: the
+// server does not have the room any more.
+export async function askRemoveRoom(r: DeviceRoom, isHere: () => boolean, gone = false): Promise<boolean> {
   const here = isHere();
   // The start page and the page of a replaced link say "room", what belongs to the person's list says "board".
   const what = here ? "room" : "board";
-  const name = `“${r.name || `Unnamed ${what}`}”`;
-  let message = `${here ? "" : `This takes ${name} out of your list on every device. `}You will need the link to open ${here ? name : "it"} again. The ${what} itself is not deleted.`;
+  const name = gone ? `this ${what}` : `“${r.name || `Unnamed ${what}`}”`;
+  const it = here ? name : "it";
+  let message = `${here ? "" : `This takes ${name} out of your list on every device. `}${
+    gone ? `If the server is restored from a backup, you will need the link to open ${it} again.` : `You will need the link to open ${it} again. The ${what} itself is not deleted.`
+  }`;
   // What cannot be undone stands first, with a way to save the key from here.
   const unsaved = r.role === "owner" && !(getRoom(r.roomId) ?? r).ownerKeySaved;
   // Its link leaves with the board, and with it the way to end this access (P3-REVIEW).
   const apps = appsOn(r.roomId).map((app) => `“${app}”`);
-  if (apps.length > 0) {
+  if (apps.length > 0 && !gone) {
     const [word, their] = apps.length === 1 ? ["app", "its"] : ["apps", "their"];
     message += ` The AI ${word} ${apps.join(", ")} can still open this board. End ${their} access first under API tokens.`;
   }
@@ -37,7 +41,7 @@ export async function askRemoveRoom(r: DeviceRoom, isHere: () => boolean): Promi
     title,
     content: [
       unsaved
-        ? h("p", "dialog-warning", `You have not saved the owner key${here ? "" : " on its own"}. Without it and without a link you lose this ${what}.`)
+        ? h("p", "dialog-warning", `You have not saved the owner key${here ? "" : " on its own"}.${gone ? "" : ` Without it and without a link you lose this ${what}.`}`)
         : null,
       h("p", {}, message),
     ],
@@ -53,5 +57,5 @@ export async function askRemoveRoom(r: DeviceRoom, isHere: () => boolean): Promi
     openOwnerKeyDialog({ roomName: roomTitle(r.name), ownerLink, host, roomId, onSaved: () => void updateRoom(roomId, { ownerKeySaved: true }) });
   }
   if (answer !== "remove") return false;
-  return isHere() === here || askRemoveRoom(r, isHere);
+  return isHere() === here || askRemoveRoom(r, isHere, gone);
 }

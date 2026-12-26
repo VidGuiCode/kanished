@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
+- The owner can burn a room with “Burn room…” in the Room menu, after an export offer and typing the room name; open tabs and every link and token then show that the room no longer exists (P4-04).
+- The server burns a room on request of its owner link (`DELETE /api/v1/rooms/{id}`): everything of it is deleted and all its links and tokens stop working. Everybody who has a deleted room open sees that it no longer exists, at once and without a reload, and can still copy what was not saved. With `?ifLastSeq=<n>` the room is only deleted when it has no newer change (P4-04).
 - Export a room as a Markdown file for people and a JSON file with everything: “Export…” in the Room menu, for every role. The browser makes the files, also without a connection (P4-03)
 - The board says when its room is deleted (“Deleted in 30 days if unused”), the owner can keep a room for 7 days to 6 months with “Keep this room…” in the Room menu, and a banner warns when fewer than 7 days are left (P4-02)
 - Batch event endpoint, used to move a board to a fresh room (P4-09a)

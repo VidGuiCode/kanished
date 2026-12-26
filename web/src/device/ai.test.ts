@@ -680,6 +680,38 @@ describe("changing the boards", () => {
     expect((await open(id)).boards).toEqual([]);
   });
 
+  it("a board that was burned and removed from this browser is over: nothing is named, and no link is needed (P4-04)", async () => {
+    const { id } = await connect({ [A]: "read", [B]: "read", [C]: "read" });
+    const secretHash = tokens(B)[0]?.secretHash;
+    for (const r of [A, B, C]) await removeRoom(r);
+    server.rooms.delete(A);
+    server.requests.length = server.sent.length = 0;
+    // It asks with the token's own secret, which costs nothing of the budget for wrong ones.
+    expect(await readAiApp(id, server.client())).toMatchObject({ app: { boards: [{ roomId: A, status: "gone" }, { roomId: B, status: "unknown" }, { roomId: C, status: "unknown" }] } });
+    const asked = server.sent[server.requests.indexOf(`GET /rooms/${B}`)] ?? "";
+    expect(await hashSecret(fromB64u(/Bearer ([\w-]+)/.exec(asked)?.[1] ?? ""))).toBe(secretHash);
+    expect(await removeAiBoard(id, A, server.client())).toEqual({ ok: true, later: false, left: [] });
+    server.rooms.delete(B);
+    breakOn(new RegExp(`^GET /rooms/${C}`), { status: 404, code: "not_found" }); // a proxy's word, not the server's
+    expect(await disconnectAiApp(id, server.client())).toMatchObject({ ok: true, later: false, left: [{ roomId: C }] });
+    // What was named goes by itself when the board is burned later.
+    heal();
+    server.rooms.delete(C);
+    expect((await finishAiSteps(server.client())).left).toEqual([]);
+    await expectClean();
+  });
+
+  it("a token whose id never came is over too when its board was burned and removed (P4-04)", async () => {
+    breakOnce(/POST .rooms.*tokens/, "late");
+    const { left } = await connectAiApp({ name: "Claude", boards: [{ roomId: A, access: "read" }] }, server.client());
+    expect(left).toEqual([]); // it was looked for, and is not there yet
+    await removeRoom(A);
+    expect((await finishAiSteps(server.client())).left).toMatchObject([{ roomId: A }]);
+    server.rooms.delete(A);
+    expect((await finishAiSteps(server.client())).left).toEqual([]);
+    await expectClean();
+  });
+
   it("changes nothing when the token cannot be closed for the moment", async () => {
     const { id } = await connect();
     breakOn(/DELETE/, { status: 429, code: "rate_limited", message: "Wait 3 s." });

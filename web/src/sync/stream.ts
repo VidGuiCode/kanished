@@ -254,10 +254,10 @@ export class EventStream {
     })();
   }
 
-  // A malformed message is dropped, and so is one with another name: after "burned" the stream ends, and
-  // the next answer is 404.
+  // A malformed message is dropped, and so is one with another name.
   #onSse(m: SseMessage): void {
     if (!this.#running) return;
+    if (m.event === "burned") return this.#fatal("room_not_found");
     const raw = tryJson(m.data);
     if (m.event === "event" && isEnvelope(raw)) this.#o.onEvent(raw);
     if (m.event === "presence" && isPresence(raw)) this.#o.onPresence(raw);

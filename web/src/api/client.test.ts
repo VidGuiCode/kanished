@@ -373,6 +373,39 @@ describe("ApiClient API tokens (P3-02)", () => {
     });
   });
 
+  it("deleteRoom sends DELETE for the room, without a body, and tells the server's refusals", async () => {
+    const answers = [() => new Response(null, { status: 204 }), () => errorResponse(403, "forbidden"), () => errorResponse(500, "files_remain")];
+    const { calls, fetchFn } = fakeFetch(() => answers.shift()?.() ?? errorResponse(404, "room_not_found"));
+    const api = new ApiClient({ secret: SECRET, fetchFn });
+    await expect(api.deleteRoom(ROOM)).resolves.toBeUndefined();
+    expect([calls[0]?.url, calls[0]?.init.method, calls[0]?.init.body]).toEqual([`/api/v1/rooms/${ROOM}`, "DELETE", undefined]);
+    await expect(api.deleteRoom(ROOM)).rejects.toMatchObject({ status: 403, code: "forbidden" });
+    await expect(api.deleteRoom(ROOM)).rejects.toMatchObject({ status: 500, code: "files_remain" });
+    await expect(api.deleteRoom(ROOM)).rejects.toMatchObject({ status: 404, code: "room_not_found" });
+    await expect(api.deleteRoom("../x")).rejects.toMatchObject({ status: 0, code: "bad_request" });
+    expect(calls).toHaveLength(4);
+  });
+
+  it("deleteRoom with ifLastSeq asks for the deletion only at that event, and 409 says that there is a newer one", async () => {
+    const { calls, fetchFn } = fakeFetch(() => errorResponse(409, "conflict"));
+    const api = new ApiClient({ secret: SECRET, fetchFn });
+    await expect(api.deleteRoom(ROOM, 0)).rejects.toMatchObject({ status: 409, code: "conflict" });
+    await expect(api.deleteRoom(ROOM, 42)).rejects.toMatchObject({ code: "conflict" });
+    expect(calls.map((c) => c.url)).toEqual([`/api/v1/rooms/${ROOM}?ifLastSeq=0`, `/api/v1/rooms/${ROOM}?ifLastSeq=42`]);
+    for (const bad of [-1, 1.5, Number.NaN]) await expect(api.deleteRoom(ROOM, bad)).rejects.toMatchObject({ status: 0, code: "bad_request" });
+    expect(calls).toHaveLength(2);
+  });
+
+  it("onGone hears that the room is gone before the call fails, and only from the server itself", async () => {
+    const seen: string[] = [];
+    const answers = [errorResponse(404, "room_not_found"), errorResponse(404, "not_found"), new Response("404 page not found", { status: 404 }), errorResponse(401, "unauthorized")];
+    const { fetchFn } = fakeFetch(() => answers.shift() ?? errorResponse(500, "internal"));
+    const api = new ApiClient({ secret: SECRET, fetchFn });
+    api.onGone = () => seen.push("gone");
+    for (let i = 0; i < 5; i++) await api.listTokens(ROOM).catch((err: unknown) => seen.push((err as ApiError).code));
+    expect(seen).toEqual(["gone", "room_not_found", "not_found", "bad_response", "unauthorized", "internal"]);
+  });
+
   it("revokeToken sends DELETE for that token id and accepts 204", async () => {
     const { calls, fetchFn } = fakeFetch(() => new Response(null, { status: 204 }));
     const api = new ApiClient({ secret: SECRET, fetchFn });

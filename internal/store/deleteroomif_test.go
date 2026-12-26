@@ -237,3 +237,19 @@ func TestDeleteRoomIfErrors(t *testing.T) {
 		}
 	}
 }
+
+// TestDeleteRoomIfFileStays: for the sweep the room is deleted, also when a file cannot be removed yet.
+func TestDeleteRoomIfFileStays(t *testing.T) {
+	st := newTestStore(t)
+	createTestRoom(t, st, testRoomID)
+	unblock := blockRemoval(t, st.roomPath(testRoomID)+"-journal")
+	if deleted, err := st.DeleteRoomIf(t.Context(), testRoomID, yes); !deleted || err != nil {
+		t.Errorf("DeleteRoomIf = %v, %v", deleted, err)
+	}
+	if left := filesLeft(t, st); len(left) != 1 {
+		t.Errorf("files left: %v, want the one that stays", left)
+	}
+	unblock()
+	st.finishDeletes(false)
+	wantDeleted(t, st)
+}

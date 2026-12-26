@@ -67,7 +67,7 @@ describe("router", () => {
     // No fragment and no record on this device → the error page with a way back, no open attempt.
     const page = root.querySelector(".problem-page");
     expect(page?.querySelector("h2")?.textContent).toBe("This link has no key");
-    expect(page?.querySelector("p")?.textContent).toBe("Open this room with its whole link, including the part after #. Or enter your personal code, if this room is in your list.");
+    expect(page?.querySelector("p")?.textContent).toBe("Open this room with its whole link, including the part after #. Or enter your personal code, if this room is in your list. If it was burned or moved, no link opens it any more.");
     expect([...(page?.querySelectorAll("button") ?? [])].map((b) => b.textContent)).toEqual(["Enter my code", "Back to start"]);
   });
 

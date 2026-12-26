@@ -142,6 +142,10 @@ export type ApiClientOpts = {
   timeoutMs?: number;
 };
 
+// isUnclear says that the answer to a request does not tell whether the server did it.
+export const isUnclear = (err: unknown): boolean =>
+  !(err instanceof ApiError) || err.status === 0 || ["bad_response", "internal"].includes(err.code);
+
 // need ends the call when something is not as it must be: an argument, before anything is sent
 // (bad_request), or a part of the server's answer, which request reports as bad_response.
 function need(ok: boolean): asserts ok {
@@ -261,6 +265,8 @@ export class ApiClient {
   readonly #baseUrl: string;
   private readonly fetchFn: typeof fetch; // not #fetchFn: my-boards-live.test.ts replaces it
   readonly #timeoutMs: number;
+  // onGone hears that the server does not have the room any more, before the call that found out fails.
+  onGone?: () => void;
 
   constructor(opts: ApiClientOpts = {}) {
     this.#secret = opts.secret ?? null;
@@ -296,6 +302,14 @@ export class ApiClient {
   // owner link may do it. The answer is the new room info.
   async patchRoom(roomId: string, inactivityDays: number): Promise<RoomInfo> {
     return this.#request("PATCH", inRoom(roomId), { inactivityDays }, 200, the(isRoomInfo));
+  }
+
+  // deleteRoom burns the room, for the owner link only. An ApiError "files_remain" says that it is burned too, and
+  // that the server could not delete its files yet. With ifLastSeq the server refuses with "conflict" when the room
+  // has a newer event.
+  async deleteRoom(roomId: string, ifLastSeq?: number): Promise<void> {
+    need(maybe(isSeq)(ifLastSeq));
+    await this.#send("DELETE", inRoom(roomId, ifLastSeq === undefined ? "" : `?ifLastSeq=${ifLastSeq}`));
   }
 
   // postEvent appends one event. A 200 answer means the same event id was already stored. The post
@@ -611,7 +625,11 @@ export class ApiClient {
     } finally {
       clearTimeout(timer);
     }
-    if (!res.ok) throw refusal(res, text);
+    if (!res.ok) {
+      const err = refusal(res, text);
+      if (permanentCode(err) === "room_not_found") this.onGone?.();
+      throw err;
+    }
     if (okStatus !== null && res.status !== okStatus) throw new ApiError(res.status, "bad_response");
     const raw = tryJson(text);
     if (raw === undefined && res.status !== 204) throw new ApiError(res.status, "bad_response");

@@ -3,16 +3,15 @@
 // data folder and the log.
 //
 // The whole suite is one address for the server, which takes a limited number of new lists a day: this file makes
-// four, and a new test uses one that is there already where it can.
+// four, burn.spec.ts makes one, and a new test uses one that is there already where it can.
 import { expect, test } from "@playwright/test";
 import type { Browser, BrowserContextOptions, Locator, Page } from "@playwright/test";
 import { b64u } from "../src/crypto/b64u";
 import { codeListKey, formatCode, newCode, parseCode } from "../src/crypto/code";
-import { addCard, baseUrl, collectRequests, createRoom, mark, onLayer, recordCode, roomMenuYou, waitForStoredChanges } from "./helpers";
+import { addCard, baseUrl, SAVE_CODE, collectRequests, createRoom, mark, onLayer, roomMenuYou, saveCode, shownCode, waitForStoredChanges } from "./helpers";
 
 const T = 10_000;
 const PHONE: BrowserContextOptions = { viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true };
-const SAVE = "Save one code for all your boards";
 
 async function device(browser: Browser, o: BrowserContextOptions = {}): Promise<Page> {
   return (await browser.newContext({ reducedMotion: "reduce", ...o })).newPage();
@@ -29,27 +28,6 @@ async function newBoard(page: Page, name: string): Promise<string> {
   await createRoom(page, { roomName, displayName: `Jörg ${mark()}` });
   await waitForStoredChanges(page);
   return roomName;
-}
-
-// shownCode reads and records the code of the open dialog.
-async function shownCode(page: Page): Promise<string> {
-  await expect(page.locator(".code-box")).toBeVisible({ timeout: T });
-  const code = (await page.locator(".code-box").textContent()) ?? "";
-  expect(code).toMatch(/^([0-9A-HJKMNP-TV-Z]{4}-){6}[0-9A-HJKMNP-TV-Z]{4}$/);
-  await recordCode(code);
-  return code;
-}
-
-// saveCode saves one code for the boards of this browser, by writing it down.
-async function saveCode(page: Page): Promise<string> {
-  await start(page);
-  await button(page, SAVE).click();
-  const code = await shownCode(page);
-  await button(page, "I wrote it down").click();
-  await button(page, "Done").click();
-  await expect(page.locator(".dialog")).toHaveCount(0);
-  await expect(page.locator(".device-rooms h2")).toHaveText("My boards");
-  return code;
 }
 
 // typeCode enters a code on the page that asks for one, the way a person copies it from paper.
@@ -246,7 +224,7 @@ test.describe("the personal code (P3-21)", () => {
     };
     const h2 = page.locator(".my-boards h2");
 
-    await press(SAVE);
+    await press(SAVE_CODE);
     const code = await shownCode(page);
     // On a phone on its side the start page says in words that the code is not saved, and only a board shows the dot
     // alone (P3-FIX-13).
@@ -313,7 +291,7 @@ test.describe("the personal code (P3-21)", () => {
     const page = await device(browser, PHONE);
     await newBoard(page, "Später");
     await start(page);
-    await button(page, SAVE).click();
+    await button(page, SAVE_CODE).click();
     const code = await shownCode(page);
     await button(page, "Save later").click();
     await page.route("**/api/v1/my-boards", (r) => r.fulfill({ status: 404, json: { error: { code: "not_found", message: "x" } } }));
@@ -337,7 +315,7 @@ test.describe("the personal code (P3-21)", () => {
 
     // A first code that the server refuses is never shown.
     await answer(429, "rate_limited");
-    await button(page, SAVE).click();
+    await button(page, SAVE_CODE).click();
     await expect(page.locator(".dialog .state-error-inline")).toBeVisible({ timeout: T });
     await expect(page.locator(".code-box")).toHaveCount(0);
     await page.keyboard.press("Escape");

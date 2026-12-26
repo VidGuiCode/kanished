@@ -9,12 +9,13 @@ import { hasOtherLink, linkFromList, removeFailed } from "../device/code-sync";
 import { getRoom } from "../device/rooms";
 import type { DeviceRoom } from "../device/rooms";
 import { textButton } from "../ui/dom";
+import { renderBurned } from "./burned";
 import { renderErrorPage, renderRoomProblem } from "./error-page";
 import { renderLinkReplaced } from "./link-replaced";
 import { askRemoveRoom, onlyHere } from "./remove-room";
 
 export type RoomClosedOpts = {
-  code: string; // the error code (api/messages.ts)
+  code: string; // the error code (api/messages.ts), or the GoneCode of a room that this page burned
   link: Link; // the link that failed
   // roomName is given when the link did open the room before ("" when the room has no name). A 401
   // then means that the owner reset the link; without it, only this device's record can tell.
@@ -40,11 +41,16 @@ function sameSecret(record: DeviceRoom, link: Link): boolean {
 export function renderRoomClosed(root: HTMLElement, o: RoomClosedOpts): void {
   const leave = o.leave ?? ((go) => go());
   const toStart = (): void => leave(() => o.navigate("/"));
+  const roomId = o.link.roomId;
+  if (o.code === "burned-by-you" || o.code === "files-remain") return renderBurned(root, { reason: o.code, roomId, onBack: toStart });
+  if (o.code === "room_not_found") {
+    const known = o.roomName !== undefined || getRoom(roomId) !== null;
+    return renderBurned(root, { reason: known ? "gone" : "not-found", roomId, onBack: toStart });
+  }
   if (o.code !== "unauthorized") {
     root.append(renderRoomProblem(o.code, { onRetry: o.onRetry, onBack: toStart }));
     return;
   }
-  const roomId = o.link.roomId;
   const record = getRoom(roomId);
   // offer is the page with the other link that this device remembers. keepFocus: the caller moves the focus.
   const offer = (keepFocus: boolean): HTMLElement => {

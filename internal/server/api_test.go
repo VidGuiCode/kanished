@@ -813,7 +813,7 @@ func TestAPINotFoundIsJSON(t *testing.T) {
 	for _, c := range []struct{ method, path string }{
 		{"GET", "/api/v1/x"},
 		{"POST", "/api/v1/rooms/" + roomID},
-		{"DELETE", "/api/v1/rooms/" + roomID},
+		{"PUT", "/api/v1/rooms/" + roomID},
 	} {
 		rec := doReq(t, s, c.method, c.path, nil, bearer(secrets[store.RoleOwner]))
 		ct := rec.Header().Get("Content-Type")

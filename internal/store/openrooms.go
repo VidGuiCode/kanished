@@ -159,8 +159,8 @@ func writeActivity(path string, at int64) error {
 // finishDelete ends what DeleteRoom began, when no operation uses the room any more or evenInUse is set:
 // it closes the database, because an open file cannot be removed on Windows, and removes the files. Only
 // then the id leaves st.deleted, so nobody opens the room before; when a file stays, the room stays
-// deleted and finishDeletes tries again. A call beside another one waits for it.
-func (st *Store) finishDelete(roomID string, evenInUse bool) {
+// deleted, finishDeletes tries again, and the answer is false. A call beside another one waits for it.
+func (st *Store) finishDelete(roomID string, evenInUse bool) bool {
 	var r *roomDB
 	for {
 		st.mu.Lock()
@@ -168,7 +168,7 @@ func (st *Store) finishDelete(roomID string, evenInUse bool) {
 		r, ok = st.deleted[roomID]
 		if !ok || r != nil && r.refs > 0 && !evenInUse {
 			st.mu.Unlock()
-			return
+			return true
 		}
 		closing, busy := st.closing[roomID]
 		if !busy {
@@ -194,6 +194,7 @@ func (st *Store) finishDelete(roomID string, evenInUse bool) {
 	} else {
 		st.deleted[roomID] = nil
 	}
+	return gone
 }
 
 // finishDeletes runs finishDelete for every deleted room that still has files.

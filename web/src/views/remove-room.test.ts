@@ -87,6 +87,26 @@ describe("askRemoveRoom (P3-21)", () => {
     expect(document.querySelector(".dialog-save-key")).toBeNull();
   });
 
+  it("a room that is deleted: says when its link is needed again, and speaks of no access that has ended (P4-04)", async () => {
+    changeAiStore((store) => {
+      store.ai.push({ c: "CCCCCCCCCCCCCCCCCCCCCA", x: [1, "A".repeat(43)], n: "Claude", u: "", at: 1 });
+      store.known.CCCCCCCCCCCCCCCCCCCCCA = [{ r: room().roomId, t: "tokenid0001", n: "" }];
+    });
+    let here = false;
+    const answer = askRemoveRoom(room({ ownerKeySaved: false }), () => here, true);
+    expect(paragraphs()).toEqual([
+      "You have not saved the owner key on its own.",
+      "This takes this board out of your list on every device. If the server is restored from a backup, you will need the link to open it again.",
+    ]);
+    expect(document.activeElement?.textContent).toBe("Cancel");
+    here = true;
+    press(".dialog-confirm");
+    await flush();
+    expect(paragraphs()).toEqual(["You have not saved the owner key.", "If the server is restored from a backup, you will need the link to open this room again."]);
+    press(".dialog-confirm");
+    expect(await answer).toBe(true);
+  });
+
   it("names the AI apps that can still open the board, and where to end that (P3-REVIEW)", () => {
     const app = (c: string, n: string, r: string, off?: true): void =>
       changeAiStore((store) => {

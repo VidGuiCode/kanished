@@ -3294,3 +3294,139 @@ describe("the timer of the room (P4-02)", () => {
     expect(kinds).toEqual(["room"]);
   });
 });
+
+describe("a room that is deleted while it is open (P4-04)", () => {
+  // overHttp serves the log of a fake over the real client; burn makes every answer 404.
+  function overHttp(fake: ReturnType<typeof fakeApi>) {
+    let gone = false;
+    const requests: string[] = [];
+    const json = (status: number, body: unknown): Response => new Response(JSON.stringify(body), { status });
+    const answer = async (method: string, path: string, body: string): Promise<Response> => {
+      if (gone) return json(404, { error: { code: "room_not_found", message: "room not found" } });
+      if (path === "") return json(200, roomInfo("edit"));
+      const page = /^\/events\?after=(\d+)&limit=(\d+)$/.exec(path);
+      if (page !== null) return json(200, await fake.mocks.getEvents(ROOM, Number(page[1]), Number(page[2])));
+      if (path === "/events") return json(201, await fake.mocks.postEvent(ROOM, JSON.parse(body) as { id: string; blob: string }));
+      if (path === "/tokens") return json(200, { tokens: [{ tokenId: "abcdefghijk", kind: "local", rights: "edit", nameBlob: "AQxx", createdAt: 1, lastUsedAt: null }] });
+      if (method === "GET") return json(200, { upToSeq: 0, blob: null, formatVersion: 0 });
+      return new Response(null, { status: 204 });
+    };
+    const api = new ApiClient({
+      secret: newSecret(),
+      fetchFn: (url, init) => {
+        const path = String(url).replace(`/api/v1/rooms/${ROOM}`, "");
+        requests.push(`${init?.method} ${path}`);
+        return answer(init?.method ?? "", path, String(init?.body));
+      },
+    });
+    return { api, requests, burn: () => void (gone = true) };
+  }
+
+  const AGENT = "tok_abcdefghijk";
+  it.each<[string, number, (s: RoomSession, stream: EventStreamOptions, key: CryptoKey) => unknown]>([
+    ["posting an event", 3, (s) => s.send("card.created", { cardId: CARD, columnId: "AAAAAAAAAAA", title: "Typed", after: null })],
+    ["presence", 3, (s) => s.setMemberId("CCCCCCCCCCC")],
+    ["the list of tokens", 3, (s) => s.checkTokens()],
+    ["what a view asks, like Share", 3, (s) => s.api.getRoom(ROOM).catch(() => undefined)],
+    // The 500th event is there, so the page writes a snapshot.
+    ["a snapshot", 499, async (_, stream, key) => stream.onEvent(await remoteEnv(key, 500, payload("room.renamed", MEMBER, { name: "n" })))],
+  ])("%s that gets the 404 ends the session once, and no request follows", async (_, events, act) => {
+    const keyBytes = newKey();
+    const key = await importKey(keyBytes);
+    const fake = fakeApi("edit");
+    await pushN(key, fake.events, events - 1);
+    await pushEvent(key, fake.events, payload("member.joined", AGENT, { memberId: AGENT, name: "Bot", kind: "agent" }), { actor: "token:abcdefghijk" });
+    const http = overHttp(fake);
+    const { s, streams } = await openWithStream(keyBytes, { ...fake, api: http.api });
+    const told: string[] = [];
+    s.subscribe((e) => told.push(e.kind === "fatal" ? e.code : e.kind));
+    await s.start();
+    await waitUntil(() => http.requests.includes("POST /presence"), "the first presence");
+    http.burn();
+    http.requests.length = 0;
+    await act(s, streams[0]!, key);
+    await waitUntil(() => s.fatalCode !== null, "the end");
+    expect(s.fatalCode).toBe("room_not_found");
+    expect(http.requests).toHaveLength(1);
+    s.setMemberId("DDDDDDDDDDD");
+    await s.retrySync();
+    await s.checkTokens();
+    s.retryPending();
+    streams[0]!.onEvent(await remoteEnv(key, 900, payload("room.renamed", MEMBER, { name: "late" })));
+    await s.load();
+    await s.pendingSnapshot;
+    expect(http.requests).toHaveLength(1);
+    expect(told.filter((x) => x === "room_not_found")).toHaveLength(1);
+    expect(told.at(-1)).toBe("room_not_found"); // nothing is told over the page that took the board's place
+  });
+
+  it("a change that waits when the room goes stays with the session, for the person to copy", async () => {
+    const keyBytes = newKey();
+    const fake = fakeApi("edit");
+    const { s, streams } = await openStreamWithCard(keyBytes, fake);
+    await s.start();
+    fake.mocks.postEvent.mockImplementation(() => new Promise(() => {}));
+    await s.send("card.updated", { cardId: CARD, title: "Typed" });
+    streams[0]!.onFatal("room_not_found");
+    expect(s.unsentChanges.map((c) => c.data.title)).toEqual(["Typed"]);
+  });
+
+  it("a snapshot that is being made when the room goes is not sent", async () => {
+    const keyBytes = newKey();
+    const fake = fakeApi("edit");
+    await pushN(await importKey(keyBytes), fake.events, 500);
+    const { s, streams } = await openWithStream(keyBytes, fake);
+    void s.start();
+    expect(s.pendingSnapshot).not.toBeNull();
+    fake.mocks.getEvents.mockClear();
+    streams[0]!.onFatal("room_not_found");
+    await s.pendingSnapshot;
+    expect([fake.mocks.getEvents.mock.calls.length, fake.putSnapshotCalls.length]).toEqual([0, 0]);
+  });
+
+  it("an answer that comes after the end tells nothing and asks nothing", async () => {
+    const keyBytes = newKey();
+    const fake = fakeApi("edit");
+    const { s, streams, key } = await openStreamWithCard(keyBytes, fake);
+    await s.start();
+    const told: string[] = [];
+    s.subscribe((e) => told.push(e.kind));
+    fake.mocks.getEvents.mockClear();
+    const [next, later] = [await remoteEnv(key, 3, payload("card.updated", MEMBER, { cardId: CARD, title: "x" })), await remoteEnv(key, 9, payload("card.updated", MEMBER, { cardId: CARD, title: "y" }))];
+    streams[0]!.onEvent(next);
+    await Promise.resolve(); // it is being decrypted
+    streams[0]!.onFatal("room_not_found");
+    await waitUntil(() => s.lastSeq === 3, "the event");
+    await s.load();
+    streams[0]!.onEvent(later); // a gap: it would read the log
+    await s.load();
+    expect(s.state.cards[CARD]?.title).toBe("x");
+    expect([told, fake.mocks.getEvents.mock.calls.length]).toEqual([["fatal"], 0]);
+  });
+
+  it("a page that burns the room hears that it is gone in place of the board, and says itself how it ended", async () => {
+    const fake = fakeApi("owner");
+    const { s, streams } = await openWithStream(newKey(), fake);
+    await s.start();
+    const told: string[] = [];
+    s.subscribe((e) => told.push(e.kind === "fatal" ? e.code : e.kind));
+    const gone = vi.fn();
+    s.whenGone = gone;
+    streams[0]!.onFatal("room_not_found"); // faster than the answer to the burn
+    expect([gone.mock.calls.length, told, s.fatalCode]).toEqual([1, [], null]);
+    s.end("burned-by-you");
+    expect([told, s.fatalCode, s.whenGone]).toEqual([["burned-by-you"], "burned-by-you", undefined]);
+    s.end("room_not_found"); // it ends once
+    expect(told).toEqual(["burned-by-you"]);
+  });
+
+  it("any other end of the session goes to the board, also while the page burns the room", async () => {
+    const fake = fakeApi("owner");
+    const { s, streams } = await openWithStream(newKey(), fake);
+    await s.start();
+    s.whenGone = vi.fn();
+    streams[0]!.onFatal("unauthorized");
+    expect(s.whenGone).not.toHaveBeenCalled();
+    expect(s.fatalCode).toBe("unauthorized");
+  });
+});

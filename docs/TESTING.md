@@ -424,7 +424,8 @@ For items 9–14, restart the container with the small limits shown, then put th
       The `.md` file shows every column, every card with its description, checklist, links,
       comments and history summary. The `.json` file starts with `"kanished": 1`.
 - [ ] 6. As owner, "Burn room…" → "Export first" → save → close → type the room name with a
-      wrong capital letter. → The "Burn room" button stays disabled.
+      wrong capital letter. → The "Burn room" button stays disabled, and the dialog says
+      that this is not the name of the room.
 - [ ] 7. Type the exact room name and burn. → The owner tab says "You burned this room". The phone,
       which had the room open, switches to "This room no longer exists" within a few seconds
       without reloading.

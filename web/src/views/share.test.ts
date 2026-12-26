@@ -33,6 +33,7 @@ function fakeSession(role: "owner" | "edit" | "view", secret: Uint8Array = OWNER
     role,
     state,
     link: { host: HOST, roomId: TEST_ROOM, key: KEY, secret },
+    api: new ApiClient({ secret }),
     info: { role, linkVersions } as RoomInfo,
     setLinkVersions: (v: { view: number; edit: number }) => {
       session.info = { ...session.info, linkVersions: v };
@@ -178,6 +179,14 @@ describe("openShareDialog", () => {
     expect(document.querySelector(".owner-key-button")?.textContent).toBe("Owner key…");
     // It opens a dialog: secondary, so the Share dialog has no filled button (P2-FIX-28).
     expect(document.querySelector(".owner-key-button")?.classList.contains("secondary-button")).toBe(true);
+  });
+
+  it("asks with the client of the open room, which hears that the room is gone (P4-04)", async () => {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ error: { code: "room_not_found", message: "" } }), { status: 404 }));
+    const session = fakeSession("owner", OWNER, { view: 1, edit: 1 });
+    const gone = (session.api.onGone = vi.fn());
+    void openShareDialog(session, { device: device("owner") });
+    await waitUntil(() => gone.mock.calls.length > 0, "the word that the room is gone");
   });
 
   it("the focus is on the first Copy button once the links are shown (P2-FIX-32)", async () => {

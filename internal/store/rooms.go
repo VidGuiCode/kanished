@@ -288,8 +288,9 @@ func (r *roomDB) flushActivity(ctx context.Context) error {
 // DeleteRoom deletes the room (PROTOCOL.md §8): from now on every method for it returns
 // ErrRoomNotFound. Operations in progress finish as usual, and the last of them closes the database and
 // removes .db, -wal and -shm; without one they are gone when DeleteRoom returns. A file that cannot be
-// removed is logged and tried again every minute and by Close. When that never works, or the server is
-// killed before the last operation ends, the room is there again after the next start.
+// removed is logged and tried again every minute and by Close; the error is then ErrFilesRemain. When that
+// never works, or the server is killed before the last operation ends, the room is there again after the next
+// start.
 func (st *Store) DeleteRoom(ctx context.Context, roomID string) error {
 	if !crypto.ValidRoomID(roomID) {
 		return ErrRoomNotFound
@@ -306,7 +307,9 @@ func (st *Store) DeleteRoom(ctx context.Context, roomID string) error {
 	}
 	st.markDeletedLocked(roomID, r)
 	st.mu.Unlock()
-	st.finishDelete(roomID, false)
+	if !st.finishDelete(roomID, false) {
+		return fmt.Errorf("delete room: %w", ErrFilesRemain)
+	}
 	return nil
 }
 
@@ -321,8 +324,30 @@ func (st *Store) markDeletedLocked(roomID string, r *roomDB) {
 // DeleteRoomIf is DeleteRoom for a room of which over says that its time is over; over gets what RoomTimer
 // returns. From that look until the room is deleted nobody can use it: a request waits, and then the room is
 // gone or stays. So a room is never deleted after somebody got the answer that a change is stored. A room that
-// an operation uses at the moment stays, without a question to over. over must not call the store.
+// an operation uses at the moment stays, without a question to over. over must not call the store. A file that
+// cannot be removed is no error here: the room is deleted, and the tries go on.
 func (st *Store) DeleteRoomIf(ctx context.Context, roomID string, over func(RoomMeta) bool) (deleted bool, err error) {
+	deleted, err = st.deleteIf(ctx, roomID, false, over)
+	if errors.Is(err, ErrFilesRemain) {
+		err = nil
+	}
+	return deleted, err
+}
+
+// DeleteRoomAt is DeleteRoom for a room whose newest event is lastSeq at most. A room with a newer one stays →
+// ErrConflict. It first waits for the operations in progress, and new ones wait for it: so every change that
+// somebody gets the answer for that it is stored counts.
+func (st *Store) DeleteRoomAt(ctx context.Context, roomID string, lastSeq int64) error {
+	deleted, err := st.deleteIf(ctx, roomID, true, func(m RoomMeta) bool { return m.LastSeq <= lastSeq })
+	if err == nil && !deleted {
+		return ErrConflict
+	}
+	return err
+}
+
+// deleteIf deletes the room when may allows it. wait says what happens when an operation uses the room at the
+// moment: it waits for the end, or leaves the room as it is.
+func (st *Store) deleteIf(ctx context.Context, roomID string, wait bool, may func(RoomMeta) bool) (deleted bool, err error) {
 	if !crypto.ValidRoomID(roomID) {
 		return false, ErrRoomNotFound
 	}
@@ -330,14 +355,25 @@ func (st *Store) DeleteRoomIf(ctx context.Context, roomID string, over func(Room
 		return false, err
 	}
 	r := st.rooms[roomID]
-	if r != nil && r.refs > 0 {
+	inUse := r != nil && r.refs > 0
+	if inUse && !wait {
 		st.mu.Unlock()
 		return false, nil
 	}
 	st.takeOutLocked(roomID)
-	st.mu.Unlock()
-	m, err := st.timerAlone(ctx, roomID, r)
-	deleted = err == nil && over(m)
+	if inUse {
+		unused := make(chan struct{})
+		r.unused = unused
+		st.mu.Unlock()
+		err = st.waitUnused(ctx, unused)
+	} else {
+		st.mu.Unlock()
+	}
+	var m RoomMeta
+	if err == nil {
+		m, err = st.timerAlone(ctx, roomID, r)
+	}
+	deleted = err == nil && may(m)
 
 	st.mu.Lock()
 	if !deleted && r != nil && st.closed { // Close did not see the room
@@ -348,12 +384,25 @@ func (st *Store) DeleteRoomIf(ctx context.Context, roomID string, over func(Room
 	if deleted {
 		st.markDeletedLocked(roomID, r)
 	} else if r != nil {
+		r.unused = nil
 		st.rooms[roomID] = r
 	}
 	st.mu.Unlock()
 	st.doneClosing(roomID)
-	if deleted {
-		st.finishDelete(roomID, false)
+	if deleted && !st.finishDelete(roomID, false) {
+		err = fmt.Errorf("delete room: %w", ErrFilesRemain)
 	}
 	return deleted, err
+}
+
+// waitUnused waits until the last operation let go of a room (release).
+func (st *Store) waitUnused(ctx context.Context, unused <-chan struct{}) error {
+	select {
+	case <-unused:
+		return nil
+	case <-st.stop:
+		return ErrClosed
+	case <-ctx.Done():
+		return fmt.Errorf("wait for the operations of the room: %w", ctx.Err())
+	}
 }

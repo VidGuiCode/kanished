@@ -285,6 +285,7 @@ test.describe("phone touch layout (P2-19b)", () => {
       "Save owner key",
       "Keep this room…",
       "Export…",
+      "Burn room…",
     ]);
     await expect(sheet).toHaveAttribute("aria-label", "Room");
     expect(await measure()).toEqual([]);
@@ -944,7 +945,7 @@ test.describe("the same rules everywhere (P2-FIX-28)", () => {
     }
     // No panel was left out of the loop: the menu has these four, API tokens, which is a page
     // (P3-02), Filters and Sort, which are sheets, and Rename room, Save owner key, Keep this
-    // room… and Export…, which are dialogs.
+    // room…, Export… and Burn room…, which are dialogs.
     expect(await roomMenuLabels(page)).toEqual([
       "People",
       "Labels",
@@ -957,6 +958,7 @@ test.describe("the same rules everywhere (P2-FIX-28)", () => {
       "Save owner key",
       "Keep this room…",
       "Export…",
+      "Burn room…",
     ]);
 
     const title = `Sheet ${mark()}`;

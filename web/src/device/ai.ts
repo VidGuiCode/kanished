@@ -205,7 +205,7 @@ function boardOf(b: { r: string; n: string }, status: AiAppBoard["status"]): AiA
 
 async function checkBoard(api: ApiClient, b: KnownBoard): Promise<AiAppBoard> {
   const link = linkOf(b.r, "edit");
-  if (link === null) return boardOf(b, "unknown");
+  if (link === null) return boardOf(b, (await isGone(api, b)) ? "gone" : "unknown");
   try {
     const token = (await api.withSecret(link.secret).listTokens(b.r)).find((t) => t.tokenId === b.t);
     if (token === undefined) return boardOf(b, "closed");
@@ -367,7 +367,7 @@ export function removeAiBoard(id: string, roomId: string, api = new ApiClient())
     let closed: boolean | undefined;
     let reopened: boolean;
     try {
-      closed = await closeToken(api, roomId, board.t);
+      closed = await closeToken(api, board);
       reopened = await takeFromList(api, step, closed);
     } catch (err) {
       if (closed === true) return { later: true };
@@ -778,13 +778,25 @@ async function setRights(api: ApiClient, { link }: OwnBoard, tokenId: string, ac
   }
 }
 
+// isGone reports whether a board that this browser has no link of was burned or expired: every secret hears that,
+// also that of the app's token. A board of another server is not asked about here.
+async function isGone(api: ApiClient, { r, s }: { r: string; s?: string }): Promise<boolean> {
+  if ((getRoom(r)?.host ?? location.origin) !== location.origin) return false;
+  try {
+    await api.withSecret(s === undefined ? newSecret() : fromB64u(s)).getRoom(r);
+    return false;
+  } catch (err) {
+    return codeOf(err) === "room_not_found";
+  }
+}
+
 // closeToken revokes a board's token. true: it does not work any more, also because the board is gone.
 // false: this browser cannot do it, because it has no link of the board that may.
-async function closeToken(api: ApiClient, roomId: string, tokenId: string): Promise<boolean> {
-  const link = linkOf(roomId, "edit");
-  if (link === null) return false;
+async function closeToken(api: ApiClient, b: { r: string; t: string }): Promise<boolean> {
+  const link = linkOf(b.r, "edit");
+  if (link === null) return isGone(api, b);
   try {
-    await onBoard(roomId, api.withSecret(link.secret).revokeToken(roomId, tokenId), true);
+    await onBoard(b.r, api.withSecret(link.secret).revokeToken(b.r, b.t), true);
     return true;
   } catch (err) {
     const code = codeOf(err);
@@ -836,7 +848,7 @@ async function finishStep(api: ApiClient, step: AiStep): Promise<boolean> {
     case "disconnect":
       return (await disconnect(api, step)) !== "later";
     case "remove":
-      await takeFromList(api, step, await closeToken(api, step.r, step.t));
+      await takeFromList(api, step, await closeToken(api, step));
       return true;
     case "token":
       return (step.end !== true && (await hasToken(api, step))) || takeBack(api, step);
@@ -866,7 +878,7 @@ async function takeBack(api: ApiClient, step: AiStep): Promise<boolean> {
   const age = Date.now() - step.at;
   if (step.do === "token") {
     if (step.t === "" && !(await findToken(api, step))) return step.none === true && age > LANDED_MS;
-    return step.t === "" || closeToken(api, step.r, step.t);
+    return step.t === "" || closeToken(api, step);
   }
   if (step.do !== "connect" || step.sent !== true) return true;
   try {
@@ -885,7 +897,7 @@ async function findToken(api: ApiClient, step: StepOf<"token">): Promise<boolean
   const link = linkOf(step.r, "edit");
   if (link === null) {
     delete step.none; // an earlier look says nothing about now
-    return false;
+    return isGone(api, step);
   }
   try {
     const tokens = await onBoard(step.r, api.withSecret(link.secret).listTokens(step.r));
@@ -1002,7 +1014,7 @@ async function disconnect(api: ApiClient, step: StepOf<"disconnect">, remove = f
       await quietly(() => saveStep(step)); // a browser that cannot save can still end access
       for (const b of boards.filter(({ t }) => !tried.has(t))) {
         tried.add(b.t);
-        const closed = !offline && (await closeToken(api, b.r, b.t).catch((err: unknown) => {
+        const closed = !offline && (await closeToken(api, b).catch((err: unknown) => {
           offline = isOffline(err);
           return false;
         }));

@@ -45,8 +45,8 @@ test.describe("error pages, the start page and the Share dialog (P2-FIX-37)", ()
       {
         name: "an unknown room",
         open: `${baseUrl()}/r/${unknownRoom}#k=${k}&t=${t}`,
-        title: "This room does not exist",
-        text: "It may have been burned, or it expired after a time without activity.",
+        title: "This room no longer exists",
+        text: "It was burned by its owner, it expired after a time without activity, or the link has a mistake. Check that you have the whole link.",
       },
       {
         name: "a link cut short",
@@ -65,7 +65,7 @@ test.describe("error pages, the start page and the Share dialog (P2-FIX-37)", ()
         name: "a link without its key",
         open: `${url.origin}${url.pathname}`,
         title: "This link has no key",
-        text: "Open this room with its whole link, including the part after #. Or enter your personal code, if this room is in your list.",
+        text: "Open this room with its whole link, including the part after #. Or enter your personal code, if this room is in your list. If it was burned or moved, no link opens it any more.",
         forget: true,
         // The list behind a personal code can have the room (P3-21).
         actions: ["Enter my code", "Back to start"],

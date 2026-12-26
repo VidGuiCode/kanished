@@ -21,6 +21,7 @@ import { clear, h, textButton } from "../ui/dom";
 import { countLayers, leavePage, onPage } from "../ui/layers";
 import { renderLoading } from "../ui/states";
 import { renderBoard } from "./board";
+import { renderBurned } from "./burned";
 import type { LeaveGuard } from "./board";
 import { renderJoin } from "./join";
 import { watchPresence } from "./online";
@@ -44,6 +45,8 @@ type View = {
   room?: { roomId: string; fragment: string; address: HistoryAddress; page: RoomPage };
 };
 
+const BURNED = "kanishedBurned"; // on the entry in the history of a room that this person burned
+
 const views = new WeakMap<HTMLElement, View>();
 
 // showBoard renders the board of an open session into content and remembers how to take it down.
@@ -58,6 +61,10 @@ function showBoard(view: View, content: HTMLElement, session: RoomSession, prese
     // The room is no longer on screen, so its address opens it again ("Open the saved room").
     onClosed: () => (view.room = undefined),
     onGuard: (guard) => (view.guard = guard),
+  });
+  // A reload finds nothing about a room that this person burned: the entry in the history says it (openRoom).
+  session.subscribe((e) => {
+    if (e.kind === "fatal" && e.code === "burned-by-you") onPage(() => history.replaceState({ [BURNED]: true }, ""));
   });
   view.cleanup = () => {
     cleanupBoard();
@@ -141,8 +148,8 @@ export function renderRoomView(root: HTMLElement, href: string): void {
 // browser that uses no code offers to enter one.
 function renderNoKey(): HTMLElement {
   const enter = textButton("Enter my code", "secondary-button", () => navigateWithoutReload("/my-boards"));
-  const ways = codeState().state === "on" ? {} : { more: " Or enter your personal code, if this room is in your list.", actions: [enter] };
-  return renderRoomProblem("no_key", { ...ways, onBack: backToStart });
+  const [code, actions] = codeState().state === "on" ? [""] : [" Or enter your personal code, if this room is in your list.", [enter]];
+  return renderRoomProblem("no_key", { more: `${code} If it was burned or moved, no link opens it any more.`, actions, onBack: backToStart });
 }
 
 // openRoom opens /r/<roomId> into root. With a fragment it parses the link; without one it uses
@@ -166,7 +173,8 @@ export function openRoom(root: HTMLElement, roomId: string, fragment: string): v
     try {
       link = parseLink(rec?.link ?? "");
     } catch {
-      root.append(renderNoKey());
+      if ((history.state as Record<string, unknown> | null)?.[BURNED]) renderBurned(root, { reason: "burned-by-you", roomId, onBack: backToStart });
+      else root.append(renderNoKey());
       return;
     }
   }
@@ -185,7 +193,7 @@ async function openAndRender(
   secondLink = false, // link is another one than the page began with, which was refused
 ): Promise<void> {
   // One page for every failure (views/room-closed.ts): "Try again" only where it can help — a
-  // wrong key, a room that does not exist and a link that is not valid stay as they are — and
+  // wrong key, a room that is gone and a link that is not valid stay as they are — and
   // always "Back to start". A link the owner reset is told as that (P2-18).
   const closed = (code: string, roomName?: string): void => {
     clear(content);

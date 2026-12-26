@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +19,7 @@ func TestMCPRights(t *testing.T) {
 	for name, test := range map[string]func(*testing.T){
 		"ReadTokenRefusesWrites": readTokenRefusesWrites,
 		"RevokeStopsAccess":      revokeStopsAccess,
+		"BurnStopsAccess":        burnStopsAccess,
 		"RevokedAgentIsMarked":   revokedAgentIsMarked,
 		"BridgeFlagToken":        bridgeFlagToken,
 		"OAuthCodeSingleUse":     oauthCodeSingleUse,
@@ -128,6 +130,31 @@ func revokeStopsAccess(t *testing.T) {
 		}
 		if after := len(b.log(t)); after != before {
 			t.Errorf("%d events, want %d", after, before)
+		}
+	})
+}
+
+// burnStopsAccess: an agent that is connected, by the bridge or as a web AI app, opens nothing any more after
+// the owner burned the room, and is told so.
+func burnStopsAccess(t *testing.T) {
+	everyTransport(t, func(t *testing.T, b *board, open func(string) (*agent, crypto.Token)) {
+		a, tok := open("edit")
+		a.create(t, b, fields{"title": "Before the end", "column": "To do"})
+		wantError(t, b.in.send(t, "DELETE", b.path(""), crypto.B64U(tok.Secret), nil), 403, "forbidden")
+		b.in.send(t, "DELETE", b.path(""), b.as("owner"), nil).into(t, 204, nil)
+		if left, err := filepath.Glob(filepath.Join(b.in.data(), "rooms", b.id+"*")); err != nil || len(left) != 0 {
+			t.Errorf("files left: %v %v", left, err)
+		}
+		for tool, args := range map[string]fields{"get_board": nil, "create_card": {"title": "Too late", "column": "To do"}} {
+			text, isErr := a.call(t, tool, args)
+			if !isErr {
+				t.Errorf("%s works after the burn: %s", tool, text)
+			}
+			if a.web {
+				wantClosed(t, tool, text, b)
+			} else {
+				wantIn(t, tool, text, "This room was burned or has expired.")
+			}
 		}
 	})
 }

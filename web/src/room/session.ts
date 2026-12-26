@@ -73,6 +73,9 @@ export class SessionError extends Error {
   }
 }
 
+// GoneCode says why a room is gone (GoneReason in views/burned.ts); room_not_found: the server does not say.
+export type GoneCode = "burned-by-you" | "files-remain" | "room_not_found";
+
 // SendResult is what send resolves with: ok with the new event id, or a refusal with a stable
 // code and a plain-words message.
 export type SendResult = { ok: true; id: string } | { ok: false; code: string; message: string };
@@ -173,7 +176,7 @@ export class RoomSession {
   readonly link: Link;
   readonly roomId: string;
   readonly #key: CryptoKey;
-  readonly #api: ApiClient;
+  readonly api: ApiClient; // for every request about this room: a view that uses it shows no room that is gone
   readonly #now: () => number;
   #info!: RoomInfo; // takeInfo
   #clockAhead = 0; // how far the server's clock is before the one of this device
@@ -247,13 +250,18 @@ export class RoomSession {
   #presenceSender: PresenceSender | null = null;
   readonly #streamFactory: ((o: EventStreamOptions) => RoomStream) | null;
   readonly #presenceDoc: PresenceDoc | undefined;
+  // whenGone is set while this page itself burns the room. It hears that the room is gone in place of the board: the
+  // stream can tell of the burn before the answer to it is here, and only the page that burns can say what
+  // happened. It ends the session with end.
+  whenGone?: () => void;
   readonly #confirmTimers: Record<string, ReturnType<typeof setTimeout>> = {};
 
   private constructor(link: Link, key: CryptoKey, api: ApiClient, now: () => number, info: RoomInfo, deps: SessionDeps) {
     this.link = link;
     this.roomId = link.roomId;
     this.#key = key;
-    this.#api = api;
+    this.api = api;
+    api.onGone = () => this.#fatal("room_not_found");
     this.#now = now;
     this.#takeInfo(info);
     this.#streamFactory = deps.stream ?? null;
@@ -263,12 +271,12 @@ export class RoomSession {
     this.#queue = new PendingQueue({
       post: async (id, blob) => {
         const from = this.lastSeq;
-        const res = await this.#api.postEvent(this.roomId, { id, blob });
+        const res = await this.api.postEvent(this.roomId, { id, blob });
         // The page read the log past this seq in the meantime and did not see the change. Either a
         // snapshot covers it, or the answer is from before a restored backup and the log holds another
         // event there. Asked again, the server says where the change is now, or stores it.
         const missed = res.seq > from && res.seq <= this.lastSeq && this.#queue.items().some((x) => x.id === id);
-        return missed ? this.#api.postEvent(this.roomId, { id, blob }) : res;
+        return missed ? this.api.postEvent(this.roomId, { id, blob }) : res;
       },
       onOutcome: (o, rejected) => this.#onQueueOutcome(o, rejected),
       onRateLimit: (message) => {
@@ -343,7 +351,7 @@ export class RoomSession {
   // who comes back to the board (views/board.ts), never on a timer (FR-TTL-01).
   async refreshInfo(): Promise<boolean> {
     try {
-      this.#takeInfo(await this.#api.getRoom(this.roomId));
+      this.#takeInfo(await this.api.getRoom(this.roomId));
       return true;
     } catch {
       return false;
@@ -352,7 +360,7 @@ export class RoomSession {
 
   // keepFor sets after how many days without activity the room is deleted (owner only).
   async keepFor(days: number): Promise<void> {
-    this.#takeInfo(await this.#api.patchRoom(this.roomId, days));
+    this.#takeInfo(await this.api.patchRoom(this.roomId, days));
   }
 
   // isUnused says that nobody changed anything since the room was made.
@@ -488,7 +496,7 @@ export class RoomSession {
     if (this.#stream !== null) return;
     const makeStream = this.#streamFactory ?? ((o: EventStreamOptions) => new EventStream(o));
     this.#stream = makeStream({
-      api: this.#api,
+      api: this.api,
       roomId: this.roomId,
       after: () => (this.#askedAfter = this.lastSeq),
       onEvent: (env) => {
@@ -566,7 +574,7 @@ export class RoomSession {
     if (agents.length === 0) return Promise.resolve();
     const log = this.#restores;
     this.#tokenCheck = Promise.resolve()
-      .then(() => this.#api.listTokens(this.roomId))
+      .then(() => this.api.listTokens(this.roomId))
       .then((tokens) => {
         if (log !== this.#restores) return; // the answer can be of before the restored backup
         const active = new Map(tokens.map((t) => [t.tokenId, t]));
@@ -598,7 +606,7 @@ export class RoomSession {
       post: async (blob) => {
         // A post cannot succeed while the stream is offline: skip it, the next tick tries again.
         if (this._status === "offline") return;
-        await this.#api.postPresence(this.roomId, blob);
+        await this.api.postPresence(this.roomId, blob);
       },
       build: () => this.#buildPresence(),
       doc: this.#presenceDoc,
@@ -663,7 +671,7 @@ export class RoomSession {
   // promise but never blocks later tasks. Every event apply goes through here, so no two applies
   // overlap and lastSeq never goes back (P2-FIX-03a).
   #enqueue(task: () => Promise<void>): Promise<void> {
-    const run = this.applyChain.then(task);
+    const run = this.applyChain.then(() => (this.#fatalCode === null ? task() : undefined)); // no request after the end
     this.applyChain = run.catch(() => undefined);
     return run;
   }
@@ -688,7 +696,7 @@ export class RoomSession {
     let after = Math.max(0, base.lastSeq - 1);
     for (;;) {
       const start = b.state.lastSeq;
-      const page = await this.#api.getEvents(this.roomId, after, 500);
+      const page = await this.api.getEvents(this.roomId, after, 500);
       const at = page.events.find((env) => env.seq === start);
       const mark = at === undefined ? null : markOf(at);
       if (page.lastSeq < start || (after < start && b.lastMark !== null && mark !== b.lastMark)) return null;
@@ -819,7 +827,7 @@ export class RoomSession {
     let after = Math.max(0, this.lastSeq - 1);
     for (;;) {
       const answered = this.#queue.items().filter((x) => x.sentSeq !== null);
-      const page = await this.#api.getEvents(this.roomId, after, checkOnly ? 1 : 500);
+      const page = await this.api.getEvents(this.roomId, after, checkOnly ? 1 : 500);
       const start = this.lastSeq;
       const at = page.events.find((env) => env.seq === start);
       const newer = page.events.filter((env) => env.seq > start);
@@ -890,7 +898,7 @@ export class RoomSession {
     const covered = this.#passed.filter((p) => p.seq <= upToSeq).map((p) => p.seq);
     if (covered.length > 0) {
       const after = Math.min(...covered) - 1;
-      const page = await this.#api.getEvents(this.roomId, after, Math.min(500, Math.max(...covered) - after));
+      const page = await this.api.getEvents(this.roomId, after, Math.min(500, Math.max(...covered) - after));
       for (const env of page.events) places.set(env.id, env.seq);
     }
     return this.#passed.flatMap((p) => {
@@ -983,7 +991,7 @@ export class RoomSession {
   async #loadSnapshot(): Promise<{ state: BoardState; upToSeq: number } | null> {
     let before: number | undefined;
     for (let tries = 0; tries < 2; tries++) {
-      const snap = await this.#api.getSnapshot(this.roomId, before);
+      const snap = await this.api.getSnapshot(this.roomId, before);
       if (snap === null) return null;
       this.#snapshotSeen = true;
       if (snap.formatVersion > FORMAT_VERSION) {
@@ -1071,8 +1079,9 @@ export class RoomSession {
   }
 
   // emit calls every listener synchronously in subscription order; a throwing listener is caught
-  // and does not stop the others.
+  // and does not stop the others. After "fatal" nothing is told any more: a page has taken the board's place.
   #emit(e: SessionEvent): void {
+    if (this.#fatalCode !== null && e.kind !== "fatal") return;
     if (e.kind === "state") this.#untold = false;
     for (const listener of this.#listeners) {
       try {
@@ -1162,10 +1171,17 @@ export class RoomSession {
     this.#fatal(o.code);
   }
 
+  // end ends the session as when the server says that the room is gone, with the code of the page to show.
+  end(code: GoneCode): void {
+    this.whenGone = undefined;
+    this.#fatal(code);
+  }
+
   // fatal stops the live layer and reports a permanent failure (the board shows the error page). A change that
   // still waits to be told comes first: the page gives back what was typed on the board as the views know it.
   #fatal(code: string): void {
     if (this.#stopped) return;
+    if (code === "room_not_found" && this.whenGone) return this.whenGone();
     if (this.#untold) this.#emit({ kind: "state" });
     this.#fatalCode = code;
     this.stop();
@@ -1199,9 +1215,10 @@ export class RoomSession {
           this.#setSnapshotTooLarge(upToSeq);
           return;
         }
-        const { events } = await this.#api.getEvents(this.roomId, upToSeq - 1, 1);
+        if (this.#fatalCode !== null) return;
+        const { events } = await this.api.getEvents(this.roomId, upToSeq - 1, 1);
         if (events[0]?.seq !== upToSeq || markOf(events[0]) !== lastMark) throw new SessionError("log_replaced");
-        await this.#api.putSnapshot(this.roomId, { upToSeq, blob, formatVersion: FORMAT_VERSION });
+        await this.api.putSnapshot(this.roomId, { upToSeq, blob, formatVersion: FORMAT_VERSION });
         this.#snapshotSeq = upToSeq;
         this.#setSnapshotTooLarge(null);
       } catch (err) {

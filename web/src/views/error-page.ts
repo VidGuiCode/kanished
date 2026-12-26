@@ -1,8 +1,8 @@
 // The one layout of every page that says "this cannot be opened" (P2-FIX-37): the Kanished name, a
 // heading, one plain sentence and the ways on — "Try again" only where a retry can help, and
 // "Back to start", so no such page is a dead end. The pages: a link the owner replaced
-// (views/link-replaced.ts), a link without its key or with a broken one, a wrong key, a room that
-// does not exist, a link that is not valid, a room that could not be loaded, an unknown address
+// (views/link-replaced.ts), a room that is deleted (views/burned.ts), a link without its key or with a
+// broken one, a wrong key, a link that is not valid, a room that could not be loaded, an unknown address
 // (views/not-found.ts), and a page opened without HTTPS (renderInsecurePage), where the start page
 // cannot work either.
 import { messageFor } from "../api/messages";
@@ -60,7 +60,6 @@ const PERMANENT: Record<string, { title: string; text: string }> = {
   bad_link: { title: "This link is incomplete", text: "Copy the whole link, including the part after #, and open it again." },
   no_key: { title: "This link has no key", text: "Open this room with its whole link, including the part after #." },
   key_mismatch: { title: "This link's key does not match this room", text: "Ask for the link again and open all of it, including the part after #." },
-  room_not_found: { title: "This room does not exist", text: "It may have been burned, or it expired after a time without activity." },
   unauthorized: { title: "This link is not valid", text: "It does not open this room — ask the owner for a new link." },
 };
 

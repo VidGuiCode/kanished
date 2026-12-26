@@ -300,8 +300,8 @@ func TestDeleteRoomFileStays(t *testing.T) {
 					}
 				}
 				unblock := blockRemoval(t, st.roomPath(testRoomID)+suffix)
-				if err := st.DeleteRoom(t.Context(), testRoomID); err != nil {
-					t.Error(err)
+				if err := st.DeleteRoom(t.Context(), testRoomID); !errors.Is(err, ErrFilesRemain) {
+					t.Errorf("DeleteRoom = %v, want ErrFilesRemain", err)
 				}
 				for range 2 { // after DeleteRoom, and after a try of the janitor that did not work either
 					wantNotFound(t, st, cred)
@@ -410,8 +410,8 @@ func TestOpenAfterFileStayed(t *testing.T) {
 		t.Fatal(err)
 	}
 	unblock := blockRemoval(t, path)
-	if err := first.DeleteRoom(t.Context(), testRoomID); err != nil {
-		t.Fatal(err)
+	if err := first.DeleteRoom(t.Context(), testRoomID); !errors.Is(err, ErrFilesRemain) {
+		t.Fatalf("DeleteRoom = %v, want ErrFilesRemain", err)
 	}
 	within(t, "Close", func() {
 		if err := first.Close(); err != nil {

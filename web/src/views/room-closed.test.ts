@@ -56,6 +56,27 @@ describe("the page of a link that was replaced", () => {
     expect(left).toEqual([["/", false]]);
   });
 
+  it.each([
+    ["burned-by-you", "You burned this room."],
+    ["files-remain", "the server could not delete its files yet"],
+  ])("%s: the page says what this page itself did with the room", (code, text) => {
+    const root = document.createElement("div");
+    renderRoomClosed(root, { code, link, roomName: "Uni project", navigate: vi.fn(), onRetry: vi.fn() });
+    expect(root.querySelector("h2")?.textContent).toBe("This room no longer exists");
+    expect(root.textContent).toContain(text);
+  });
+
+  it.each<[string, string | undefined, boolean, string]>([
+    ["a link that this device does not know can have a mistake", undefined, false, "or the link has a mistake. Check that you have the whole link."],
+    ["a room of this device was there", undefined, true, "Its links and API tokens no longer work."],
+    ["a room that was open was there, also when no browser keeps it", "", false, "Its links and API tokens no longer work."],
+  ])("a room that is not on the server: %s (P4-04)", (_, roomName, kept, end) => {
+    if (!kept) localStorage.clear();
+    const root = document.createElement("div");
+    renderRoomClosed(root, { code: "room_not_found", link, roomName, navigate: vi.fn(), onRetry: vi.fn() });
+    expect(root.querySelector(".problem-page p")?.textContent?.endsWith(end)).toBe(true);
+  });
+
   it("Back to start removes nothing", () => {
     press(".problem-back", false);
     expect(left).toEqual([["/", true]]);

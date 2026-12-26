@@ -5,7 +5,8 @@
 //
 // The Room menu holds what the old header showed as a row of buttons: a line that says who you
 // are, People, Labels, Archived, Activity (owner), API tokens (the page for AI agents, edit and owner
-// links), and for the owner Rename room, Save owner key and Keep this room, and Export for everybody. Its head line also says when the
+// links), and for the owner Rename room, Save owner key and Keep this room, and Export for everybody. Last, behind a
+// line, the owner has Burn room. Its head line also says when the
 // room is deleted (P4-02), which the bar shows where it has the width for it.
 //
 // On a phone the bar is one row — back, the name with the save status under it, Share and the menu
@@ -68,6 +69,7 @@ export interface HeaderActions {
   ownerKey?: { unkept(): boolean; reminder(): boolean; saved(): boolean; open: () => void; dismiss: () => void };
   export: () => void; // the export as files (P4-03): every role
   keep?: () => void; // the question how long the room stays without activity (P4-02): owner only
+  burn?: () => void; // the room is deleted (P4-04): owner only
 }
 
 export interface BoardHeader {
@@ -219,7 +221,7 @@ export function renderBoardHeader(
     // add puts an item into the menu; name is the end of its class.
     const add = (name: string, icon: IconName, label: string, onSelect: () => void, more?: Partial<MenuItem>): void =>
       void items.push({ label, icon, className: `menu-${name}`, onSelect, ...more });
-    const { people, labels, archived, activity, tokens, filters, keep } = o.actions;
+    const { people, labels, archived, activity, tokens, filters, keep, burn } = o.actions;
     // The bar of a phone has no avatar stack, so the menu says how many are online.
     const meta = phone && !o.presence.offline() ? `${online} online` : String(members);
     add("people", "people", "People", people, { meta, dot: phone && online > 0 ? "live" : undefined });
@@ -256,6 +258,7 @@ export function renderBoardHeader(
     }
     if (keep) add("keep", "clock", "Keep this room…", keep);
     add("export", "download", "Export…", o.actions.export, { separator: session.role !== "owner" });
+    if (burn) add("burn", "trash", "Burn room…", burn, { danger: true, separator: true });
     return items;
   };
 

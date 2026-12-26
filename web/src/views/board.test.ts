@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
-import type { ApiClient } from "../api/client";
+import { ApiClient } from "../api/client";
 import { messageFor } from "../api/messages";
 import { renderBoard as render } from "./board";
 import type { LeaveGuard } from "./board";
@@ -521,7 +521,7 @@ describe("renderBoard live status (P2-02)", () => {
     history.replaceState(null, "", `/r/${TEST_ROOM}`);
     session.notify({ kind: "fatal", code: "room_not_found" });
     expect(root.querySelector(".board")).toBeNull();
-    expect(root.querySelector(".problem-page h2")?.textContent).toBe("This room does not exist");
+    expect(root.querySelector(".problem-page h2")?.textContent).toBe("This room no longer exists");
     const buttons = Array.from(root.querySelectorAll(".problem-actions button"));
     expect(buttons.map((b) => b.textContent)).toEqual(["Back to start"]);
     (buttons[0] as HTMLElement).click();
@@ -758,6 +758,43 @@ describe("renderBoard header + device record (P2-04)", () => {
       // "Hide" ends the reminder, not the question before the last way to the room is gone.
       root.querySelector<HTMLElement>(".key-chip-dismiss")?.click();
       expect([banner(root), guard.needed()]).toEqual([undefined, true]);
+    });
+
+    it.each(["room_not_found", "burned-by-you"])("a room that is deleted has nothing to keep: no word about the key, and leaving asks only about the text (%s, P4-04)", async (code) => {
+      history.replaceState(null, "", `/r/${TEST_ROOM}`);
+      saveRoom(rec());
+      const { root, session, guard } = mountOwner();
+      root.querySelector<HTMLElement>(".add-card")?.click();
+      const input = root.querySelector(".add-card-input") as HTMLTextAreaElement;
+      input.value = "Typed";
+      input.dispatchEvent(new Event("input"));
+      session.notify({ kind: "fatal", code });
+      const live = document.querySelector<HTMLElement>("[aria-live=polite]");
+      if (live !== null) live.textContent = "";
+      localStorage.clear(); // removed here or in another tab
+      window.dispatchEvent(new StorageEvent("storage", { key: "kanished.rooms.v1" }));
+      window.dispatchEvent(new Event("focus"));
+      await flush();
+      expect(document.body.textContent).not.toContain(LINE);
+      guard.leave(() => {});
+      await flush();
+      expect(Array.from(document.querySelectorAll(".dialog p"), (p) => p.textContent)).toEqual(["You typed text that is not saved. It is lost when you leave."]);
+      expect(document.querySelector(".dialog-save-key")).toBeNull();
+      closeAllDialogs();
+      await flush();
+      root.querySelector<HTMLElement>(".unsaved-text-remove")?.click();
+    });
+
+    it("a room that this page burns itself has nothing to keep either (P4-04)", () => {
+      saveRoom(rec());
+      const { root, session, guard } = mountOwner();
+      session.whenGone = () => {};
+      localStorage.clear(); // the burn takes the room away before the board ends
+      window.dispatchEvent(new Event("focus"));
+      expect([banner(root), guard.needed()]).toEqual([undefined, false]);
+      session.whenGone = undefined;
+      window.dispatchEvent(new Event("focus"));
+      expect([banner(root), guard.needed()]).toEqual([expect.stringContaining(LINE), true]);
     });
 
     it("says nothing when the key was saved, or to a member, whose link somebody else can send again", () => {
@@ -3102,6 +3139,21 @@ describe("renderBoard: the API tokens page (P3-02)", () => {
     expect(root.querySelector(".board-header-right .share-button")?.textContent).toBe("Share");
   });
 
+  it("the page asks with the client of the open room, which hears that the room is gone (P4-04)", async () => {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ error: { code: "room_not_found", message: "" } }), { status: 404 }));
+    onTestFinished(() => void vi.unstubAllGlobals());
+    const session = makeFakeSession(makeState(), "edit");
+    const link = { host: "http://localhost:8080", roomId: TEST_ROOM, key: new Uint8Array(32).fill(1), secret: new Uint8Array(32).fill(2) };
+    const api = new ApiClient({ secret: link.secret });
+    const gone = (api.onGone = vi.fn());
+    Object.assign(session, { link, api });
+    const root = document.createElement("div");
+    document.body.append(root);
+    renderBoard(root, session);
+    roomMenu(root, "menu-tokens");
+    await waitUntil(() => gone.mock.calls.length > 0, "the word that the room is gone");
+  });
+
   it("a view link has no “API tokens” item", () => {
     const { root } = mountBoard("view");
     expect(roomMenuLabels(root)).toEqual(["People", "Labels", "Archived", "Export…"]);
@@ -3258,6 +3310,21 @@ describe("renderBoard: connecting an agent (P3-FIX-03)", () => {
       closeAllPanels();
       document.body.replaceChildren();
     }
+  });
+
+  it.each([["menu-burn", "Burn this room?"]])("%s warns about a new token on the page: it is shown only once (P4-04)", async (item, title) => {
+    const { root, connect } = mountBoard("owner");
+    connect();
+    roomMenu(root, item);
+    expect(dialogTitle()).toBe(title);
+    expect(document.querySelector(".dialog .dialog-warning")).toBeNull();
+    closeAllDialogs();
+    await createToken(root);
+    roomMenu(root, item);
+    expect(dialogTitle()).toBe(title);
+    expect(document.querySelector(".dialog .dialog-warning")?.textContent).toBe(
+      "This page shows a new token, and only this once. If you need it for another room, cancel and copy it first.",
+    );
   });
 
   it("a view link has no such item", () => {

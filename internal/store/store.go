@@ -27,6 +27,9 @@ import (
 var (
 	// ErrRoomNotFound is returned for unknown, malformed or burned rooms.
 	ErrRoomNotFound = errors.New("room not found")
+	// ErrFilesRemain is returned by DeleteRoom for a room that is gone for everybody while a file of it could
+	// not be removed yet.
+	ErrFilesRemain = errors.New("room deleted, but its files remain")
 	// ErrRoomExists is returned by CreateRoom when the room file already exists.
 	ErrRoomExists = errors.New("room already exists")
 	// ErrUnauthorized is returned when no credential matches the secret hash.
@@ -137,6 +140,7 @@ type roomDB struct {
 	sizeBytes int64      // used pages plus WAL, guarded by mu; zero means refresh before use
 	walBytes  int64      // the WAL's part of sizeBytes, guarded by mu
 	refs      int
+	unused    chan struct{} // closed with the last reference; set while deleteIf waits for that
 	lastUsed  time.Time
 	memAct    atomic.Int64 // newest activity time seen while open; written to disk at most once a minute
 }
@@ -343,6 +347,10 @@ func (st *Store) release(r *roomDB) {
 		r.refs--
 	}
 	r.lastUsed = time.Now()
+	if r.refs == 0 && r.unused != nil {
+		close(r.unused)
+		r.unused = nil
+	}
 	last := r.refs == 0 && st.deleted[r.id] == r
 	st.mu.Unlock()
 	if last {

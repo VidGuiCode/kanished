@@ -61,13 +61,13 @@ test.describe("security properties in the browser", () => {
     // Unknown room id (valid format, never created).
     const unknownRoom = "AAAAAAAAAAAAAAAAAAAAAA"; // valid (canonical) room id that was never created
     await page.goto(`${baseUrl()}/r/${unknownRoom}#k=${k}&t=${t}`);
-    await expect(page.locator(".problem-page h2")).toHaveText("This room does not exist");
+    await expect(page.locator(".problem-page h2")).toHaveText("This room no longer exists");
 
     // Link without fragment in a browser that holds no record → "This link has no key".
     await page.evaluate(() => localStorage.clear());
     await page.goto(`${url.origin}${url.pathname}`);
     await expect(page.locator(".problem-page h2")).toHaveText("This link has no key");
-    await expect(page.locator(".problem-page p")).toHaveText("Open this room with its whole link, including the part after #. Or enter your personal code, if this room is in your list.");
+    await expect(page.locator(".problem-page p")).toHaveText("Open this room with its whole link, including the part after #. Or enter your personal code, if this room is in your list. If it was burned or moved, no link opens it any more.");
 
     // Malformed fragment → the incomplete-link error.
     await page.goto(`${url.origin}${url.pathname}#k=xyz`);

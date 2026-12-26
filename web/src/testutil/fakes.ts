@@ -130,7 +130,10 @@ export function makeFakeSession(state: BoardState, role: "owner" | "edit" | "vie
         if (i >= 0) listeners.splice(i, 1);
       };
     },
-    notify: (e?: SessionEvent) => listeners.forEach((l) => l(e ?? { kind: "state" })),
+    notify: (e?: SessionEvent) => {
+      if (e?.kind === "fatal") session.fatalCode = e.code;
+      listeners.forEach((l) => l(e ?? { kind: "state" }));
+    },
     readPresence: (async () => null) as (blob: string) => Promise<PresencePayload | null>,
     answerPresence: vi.fn(),
     entryDetail: (() => undefined) as RoomSession["entryDetail"],
@@ -146,8 +149,17 @@ export function makeFakeSession(state: BoardState, role: "owner" | "edit" | "vie
     keepFor: vi.fn<(days: number) => Promise<void>>(async () => {}),
     // When the tokens of agents were created: a test puts member ids into it.
     tokenOf: new Map<string, TokenInfo>(),
+    // The end of the room (P4-04): a test sets what the server answers.
+    whenGone: undefined as (() => void) | undefined,
+    end: vi.fn((code: string) => session.notify({ kind: "fatal", code })),
+    api: {
+      deleteRoom: vi.fn<(roomId: string, ifLastSeq?: number) => Promise<void>>(async () => {}),
+      getEvents: vi.fn<() => Promise<unknown>>(async () => ({ events: [], lastSeq: 0 })),
+    },
   };
   return session as unknown as RoomSession & {
+    end: ReturnType<typeof vi.fn>;
+    api: { deleteRoom: ReturnType<typeof vi.fn>; getEvents: ReturnType<typeof vi.fn> };
     send: ReturnType<typeof vi.fn>;
     join: ReturnType<typeof vi.fn>;
     notify: (e?: SessionEvent) => void;

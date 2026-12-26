@@ -100,11 +100,6 @@ describe("roomProblem", () => {
       text: "Ask for the link again and open all of it, including the part after #.",
       retry: false,
     });
-    expect(roomProblem("room_not_found")).toEqual({
-      title: "This room does not exist",
-      text: "It may have been burned, or it expired after a time without activity.",
-      retry: false,
-    });
     expect(roomProblem("unauthorized")).toEqual({
       title: "This link is not valid",
       text: "It does not open this room — ask the owner for a new link.",

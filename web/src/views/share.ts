@@ -462,7 +462,7 @@ export async function openShareDialog(
   session: RoomSession,
   o: { device: DeviceRoom | null; onOwnerKeySaved?: () => void; api?: ApiClient },
 ): Promise<void> {
-  const api = o.api ?? new ApiClient({ secret: session.link.secret });
+  const api = o.api ?? session.api;
   const resets = resetsOf(session, api);
   const body = h("div", "dialog-body share-dialog");
   const closeBtn = textButton("Close", "dialog-cancel share-close", () => close(), "share:close");

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/VidGuiCode/kanished/internal/crypto"
@@ -228,6 +229,42 @@ func (s *Server) handlePatchRoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, info)
+}
+
+// handleDeleteRoom answers DELETE /api/v1/rooms/{id} → 204: the owner link burns the room (PROTOCOL.md §8).
+// With ?ifLastSeq=<seq> only while the room has no newer event, so a change that the browser has not seen is not
+// lost. A body is not read.
+func (s *Server) handleDeleteRoom(w http.ResponseWriter, r *http.Request) {
+	roomID, cred, ok := s.authenticate(w, r, store.RoleView)
+	if !ok {
+		return
+	}
+	if cred.Role != store.RoleOwner {
+		httpx.WriteError(w, http.StatusForbidden, "forbidden", "Only the owner link can burn this room.")
+		return
+	}
+	var err error
+	if q := r.URL.Query(); q.Has("ifLastSeq") {
+		lastSeq, parseErr := strconv.ParseInt(q.Get("ifLastSeq"), 10, 64)
+		if parseErr != nil || lastSeq < 0 {
+			httpx.WriteError(w, http.StatusBadRequest, "bad_request", "ifLastSeq must be a whole number ≥ 0")
+			return
+		}
+		err = s.lifecycle.BurnAt(r.Context(), roomID, lastSeq)
+	} else {
+		err = s.lifecycle.Burn(r.Context(), roomID)
+	}
+	if errors.Is(err, store.ErrFilesRemain) {
+		// The store has logged why.
+		httpx.WriteError(w, http.StatusInternalServerError, "files_remain",
+			"The room is gone for everybody, but the server could not delete its files yet. It keeps trying.")
+		return
+	}
+	if err != nil {
+		s.writeStoreError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // roomInfo returns the room info of PROTOCOL.md §6.1 as cred may see it.

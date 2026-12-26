@@ -19,7 +19,7 @@ describe("renderError", () => {
   it("has role=alert and the plain-words text of the code", () => {
     const el = renderError(new ApiError(404, "room_not_found", "room not found"));
     expect(el.getAttribute("role")).toBe("alert");
-    expect(el.textContent).toContain("This room does not exist.");
+    expect(el.textContent).toContain("This room no longer exists.");
     expect(el.querySelector("button")).toBeNull();
   });
 

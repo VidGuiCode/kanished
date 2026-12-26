@@ -57,6 +57,31 @@ export async function recordCode(code: string): Promise<void> {
   await appendFile(file, `${values.join("\n")}\n`);
 }
 
+// SAVE_CODE is the button on the start page that starts a personal code (P3-21).
+export const SAVE_CODE = "Save one code for all your boards";
+
+// shownCode reads and records the code of the open dialog.
+export async function shownCode(page: Page): Promise<string> {
+  await expect(page.locator(".code-box")).toBeVisible({ timeout: 10_000 });
+  const code = (await page.locator(".code-box").textContent()) ?? "";
+  expect(code).toMatch(/^([0-9A-HJKMNP-TV-Z]{4}-){6}[0-9A-HJKMNP-TV-Z]{4}$/);
+  await recordCode(code);
+  return code;
+}
+
+// saveCode saves one code for the boards of this browser, by writing it down.
+export async function saveCode(page: Page): Promise<string> {
+  const button = (name: string): Locator => page.getByRole("button", { name, exact: true });
+  await page.goto(`${baseUrl()}/`);
+  await button(SAVE_CODE).click();
+  const code = await shownCode(page);
+  await button("I wrote it down").click();
+  await button("Done").click();
+  await expect(page.locator(".dialog")).toHaveCount(0);
+  await expect(page.locator(".device-rooms h2")).toHaveText("My boards");
+  return code;
+}
+
 // ownerLinkFromDevice reads the owner link of the (single) room from the device record the app
 // saved under "kanished.rooms.v1" (P2-03).
 export async function ownerLinkFromDevice(page: Page): Promise<string> {
@@ -240,9 +265,9 @@ export async function withConnectorNote(page: Page): Promise<void> {
 }
 
 // The Room menu of the board header (P2-FIX-39): People, Labels, Archived, Activity, API tokens,
-// Rename room, Save owner key, Keep this room… and Export… are its items; on a phone also Filters and Sort. The button that
+// Rename room, Save owner key, Keep this room…, Export… and Burn room… are its items; on a phone also Filters and Sort. The button that
 // opens it is "Room" on the desktop layout and the three-line button on a phone.
-export type RoomMenuItem = "people" | "labels" | "archived" | "activity" | "tokens" | "filters" | "sort" | "rename" | "owner-key" | "keep" | "export";
+export type RoomMenuItem = "people" | "labels" | "archived" | "activity" | "tokens" | "filters" | "sort" | "rename" | "owner-key" | "keep" | "export" | "burn";
 
 // isPhone says whether the page has the phone layout (ui/media.ts PHONE_QUERY: at most 640 px).
 export function isPhone(page: Page): boolean {

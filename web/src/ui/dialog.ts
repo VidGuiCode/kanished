@@ -227,17 +227,19 @@ export function confirmDialog(opts: ConfirmOpts): Promise<boolean> {
 }
 
 // openField opens a dialog with one field and two buttons. refuse shows why the text was not taken, which marks the
-// field as invalid until the person types again. alert: the message is spoken when it is written.
+// field as invalid until the person types again. lock turns both buttons off. alert: the message is spoken when it is written.
 export function openField(o: {
   title: string;
   lead?: HTMLElement;
   label: string;
   input: HTMLInputElement; // with its id
+  first?: HTMLElement; // what has the focus first in place of the field
   confirmLabel: string;
+  danger?: boolean; // the look of the confirm button
   submit: () => void;
   onCancel: () => void;
   alert?: boolean;
-}): { refuse: (text: string) => void; lock: (on: boolean) => void; close: () => void } {
+}): { confirm: HTMLButtonElement; refuse: (text: string) => void; lock: (on: boolean) => void; close: () => void } {
   const { input } = o;
   const error = h("p", { class: "dialog-error", role: o.alert ? "alert" : null, id: `${input.id}-error` });
   say(error, "");
@@ -245,7 +247,7 @@ export function openField(o: {
   input.setAttribute("aria-describedby", error.id);
   input.addEventListener("input", () => input.removeAttribute("aria-invalid"));
   onEnter(input, () => confirm.click()); // nothing while it is locked
-  const confirm = textButton(o.confirmLabel, "dialog-confirm", o.submit);
+  const confirm = textButton(o.confirmLabel, o.danger ? "dialog-confirm danger" : "dialog-confirm", o.submit);
   const buttons = [
     textButton("Cancel", "dialog-cancel", () => {
       close();
@@ -254,8 +256,9 @@ export function openField(o: {
     confirm,
   ];
   const label = h("label", { class: "dialog-label", for: input.id }, o.label);
-  const { close } = openDialog(o.title, h("div", "dialog-body", o.lead, label, input, error, h("div", "dialog-actions", ...buttons)), input, o.onCancel);
+  const { close } = openDialog(o.title, h("div", "dialog-body", o.lead, label, input, error, h("div", "dialog-actions", ...buttons)), o.first ?? input, o.onCancel);
   return {
+    confirm,
     refuse: (text) => {
       say(error, text);
       input.setAttribute("aria-invalid", "true");
