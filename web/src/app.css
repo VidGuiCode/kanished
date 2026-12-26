@@ -265,7 +265,7 @@ input[type="radio"]:disabled {
 .add-column-cancel,
 .share-actions button:not(.share-copy, .share-native),
 .share-native ~ .share-copy,
-.share-row[data-role="view"] :is(.share-copy, .share-native),
+.share-row:not([data-role="edit"]) :is(.share-copy, .share-native),
 .filter-menu-button,
 .filter-clear {
   --b-ink: var(--text);
@@ -1303,9 +1303,18 @@ form input {
   line-height: 1;
 }
 
+/* The page after a move to a fresh room is good news. */
+.moved-page h2::before {
+  display: none;
+}
+
 .problem-page p {
   margin: 0;
   font-size: var(--text-lg);
+}
+
+.moved-page .dialog-warning {
+  margin-top: 1rem;
 }
 
 .problem-actions {

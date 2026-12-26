@@ -86,6 +86,16 @@ export function errorText(err: unknown): string {
   return rateLimitText(err) ?? messageFor(errorCode(err));
 }
 
+// serverTextCodes are the refusals of a new room whose server sentence is shown as it is: it names the
+// server's limit or how long to wait before trying again.
+const serverTextCodes = new Set(["room_limit_reached", "storage_full", "rate_limited", "room_full"]);
+
+// createErrorText is the plain-words text of a failure to create or fill a room.
+export function createErrorText(err: unknown): string {
+  if (err instanceof ApiError && serverTextCodes.has(err.code) && err.message) return err.message;
+  return messageFor(errorCode(err));
+}
+
 // errorCode maps any thrown error to a code of the table above.
 export function errorCode(err: unknown): string {
   if (err instanceof ApiError) return err.code;

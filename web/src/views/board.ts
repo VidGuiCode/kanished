@@ -52,6 +52,8 @@ import { renderArchivedPanel } from "./archived";
 import { renderActivityPanel } from "./activity";
 import { openBurnDialog } from "./burn";
 import { openExportDialog } from "./export";
+import { openMoveDialog } from "./move";
+import type { OnMoved } from "./move";
 import { openCardPanel } from "./card-panel";
 import { unsavedDates } from "./card/dates";
 import { draftFields } from "./card/drafts";
@@ -99,11 +101,11 @@ export type LeaveGuard = { needed(): boolean; leave(go: () => void): void };
 // session's link. address names the page inside the room (the board or its API tokens page, P3-FIX-03).
 // presence is who is online when the name prompt before the board followed it already.
 // onClosed is called when a permanent failure replaced the board with its page. onGuard gets the
-// question to ask before the browser's Back button leaves the room.
+// question to ask before the browser's Back button leaves the room. onMoved shows the new room after a move.
 export function renderBoard(
   root: HTMLElement,
   session: RoomSession,
-  o: { tokensApi?: ApiClient; address: PageAddress; presence?: Presence; onClosed?: () => void; onGuard?: (guard: LeaveGuard) => void },
+  o: { tokensApi?: ApiClient; address: PageAddress; presence?: Presence; onClosed?: () => void; onGuard?: (guard: LeaveGuard) => void; onMoved?: OnMoved },
 ): () => void {
   clear(root);
   const bannerSlot = h("div");
@@ -203,6 +205,10 @@ export function renderBoard(
           : undefined,
       export: () => openExportDialog(session),
       keep,
+      move:
+        session.role === "owner"
+          ? () => void openMoveDialog(session, { unsaved: unsavedTexts().length > 0, warning: tokenWarning(), isHere: () => main.isConnected, onMoved: (...moved) => o.onMoved?.(...moved) })
+          : undefined,
       burn: session.role === "owner" ? () => openBurnDialog(session, tokenWarning()) : undefined,
     },
   });

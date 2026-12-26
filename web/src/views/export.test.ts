@@ -28,8 +28,9 @@ beforeEach(() => {
     saved.push({ name: this.download, type: blob.type });
   });
 });
-afterEach(() => {
+afterEach(async () => {
   closeAllDialogs();
+  await new Promise((done) => setTimeout(done)); // ui/layers.ts counts them one task later
   document.body.replaceChildren();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();

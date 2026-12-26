@@ -20,6 +20,15 @@ vi.mock("../room/session", () => ({
   SessionError: MockSessionError,
 }));
 
+// The move of a board gives this room at once.
+const { movedTo } = vi.hoisted(() => ({ movedTo: { created: null as unknown, held: null as Promise<void> | null } }));
+vi.mock("../import/move", () => ({
+  RoomMove: class {
+    run = async (): Promise<unknown> => (await movedTo.held, movedTo.created);
+    cancel = (): Promise<void> => new Promise(() => {});
+  },
+}));
+
 import { holdRoom, leaveRoom, openRoom, renderRoomView, showCreatedRoom } from "./room";
 import { SessionError } from "../room/session";
 import { ApiError } from "../api/client";
@@ -709,6 +718,63 @@ it("a reload after the own burn says again that this person burned the room, and
   expect(root.querySelector(".problem-page h2")?.textContent).toBe("This link has no key");
   root.remove();
   history.replaceState(null, "", "/");
+});
+
+// The way into the move and out of it, through the Room menu (P4-09c). The move has its own tests.
+describe("a board that moved to a fresh room", () => {
+  const NEW = "CCCCCCCCCCCCCCCCCCCCCC";
+  const root = document.createElement("div");
+  const madeRoom = (roomId: string, session: ReturnType<typeof makeFakeSession>): CreatedRoom => {
+    const link = `${HOST}/r/${roomId}#${FRAG}`;
+    return { roomId, links: { owner: link, edit: link, view: link }, session, saved: true } as unknown as CreatedRoom;
+  };
+  const press = (sel: string): void => document.querySelector<HTMLElement>(sel)!.click();
+  function move(): { old: ReturnType<typeof makeFakeSession>; next: ReturnType<typeof makeFakeSession> } {
+    document.body.append(root);
+    const old = makeFakeSession(makeState(), "owner");
+    const next = makeFakeSession(makeState(), "owner");
+    (next as unknown as { roomId: string }).roomId = NEW;
+    showCreatedRoom(root, madeRoom(TEST_ROOM, old));
+    movedTo.created = madeRoom(NEW, next);
+    press(".room-menu-button");
+    press(".menu-move");
+    press(".dialog .dialog-confirm");
+    return { old, next };
+  }
+  afterEach(() => {
+    leaveRoom(root);
+    movedTo.held = null;
+    localStorage.clear();
+    document.body.replaceChildren();
+    history.replaceState(null, "", "/");
+  });
+
+  it("the page with the new links takes the place and the address of the old board, and opens the new one", async () => {
+    const { old, next } = move();
+    const { length } = history;
+    await waitUntil(() => root.querySelector(".moved-page") !== null, "the page");
+    expect(root.querySelector(".board")).toBeNull();
+    expect(old.stop).toHaveBeenCalled();
+    expect(location.href).toBe(`${HOST}/r/${NEW}`); // without a key, and Back does not open the old room
+    await waitUntil(() => document.activeElement?.textContent === "Open the new board", "the focus");
+    press(".problem-actions button");
+    await waitUntil(() => root.querySelector(".board") !== null, "the new board");
+    expect(next.start).toHaveBeenCalledTimes(1);
+    expect([location.href, history.length]).toEqual([`${HOST}/r/${NEW}`, length]);
+  });
+
+  it("a person who left meanwhile keeps the page they are on", async () => {
+    let go!: () => void;
+    movedTo.held = new Promise((resolve) => (go = resolve));
+    move();
+    leaveRoom(root);
+    root.textContent = "Another page";
+    go();
+    await flush();
+    await flush();
+    expect(root.textContent).toBe("Another page");
+    expect(document.querySelector(".dialog")).toBeNull();
+  });
 });
 
 // P2-FIX-05: leaving a room tears it down, and an open that finishes late gives up instead of

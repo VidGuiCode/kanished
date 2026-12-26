@@ -11,6 +11,7 @@ import { deriveLinkSecret, hashSecret } from "../crypto/secrets";
 import { decryptEnvelope } from "../model/codec";
 import type { Envelope } from "../model/types";
 import { RoomCreator } from "./create";
+import type { CreateInput } from "./create";
 import { getRoom } from "../device/rooms";
 
 // stubStorage installs an in-memory localStorage (node env has none) and returns the map.
@@ -128,13 +129,33 @@ function fakeServer(opts: { failAt?: FailStep; rejectPost?: number; roomFull?: s
 const INPUT = { roomName: "Uni project", displayName: "Ana", origin: "http://localhost:8080" };
 
 // runCreator runs a creator against the fake server and returns everything for assertions.
-async function runCreator(server: ReturnType<typeof fakeServer>, input = INPUT) {
+async function runCreator(server: ReturnType<typeof fakeServer>, input: CreateInput = INPUT) {
   const creator = new RoomCreator(input, { api: new ApiClient({ fetchFn: server.fetchFn }) });
   const created = await creator.run();
   return { creator, created };
 }
 
 describe("RoomCreator.run", () => {
+  it("starts with the given columns and the given member id when a board moves in", async () => {
+    stubStorage();
+    const server = fakeServer();
+    const columns = [{ columnId: "colcolcolco", title: "Ideas", done: false }, { columnId: "locolocoloc", title: "Shipped", done: true }];
+    const { created } = await runCreator(server, { ...INPUT, columns, memberId: "anaanaanaan" });
+    const { state, memberId } = created.session;
+    expect(state.columns).toEqual(columns.map((c) => ({ ...c, limit: null, cards: [] })));
+    expect([memberId, Object.keys(state.members), getRoom(created.roomId)?.memberId]).toEqual(["anaanaanaan", ["anaanaanaan"], "anaanaanaan"]);
+  });
+
+  it("tells the room and its owner secret as soon as the server has it", async () => {
+    stubStorage();
+    const server = fakeServer({ rejectPost: 1 });
+    const creator = new RoomCreator(INPUT, { api: new ApiClient({ fetchFn: server.fetchFn }) });
+    expect(creator.room).toBeNull();
+    await expect(creator.run()).rejects.toMatchObject({ code: "storage_full" });
+    const { ownerLink, roomId } = await creator.run();
+    expect(creator.room).toEqual({ roomId, secret: ownerLink.secret });
+  });
+
   it("preserves the configured size if the initial room event is too large", async () => {
     stubStorage();
     const roomFull = "This room has reached its size limit (1 MB). No more changes can be saved.";

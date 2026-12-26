@@ -155,6 +155,7 @@ export function makeFakeSession(state: BoardState, role: "owner" | "edit" | "vie
     api: {
       deleteRoom: vi.fn<(roomId: string, ifLastSeq?: number) => Promise<void>>(async () => {}),
       getEvents: vi.fn<() => Promise<unknown>>(async () => ({ events: [], lastSeq: 0 })),
+      withSecret: vi.fn(() => session.api),
     },
   };
   return session as unknown as RoomSession & {

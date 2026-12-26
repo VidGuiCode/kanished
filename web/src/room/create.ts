@@ -28,7 +28,10 @@ export interface CreatedRoom {
   saved: boolean; // the device record was stored (false when storage is blocked)
 }
 
-export type CreateInput = { roomName: string; displayName: string; origin: string };
+// columns and memberId are given when a board moves into the new room: its events name them.
+export type CreateInput = { roomName: string; displayName: string; origin: string; columns?: FirstColumn[]; memberId?: string };
+
+type FirstColumn = { columnId: string; title: string; done: boolean };
 
 export type CreateDeps = { api?: ApiClient; flushTimeoutMs?: number };
 
@@ -43,7 +46,7 @@ const DEFAULT_COLUMNS = [
 type Made = {
   key: Uint8Array;
   secrets: { view: Uint8Array; edit: Uint8Array; owner: Uint8Array };
-  columnIds: string[];
+  columns: FirstColumn[];
   memberId: string;
   eventIds: string[]; // of the first two events
   roomId?: string;
@@ -52,14 +55,14 @@ type Made = {
 
 // newMade makes the ids and secrets. Link version 1: the join (edit) and view secrets are derived from
 // the owner secret, so the owner link alone can rebuild every link later (PROTOCOL.md §2).
-async function newMade(): Promise<Made> {
+async function newMade({ columns, memberId }: CreateInput): Promise<Made> {
   const owner = newSecret();
   const [edit, view] = [await deriveLinkSecret(owner, "edit", LINK_VERSION), await deriveLinkSecret(owner, "view", LINK_VERSION)];
   return {
     key: newKey(),
     secrets: { owner, edit, view },
-    columnIds: DEFAULT_COLUMNS.map((_, i) => newColumnId((paper) => paper === i)),
-    memberId: newId(8),
+    columns: columns ?? DEFAULT_COLUMNS.map((c, i) => ({ columnId: newColumnId((paper) => paper === i), ...c })),
+    memberId: memberId ?? newId(8),
     eventIds: [newId(16), newId(16)],
   };
 }
@@ -76,6 +79,12 @@ export class RoomCreator {
     this.#api = deps.api ?? new ApiClient();
   }
 
+  // room is the room on the server, as soon as there is one, with the secret that can delete it.
+  get room(): { roomId: string; secret: Uint8Array } | null {
+    const { roomId, secrets } = this.#made ?? {};
+    return roomId && secrets ? { roomId, secret: secrets.owner } : null;
+  }
+
   // run executes the pending steps in order and resolves with the created room. Safe to call
   // again after a failure. createPassword is the server's room creation password (FR-LIMIT-05):
   // it is used for the one createRoom request and never kept on the instance.
@@ -83,8 +92,8 @@ export class RoomCreator {
     // The links name this address. When it cannot stand in a link, say so before the server
     // makes a room nobody could open.
     if (parseOrigin(this.#input.origin) === null) throw new SessionError("bad_origin");
-    const made = (this.#made ??= await newMade());
-    const { key, secrets, columnIds, memberId, eventIds } = made;
+    const made = (this.#made ??= await newMade(this.#input));
+    const { key, secrets, columns, memberId, eventIds } = made;
     const roomId = (made.roomId ??= await this.#api.createRoom(
       {
         view: await hashSecret(secrets.view),
@@ -132,7 +141,7 @@ export class RoomCreator {
     };
     await store(T_ROOM_CREATED, {
       name: this.#input.roomName,
-      columns: DEFAULT_COLUMNS.map((c, i) => ({ columnId: columnIds[i], title: c.title, done: c.done })),
+      columns,
     }, eventIds[0], () => session.state.columns.length > 0);
     await store(T_MEMBER_JOINED, {
       memberId, name: this.#input.displayName, kind: "human",

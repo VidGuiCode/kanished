@@ -813,6 +813,8 @@ still know it, only to say what to do instead. Nothing makes one any more.
   `{memberId:"tok_<tokenId>", name:<token name>, kind:"agent"}`.
 - A change with `by = tok_<tokenId>` counts only when the server-assigned actor is
   `token:<tokenId>` (§4.5 rule 18), except the creator's `member.joined` for the token.
+- A board that moves to a fresh room takes the names of its agents with it, not their tokens. Each agent is
+  a member with a new `tok_` id that belongs to no token, so it is shown as an agent whose token was revoked.
 - Only the owner link creates `web` tokens (OQ-08) and changes their rights (§6.1); every edit link can
   revoke them. Tokens have no burn right (OQ-10).
 - **A `web` token ends 90 days after its last use**, or after its creation when it was never used.

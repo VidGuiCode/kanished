@@ -103,7 +103,7 @@ function shape(state: BoardState, comment: (c: Card["comments"][number]) => stri
 
 describe("planImport", () => {
   it("plans every part of the board in order, with new ids", () => {
-    const [ana, bot, bug, colA, colB, second, first] = [id(1), id(2), id(3), id(4), id(5), id(6), id(7)];
+    const [ana, bot, bug, colA, colB, second, first] = [id(1), `tok_${id(2)}`, id(3), id(4), id(5), id(6), id(7)];
     const [wash, dry, link, hi, ho, third, fourth] = [id(8), id(9), id(10), id(11), id(12), id(13), id(14)];
     expect(planImport(full(), counter())).toEqual({
       roomName: "Plan",
@@ -140,6 +140,16 @@ describe("planImport", () => {
         { type: "column.updated", data: { columnId: colA, limit: 1 } },
       ],
     });
+  });
+
+  it("does not let a member come again who is in the new room already", () => {
+    const state = full();
+    (state.cards.card0000002 as Card).assignees = [ANA, BOT];
+    const plan = planImport(state, counter(), { [ANA]: "mover000001" });
+    expect(plan.events.filter((e) => e.type === "member.joined").map((e) => e.data)).toEqual([{ memberId: `tok_${id(1)}`, name: "Claude", kind: "agent" }]);
+    expect(plan.events.filter((e) => e.type === "card.assigned").map((e) => e.data.memberId)).toEqual(["mover000001", `tok_${id(1)}`, "ai", `tok_${id(1)}`]);
+    expect(dryRun(plan, "Ana", "mover000001")).toBe(0);
+    expect(dryRun(plan, "Ana")).toBe(1); // nobody with that id is in the room
   });
 
   it("builds the same board again", () => {

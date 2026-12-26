@@ -182,13 +182,18 @@ header has no room for it. The owner changes the time with **Keep this room…**
 
 ## Burn & export
 
-Both are in the Room menu: **Export…** for every role, **Burn room…** for the owner.
+All of it is in the Room menu: **Export…** for every role, **Move to a fresh room…** and **Burn room…** for the owner.
 
 - **Export runs in the browser** (or the bridge), because only clients can decrypt: Markdown + JSON
   archive, saved on the user's device.
 - **Owner burn:** the dialog offers the export and asks for the name of the room → the server deletes the room file →
   all links and tokens stop working, and every open board says that the room no longer exists. When the answer to
   the burn is lost, the page looks whether the room is still there and says only what it knows.
+- **Move to a fresh room:** the owner's way to lock out somebody who has the key. The browser copies the board into
+  a new room with a new key and new links. The old room is burned only after the new room is complete and saved on
+  this device, and only when nobody changed the old board meanwhile. Until then the move can be cancelled, which
+  deletes the new room and leaves the old one as it was. When somebody burned the old room before the copy was
+  complete, nothing is deleted: the page can still finish the copy or save an export.
 - **Files that the server cannot delete yet:** the owner is told, and the room stays in the owner's list of rooms, so
   that it can be burned again if it comes back.
 - **Timer expiry:** the server deletes the room file. It cannot export (it has no key), so the

@@ -29,6 +29,12 @@ export async function encryptPayload(key: CryptoKey, roomId: string, payload: Pa
   return seal(key, roomId, "event", encodeUtf8(JSON.stringify(payload)));
 }
 
+// blobSize is the length of the blob that encryptPayload makes of a payload: base64url of the version, the
+// nonce, the text and the tag.
+export function blobSize(payload: Payload): number {
+  return Math.ceil(((1 + 12 + encodeUtf8(JSON.stringify(payload)).length + 16) * 4) / 3);
+}
+
 // parsePayload reads a decrypted payload's bytes as Go DecodePayload does (PROTOCOL.md §4.2
 // "Decoding the payload"). Returns undefined when they are not JSON; apply() then counts the event
 // as ignored.

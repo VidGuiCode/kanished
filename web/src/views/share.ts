@@ -36,7 +36,7 @@ export interface ShareLink {
 // RESET_CONFIRM follows the OQ-19 decision: a reset also says what it cannot undo. The last
 // sentence names what stays readable in plain words (P2-FIX-22).
 export const RESET_CONFIRM =
-  "The old link stops working at once. Everyone using it is disconnected and needs the new link. People who already opened the board can still read what their browser already shows.";
+  "The old link stops working at once. Everyone using it is disconnected and needs the new link. People who already opened the board can still read what their browser already shows. To lock them out completely, use Move to a fresh room.";
 
 // TOKENS_NOT_CHECKED is the line a reset dialog gets when the token list could not be read; the
 // reset itself still works.
@@ -606,9 +606,6 @@ export async function openShareDialog(
     }
   }
 
-  // part finds a control of a row, which can be a new one by now.
-  const part = <T extends HTMLElement>(role: LinkRole, name: string): T | null => body.querySelector<T>(`[data-role="${role}"] .${name}`);
-
   // links builds the links of the versions that are known now.
   const links = (): Promise<ShareLink[]> =>
     shareLinks({
@@ -783,7 +780,11 @@ export async function openShareDialog(
       justReset && h("p", { class: "share-reset-note", role: "status" }, NEW_LINK),
       ...(link === null
         ? [h("p", "share-legacy", "This room was made before Kanished could show links again. The original link still works. Reset it to show it here.")]
-        : linkControls(role, link, what, key)),
+        : linkControls(what, link, {
+            key,
+            fresh: session.role === "owner" ? () => toHandOut(role) : undefined, // a member whose link was reset has no page any more
+            row: () => body.querySelector(`[data-role="${role}"]`),
+          })),
     );
     // It disconnects everyone who uses the link: a gap from Copy (P2-FIX-37), and the quiet look
     // of a remove action (P2-FIX-54). The red button is the last step, in the question.
@@ -792,54 +793,56 @@ export async function openShareDialog(
     }
     return row;
   }
+}
 
-  // linkControls are the link of a row and the ways to take it out of the page.
-  function linkControls(role: LinkRole, link: string, what: string, key: (name: string) => string): HTMLElement[] {
-    // The heading above is no label of the field: a screen reader gets the name here (P2-FIX-37).
-    const input = h("input", { type: "text", readonly: true, class: "share-link", "data-focus-key": key("link"), "aria-label": capital(what) });
-    input.value = link;
-    input.addEventListener("focus", () => input.select());
-    // The link of a member is their own: when it was reset, their page is gone.
-    const now = (): string | Promise<string> => (session.role === "owner" ? toHandOut(role) : link);
-    const say = (text: string): void => {
-      const note = part(role, "share-copy-note");
-      if (note) note.textContent = text;
+// linkControls are the link of a row and the ways to take it out of the page. In the Share dialog another reset can
+// change the link and draw the row again: fresh then gives the link that leaves the page, and row the row as it is now.
+export function linkControls(what: string, link: string, o: { key?: (name: string) => string; fresh?: () => Promise<string>; row?: () => Element | null } = {}): HTMLElement[] {
+  const { key = (name) => `${what}:${name}`, fresh, row = () => input.parentElement } = o;
+  const part = <T extends HTMLElement>(name: string): T | null => row()?.querySelector<T>(`.${name}`) ?? null;
+  // The heading above is no label of the field: a screen reader gets the name here (P2-FIX-37).
+  const input = h("input", { type: "text", readonly: true, class: "share-link", "data-focus-key": key("link"), "aria-label": capital(what) });
+  input.value = link;
+  input.addEventListener("focus", () => input.select());
+  const now = (): string | Promise<string> => fresh?.() ?? link;
+  const say = (text: string): void => {
+    const note = part("share-copy-note");
+    if (note) note.textContent = text;
+  };
+  const copy = textButton("Copy", "share-copy", () => {
+    const copied = (): void => {
+      const button = part("share-copy");
+      if (!button) return;
+      if (button !== copy) button.focus();
+      showCopied(button, "Copy");
+      say("");
     };
-    const copy = textButton("Copy", "share-copy", () => {
-      const copied = (): void => {
-        const button = part(role, "share-copy");
-        if (!button) return;
-        if (button !== copy) button.focus();
-        showCopied(button, "Copy");
-        say("");
-      };
-      copyText(now(), copied, byHand);
-    }, key("copy"));
-    const note = h("span", { class: "share-copy-note", role: "status" });
-    const byHand = (): void => {
-      part(role, "share-link")?.focus(); // which selects it
-      say(copyHint());
-    };
-    // On a phone the link mostly goes into another app: the phone's own share sheet (P2-FIX-54).
-    let native: HTMLButtonElement | null = null;
-    if (isPhoneLayout() && typeof navigator.share === "function") {
-      native = textButton("Share link", "share-native", async () => {
-        say("");
-        try {
-          await navigator.share({ url: await now() });
-        } catch (err) {
-          // AbortError: the person closed the sheet. InvalidStateError: a second tap while it opens.
-          if (!(err instanceof DOMException && ["AbortError", "InvalidStateError"].includes(err.name))) say("Sharing did not work. Use Copy.");
-        }
-      }, key("native"));
-    }
-    const forQr = async (): Promise<string> => {
-      const text = await now();
-      if (!input.isConnected) part(role, "share-qr-toggle")?.click();
-      return text;
-    };
-    const qr = qrToggle("share-qr-toggle", session.role === "owner" ? forQr : link, `QR code of the ${what}`);
-    qr.button.dataset.focusKey = key("qr");
-    return [input, h("div", "share-actions", native, copy, qr.button, note), qr.box];
+    copyText(now(), copied, byHand);
+  }, key("copy"));
+  const note = h("span", { class: "share-copy-note", role: "status" });
+  const byHand = (): void => {
+    part("share-link")?.focus(); // which selects it
+    say(copyHint());
+  };
+  // On a phone the link mostly goes into another app: the phone's own share sheet (P2-FIX-54).
+  let native: HTMLButtonElement | null = null;
+  if (isPhoneLayout() && typeof navigator.share === "function") {
+    native = textButton("Share link", "share-native", async () => {
+      say("");
+      try {
+        await navigator.share({ url: await now() });
+      } catch (err) {
+        // AbortError: the person closed the sheet. InvalidStateError: a second tap while it opens.
+        if (!(err instanceof DOMException && ["AbortError", "InvalidStateError"].includes(err.name))) say("Sharing did not work. Use Copy.");
+      }
+    }, key("native"));
   }
+  const forQr = async (): Promise<string> => {
+    const text = await now();
+    if (!input.isConnected) part("share-qr-toggle")?.click();
+    return text;
+  };
+  const qr = qrToggle("share-qr-toggle", fresh ? forQr : link, `QR code of the ${what}`);
+  qr.button.dataset.focusKey = key("qr");
+  return [input, h("div", "share-actions", native, copy, qr.button, note), qr.box];
 }

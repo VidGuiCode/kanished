@@ -54,19 +54,27 @@ function signed(state: BoardState, { by, at, text, edited }: Comment): string[] 
 }
 
 // planImport returns the columns of the new room and the events after room.created, in order. newId
-// returns a fresh id of 8 bytes.
-export function planImport(state: BoardState, newId: () => string): ImportPlan {
+// returns a fresh id of 8 bytes. joined are the members who are in the new room already, old id to new id:
+// the person who moves the board does not come a second time.
+// An agent keeps the form of an agent's id, so it is never taken for a person. No token has the new id: the
+// tokens stay behind, and the agent counts as revoked (PROTOCOL.md §9.1).
+export function planImport(state: BoardState, newId: () => string, joined: Readonly<Record<string, string>> = {}): ImportPlan {
   const events: PlannedEvent[] = [];
   const add = (type: string, data: PlannedEvent["data"]): void => {
     events.push({ type, data });
   };
   const fresh = (ids: string[]): Map<string, string> => new Map(ids.map((id) => [id, newId()]));
-  const members = fresh(Object.keys(state.members)).set("ai", "ai");
+  const members = new Map([["ai", "ai"], ...Object.entries(joined)]);
+  for (const [id, { name, kind }] of Object.entries(state.members)) {
+    if (members.has(id)) continue;
+    const memberId = (kind === "agent" ? "tok_" : "") + newId();
+    members.set(id, memberId);
+    add(T_MEMBER_JOINED, { memberId, name, kind });
+  }
   const labels = fresh(Object.keys(state.labels));
   const columns = fresh(state.columns.map((c) => c.columnId));
   const cards = new Map<string, string>();
 
-  for (const [id, { name, kind }] of Object.entries(state.members)) add(T_MEMBER_JOINED, { memberId: members.get(id), name, kind });
   // An old board can have two labels with one name, which a new one refuses: the second gets a number.
   const taken = new Set<string>();
   for (const [id, label] of Object.entries(state.labels)) {
@@ -129,10 +137,10 @@ export function planImport(state: BoardState, newId: () => string): ImportPlan {
   };
 }
 
-// dryRun applies the plan to an empty board and returns how many of its events the new room would ignore.
-export function dryRun({ roomName, columns, events }: ImportPlan, importerName: string): number {
+// dryRun applies the plan to an empty board and returns how many of its events the new room would ignore. by is
+// the member id of the person who moves the board.
+export function dryRun({ roomName, columns, events }: ImportPlan, importerName: string, by = "importer000"): number {
   const state = initialState();
-  const by = "importer000"; // stands for the member id of the person who moves the board
   [
     { type: T_ROOM_CREATED, data: { name: roomName, columns } },
     { type: T_MEMBER_JOINED, data: { memberId: by, name: importerName, kind: "human" } },

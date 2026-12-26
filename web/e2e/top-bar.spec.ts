@@ -7,7 +7,7 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
 import { addCard, boxOf, createRoom, mark, waitForStoredChanges } from "./helpers";
 
-const OWNER_ITEMS = ["People", "Labels", "Archived", "Activity", "API tokens", "Rename room", "Save owner key", "Keep this room…", "Export…", "Burn room…"];
+const OWNER_ITEMS = ["People", "Labels", "Archived", "Activity", "API tokens", "Rename room", "Save owner key", "Keep this room…", "Export…", "Move to a fresh room…", "Burn room…"];
 
 // openWithKeyboard puts the focus on the Room button and opens its menu with Enter.
 async function openWithKeyboard(page: Page): Promise<void> {

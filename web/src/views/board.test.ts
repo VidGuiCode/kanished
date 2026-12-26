@@ -3312,7 +3312,7 @@ describe("renderBoard: connecting an agent (P3-FIX-03)", () => {
     }
   });
 
-  it.each([["menu-burn", "Burn this room?"]])("%s warns about a new token on the page: it is shown only once (P4-04)", async (item, title) => {
+  it.each([["menu-move", "Move to a fresh room?"], ["menu-burn", "Burn this room?"]])("%s warns about a new token on the page: it is shown only once (P4-04)", async (item, title) => {
     const { root, connect } = mountBoard("owner");
     connect();
     roomMenu(root, item);

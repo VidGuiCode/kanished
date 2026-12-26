@@ -317,6 +317,7 @@ describe("renderStartView", () => {
       expect(button("Create room").className).toBe("dialog-confirm");
       expect(button("Cancel").className).toBe("dialog-cancel");
       // The form behind it is usable again and shows no error box.
+      expect(root.querySelector<HTMLButtonElement>("button[type=submit]")?.disabled).toBe(false);
       expect((root.querySelector(".state-error") as HTMLElement).style.display).toBe("none");
     });
 
@@ -366,6 +367,7 @@ describe("renderStartView", () => {
       const submit = root.querySelector<HTMLButtonElement>("form button[type=submit]") as HTMLButtonElement;
       expect(submit.disabled).toBe(false);
       expect(submit.textContent).toBe("Create room");
+      expect(document.activeElement).toBe(submit);
       // Creating again asks again.
       runMock.mockRejectedValueOnce(new ApiError(403, "create_password_required", NEEDED));
       submitForm(root);
@@ -405,6 +407,40 @@ describe("renderStartView", () => {
       expect(dialog()).toBeNull();
       await waitUntil(() => !create.disabled, "the end of the check");
       expect(runMock).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ["right", "shows the board"],
+      ["wrong", "asks no more and shows no error"],
+    ])("a dialog that is closed while the server checks a %s password %s", async (kind) => {
+      const root = await openWith403();
+      let answer = (): void => {};
+      runMock.mockReturnValueOnce(new Promise((resolve, reject) => {
+        answer = () => (kind === "right" ? resolve(created) : reject(new ApiError(403, "create_password_required", WRONG)));
+      }));
+      (pwInput() as HTMLInputElement).value = "pw";
+      button("Create room").click();
+      await waitUntil(() => runMock.mock.calls.length === 2, "the request");
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      answer();
+      await flush();
+      await new Promise((r) => requestAnimationFrame(r)); // when a screen reader would be told
+      expect(dialog()).toBeNull();
+      expect(showCreatedRoomMock).toHaveBeenCalledTimes(kind === "right" ? 1 : 0);
+      expect(document.body.textContent).not.toContain(WRONG);
+      expect((root.querySelector(".state-error") as HTMLElement).style.display).toBe("none");
+      // The form works on.
+      submitForm(root);
+      await flush();
+      expect(runMock).toHaveBeenCalledTimes(3);
+    });
+
+    it("a form that is sent again while the question is open does not start a second request", async () => {
+      const root = await openWith403();
+      submitForm(root);
+      await flush();
+      expect(runMock).toHaveBeenCalledTimes(1);
+      expect(document.querySelectorAll("[role=dialog]")).toHaveLength(1);
     });
 
     it("a network error after the password closes the dialog and shows Try again", async () => {

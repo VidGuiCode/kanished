@@ -3,7 +3,7 @@
 // data folder and the log.
 //
 // The whole suite is one address for the server, which takes a limited number of new lists a day: this file makes
-// four, burn.spec.ts makes one, and a new test uses one that is there already where it can.
+// four, burn.spec.ts and move.spec.ts make one each, and a new test uses one that is there already where it can.
 import { expect, test } from "@playwright/test";
 import type { Browser, BrowserContextOptions, Locator, Page } from "@playwright/test";
 import { b64u } from "../src/crypto/b64u";

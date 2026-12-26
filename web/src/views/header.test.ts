@@ -45,6 +45,7 @@ function actionsFor(role: "owner" | "edit" | "view") {
     keyOpen: vi.fn(),
     keep: vi.fn(),
     export: vi.fn(),
+    move: vi.fn(),
     burn: vi.fn(),
     keyDismiss: vi.fn(() => {
       key.off = true;
@@ -59,6 +60,7 @@ function actionsFor(role: "owner" | "edit" | "view") {
     tokensOpen: () => page.tokensOpen,
     export: spies.export,
     keep: role === "owner" ? spies.keep : undefined,
+    move: role === "owner" ? spies.move : undefined,
     burn: role === "owner" ? spies.burn : undefined,
     filters: { open: spies.filtersOpen, count: () => filter.count, sort: () => filter.sort, setSort: spies.setSort },
     ownerKey:
@@ -331,10 +333,10 @@ describe("the Room menu (P2-FIX-39)", () => {
     expect(menu.classList.contains("room-menu")).toBe(true);
     expect(menu.classList.contains("menu-sheet")).toBe(false);
     // Filters and Sort are in the filter row on the desktop layout, not here.
-    expect(menuLabels()).toEqual(["People", "Labels", "Archived", "Activity", "API tokens", "Rename room", "Save owner key", "Keep this room…", "Export…", "Burn room…"]);
-    // One line before the owner's own items, and one before the end of the room.
+    expect(menuLabels()).toEqual(["People", "Labels", "Archived", "Activity", "API tokens", "Rename room", "Save owner key", "Keep this room…", "Export…", "Move to a fresh room…", "Burn room…"]);
+    // One line before the owner's own items, and one before the two that end the room.
     const lines = Array.from(menu.querySelectorAll(".menu-separator"));
-    expect(lines.map((el) => el.nextElementSibling?.className)).toEqual(["menu-item menu-rename", "menu-item danger menu-burn"]);
+    expect(lines.map((el) => el.nextElementSibling?.className)).toEqual(["menu-item menu-rename", "menu-item menu-move"]);
     expect(lines[0]?.getAttribute("role")).toBe("separator");
     // Every item has an icon that a screen reader skips.
     for (const item of Array.from(menu.querySelectorAll(".menu-item"))) {
@@ -367,6 +369,7 @@ describe("the Room menu (P2-FIX-39)", () => {
       ["menu-owner-key", m.spies.keyOpen],
       ["menu-keep", m.spies.keep],
       ["menu-export", m.spies.export],
+      ["menu-move", m.spies.move],
       ["menu-burn", m.spies.burn],
     ];
     for (const [cls, spy] of cases) {
@@ -543,7 +546,7 @@ describe("the owner-key chip (FR-ROOM-03, OQ-34)", () => {
     const m = mount("owner", device(), { actions: (a) => ({ ...a, ownerKey: undefined }) });
     expect(m.root.querySelector(".key-chip")).toBeNull();
     q(m.root, ".room-menu-button").click();
-    expect(menuLabels()).toEqual(["People", "Labels", "Archived", "Activity", "API tokens", "Rename room", "Keep this room…", "Export…", "Burn room…"]);
+    expect(menuLabels()).toEqual(["People", "Labels", "Archived", "Activity", "API tokens", "Rename room", "Keep this room…", "Export…", "Move to a fresh room…", "Burn room…"]);
   });
 });
 
@@ -573,13 +576,14 @@ describe("the phone's menu sheet (P2-19b, P2-FIX-39)", () => {
       "Save owner key",
       "Keep this room…",
       "Export…",
+      "Move to a fresh room…",
       "Burn room…",
     ]);
-    // Three lines: before Filters, before the owner's own items and before the end of the room.
+    // Three lines: before Filters, before the owner's own items and before the two that end the room.
     expect(Array.from(menu.querySelectorAll(".menu-separator")).map((el) => el.nextElementSibling?.className)).toEqual([
       "menu-item menu-filters",
       "menu-item menu-rename",
-      "menu-item danger menu-burn",
+      "menu-item menu-move",
     ]);
     // The bar of a phone has no room for the role badge: the head line carries it.
     expect(q(menu, ".menu-head .role-badge").textContent).toBe("Owner");

@@ -61,6 +61,19 @@ function showBoard(view: View, content: HTMLElement, session: RoomSession, prese
     // The room is no longer on screen, so its address opens it again ("Open the saved room").
     onClosed: () => (view.room = undefined),
     onGuard: (guard) => (view.guard = guard),
+    // The address of the old room goes: Back cannot open it any more.
+    onMoved: (created, page) => {
+      const root = content.parentElement;
+      if (!root) return; // the person has left
+      const open = (): void => showCreatedRoom(root, created);
+      if (!page) return open();
+      onPage(() => {
+        leaveRoom(root);
+        root.replaceChildren(page(open));
+        document.documentElement.scrollTop = 0;
+        history.replaceState(null, "", `/r/${created.roomId}`);
+      });
+    },
   });
   // A reload finds nothing about a room that this person burned: the entry in the history says it (openRoom).
   session.subscribe((e) => {
@@ -385,13 +398,14 @@ function rememberRoom(view: View, link: Link, session: RoomSession, opened: Devi
 
 // showCreatedRoom shows a just-created room at once (OQ-07, no key card): saved → the address bar
 // becomes /r/<roomId> with no fragment; not saved (storage blocked) → the full owner link stays in
-// the address bar. The start page stays in the history: Back goes there. The board renders the
+// the address bar. The page before stays in the history: Back goes there. After a move (onMoved) the address is there already. The board renders the
 // owner-key reminder (P2-04), which replaces the P2-03 warning line when storage is blocked.
 export function showCreatedRoom(root: HTMLElement, created: CreatedRoom): void {
   onPage(() => {
     const view = leaveRoom(root);
     clear(root);
-    history.pushState(null, "", created.saved ? `/r/${created.roomId}` : created.links.owner);
+    const path = `/r/${created.roomId}`;
+    if (location.pathname !== path) history.pushState(null, "", created.saved ? path : created.links.owner);
     const content = h("div", {});
     root.append(content);
     void created.session.start(); // live stream; the creator holds the session already (no second load)

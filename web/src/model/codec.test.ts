@@ -5,7 +5,7 @@ import { CryptoError } from "../crypto/errors";
 import { newKey } from "../crypto/secrets";
 import { b64u, fromB64u } from "../crypto/b64u";
 import cryptoVectors from "../../../testdata/vectors/crypto.json";
-import { decryptEnvelope, encryptPayload, isFutureEvent, parsePayload, PayloadError, validatePayload } from "./codec";
+import { blobSize, decryptEnvelope, encryptPayload, isFutureEvent, parsePayload, PayloadError, validatePayload } from "./codec";
 import type { Envelope, Payload } from "./types";
 
 const room1 = "AAAAAAAAAAAAAAAAAAAAAA";
@@ -80,6 +80,14 @@ describe("codec", () => {
     const err = await open(`\ufeff${text}`).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(PayloadError);
     expect(isFutureEvent(err)).toBe(false);
+  });
+
+  it("blobSize is the length of the blob, before anything is encrypted", async () => {
+    const key = await importKey(newKey());
+    for (const text of ["a", "ab", "abc", "ünï🚀", '"\n']) {
+      const p: Payload = { v: 1, type: "room.renamed", by: "memberAna01", at: 1, data: { name: text } };
+      expect(blobSize(p), text).toBe((await encryptPayload(key, room1, p)).length);
+    }
   });
 
   it("encryptPayload throws before encrypting an invalid payload", async () => {

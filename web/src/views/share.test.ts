@@ -420,7 +420,7 @@ describe("openShareDialog reset link (P2-18)", () => {
       const text = await confirmOpen(row);
       expect(text).toContain(role === "edit" ? "Reset the join link?" : "Reset the view link?");
       expect(text).toContain("The old link stops working at once.");
-      expect(text).toContain("People who already opened the board can still read what their browser already shows.");
+      expect(text).toContain("People who already opened the board can still read what their browser already shows. To lock them out completely, use Move to a fresh room.");
     }
   });
 
