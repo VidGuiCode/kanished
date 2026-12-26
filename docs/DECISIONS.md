@@ -236,7 +236,7 @@ compaction to delete old events and reclaim space. New events must fit the room 
     64 KiB when 3 MiB of large pieces are being sent (1 MiB per client address), a person's list of
     boards in pieces of 64 KiB (P3-17);
   - request bodies take memory as their bytes arrive, three times their size: 24 MiB for snapshots
-    (one of full size), 4 MiB for calls of `/mcp` and 8 MiB for all other requests, of the last two 2 MiB
+    (one of full size) and batches of events (two of full size, P4-09a), 4 MiB for calls of `/mcp` and 8 MiB for all other requests, of the last two 2 MiB
     per client address. `/mcp` has a share of its own because a call holds its body while it waits for a
     board (P3-REVIEW). The first 8 KiB of a body are free. When the memory is used up, an upload that needs more waits for it
     up to 5 s, then it gets `429`. Meanwhile uploads end with `429`, only as many as the missing
@@ -250,7 +250,8 @@ compaction to delete old events and reclaim space. New events must fit the room 
     So of uploads that arrive together at least one is always stored. When only the share of one
     address is used up, only uploads of that address end;
   - at most 350 open streams, 150 per client address and 200 per credential of a room; queued live
-    messages of all streams together at most 8 MiB (the streams furthest behind are ended);
+    messages of all streams together at most 8 MiB (the streams furthest behind are ended). A batch
+    of events is not queued: each stream reads it from the log in the chunks above (P4-09a);
   - every write of every response has a deadline of 30 s per 32 KiB; request headers at most 16
     KiB; at most 450 connections, each with 32 KiB of socket buffer in either direction (4 KiB to
     receive while a stream is open). When all are taken, a new one replaces the one the server has

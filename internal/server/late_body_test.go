@@ -69,6 +69,9 @@ func TestWriteRechecksCredential(t *testing.T) {
 	link := func(r room) string { return bearer(r.edit) }
 	token := func(r room) string { return r.token }
 	event := func(t *testing.T, id string) []byte { return eventBody(t, id, eventIDB) }
+	batch := func(t *testing.T, id string) []byte {
+		return batchBody(testEvent(t, id, eventIDA), testEvent(t, id, eventIDB))
+	}
 	snapshot := func(t *testing.T, id string) []byte {
 		return []byte(fmt.Sprintf(`{"upToSeq":1,"blob":%q,"formatVersion":%d}`, sealTestBlob(t, id), events.FormatVersion))
 	}
@@ -83,10 +86,14 @@ func TestWriteRechecksCredential(t *testing.T) {
 		{"create token, link reset", "POST", "/tokens", link, func(t *testing.T, _ string) []byte { return tokenBody(t) }, reset, 1, false},
 		{"event, link reset", "POST", "/events", link, event, reset, 1, false},
 		{"event, token revoked", "POST", "/events", token, event, revoke, 0, false},
+		{"batch, link reset", "POST", "/events/batch", link, batch, reset, 1, false},
+		{"batch, token revoked", "POST", "/events/batch", token, batch, revoke, 0, false},
 		{"snapshot, link reset", "PUT", "/snapshot", link, snapshot, reset, 1, false},
 		{"snapshot, token revoked", "PUT", "/snapshot", token, snapshot, revoke, 0, false},
 		{"repeated event on full storage, link reset", "POST", "/events", link,
 			func(t *testing.T, id string) []byte { return eventBody(t, id, eventIDA) }, reset, 1, true},
+		{"repeated batch on full storage, link reset", "POST", "/events/batch", link,
+			func(t *testing.T, id string) []byte { return batchBody(testEvent(t, id, eventIDA)) }, reset, 1, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

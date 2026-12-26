@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
+- Batch event endpoint, used to move a board to a fresh room (P4-09a)
 - Rooms delete themselves: a room without activity for 30 days, and a new room that nobody used for 24 hours (`KANISHED_UNUSED_ROOM_TTL`). The owner link can set 7, 30, 90 or 180 days with `PATCH /api/v1/rooms/{id}`; the control on the board follows. All links and tokens of a deleted room stop working and open boards are told. Nothing is deleted in the first hour after the server starts, nor for an hour after its clock was set. **After this update** rooms whose time is already over are deleted about an hour after the start, unless somebody opens them before (P4-01).
 - Codex has its own steps on the API tokens page: for signing in, for the local bridge and for a token (P3-FIX-10).
 - End-to-end tests of the MCP bridge, the `/mcp` endpoint and the sign-in of AI apps, with a search of all files, all logs and everything the bridge sends for content and secrets (P3-09)

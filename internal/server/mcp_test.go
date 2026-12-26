@@ -1108,13 +1108,13 @@ type pausedWriter struct {
 	seen            bool
 }
 
-func (w *pausedWriter) AppendEvent(ctx context.Context, roomID, eventID string, by store.Credential, blob string, now int64) (int64, int64, bool, error) {
+func (w *pausedWriter) AppendEvents(ctx context.Context, roomID string, by store.Credential, evs []store.NewEvent, now int64) ([]store.AppendResult, error) {
 	if !w.seen {
 		w.seen = true
 		close(w.reached)
 		<-w.resume
 	}
-	return w.roomWriter.AppendEvent(ctx, roomID, eventID, by, blob, now)
+	return w.roomWriter.AppendEvents(ctx, roomID, by, evs, now)
 }
 
 // TestMCPOverRun: the server as the program runs it, with its connection limits. It ends a connection

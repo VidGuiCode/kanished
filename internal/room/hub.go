@@ -13,8 +13,8 @@ import (
 
 // Message is one Server-Sent Events message for a room (PROTOCOL.md §7).
 type Message struct {
-	Event string // "event" | "presence" | "room" | "burned"
-	Seq   int64  // the envelope seq when Event == "event"; 0 otherwise
+	Event string // "event" | "presence" | "room" | "burned" | Stored
+	Seq   int64  // the envelope seq when Event == "event", the last one for Stored; 0 otherwise
 	Data  []byte // one line of JSON, no newline
 
 	queued *queuedData // set by Publish: the message's share of the hub's queue
@@ -26,6 +26,11 @@ type queuedData struct {
 	size int64
 	refs int
 }
+
+// Stored is the Event of a message for the streams themselves, never sent to a client: new events up to
+// Seq are in the log, and each stream reads them there. So a batch takes one place in a subscriber's
+// buffer and no bytes, and nobody who reads at a normal speed is dropped for it.
+const Stored = "stored"
 
 // BurnedMessage is the last message of a stream whose room was deleted.
 var BurnedMessage = Message{Event: "burned", Data: []byte("{}")}

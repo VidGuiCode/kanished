@@ -62,8 +62,10 @@ task uses. A task may add functions; it does not rename these without a DECISION
 
 Room creation uses an in-memory `limits.DailyCounter` per network. The server releases a
 reservation if creation fails. Each open room caches its live SQLite pages plus WAL bytes.
-`Store.AppendEvent` checks the room budget under the writer lock after looking up duplicate
-event IDs. The WAL is emptied into the room file before a write is refused because of it, so a small
+`Store.AppendEvents` checks the room budget for all new events together, under the writer lock and after
+looking up duplicate event IDs, and once more before the commit with the pages the room then really uses.
+A write larger than the page cache starts with an empty WAL and empties it again when it fails, so a
+refused batch or snapshot does not keep the rest of a full disk. The WAL is emptied into the room file before a write is refused because of it, so a small
 `KANISHED_MAX_ROOM_SIZE` counts content and not the WAL. Reads and snapshots remain available at the limit.
 
 ```go
@@ -162,7 +164,10 @@ func (st *Store) CreateRoom(ctx context.Context, roomID string, hashes map[Role]
 func (st *Store) Room(ctx context.Context, roomID string) (RoomMeta, error)
 func (st *Store) Authenticate(ctx context.Context, roomID, secretHash string) (Credential, error)
 func (st *Store) ReplaceLink(ctx context.Context, roomID string, by Credential, role Role, secretHash string, version int) error // view/edit only; version must be stored+1, else ErrConflict, also for a repeat of the last reset (P2-18)
-func (st *Store) AppendEvent(ctx context.Context, roomID, eventID string, by Credential, blob string, now int64) (seq, ts int64, existed bool, err error)
+type NewEvent struct{ ID, Blob string }
+type AppendResult struct{ Seq, TS int64; Existed bool }
+func (st *Store) AppendEvents(ctx context.Context, roomID string, by Credential, evs []NewEvent, now int64) ([]AppendResult, error) // in order, all or none; the only way events get in (P4-09a)
+func (st *Store) AppendEvent(ctx context.Context, roomID, eventID string, by Credential, blob string, now int64) (seq, ts int64, existed bool, err error) // AppendEvents for one event
 func (st *Store) Events(ctx context.Context, roomID string, after int64, limit int) ([]events.Envelope, int64, error)
 func (st *Store) EventsPage(ctx context.Context, roomID string, after int64, limit int, maxBytes int64) ([]events.Envelope, int64, error) // Events bounded by bytes too, at least one event (D-030)
 func (st *Store) SnapshotInfo(ctx context.Context, roomID string, before int64) (SnapshotInfo, error) // position, format version and blob length, without the blob
@@ -185,7 +190,7 @@ func (st *Store) TotalSize(ctx context.Context) (int64, error) // bytes of rooms
 func (st *Store) CountRooms(ctx context.Context) (int, error)  // number of rooms/<roomId>.db files (P3-15)
 func (st *Store) Close() error
 var ErrRoomNotFound, ErrUnauthorized, ErrForbidden, ErrConflict, ErrRoomFull, ErrStorageFull, ErrTokenNotFound, ErrTokenKind, ErrTokenLimit, ErrBadInactivity error
-// ErrStorageFull: CreateRoom, AppendEvent, PutSnapshot, ReplaceLink and the changes of tokens map SQLITE_FULL, "database or disk is full"
+// ErrStorageFull: CreateRoom, AppendEvents, PutSnapshot, ReplaceLink and the changes of tokens map SQLITE_FULL, "database or disk is full"
 // and ENOSPC to it (mapDiskFull); the transaction is rolled back and the room stays readable (P3-15). A room that
 // is not open is then opened with exclusive locking, which needs no -shm file (dsnFullDisk).
 // The server checks KANISHED_MAX_ROOMS and KANISHED_MAX_TOTAL_STORAGE before a creation (under one
@@ -217,7 +222,6 @@ func (in *Instance) ChangeSignIn(ctx context.Context, connectionID string, now i
 func (in *Instance) DeleteExpired(ctx context.Context, now int64) (deleted int64, err error) // the server runs it one hour after the start, then once a day (clock.go)
 func (in *Instance) Close() error
 var ErrRecordNotFound, ErrRecordExpired, ErrRecordRetired, ErrRecordExists, ErrRecordInUse, ErrRecordLimit, ErrInstanceDamaged, ErrInstanceNewer, ErrInstanceOld error
-// Phase 4 adds: AppendEvents (P4-09).
 
 // internal/limits — per-key token bucket and the client address rule (P3-12; P4-05/P4-06 add more)
 type Limiter struct{ … }                                   // capacity N, refilled N per Per; bounded keys, fail closed when full
@@ -240,7 +244,8 @@ func IPKey(a netip.Addr) string                           // IPv4 full address, 
 // at most 150 may stall in the middle of a request.
 // internal/room — Hub (P2-01): per-room SSE subscribers and fan-out (PROTOCOL.md §7). Data arrives as
 // ready JSON.
-type Message struct{ Event string; Seq int64; Data []byte } // Event: "event" | "presence" | "room" | "burned"
+type Message struct{ Event string; Seq int64; Data []byte } // Event: "event" | "presence" | "room" | "burned" | Stored
+const Stored = "stored"                                      // for the streams only: read the events up to Seq from the log; one place and no bytes for a batch (P4-09a)
 const DefaultBuffer = 256                                    // per-subscriber channel size; overflow drops the client
 type Hub struct{ … }
 type Subscription struct{ … }
@@ -292,8 +297,8 @@ func (s *Sweeper) Run(ctx context.Context)                    // Server.Run star
 // body, createRecord checks proof, daily limits and storage, sendList sends a person's list in pieces. authenticate (api.go) refuses tokens of kind web.
 // Server.storeSnapshot(ctx, roomID, cred, upToSeq, blob) (api_events.go, P3-11): stores a checked snapshot and records
 // activity; PUT …/snapshot and the /mcp snapshot sink share it, store.ErrConflict = newer snapshot or ahead of the log.
-// Server.appendEvent(ctx, roomID, cred, eventID, blob) (api_events.go, P3-07): storage limit, append, publish, activity; shared by
-// POST …/events and /mcp. Server.publicOrigin(r) (origin.go, P3-07): the server's own address, D-016; config.PublicURL is the setting.
+// Server.appendEvents(ctx, roomID, cred, evs) (api_events.go, P4-09a): storage limit, append, publish, activity; POST …/events/batch
+// calls it, and POST …/events and /mcp through appendEvent (P3-07) for one event. Server.publicOrigin(r) (origin.go, P3-07): the server's own address, D-016; config.PublicURL is the setting.
 // internal/mcp — the MCP tools once for both transports (P3-04). SDK imported as mcpsdk (D-015).
 type Identity struct{ RoomID, TokenID, Rights string }      // the calling API token; Rights "read" | "edit"; no burn flag (OQ-10)
 func (id Identity) MemberID() string                        // "tok_<tokenId>"

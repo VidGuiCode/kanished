@@ -41,74 +41,147 @@ func (st *Store) EventByID(ctx context.Context, roomID string, by Credential, ev
 	return seq, ts, true, nil
 }
 
-// AppendEvent stores one event of by under the room's writer lock in one transaction; by.ID is the
-// event's actor. A credential that is no longer valid → ErrUnauthorized, one whose role does not
-// allow it (any more) → ErrForbidden, here and in every method that takes by. Posting the same
-// event id twice returns the existing seq and ts with existed = true (idempotent retry,
-// PROTOCOL.md §4.1). seq starts at 1 and is strictly increasing per room. A full disk →
-// ErrStorageFull; the transaction is rolled back and the room stays readable.
+// NewEvent is one event to store; Blob is its encrypted content.
+type NewEvent struct{ ID, Blob string }
+
+// AppendResult says where an event is stored. Existed: it was there before, and nothing was written.
+type AppendResult struct {
+	Seq, TS int64
+	Existed bool
+}
+
+// AppendEvent is AppendEvents for one event.
 func (st *Store) AppendEvent(ctx context.Context, roomID, eventID string, by Credential, blob string, now int64) (seq, ts int64, existed bool, err error) {
+	results, err := st.AppendEvents(ctx, roomID, by, []NewEvent{{ID: eventID, Blob: blob}}, now)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	return results[0].Seq, results[0].TS, results[0].Existed, nil
+}
+
+// AppendEvents stores events of by in order, all or none, under the room's writer lock in one
+// transaction, and returns one result per event; by.ID is their actor. A credential that is no longer
+// valid → ErrUnauthorized, one whose role does not allow it (any more) → ErrForbidden, here and in
+// every method that takes by. An event id that is stored already gives its existing seq and ts with
+// Existed = true (idempotent retry, PROTOCOL.md §4.1), also when the other events are new. seq starts at
+// 1 and is strictly increasing per room. No event, a malformed one or the same id twice → ErrBadInput;
+// new events that do not all fit into the room → ErrRoomFull. A full disk → ErrStorageFull; the
+// transaction is rolled back and the room stays readable.
+func (st *Store) AppendEvents(ctx context.Context, roomID string, by Credential, evs []NewEvent, now int64) (results []AppendResult, err error) {
 	defer func() { err = mapDiskFull(err) }()
-	if !crypto.ValidRoomID(eventID) || by.ID == "" || len(by.ID) > 64 || blob == "" {
-		return 0, 0, false, ErrBadInput
+	if by.ID == "" || len(by.ID) > 64 || !validNewEvents(evs) {
+		return nil, ErrBadInput
 	}
 	r, err := st.acquire(ctx, roomID)
 	if err != nil {
-		return 0, 0, false, err
+		return nil, err
 	}
 	defer st.release(r)
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	st.reclaimWAL(ctx, r, roomID, int64(len(blob)))
+	// Before the transaction, because reclaimWAL needs the size and cannot run inside one. Nothing
+	// else writes events while r.mu is held.
+	results, size, err := findStored(ctx, r.db, evs)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case size > largeWrite:
+		st.emptyWAL(ctx, r, roomID)
+	case size > 0:
+		st.reclaimWAL(ctx, r, roomID, size)
+	}
 
+	defer func() {
+		if err != nil { // after the rollback
+			st.dropFailedWrite(ctx, r, roomID)
+		}
+	}()
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, 0, false, fmt.Errorf("begin: %w", err)
+		return nil, fmt.Errorf("begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	if err := st.checkCredential(ctx, tx, by, RoleEdit); err != nil {
-		return 0, 0, false, err
+		return nil, err
 	}
-	var existingSeq, existingTS int64
-	err = tx.QueryRowContext(ctx, `SELECT seq, ts FROM events WHERE id = ?`, eventID).
-		Scan(&existingSeq, &existingTS)
-	if err == nil {
-		if err := tx.Commit(); err != nil {
-			return 0, 0, false, fmt.Errorf("commit: %w", err)
-		}
+	if size == 0 {
 		r.noteActivity(now)
-		return existingSeq, existingTS, true, nil
+		return results, nil // retries add no data, so a full room answers them too
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return 0, 0, false, fmt.Errorf("lookup event id: %w", err)
+	if err := st.checkRoomSize(ctx, r, roomID, tx, size); err != nil {
+		return nil, err
 	}
-
-	// Retries above add no data, so only a new event is checked, under the same lock as the write.
-	if err := st.checkRoomSize(ctx, r, roomID, tx, int64(len(blob))); err != nil {
-		return 0, 0, false, err
+	if err := insertEvents(ctx, tx, by.ID, evs, results, now); err != nil {
+		return nil, err
 	}
-
-	var lastSeq int64
-	if err := tx.QueryRowContext(ctx, `SELECT last_seq FROM room WHERE id = 1`).Scan(&lastSeq); err != nil {
-		return 0, 0, false, fmt.Errorf("read last_seq: %w", err)
-	}
-	seq = lastSeq + 1
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO events (seq, id, actor, ts, blob) VALUES (?, ?, ?, ?, ?)`,
-		seq, eventID, by.ID, now, blob); err != nil {
-		return 0, 0, false, fmt.Errorf("insert event: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE room SET last_seq = ? WHERE id = 1`, seq); err != nil {
-		return 0, 0, false, fmt.Errorf("update last_seq: %w", err)
+	if err := st.checkUsedPages(ctx, tx); err != nil {
+		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, 0, false, fmt.Errorf("commit: %w", err)
+		return nil, fmt.Errorf("commit: %w", err)
 	}
 	r.noteActivity(now)
 	st.refreshSize(ctx, r, roomID)
-	return seq, now, false, nil
+	return results, nil
+}
+
+// validNewEvents reports whether evs has at least one event, every event an id and a blob, and no id
+// is there twice.
+func validNewEvents(evs []NewEvent) bool {
+	seen := make(map[string]bool, len(evs))
+	for _, ev := range evs {
+		if !crypto.ValidRoomID(ev.ID) || ev.Blob == "" || seen[ev.ID] {
+			return false
+		}
+		seen[ev.ID] = true
+	}
+	return len(evs) > 0
+}
+
+// findStored returns the results of the events that are stored already, empty ones for the others, and
+// the size of the blobs of those.
+func findStored(ctx context.Context, db *sql.DB, evs []NewEvent) (results []AppendResult, size int64, err error) {
+	results = make([]AppendResult, len(evs))
+	for i, ev := range evs {
+		res := &results[i]
+		err := db.QueryRowContext(ctx, `SELECT seq, ts FROM events WHERE id = ?`, ev.ID).Scan(&res.Seq, &res.TS)
+		switch {
+		case err == nil:
+			res.Existed = true
+		case errors.Is(err, sql.ErrNoRows):
+			size += int64(len(ev.Blob))
+		default:
+			return nil, 0, fmt.Errorf("lookup event id: %w", err)
+		}
+	}
+	return results, size, nil
+}
+
+// insertEvents writes the events whose result is not Existed and fills in their results.
+func insertEvents(ctx context.Context, tx *sql.Tx, actor string, evs []NewEvent, results []AppendResult, now int64) error {
+	var seq int64
+	if err := tx.QueryRowContext(ctx, `SELECT last_seq FROM room WHERE id = 1`).Scan(&seq); err != nil {
+		return fmt.Errorf("read last_seq: %w", err)
+	}
+	for i, ev := range evs {
+		if results[i].Existed {
+			continue
+		}
+		seq++
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO events (seq, id, actor, ts, blob) VALUES (?, ?, ?, ?, ?)`,
+			seq, ev.ID, actor, now, ev.Blob); err != nil {
+			return fmt.Errorf("insert event: %w", err)
+		}
+		results[i] = AppendResult{Seq: seq, TS: now}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE room SET last_seq = ? WHERE id = 1`, seq); err != nil {
+		return fmt.Errorf("update last_seq: %w", err)
+	}
+	return nil
 }
 
 // Events returns the stored envelopes with seq > after in seq order, plus the room's lastSeq.
@@ -189,7 +262,15 @@ func (st *Store) PutSnapshot(ctx context.Context, roomID string, by Credential, 
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if len(blob) > largeWrite {
+		st.emptyWAL(ctx, r, roomID)
+	}
 
+	defer func() {
+		if err != nil { // after the rollback
+			st.dropFailedWrite(ctx, r, roomID)
+		}
+	}()
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, fmt.Errorf("begin snapshot tx: %w", err)

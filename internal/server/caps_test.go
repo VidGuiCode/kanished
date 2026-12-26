@@ -220,8 +220,8 @@ func (fullWriter) CreateRoom(context.Context, string, map[store.Role]string, int
 	return fmt.Errorf("commit: %w", store.ErrStorageFull)
 }
 
-func (fullWriter) AppendEvent(context.Context, string, string, store.Credential, string, int64) (int64, int64, bool, error) {
-	return 0, 0, false, fmt.Errorf("insert event: %w", store.ErrStorageFull)
+func (fullWriter) AppendEvents(context.Context, string, store.Credential, []store.NewEvent, int64) ([]store.AppendResult, error) {
+	return nil, fmt.Errorf("insert event: %w", store.ErrStorageFull)
 }
 
 func (fullWriter) PutSnapshot(context.Context, string, store.Credential, int64, string, int, int64) (bool, error) {

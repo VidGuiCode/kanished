@@ -539,6 +539,46 @@ describe("ApiClient for the sign-in page (P3-08c)", () => {
   });
 });
 
+describe("ApiClient.postEventsBatch", () => {
+  const events = [{ id: "AAAAAAAAAAAAAAAAAAAAAA", blob: "AQxx" }, { id: "BBBBBBBBBBBBBBBBBBBBBA", blob: "AQyy" }];
+
+  it("sends only id and blob of each event and returns the results in order", async () => {
+    const results = [{ seq: 7, ts: 5 }, { seq: 3, ts: 4 }];
+    const { calls, fetchFn } = fakeFetch(() => jsonResponse(201, { results }));
+    const api = new ApiClient({ secret: SECRET, fetchFn });
+    await expect(api.postEventsBatch(ROOM, events.map((e) => ({ ...e, text: "secret" })))).resolves.toEqual(results);
+    expect(calls[0]?.url).toBe(`/api/v1/rooms/${ROOM}/events/batch`);
+    expect(calls[0]?.init.method).toBe("POST");
+    expect(JSON.parse(String(calls[0]?.init.body))).toEqual({ events });
+    expect(calls[0]?.init.keepalive).toBe(false);
+  });
+
+  it.each([
+    ["no results", {}], ["a result without ts", { results: [{ seq: 1, ts: 1 }, { seq: 2 }] }],
+    ["fewer results than events", { results: [{ seq: 1, ts: 1 }] }],
+  ])("refuses an answer with %s", async (_name, answer) => {
+    const api = new ApiClient({ secret: SECRET, fetchFn: fakeFetch(() => jsonResponse(201, answer)).fetchFn });
+    await expect(api.postEventsBatch(ROOM, events)).rejects.toMatchObject({ code: "bad_response" });
+  });
+
+  it("sends nothing when an event has no blob", async () => {
+    const { calls, fetchFn } = fakeFetch(() => jsonResponse(201, { results: [] }));
+    const api = new ApiClient({ secret: SECRET, fetchFn });
+    await expect(api.postEventsBatch(ROOM, [{ id: events[0]?.id } as never])).rejects.toMatchObject({ code: "bad_request" });
+    expect(calls).toEqual([]);
+  });
+
+  it("passes on a refusal with the seconds to wait", async () => {
+    const { fetchFn } = fakeFetch(() => {
+      const res = errorResponse(429, "rate_limited");
+      res.headers.set("Retry-After", "5");
+      return res;
+    });
+    const api = new ApiClient({ secret: SECRET, fetchFn });
+    await expect(api.postEventsBatch(ROOM, events)).rejects.toMatchObject({ status: 429, code: "rate_limited", retryAfter: 5 });
+  });
+});
+
 describe("ApiClient errors", () => {
   it.each([
     [429, "12", 12], [429, "0", 0], [429, null, undefined], [429, "2.5", undefined],

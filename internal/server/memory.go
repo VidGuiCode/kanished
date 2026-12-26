@@ -18,7 +18,8 @@ import (
 // another client holds, and an upload that arrives too slowly ends when its memory is needed.
 const (
 	// apiBodyMemory and snapshotBodyMemory bound the memory of unfinished and running uploads.
-	// Snapshots are apart from the other requests: a late one costs nothing, a late change does.
+	// Snapshots and batches of events are apart from the other requests: a late one costs nothing, a
+	// late change of a person does.
 	apiBodyMemory          = 8 << 20
 	apiBodyMemoryPerClient = 2 << 20
 	snapshotBodyMemory     = bodyCost * snapshotBodyLimit
@@ -347,7 +348,7 @@ func limitBody(w http.ResponseWriter, r *http.Request, limit int64) *upload {
 	switch {
 	case r.URL.Path == mcpPath:
 		u.from = m.s.mcpBodies
-	case limit > myBoardsBodyLimit: // a person's list is a change like any other: it does not wait behind a snapshot
+	case limit > myBoardsBodyLimit: // a person's list is a change like any other: it does not wait behind a snapshot or a batch
 		u.from = m.s.snapshotBodies
 	}
 	m.upload = u

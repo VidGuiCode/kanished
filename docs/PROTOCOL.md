@@ -432,7 +432,7 @@ kept in memory in between).
 | `PATCH /rooms/{id}` | owner | `{inactivityDays}` (7, 30, 90, 180; anything else → `400 bad_request` "inactivityDays must be 7, 30, 90 or 180") → `200` room info. Every open stream gets a `room` message. It is room activity, so the new time counts from now |
 | `DELETE /rooms/{id}` (added by P4-04) | owner | → `204` (burn, §8) |
 | `POST /rooms/{id}/events` | edit | `{id, blob}` → `201 {seq, ts}` (or `200` same if `id` exists) |
-| `POST /rooms/{id}/events/batch` (added by P4-09) | edit | `{events:[{id, blob}]}` (1–500 events, body limit 4 MiB) → `201 {results:[{seq, ts}]}` (one result per event, in order) |
+| `POST /rooms/{id}/events/batch` | edit | `{events:[{id, blob}]}` (1–500 events, body limit 4 MiB) → `201 {results:[{seq, ts}]}` (one result per event, in order) |
 | `GET /rooms/{id}/events?after=<seq>&limit=<n>` | view | → `{events:[envelope…], lastSeq}` (`limit` 1–1000, default 500). A page ends at `limit` events or at 1 MiB of blobs, whichever comes first, but holds at least one event when there is one: a short page is **not** the end of the log. The client reads on with `after` = the last `seq` it got until that reaches `lastSeq` |
 | `GET /rooms/{id}/snapshot?before=<seq>` | view | optional `before` (integer ≥ 1, else `400 bad_request` "before must be a positive integer") → `200 {upToSeq, blob, formatVersion}`: without `before` the newest snapshot, with `before` the newest one whose `upToSeq` is below it; when none exists `200 {"upToSeq":0,"blob":null,"formatVersion":0}` |
 | `PUT /rooms/{id}/snapshot` | edit | `{upToSeq, blob, formatVersion?}` (body limit 8 MiB; `formatVersion` missing = 1, below 1 → `400`, newer than the server → `400`, older than the server → `409 outdated_client`) → `204`; an `upToSeq` that is stored already keeps the stored snapshot and answers `204`; below the newest stored one or above `lastSeq` → `409 conflict` |
@@ -453,13 +453,14 @@ kept in memory in between).
 request is charged to the token's budget and does not count as a use of the token. The secret of the
 token is stored only in the sealed list of an AI connection and used only behind `/mcp` (§11.2).
 
-**Batch events** (`POST /rooms/{id}/events/batch`, used by the import, added by P4-09): the events are applied
+**Batch events** (`POST /rooms/{id}/events/batch`, used to move a board): the events are applied
 **atomically in order** (all stored or none), each one idempotent by its `id` exactly like the
 single endpoint (an `id` that exists already returns its existing `seq` and `ts` in `results`;
 the response is still `201`). Each blob follows the single-event rules (max 64 KiB). The whole
 batch counts as **one** request for rate limits and one activity. Errors: `400 bad_request`
-(0 or more than 500 events, a malformed entry — the message names its index, or a duplicate `id`
-inside the batch), `413 payload_too_large`, `507 room_full` / `storage_full` (nothing stored).
+(0 or more than 500 events, a malformed entry or one with a blob over 64 KiB — the message names its
+index, or a duplicate `id` inside the batch), `413 payload_too_large` (the body is over 4 MiB),
+`507 room_full` / `storage_full` (nothing stored).
 
 ### 6.2 Roles
 

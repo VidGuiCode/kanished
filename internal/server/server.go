@@ -45,7 +45,7 @@ const maxHeaderBytes = 16 << 10
 // interface so tests can inject a store error such as a full disk (P3-15).
 type roomWriter interface {
 	CreateRoom(ctx context.Context, roomID string, hashes map[store.Role]string, linkVersion int, now int64) error
-	AppendEvent(ctx context.Context, roomID, eventID string, by store.Credential, blob string, now int64) (seq, ts int64, existed bool, err error)
+	AppendEvents(ctx context.Context, roomID string, by store.Credential, evs []store.NewEvent, now int64) ([]store.AppendResult, error)
 	PutSnapshot(ctx context.Context, roomID string, by store.Credential, upToSeq int64, blob string, formatVersion int, now int64) (stored bool, err error)
 	SetInactivity(ctx context.Context, roomID string, by store.Credential, days int, now int64) error
 }
@@ -75,7 +75,7 @@ type Server struct {
 	keepAlive      time.Duration                                    // SSE keep-alive period; tests set a shorter value
 	writeTimeout   time.Duration                                    // per-write deadline of every response; tests set a shorter value
 	apiBodies      *uploads                                         // memory of request bodies, without snapshots and /mcp (memory.go)
-	snapshotBodies *uploads                                         // memory of snapshot uploads
+	snapshotBodies *uploads                                         // memory of uploads of snapshots and batches of events
 	mcpBodies      *uploads                                         // memory of the bodies of /mcp
 	loads          *limits.Budget                                   // memory of snapshots while they are read (api_events.go)
 	pieces         *limits.Budget                                   // memory of large pieces of snapshots while they are sent
@@ -171,6 +171,7 @@ func New(cfg config.Config, log *slog.Logger, webFS fs.FS, st *store.Store) *Ser
 	mux.HandleFunc("GET /api/v1/rooms/{id}", s.handleRoomInfo)
 	mux.HandleFunc("PATCH /api/v1/rooms/{id}", s.handlePatchRoom)
 	mux.HandleFunc("POST /api/v1/rooms/{id}/events", s.handlePostEvent)
+	mux.HandleFunc("POST /api/v1/rooms/{id}/events/batch", s.handlePostEventsBatch)
 	mux.HandleFunc("GET /api/v1/rooms/{id}/events", s.handleListEvents)
 	mux.HandleFunc("GET /api/v1/rooms/{id}/snapshot", s.handleGetSnapshot)
 	mux.HandleFunc("PUT /api/v1/rooms/{id}/snapshot", s.handlePutSnapshot)

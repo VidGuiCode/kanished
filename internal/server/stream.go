@@ -225,6 +225,9 @@ func (st *stream) live() {
 
 // send writes one live message, unless catch-up already sent it.
 func (st *stream) send(m room.Message) bool {
+	if m.Event == room.Stored {
+		return m.Seq <= st.lastSent || st.catchUp()
+	}
 	if m.Event == "event" {
 		if m.Seq <= st.lastSent {
 			return true

@@ -395,15 +395,15 @@ type stuckWriter struct {
 	stuck chan struct{} // closed at the first one that does
 }
 
-func (w *stuckWriter) AppendEvent(ctx context.Context, roomID, eventID string, by store.Credential, blob string, now int64) (int64, int64, bool, error) {
+func (w *stuckWriter) AppendEvents(ctx context.Context, roomID string, by store.Credential, evs []store.NewEvent, now int64) ([]store.AppendResult, error) {
 	if w.left--; w.left >= 0 {
-		return w.roomWriter.AppendEvent(ctx, roomID, eventID, by, blob, now)
+		return w.roomWriter.AppendEvents(ctx, roomID, by, evs, now)
 	}
 	if w.left == -1 {
 		close(w.stuck)
 	}
 	<-ctx.Done()
-	return 0, 0, false, ctx.Err()
+	return nil, ctx.Err()
 }
 
 const labelsCall = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"create_card","arguments":{"title":"Whole","column":"To do","labels":["one","two"]}}}`

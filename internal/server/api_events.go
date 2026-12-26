@@ -20,6 +20,12 @@ import (
 // eventBlobLimit is the max encoded blob size of one event: 64 KiB (PROTOCOL.md §4.1).
 const eventBlobLimit = 64 * 1024
 
+// Limits of one POST …/events/batch (PROTOCOL.md §6.1).
+const (
+	maxBatchEvents = 500
+	batchBodyLimit = 4 * 1024 * 1024
+)
+
 // snapshotBodyLimit is the request body limit of PUT …/snapshot: 8 MiB (PROTOCOL.md §6.1).
 const snapshotBodyLimit = 8 * 1024 * 1024
 
@@ -55,6 +61,38 @@ const (
 type postEventRequest struct {
 	ID   string `json:"id"`
 	Blob string `json:"blob"`
+}
+
+// postBatchRequest is the body of POST /api/v1/rooms/{id}/events/batch. The array has one place more than
+// allowed, and the decoder drops what comes after it: millions of empty entries take no memory.
+type postBatchRequest struct {
+	Events [maxBatchEvents + 1]batchEntry `json:"events"`
+}
+
+// batchEntry is one entry of a batch. A bad one is no error of the decoder, because only the handler
+// knows its index.
+type batchEntry struct {
+	postEventRequest
+	sent bool // false: the request has no entry here
+	bad  bool // it is not an object with the two fields, or too large for one event
+}
+
+// UnmarshalJSON implements json.Unmarshaler; b is one JSON value.
+func (e *batchEntry) UnmarshalJSON(b []byte) error {
+	*e = batchEntry{sent: true}
+	if len(b) > apiBodyLimit { // as for a single event, and before the decoder copies it
+		e.bad = true
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	e.bad = dec.Decode(&e.postEventRequest) != nil
+	return nil
+}
+
+// postBatchResponse is the body of a successful POST …/events/batch: one result per event, in order.
+type postBatchResponse struct {
+	Results []postEventResponse `json:"results"`
 }
 
 // postEventResponse is the body of a successful POST …/events: 201 new, 200 idempotent retry.
@@ -218,12 +256,8 @@ func (s *Server) handlePostEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	seq, ts, existed, err := s.appendEvent(r.Context(), roomID, cred, req.ID, req.Blob)
-	if errors.Is(err, store.ErrStorageFull) {
-		httpx.WriteError(w, http.StatusInsufficientStorage, "storage_full", storageFullEventMessage)
-		return
-	}
 	if err != nil {
-		s.writeStoreError(w, err)
+		s.writeAppendError(w, err)
 		return
 	}
 	status := http.StatusCreated
@@ -233,56 +267,170 @@ func (s *Server) handlePostEvent(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, status, postEventResponse{Seq: seq, TS: ts})
 }
 
-// appendEvent stores one checked event of cred, publishes it to the room's open streams and records
-// room activity: the steps POST …/events and /mcp share. An event id that is stored already is an
-// idempotent retry: existed is true and nothing is published again. The append and the publish happen
-// under the room lock, so concurrent events reach the streams in seq order. The caller checks the event
-// and maps the errors (store.ErrStorageFull: the total storage limit is reached or the disk is full;
-// store.ErrRoomFull: the room is at its own limit).
+// writeAppendError is writeStoreError for changes of the board.
+func (s *Server) writeAppendError(w http.ResponseWriter, err error) {
+	if errors.Is(err, store.ErrStorageFull) {
+		httpx.WriteError(w, http.StatusInsufficientStorage, "storage_full", storageFullEventMessage)
+		return
+	}
+	s.writeStoreError(w, err)
+}
+
+// handlePostEventsBatch answers POST /api/v1/rooms/{id}/events/batch (edit role): it stores up to
+// maxBatchEvents events in order, all or none → 201, also when some or all were stored before
+// (PROTOCOL.md §6.1). It is one request for the rate limits and one room activity.
+func (s *Server) handlePostEventsBatch(w http.ResponseWriter, r *http.Request) {
+	roomID, cred, ok := s.authenticate(w, r, store.RoleEdit)
+	if !ok {
+		return
+	}
+	var req postBatchRequest
+	if !decodeJSON(w, r, batchBodyLimit, &req) {
+		return
+	}
+	evs, problem := checkBatch(&req)
+	if problem != "" {
+		httpx.WriteError(w, http.StatusBadRequest, "bad_request", problem)
+		return
+	}
+	results, err := s.appendEvents(r.Context(), roomID, cred, evs)
+	if err != nil {
+		s.writeAppendError(w, err)
+		return
+	}
+	out := postBatchResponse{Results: make([]postEventResponse, len(results))}
+	for i, res := range results {
+		out.Results[i] = postEventResponse{Seq: res.Seq, TS: res.TS}
+	}
+	httpx.WriteJSON(w, http.StatusCreated, out)
+}
+
+// checkBatch returns the events of a batch, or what is wrong with it. Each entry follows the rules of a
+// single event.
+func checkBatch(req *postBatchRequest) (evs []store.NewEvent, problem string) {
+	n := 0
+	for n < len(req.Events) && req.Events[n].sent {
+		n++
+	}
+	if n < 1 || n > maxBatchEvents {
+		return nil, fmt.Sprintf("events must have 1 to %d entries", maxBatchEvents)
+	}
+	evs = make([]store.NewEvent, 0, n)
+	index := make(map[string]int, n)
+	for i := range n {
+		e := &req.Events[i]
+		first, twice := index[e.ID]
+		switch {
+		case e.bad:
+			return nil, fmt.Sprintf("events[%d] must be an object with id and blob of one event", i)
+		case !validEventID(e.ID):
+			return nil, fmt.Sprintf("events[%d].id must be 16 random bytes in base64url", i)
+		case twice:
+			return nil, fmt.Sprintf("events[%d].id is the id of events[%d] too", i, first)
+		case len(e.Blob) > eventBlobLimit:
+			return nil, fmt.Sprintf("events[%d].blob is too large", i)
+		case checkBlobFormat(e.Blob) != nil:
+			return nil, fmt.Sprintf("events[%d].blob is not a valid encrypted blob", i)
+		}
+		index[e.ID] = i
+		evs = append(evs, store.NewEvent{ID: e.ID, Blob: e.Blob})
+	}
+	return evs, ""
+}
+
+// appendEvent is appendEvents for one event: the steps POST …/events and /mcp share.
 func (s *Server) appendEvent(ctx context.Context, roomID string, cred store.Credential, eventID, blob string) (seq, ts int64, existed bool, err error) {
-	used, err := s.storage.Get(ctx)
+	results, err := s.appendEvents(ctx, roomID, cred, []store.NewEvent{{ID: eventID, Blob: blob}})
 	if err != nil {
 		return 0, 0, false, err
 	}
+	return results[0].Seq, results[0].TS, results[0].Existed, nil
+}
+
+// appendEvents stores checked events of cred, all or none, publishes them to the room's open streams and
+// records one room activity. An event id that is stored already is an idempotent retry: its result has
+// Existed and it is not published again. The append and the publish happen under the room lock, so
+// concurrent events reach the streams in seq order. The caller checks the events and maps the errors
+// (store.ErrStorageFull: the total storage limit is reached or the disk is full; store.ErrRoomFull: the
+// room is at its own limit).
+func (s *Server) appendEvents(ctx context.Context, roomID string, cred store.Credential, evs []store.NewEvent) (results []store.AppendResult, err error) {
+	used, err := s.storage.Get(ctx)
+	if err != nil {
+		return nil, err
+	}
 	if used >= s.cfg.MaxTotalStorage {
-		// A retry has no new data, so it gets its answer all the same.
-		seq, ts, existed, err = s.st.EventByID(ctx, roomID, cred, eventID, s.nowMillis())
-		if err != nil {
-			return 0, 0, false, err
-		}
-		if !existed {
-			return 0, 0, false, store.ErrStorageFull
+		if results, err = s.storedBefore(ctx, roomID, cred, evs); err != nil {
+			return nil, err
 		}
 		s.touch(ctx, roomID)
-		return seq, ts, true, nil
+		return results, nil
 	}
 	err = s.hub.WithRoomLock(roomID, func() error {
 		var err error
-		seq, ts, existed, err = s.writer.AppendEvent(ctx, roomID, eventID, cred, blob, s.nowMillis())
-		if err != nil {
+		if results, err = s.writer.AppendEvents(ctx, roomID, cred, evs, s.nowMillis()); err != nil {
 			return err
 		}
-		if !existed {
-			// Publish only a newly stored event, never a retried one. The envelope is the same
-			// struct and JSON the GET /events handler returns (PROTOCOL.md §4.1, §7).
-			b, merr := json.Marshal(events.Envelope{Seq: seq, ID: eventID, Actor: cred.ID, TS: ts, Blob: blob})
-			if merr != nil {
-				// The event is stored; clients catch up on reconnect. No content in the log.
-				s.log.Error("publish event: marshal envelope", "room", roomID, "error", merr)
-			} else {
-				s.hub.Publish(roomID, room.Message{Event: "event", Seq: seq, Data: b})
-			}
-		}
+		s.publishEvents(roomID, cred.ID, evs, results)
 		return nil
 	})
 	if err != nil {
-		return 0, 0, false, err
+		return nil, err
 	}
 	s.touch(ctx, roomID)
-	if !existed {
-		s.storage.Add(int64(len(blob)))
+	var added int64
+	for i, res := range results {
+		if !res.Existed {
+			added += int64(len(evs[i].Blob))
+		}
 	}
-	return seq, ts, existed, nil
+	s.storage.Add(added)
+	return results, nil
+}
+
+// storedBefore answers a retry while the server's storage is full: it has no new data, so it gets its
+// results all the same. An event that is not stored yet → store.ErrStorageFull.
+func (s *Server) storedBefore(ctx context.Context, roomID string, cred store.Credential, evs []store.NewEvent) ([]store.AppendResult, error) {
+	results := make([]store.AppendResult, len(evs))
+	for i, ev := range evs {
+		seq, ts, found, err := s.st.EventByID(ctx, roomID, cred, ev.ID, s.nowMillis())
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			return nil, store.ErrStorageFull
+		}
+		results[i] = store.AppendResult{Seq: seq, TS: ts, Existed: true}
+	}
+	return results, nil
+}
+
+// publishEvents tells the room's open streams about the events that were stored just now, never about
+// retried ones. A single event goes out as it is: the envelope is the same struct and JSON the
+// GET /events handler returns (PROTOCOL.md §4.1, §7). Of a batch the streams get the last seq and read
+// the events from the log.
+func (s *Server) publishEvents(roomID, actor string, evs []store.NewEvent, results []store.AppendResult) {
+	if len(evs) > 1 {
+		var last int64
+		for _, res := range results {
+			if !res.Existed {
+				last = res.Seq
+			}
+		}
+		if last > 0 {
+			s.hub.Publish(roomID, room.Message{Event: room.Stored, Seq: last})
+		}
+		return
+	}
+	if results[0].Existed {
+		return
+	}
+	b, err := json.Marshal(events.Envelope{Seq: results[0].Seq, ID: evs[0].ID, Actor: actor, TS: results[0].TS, Blob: evs[0].Blob})
+	if err != nil {
+		// The event is stored; clients catch up on reconnect. No content in the log.
+		s.log.Error("publish event: marshal envelope", "room", roomID, "error", err)
+		return
+	}
+	s.hub.Publish(roomID, room.Message{Event: "event", Seq: results[0].Seq, Data: b})
 }
 
 // handleListEvents answers GET /api/v1/rooms/{id}/events?after=&limit= (view role). A page ends at

@@ -145,10 +145,10 @@ type sweepingWriter struct {
 	sweep func()
 }
 
-func (w sweepingWriter) AppendEvent(ctx context.Context, roomID, eventID string, by store.Credential, blob string, now int64) (int64, int64, bool, error) {
-	seq, ts, existed, err := w.roomWriter.AppendEvent(ctx, roomID, eventID, by, blob, now)
+func (w sweepingWriter) AppendEvents(ctx context.Context, roomID string, by store.Credential, evs []store.NewEvent, now int64) ([]store.AppendResult, error) {
+	results, err := w.roomWriter.AppendEvents(ctx, roomID, by, evs, now)
 	w.sweep()
-	return seq, ts, existed, err
+	return results, err
 }
 
 // TestSweepAfterAnEvent: a room whose time was over stays when an event was stored in it, from that moment on.

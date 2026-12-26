@@ -405,11 +405,11 @@ type brokenWriter struct {
 	event, snapshot error
 }
 
-func (w brokenWriter) AppendEvent(ctx context.Context, roomID, eventID string, by store.Credential, blob string, now int64) (int64, int64, bool, error) {
+func (w brokenWriter) AppendEvents(ctx context.Context, roomID string, by store.Credential, evs []store.NewEvent, now int64) ([]store.AppendResult, error) {
 	if w.event != nil {
-		return 0, 0, false, w.event
+		return nil, w.event
 	}
-	return w.roomWriter.AppendEvent(ctx, roomID, eventID, by, blob, now)
+	return w.roomWriter.AppendEvents(ctx, roomID, by, evs, now)
 }
 
 func (w brokenWriter) PutSnapshot(ctx context.Context, roomID string, by store.Credential, upToSeq int64, blob string, formatVersion int, now int64) (bool, error) {
@@ -816,7 +816,7 @@ func TestToolCallsGiveBackPlaces(t *testing.T) {
 // panicWriter is a store with a bug.
 type panicWriter struct{ roomWriter }
 
-func (panicWriter) AppendEvent(context.Context, string, string, store.Credential, string, int64) (int64, int64, bool, error) {
+func (panicWriter) AppendEvents(context.Context, string, store.Credential, []store.NewEvent, int64) ([]store.AppendResult, error) {
 	panic("boom")
 }
 

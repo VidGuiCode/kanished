@@ -63,15 +63,24 @@ type sizeReader interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-// loadSize measures live pages (including those visible only in WAL mode) and
-// the WAL file itself. Unlike TotalSize this excludes free pages and the shared
-// memory index. The caller holds r.mu or has not yet published the room.
-func (st *Store) loadSize(ctx context.Context, r *roomDB, roomID string, db sizeReader) error {
+// usedPages measures the live pages in bytes. In a transaction it counts what that has written.
+func usedPages(ctx context.Context, db sizeReader) (int64, error) {
 	var size int64
 	const q = `SELECT (page_count - freelist_count) * page_size
 		FROM pragma_page_count, pragma_freelist_count, pragma_page_size`
 	if err := db.QueryRowContext(ctx, q).Scan(&size); err != nil {
-		return fmt.Errorf("read used room pages: %w", err)
+		return 0, fmt.Errorf("read used room pages: %w", err)
+	}
+	return size, nil
+}
+
+// loadSize measures live pages (including those visible only in WAL mode) and
+// the WAL file itself. Unlike TotalSize this excludes free pages and the shared
+// memory index. The caller holds r.mu or has not yet published the room.
+func (st *Store) loadSize(ctx context.Context, r *roomDB, roomID string, db sizeReader) error {
+	size, err := usedPages(ctx, db)
+	if err != nil {
+		return err
 	}
 	var wal int64
 	info, err := os.Stat(st.roomPath(roomID) + "-wal")
@@ -103,11 +112,32 @@ func (st *Store) reclaimWAL(ctx context.Context, r *roomDB, roomID string, n int
 	if n <= maxBytes-r.sizeBytes || n > maxBytes-(r.sizeBytes-r.walBytes) {
 		return // fits already, or would not fit with an empty WAL either
 	}
+	st.emptyWAL(ctx, r, roomID)
+}
+
+// emptyWAL moves the WAL into the room file and gives its space back. A failure is logged only. The
+// caller holds r.mu and has no transaction open.
+func (st *Store) emptyWAL(ctx context.Context, r *roomDB, roomID string) {
 	if _, err := r.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
-		st.log.Warn("empty the WAL of a full room", "room", roomID, "err", err)
+		st.log.Warn("empty the WAL of a room", "room", roomID, "err", err)
 		return
 	}
 	st.refreshSize(ctx, r, roomID)
+}
+
+// largeWrite is the size of the page cache (dsn). A transaction with more than that goes to the WAL
+// before its commit. It starts with an empty WAL, so that dropFailedWrite needs no space of its own.
+const largeWrite = 128 << 10
+
+// dropFailedWrite gives back the space that a write took in the WAL before it was rolled back: SQLite
+// leaves the file at that size, and on a full disk no other room could be changed. The caller holds r.mu
+// and has ended the transaction, whose context may be cancelled.
+func (st *Store) dropFailedWrite(ctx context.Context, r *roomDB, roomID string) {
+	info, err := os.Stat(st.roomPath(roomID) + "-wal")
+	if err != nil || info.Size() <= r.walBytes {
+		return
+	}
+	st.emptyWAL(context.WithoutCancel(ctx), r, roomID)
 }
 
 // checkRoomSize returns ErrRoomFull when n more bytes would exceed the room size limit. It runs
@@ -124,6 +154,23 @@ func (st *Store) checkRoomSize(ctx context.Context, r *roomDB, roomID string, tx
 	}
 	// A subtraction, so the sum cannot overflow.
 	if n > maxBytes-r.sizeBytes {
+		return ErrRoomFull
+	}
+	return nil
+}
+
+// checkUsedPages returns ErrRoomFull when the room with everything that tx wrote is over the size limit.
+// checkRoomSize knows only the content; many small events need clearly more than that.
+func (st *Store) checkUsedPages(ctx context.Context, tx *sql.Tx) error {
+	maxBytes := st.maxRoomSize.Load()
+	if maxBytes <= 0 {
+		return nil
+	}
+	used, err := usedPages(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if used > maxBytes {
 		return ErrRoomFull
 	}
 	return nil

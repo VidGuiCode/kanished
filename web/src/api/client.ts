@@ -21,13 +21,15 @@ function retryAfterSeconds(res: Response): number | undefined {
 }
 
 // ApiError is every failure of an API call. status 0 means the request never got a response.
+// message is the server's sentence. Of an error that the client itself found in an answer or an argument it
+// is "": people see the text of the code (messages.ts).
 // retryAfter is the Retry-After header of a 429 answer in seconds, when present.
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly retryAfter?: number;
 
-  constructor(status: number, code: string, message: string, retryAfter?: number) {
+  constructor(status: number, code: string, message = "", retryAfter?: number) {
     super(message);
     this.name = "ApiError";
     this.status = status;
@@ -144,7 +146,7 @@ export type ApiClientOpts = {
 // need ends the call when something is not as it must be: an argument, before anything is sent
 // (bad_request), or a part of the server's answer, which request reports as bad_response.
 function need(ok: boolean): asserts ok {
-  if (!ok) throw new ApiError(0, "bad_request", "invalid argument");
+  if (!ok) throw new ApiError(0, "bad_request");
 }
 
 // take checks the fields of an argument or of an answer and returns only them, so nothing else that a
@@ -168,6 +170,12 @@ const isRoomSecret: Check = (x) => (x as Uint8Array).length === 32;
 const isSeq = int(0);
 
 const isSnapshotBody: Fields<SnapshotBody> = { upToSeq: isNum, blob: isStr, formatVersion: isVersion };
+
+// NewEvent is what the server is told of an event, StoredEvent where it is in the log.
+type NewEvent = { id: string; blob: string };
+type StoredEvent = { seq: number; ts: number };
+const newEvent = (event: NewEvent): NewEvent => take<NewEvent>(event, { id: isStr, blob: isStr });
+const storedEvent = (raw: unknown): StoredEvent => take<StoredEvent>(raw, { seq: isNum, ts: isNum });
 
 const isEnvelope = shape<Envelope>({ seq: isNum, id: isStr, actor: isStr, ts: isNum, blob: isStr });
 
@@ -222,7 +230,7 @@ const isRefusal = shape<{ error: { code: string; message: string } }>({ error: s
 // never contains secrets, but only the code is used by the UI.
 function refusal(res: Response, text: string): ApiError {
   const raw = tryJson(text);
-  const { code, message } = isRefusal(raw) ? raw.error : { code: "bad_response", message: "unreadable error response" };
+  const { code, message } = isRefusal(raw) ? raw.error : { code: "bad_response", message: "" };
   return new ApiError(res.status, code, message, retryAfterSeconds(res));
 }
 
@@ -291,12 +299,21 @@ export class ApiClient {
   // is keepalive so a change already on its way still reaches the server while the tab closes
   // (P2-FIX-03b); the browser refuses keepalive bodies above 64 KiB, so request drops it above
   // 60 000 characters.
-  async postEvent(roomId: string, body: { id: string; blob: string }): Promise<PostEventResult> {
-    const event = take<typeof body>(body, { id: isStr, blob: isStr });
-    return this.#request("POST", inRoom(roomId, "/events"), event, null, (raw, status) => ({
-      ...take<{ seq: number; ts: number }>(raw, { seq: isNum, ts: isNum }),
+  async postEvent(roomId: string, body: NewEvent): Promise<PostEventResult> {
+    return this.#request("POST", inRoom(roomId, "/events"), newEvent(body), null, (raw, status) => ({
+      ...storedEvent(raw),
       existed: status === 200,
     }), { keepalive: true });
+  }
+
+  // postEventsBatch appends 1 to 500 events in order, all or none, and returns where each one is stored
+  // (PROTOCOL.md §6.1). The same batch sent again gives the same answer.
+  async postEventsBatch(roomId: string, events: NewEvent[]): Promise<StoredEvent[]> {
+    return this.#request("POST", inRoom(roomId, "/events/batch"), { events: events.map(newEvent) }, 201, (raw) => {
+      const { results } = raw as { results: unknown[] };
+      need(results.length === events.length);
+      return results.map(storedEvent);
+    }, this.#upload());
   }
 
   // getEvents fetches up to limit events after seq `after`.
@@ -592,13 +609,13 @@ export class ApiClient {
       clearTimeout(timer);
     }
     if (!res.ok) throw refusal(res, text);
-    if (okStatus !== null && res.status !== okStatus) throw new ApiError(res.status, "bad_response", "unexpected status");
+    if (okStatus !== null && res.status !== okStatus) throw new ApiError(res.status, "bad_response");
     const raw = tryJson(text);
-    if (raw === undefined && res.status !== 204) throw new ApiError(res.status, "bad_response", "response is not JSON");
+    if (raw === undefined && res.status !== 204) throw new ApiError(res.status, "bad_response");
     try {
       return validate(raw, res.status);
     } catch {
-      throw new ApiError(res.status, "bad_response", "unexpected response shape");
+      throw new ApiError(res.status, "bad_response");
     }
   }
 }

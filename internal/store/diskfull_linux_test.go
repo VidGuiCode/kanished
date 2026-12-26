@@ -489,3 +489,52 @@ func TestSetInactivityOnFullDisk(t *testing.T) {
 		}
 	})
 }
+
+// TestRefusedWriteOnFullDisk: a batch or a snapshot that does not fit on the disk gives the space back that
+// it took before it was refused, so other rooms still take changes.
+func TestRefusedWriteOnFullDisk(t *testing.T) {
+	onFullDisk(t, func(t *testing.T, dir string) {
+		const otherID = "BBBBBBBBBBBBBBBBBBBBBA"
+		ctx := t.Context()
+		st, err := Open(dir, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+		createTestRoom(t, st, testRoomID)
+		createTestRoom(t, st, otherID)
+		edit := linkCred(st, testRoomID, RoleEdit)
+		big := newBatch(t, 40, 32<<10) // larger than the disk
+		var stored []NewEvent
+		for name, write := range map[string]func() error{
+			"batch": func() error {
+				_, err := st.AppendEvents(ctx, testRoomID, edit, big, 1)
+				return err
+			},
+			"snapshot": func() error {
+				_, err := st.PutSnapshot(ctx, testRoomID, edit, 1, strings.Repeat("x", 2<<20), 1, 1)
+				return err
+			},
+		} {
+			// These changes are in the WAL only, and the room file needs space to take them.
+			more := newBatch(t, 4, 30<<10)
+			if _, err := st.AppendEvents(ctx, testRoomID, edit, more[:2], 1); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.AppendEvents(ctx, testRoomID, edit, more[2:], 1); err != nil {
+				t.Fatal(err)
+			}
+			stored = append(stored, more...)
+			if err := write(); !errors.Is(err, ErrStorageFull) {
+				t.Errorf("%s: %v, want ErrStorageFull", name, err)
+			}
+			if wal := sumFiles(t, filepath.Join(dir, "rooms"), testRoomID+".db-wal"); wal != 0 {
+				t.Errorf("%s: %d bytes are left in the WAL file", name, wal)
+			}
+			if _, err := st.AppendEvents(ctx, otherID, linkCred(st, otherID, RoleEdit), newBatch(t, 1, 20<<10), 1); err != nil {
+				t.Errorf("another room after the %s: %v", name, err)
+			}
+			wantLog(t, st, stored...)
+		}
+	})
+}
