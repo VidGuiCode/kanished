@@ -84,7 +84,8 @@ a dependency or changing an approach described here. Never delete an entry; mark
   `actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0`,
   `actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2` (fuzz crasher upload, P1-14); CI runs
   `bash scripts/check.sh` (which includes actionlint v1.7.12 and the coverage gate) plus
-  `go test -race ./...`, then builds the image and fails at ≥ 20 MB. The gate is Go total coverage
+  `go test -race ./...`, then builds the image and fails when its files have ≥ 20 MB (`scripts/image-size.sh`; what Docker
+  gives as the size can include the compressed copy, P5-FIX-05). The gate is Go total coverage
   ≥ 80% excluding `cmd/kanished`, web lines/functions/statements ≥ 80% and branches ≥ 75%.
 - **Reason:** reproducible CI and a test floor, since nobody reviews the code before merge.
 

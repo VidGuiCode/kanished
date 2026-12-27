@@ -126,11 +126,11 @@ jobs:
           provenance: false
           build-args: VERSION=${{ needs.version.outputs.version }}
           tags: kanished:release
-      - name: Image must be under 20 MB and know its version
+      - name: Files of the image must be under 20 MB, and it must know its version
         run: |
-          size=$(docker image inspect kanished:release --format '{{.Size}}')
-          echo "kanished:release is ${size} bytes (limit 20971520)"
-          test "$size" -lt 20971520
+          size=$(bash scripts/image-size.sh kanished:release)
+          echo "files of kanished:release: ${size} bytes (limit 20000000)"
+          test "$size" -lt 20000000
           test "$(docker run --rm kanished:release version)" = "kanished ${VERSION}"
       - name: Log in to ghcr.io
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0

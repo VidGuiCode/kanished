@@ -337,14 +337,15 @@ adds one line here with the task ID, in the right group. Delete lines that are n
 - A list of tick boxes or options needs rows of at least 24 px on a desktop too (WCAG 2.5.8) (P5-06).
 
 **Docker**
-- Check the finished image with `docker image inspect kanished:dev --format '{{.Size}}'`.
-  The product target is below 20,000,000 bytes. The CI threshold of 20 MiB and the size of
-  the executable alone can both miss an oversized local image. Recheck after Go upgrades
-  and test both `serve` and `mcp` in the image. Only the Docker build disables standard
-  library inlining to save space, so normal Go tests use different compiler flags (P2-FIX-46).
-- A Docker that keeps images in containerd gives the files of an image plus their compressed copy as its size: today about
-  6 MB more than the program. `scripts/measure.sh` prints both. Disabling the inlining costs a third of the calls that `/mcp`
-  can answer, so measure speed with a program that was built with the options of the Dockerfile (P5-07).
+- The files of the image must stay below 20,000,000 bytes: `bash scripts/image-size.sh kanished:dev`. CI and the release
+  use the same script. `docker image inspect` and `docker image ls` are no measure for it: what they
+  count depends on the version of Docker and on how it keeps its images, and the compressed copy (about 6.7 MB) can be
+  in it. Recheck after Go upgrades and test both `serve` and `mcp` in
+  the image (P2-FIX-46, P5-FIX-05).
+- The image and the programs of a release are built with the normal options of Go. `-gcflags=std=-l` makes the program
+  0.9 MB smaller and costs a third of the calls that `/mcp` can answer: do not save space with it (P5-07, P5-FIX-05).
+- actionlint also runs shellcheck on every `run:` when it is installed, as on the machines of GitHub. Without shellcheck a
+  finding in a workflow shows only after the push (P5-FIX-05).
 - `docker stats` counts the program file for the container that reads it first: after a reboot about 14 MiB more than on a
   machine that has just built or started the image (P5-07).
 - Traefik sends nobody to a container that Docker calls unhealthy. So `kanished healthcheck` fails only when the server

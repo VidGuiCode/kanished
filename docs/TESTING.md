@@ -78,7 +78,8 @@ Each item: do the steps, compare with the expected result. "✓" only if it full
 - [ ] http://localhost:8080 shows the start page with the "Create room" form and "Rooms on this
       device" (with "No rooms on this device yet." until this browser remembers one); dark mode
       follows the system.
-- [ ] `docker image ls kanished` shows under 20 MB.
+- [ ] `bash scripts/image-size.sh kanished:local` prints less than 20000000. (`docker image ls` can show more: some versions
+      of Docker count the compressed copy too.)
 - [ ] `git ls-files` shows no `planning/`, `AGENTS.md`, `CLAUDE.md`, `.agents/`, `.vibe/` or `AGENTS.local.md`.
 - [ ] `git log` shows no attribution line in any commit.
 
@@ -363,7 +364,8 @@ A failing item becomes a fix line in PROGRESS.md above the OWNER box
       "kanished" as connected, and a question to it gives the reason "This token is not valid anymore: …".
 - [ ] 18. On the VPS: `docker compose logs kanished | grep -c -e kan_local_ -e kan_ai_ -e "Agent test" -e "Hello from claude.ai"`
       → `0`.
-- [ ] 19. `docker image ls` on the VPS → the kanished image is under 20 MB; `docker run --rm -i <image> mcp`
+- [ ] 19. On the VPS, in the folder of the compose file: `docker export "$(docker compose ps -q kanished)" | wc -c`
+      → less than 20000000; `docker run --rm -i <image> mcp`
       → exits with "no token; pass --token or set KANISHED_TOKEN".
 
 #### One code for all your boards
@@ -522,7 +524,8 @@ OWNER box.
       over HTTPS and you create a room in **under 10 minutes**. Write down the time.
 - [ ] 2. On that VPS: `docker compose logs kanished | grep "X-Forwarded-For ignored"`. → Prints
       nothing.
-- [ ] 3. `docker compose ps` → `healthy`. `docker image ls` → the Kanished image is under 20 MB.
+- [ ] 3. `docker compose ps` → `healthy`. In the same folder `docker export "$(docker compose ps -q kanished)" | wc -c`
+      → less than 20000000 (the files of the image; `docker image ls` can show more).
       `docker stats --no-stream` after 1 minute idle → under 30 MB memory.
 - [ ] 4. Send the join link to a person who has never seen Kanished; time from opening the link to
       their first card edit. → Under 30 seconds, no signup.
@@ -546,11 +549,11 @@ OWNER box.
       → First the file of your room, `<the part of its address between /r/ and #>.db`, then `no match`. Is the file of the room
       not there? Then this is the wrong volume, and "no match" says nothing: `docker volume ls` shows the others.
 - [ ] 11a. On a PC with Docker run `bash scripts/measure.sh` and the load test in the container of
-      [§6.1](#61-load-test). → Every check of `measure.sh` passes, or misses only the image size with the reason of §6.2 (2a).
+      [§6.1](#61-load-test). → Every check of `measure.sh` passes.
       Give both tables and the times of items 1, 3 and 4 to be written into §6.
 - [ ] 12. Open docs/TESTING.md §6 on GitHub. → Every PRD success criterion has a measured value
-      and ✓; any ✗ has a reason you accept. No row says "not checked" any more; row 2a needs your answer to OQ-52 and row 3
-      the one to OQ-50.
+      and ✓; any ✗ has a reason you accept. No row says "not checked" any more; row 3 needs your
+      answer to OQ-50.
 - [ ] 13. Open the GitHub release page of the tested version. → Six `kanished` binaries (Windows,
       macOS, Linux × amd64/arm64), `SHA256SUMS`, `LICENSE`, `THIRD-PARTY-NOTICES`, and notes that
       match the CHANGELOG section; no attribution text anywhere.
@@ -628,50 +631,44 @@ server could change between processors and use one of them in total. The load ge
 other processors (`taskset -c 12-14`). **The run in the container above is still to be done on the owner's
 machine.**
 
-The server was built with the options of the Dockerfile (`-gcflags=std=-l`), because they make it slower (below).
+The server was built with the options of the Dockerfile, which are the normal ones of Go.
 
 Host: the development PC, Linux (Ubuntu 24.04), a virtual machine with 16 processors at 2.0 GHz and 15 GB, Go 1.27.5.
-Date: 2026-12-26. Commit: the one of P5-07; the server is the same as in P5-01. Other work ran on the machine: its
-load average (1 minute) was below 3 when runs 1 and 4 began, and between 3 and 23 later, also because of the
-bridges.
+Date: 2026-12-27. Commit: the one of P5-FIX-05. Other work ran on the machine: its load average (1 minute) was 8.5, 21.0
+and 6.5 when the three runs began.
 
-| Check | Target | Run 1 | Run 2 | Run 3 | Run 4 | Pass |
-|---|---|---|---|---|---|---|
-| `/mcp` requests/s (offered: 60) | set by the owner | 60.0 | 60.0 | 60.0 | 60.0 | |
-| `/mcp` p50 | set by the owner | 12.2 ms | 11.6 ms | 12.0 ms | 15.0 ms | |
-| `/mcp` p95 | set by the owner | 35.5 ms | 15.8 ms | 18.4 ms | 170.3 ms | |
-| `/mcp` p99 | set by the owner | 62.7 ms | 22.8 ms | 40.2 ms | 661.0 ms | |
-| `/mcp` errors | 0 | 0 | 0 | 0 | 1 of 3,600 | **Fail** (run 4) |
-| `/mcp` late ticks | 0 | 0 | 0 | 0 | 0 | Pass |
-| room without a snapshot, before the load: `get_board` p95 | set by the owner | 45.5 ms | 43.4 ms | 42.9 ms | 45.0 ms | |
-| the `move_card` after which the server writes it | set by the owner | 42.8 ms | 50.7 ms | 62.9 ms | 59.9 ms | |
-| errors in that room | 0 | 0 | 0 | 0 | 0 | Pass |
-| snapshot written there by the server | yes | written | written | written | written | Pass |
-| bridge calls/s | set by the owner | 760.2 | 742.7 | 797.0 | not run | |
-| bridge p50 | set by the owner | 52.1 ms | 52.5 ms | 49.8 ms | not run | |
-| bridge p95 | set by the owner | 91.6 ms | 92.6 ms | 86.6 ms | not run | |
-| bridge p99 | set by the owner | 108.1 ms | 127.2 ms | 101.2 ms | not run | |
-| bridge errors | 0 | 0 | 0 | 0 | not run | Pass |
-| SSE delivery p95 | < 1000 ms | 42.3 ms | 13.0 ms | 13.8 ms | 47.0 ms | Pass |
-| SSE delivery max | < 1000 ms | 79.4 ms | 89.1 ms | 24.8 ms | 118.3 ms | Pass |
-| SSE errors | 0 | 0 | 0 | 0 | 0 | Pass |
+| Check | Target | Run 1 | Run 2 | Run 3 | Pass |
+|---|---|---|---|---|---|
+| `/mcp` requests/s (offered: 60) | set by the owner | 60.0 | 60.0 | 60.0 | |
+| `/mcp` p50 | set by the owner | 8.3 ms | 11.5 ms | 9.1 ms | |
+| `/mcp` p95 | set by the owner | 10.7 ms | 16.1 ms | 14.6 ms | |
+| `/mcp` p99 | set by the owner | 14.9 ms | 19.0 ms | 16.9 ms | |
+| `/mcp` errors | 0 | 0 | 0 | 0 | Pass |
+| `/mcp` late ticks | 0 | 0 | 0 | 0 | Pass |
+| room without a snapshot, before the load: `get_board` p95 | set by the owner | 28.6 ms | 36.0 ms | 26.0 ms | |
+| the `move_card` after which the server writes it | set by the owner | 51.9 ms | 49.9 ms | 55.5 ms | |
+| errors in that room | 0 | 0 | 0 | 0 | Pass |
+| snapshot written there by the server | yes | written | written | written | Pass |
+| bridge calls/s | set by the owner | 937.0 | not run | not run | |
+| bridge p50 | set by the owner | 39.0 ms | not run | not run | |
+| bridge p95 | set by the owner | 78.5 ms | not run | not run | |
+| bridge p99 | set by the owner | 93.0 ms | not run | not run | |
+| bridge errors | 0 | 0 | not run | not run | Pass |
+| SSE delivery p95 | < 1000 ms | 12.2 ms | 14.3 ms | 11.9 ms | Pass |
+| SSE delivery max | < 1000 ms | 270.2 ms | 18.4 ms | 15.5 ms | Pass |
+| SSE errors | 0 | 0 | 0 | 0 | Pass |
 
 A `get_board` of the room without a snapshot takes two to three times as long as another, because it reads 604 events
-instead of a snapshot; the first change of an agent ends that. The server used at most 91 MB, with the files that the
-system keeps in memory for it.
+instead of a snapshot; the first change of an agent ends that.
 
-**60 calls per second are close to the most that this build can do.** With 200 calls per second offered it answered
-64.9, 65.0 and 65.7 per second (one run of 30 seconds and two of 20) and refused the rest with "The server is busy".
-The one error of run 4 was the same answer, and its slow p95 has the same reason: other work took some of the machine
-for a moment, and there is nothing left over at 60. One run with 50
-calls per second had no error (p95 19.8 ms, p99 238.3 ms, slowest change 356 ms).
+**The most that one processor can do.** With 200 calls per second offered it answered 101.5 and 85.0 per second (two runs of
+30 seconds) and refused the rest with "The server is busy". Runs of P5-01 on the day before, on a busier machine: 72.1 to
+108.0 per second at most, and in ten runs with 60 per second a p95 between 11 and 81 ms, no error, and 839 ms for the
+slowest change. These numbers say what this machine does while it is busy with other work, not more.
 
-**The option `-gcflags=std=-l` of the Dockerfile costs a third of the speed.** The same source without it, as
-`scripts/build-binary.sh` builds the programs of a release, answered 101.0 and 95.2 of 200 offered calls per second, in
-turn with the runs above, and 60 per second with a p95 of 15.2 ms and no error. The option makes the program 0.9 MB
-smaller. The runs of P5-01 on the same day were made without it, on a busier machine: 72.1 to 108.0 per second at most,
-and in ten runs with 60 per second a p95 between 11 and 81 ms, no error, and 839 ms for the slowest change. These
-numbers say what this machine does while it is busy with other work, not more.
+**Why the image is not built smaller.** Until P5-FIX-05 the Dockerfile used `-gcflags=std=-l`, which makes the program 0.9 MB
+smaller. Built like that the server answered at most 65 calls per second, and in one of four runs with 60 per second the p95
+was 170 ms, with 1 error in 3,600 calls.
 
 **Where the time goes** (profile of `/mcp` calls at 60 per second, without the garbage collector): 35 % reading
 and checking the saved board, 12 % decrypting it, 12 % reading and applying the events after it. P5-01 made one
@@ -680,7 +677,8 @@ the server answered 41 of 200 offered calls per second, and 60 offered calls alr
 
 ### 6.2 v1.0 success criteria (PRD §5)
 
-Measured on the development PC (Linux, 16 processors, see §6.1), 2026-12-26, commit: the one of P5-07. **Without Docker**:
+Measured on the development PC (Linux, 16 processors, see §6.1), 2026-12-26, commit: the one of P5-07; rows 2a, 2c
+and 3, the first start of 2b and the load of 5 again on 2026-12-27 with the program of P5-FIX-05. **Without Docker**:
 it was not available there. ✓ means measured and met, ✗ measured and missed. "Not checked" means that only Docker, a
 server on the internet or a person can show it; the number beside it is what could be measured without. The owner's
 results on the VPS come with the v1.0 milestone (§5).
@@ -688,33 +686,31 @@ results on the VPS come with the v1.0 milestone (§5).
 | # | Criterion | Target | Method (command / test) | Measured | Pass |
 |---|---|---|---|---|---|
 | 1 | Join → edit | < 30 s | `web/e2e/success-criteria.spec.ts` C1 | 0.4 to 0.6 s by a program (3 runs): name typed, card added and stored | ✓; the time of a person: not checked |
-| 2a | Image size | < 20 MB | `scripts/measure.sh` | the program 15.22 MB, with the certificates and the licence texts about 15.6 MB; a Docker that counts the compressed copy too: about 21.7 MB, calculated | not checked; **✗ expected** with such a Docker (below) |
-| 2b | Idle RAM | < 30 MB | `scripts/measure.sh` | as Docker counts it (limit 28.6 MiB): 21 to 24 MiB on the first start after a reboot, 7.5 to 9.5 MiB when the program file is in memory already; 21 MiB RSS and PSS | not checked in Docker |
-| 2c | Container start | < 1 s | `scripts/measure.sh` (median of 5) | 129 ms (127 to 164) until the first `/healthz`, without the work of Docker | not checked in Docker |
-| 3 | MCP throughput / p95 | the owner's (OQ-50) | `kanished-load`, 1 processor / 1 GB, §6.1 | 60/s offered: p95 15.8 to 170.3 ms, 1 error in 14,400 calls; at most 65/s | not checked: waits for the owner's target (OQ-50) |
+| 2a | Image size | files < 20 MB | `scripts/image-size.sh`, also in `scripts/measure.sh` | the program 16.15 MB; as a tar archive with the certificates and the licence texts 16.49 MB | not checked in Docker |
+| 2b | Idle RAM | < 30 MB | `scripts/measure.sh` | as Docker counts it (limit 28.6 MiB): 22.2 to 23.7 MiB on the first start after a reboot, 7.5 to 9.5 MiB when the program file is in memory already | not checked in Docker |
+| 2c | Container start | < 1 s | `scripts/measure.sh` (median of 5) | 163 to 196 ms (4 starts at the same time, the program not in memory) until the first `/healthz`, without the work of Docker | not checked in Docker |
+| 3 | MCP throughput / p95 | the owner's (OQ-50) | `kanished-load`, 1 processor / 1 GB, §6.1 | 60/s offered: p95 10.7 to 16.1 ms, no error in 10,800 calls; at most 85 to 101/s | not checked: waits for the owner's target (OQ-50) |
 | 4 | No plaintext on disk | no match | C4, the search after every browser run, `TestNoPlaintextOnDisk`, `TestNoPlaintextAndNoSecrets` | no match | ✓ |
-| 5 | Change visible to others | < 1 s | C5 + `kanished-load` (SSE) | C5 (3 runs): at most 30 ms from the key press, 12 ms from the server's answer; under the load of §6.1 at most 118 ms in its four runs, and at most 839 ms in all runs of that day | ✓ |
+| 5 | Change visible to others | < 1 s | C5 + `kanished-load` (SSE) | C5 (3 runs): at most 30 ms from the key press, 12 ms from the server's answer; under the load of §6.1 at most 270 ms in its three runs, and at most 839 ms in all runs | ✓ |
 | 6 | Burn / expiry → room not found | file gone, 404 | C6 + `TestSweepOnce`, `TestRunSweeps`, `TestDeleteRoomThenEveryEndpoint404` | 3 files before, 0 after; three links and a token: `404 room_not_found`, after a burn and after 31 days without use | ✓ |
 | 7 | No crash on bad input, full disk, limits | clear errors | a data folder of 2 MB + fuzz, limit and full-disk tests | `507 storage_full` after 23 changes, all 23 still readable, no panic; 111 Go tests pass | ✓; in a container: not checked |
 | 8 | Deploy in < 10 min | < 10 min | README "Deploy on a VPS", `scripts/test-proxies.sh` | — | not checked: needs Docker, a server and a person |
 
 **`bash scripts/measure.sh`** needs Docker and gives rows 2a, 2b, 2c and the full disk of row 7 in about one minute after the build.
-It is still to be run on the owner's machine. For the numbers above the same script ran against a stand-in for the `docker`
-command that starts the program, built with the options of the Dockerfile, in a control group and a file system of its
-own. The stand-in cannot show what Docker itself adds to the size and to the start.
+It is still to be run on the owner's machine. For the full disk the same script ran against a stand-in for the `docker`
+command that starts the program in a control group and a file system of its own. The stand-in cannot show what Docker
+itself adds to the start.
 
-**2a, the size.** A Docker that keeps its images in containerd, as new installations do, counts the compressed copy of an
-image together with its files. The calculation was tried on the image of P2-FIX-46, which such a Docker gave as 19,592,721
-bytes: its program, built again from source of the same days, has 13,963,424 bytes, 5,515,033 compressed, together 19,478,457.
-Today these are 15,224,992 and 5,958,497. The certificate list (P5-04) and the licence texts (P5-FIX-01) make it about
-21.7 MB. That is over the 20 MB of the PRD, and over the 20,971,520 bytes at which the CI and the release workflow stop,
-if the Docker there counts in this way too. A Docker with the older way to keep images counts the files only,
-about 15.6 MB. `measure.sh` prints both numbers.
+**2a, the size.** The 20 MB are the files of the image (decision of 2026-12-27). A Docker that keeps its images in containerd, as
+new installations do, counts their compressed copy too, and `docker image ls` then shows about 23.2 MB (calculated);
+`docker image inspect` does not count the same in every version.
+`measure.sh` prints both numbers and judges the files.
 
 **2b, the memory.** The server itself needs 7 to 9 MiB. The rest is the program file, which the system can drop at any time.
 Docker counts it for the container that reads it first, about 14 MiB, and that is the normal case after a reboot. For the
 higher number the file was taken out of memory before the start, and in most runs the health check of the image ran too:
-21.0 to 24.1 MiB in eight starts, with one room or after three page loads. `measure.sh` cannot read it from Docker: it has
+21.0 to 24.1 MiB in eight starts of P5-07, with one room or after three page loads, and 22.2 to 23.7 MiB in four starts
+of P5-FIX-05 with one room. `measure.sh` cannot read it from Docker: it has
 read the file before, so Docker shows the lower number. It adds the size of all files of the image to that number, prints
 both, and judges the sum, which is a little more than the real one. `docker stats` on a server can show either.
 

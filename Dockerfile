@@ -24,8 +24,7 @@ COPY --from=web /src/web/dist ./web/dist
 # Declared here and not above, so that all platforms share the steps before this line.
 ARG TARGETOS
 ARG TARGETARCH
-# Keep the image under 20 MB by disabling inlining in the standard library only.
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -gcflags=std=-l \
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
       -ldflags "-s -w -X main.version=${VERSION}" \
       -o /out/kanished ./cmd/kanished \
     && mkdir -p /out/data

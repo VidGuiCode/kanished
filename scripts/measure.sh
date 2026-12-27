@@ -71,16 +71,13 @@ create_room() {
     [ -n "$room" ] || fail "create a room: no roomId"
 }
 
-# What Docker says is judged. A Docker that keeps images in containerd counts the compressed copy too, so the size of
-# the files alone, as a tar archive, is there as well. Sets files.
+# The files of the image are judged. What Docker says is there as well: its versions count differently. Sets files.
 measure_size() {
     local size
     size="$(docker image inspect "$image" --format '{{.Size}}')"
-    docker create --name "$name" "$image" >/dev/null
-    files="$(docker export "$name" | wc -c)"
-    docker rm -v "$name" >/dev/null
+    files="$(bash scripts/image-size.sh "$image")"
     # 20 MB and not 20 MiB: it is the smaller of the two.
-    row "Image size" "< 20,000,000 bytes" "$size bytes (its files: $files)" $((size < 20000000))
+    row "Files of the image" "< 20,000,000 bytes" "$files bytes (Docker says $size)" $((files < 20000000))
 }
 
 # The time from "docker run" to the first answer, with the work of Docker itself.

@@ -28,6 +28,7 @@ sleep() { :; }
 docker() {
     local n
     case "$1" in
+    image) echo 25000000 ;;
     build) echo 1 >"$work/repo/while-building" ;;
     version) echo "1.2 on linux/amd64" ;;
     esac
@@ -46,6 +47,19 @@ memory() {
     measure_memory
     echo "${rows[0]} $failed"
 }
+
+# size <files of the image in bytes>: the row of the table, what the memory check takes over, and the exit code.
+size() {
+    bash() { [ "$*" = "scripts/image-size.sh kanished:measure" ] && echo "$bytes"; }
+    bytes="$1" rows=() failed=0 files=""
+    measure_size
+    unset -f bash
+    echo "${rows[0]} $files $failed"
+}
+expect "files just under 20 MB, whatever Docker says" "$(size 19999999)" \
+    "| Files of the image | < 20,000,000 bytes | 19999999 bytes (Docker says 25000000) | yes | 19999999 0"
+expect "files of 20 MB" "$(size 20000000)" \
+    "| Files of the image | < 20,000,000 bytes | 20000000 bytes (Docker says 25000000) | NO | 20000000 1"
 
 line="| Memory after a reboot, 30 s after one room | < 30 MB (28.6 MiB) | at most"
 end="(highest of 3) and the files of the image"

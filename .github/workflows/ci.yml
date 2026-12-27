@@ -34,7 +34,9 @@ jobs:
         run: bash scripts/check.sh
       - name: Go tests with race detector
         # Same package list as scripts/check.sh: go list ./... also walks web/node_modules.
-        run: go test -race $(go list ./... | grep -v '/node_modules/')
+        run: |
+          # shellcheck disable=SC2046  # one argument for each package
+          go test -race $(go list ./... | grep -v '/node_modules/')
 
   fuzz:
     # Native Go fuzz targets (P1-14): 30 s each; seeds run in the check job. On failure the
@@ -75,8 +77,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build image
         run: docker build -t kanished:ci .
-      - name: Image must be under 20 MB
+      - name: Files of the image must be under 20 MB
         run: |
-          size=$(docker image inspect kanished:ci --format '{{.Size}}')
-          echo "kanished:ci is ${size} bytes (limit 20971520)"
-          test "$size" -lt 20971520
+          size=$(bash scripts/image-size.sh kanished:ci)
+          echo "files of kanished:ci: ${size} bytes (limit 20000000)"
+          test "$size" -lt 20000000
