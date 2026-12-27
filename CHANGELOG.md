@@ -261,6 +261,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The join page is one calm column that says what Kanished is, your last name in this browser is filled in there and on the start page, and a board that opens slowly says so in the middle of the window (P3-FIX-11).
 
 ### Fixed
+- On a phone the board stops exactly at the column that was tapped, also when a change is saved while the board arrives there. It could stay up to 24 pixels beside it (P5-FIX-06)
+- A card that is dropped stays at its new place. On a slow or busy device it could jump back for a moment before it moved (P5-FIX-06)
+- An API token that is revoked in the Share dialog leaves the API tokens page behind the dialog at once. It stayed in the list there until the page was opened again (P5-FIX-06)
+- The browser tests wait until a closed dialog has left the history and a change is saved before they open the next page or measure the board, so they no longer fail now and then on another machine (P5-FIX-06)
 - The check on GitHub no longer stops at a harmless line of its own workflow file, and it measures the files of the image, not a size that depends on the version of Docker (P5-FIX-05)
 - The browser tests press Back only when the open card, menu or question has its step in the history, so they no longer fail now and then on a busy machine (P5-FIX-04)
 - The random test of the board rules no longer fails for a board without any change, or for a name that comes before the board, and checks that a board never loses its last column (P5-FIX-04)

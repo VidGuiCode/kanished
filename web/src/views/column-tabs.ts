@@ -18,8 +18,8 @@ export interface ColumnTabs {
   // the mark, until the board has arrived, a finger or the wheel stops it, or the time a slide
   // takes is over (P2-FIX-50).
   headFor(columnId: string): void;
-  // heading is that column while the board is on its way, or null. A board that is built again
-  // meanwhile goes there at once.
+  // heading is that column until the board stands still, or null. Not only until it is in view: the last part of the
+  // way is still to come then. A board that is built again meanwhile goes there at once.
   heading(): string | null;
   // watch follows the scroll position of the columns container and returns the cleanup function.
   watch(container: HTMLElement): () => void;
@@ -103,20 +103,22 @@ export function renderColumnTabs(
     }
   };
 
-  let goal: string | null = null;
+  let goal: string | null = null; // until it is in view
+  let way: string | null = null; // until the board stands still
   let slide: ReturnType<typeof setTimeout> | undefined;
   // What the scroll position says; watch() knows it.
   let inView = (): string => "";
   // From now on the scroll position counts again.
   const slideOver = (): void => {
     clearTimeout(slide);
+    way = null;
     if (goal === null) return;
     goal = null;
     seenInView(inView());
   };
   const headFor = (columnId: string): void => {
     clearTimeout(slide);
-    goal = buttons.has(columnId) ? columnId : null;
+    way = goal = buttons.has(columnId) ? columnId : null;
     setActive(columnId);
     slide = setTimeout(slideOver, SLIDE_MS);
   };
@@ -124,6 +126,7 @@ export function renderColumnTabs(
   const seenInView = (columnId: string): void => {
     if (!columnId || (goal !== null && columnId !== goal)) return;
     goal = null;
+    if (columnId !== way) way = null; // something else moved the board on
     setActive(columnId);
   };
 
@@ -139,6 +142,10 @@ export function renderColumnTabs(
     };
     // Someone who takes over with a finger or the wheel ends the slide.
     const stopTouch = listen(container, "pointerdown wheel", slideOver, { passive: true });
+    // A browser that does not tell the end of a scroll waits for the time a slide takes.
+    const stopEnd = listen(container, "scrollend", () => {
+      if (goal === null) way = null;
+    });
     const observer = window.IntersectionObserver && new IntersectionObserver(
       (entries) => {
         for (const entry of entries) seen.set(entry.target, entry.intersectionRatio);
@@ -151,8 +158,9 @@ export function renderColumnTabs(
       observer?.disconnect();
       clearTimeout(slide);
       stopTouch();
+      stopEnd();
     };
   };
 
-  return { el, setActive, headFor, heading: () => goal, watch };
+  return { el, setActive, headFor, heading: () => way, watch };
 }

@@ -33,6 +33,7 @@ import { captureBoard, celebrate, playBoard, prefersReducedMotion } from "../ui/
 import type { DroppedCard } from "../ui/motion";
 import { T_CARD_MOVED, T_COLUMN_MOVED } from "../model/types";
 import { visibleCards } from "../model/derived";
+import { insertAfter } from "../model/reducer";
 import { isFilterActive, loadFilterState, saveFilterState } from "../model/filter";
 import type { CardFilter, CardSort } from "../model/filter";
 import { cardsWithout, endOfColumn, keyboardMoveTarget, positionOf, positionToAfter, samePlace } from "../model/moves";
@@ -351,6 +352,13 @@ export function renderBoard(
   let unreadableDismissed = false;
   let dragActive = false;
   let dropped: DroppedCard | null = null; // the card a drag just let go, for the next render
+  // The card that was dropped, at its new place until its move is on the board: that takes the time of an
+  // encryption, and the card would go back meanwhile (P5-FIX-06).
+  let dropping: { cardId: string; columnId: string; after: string | null } | null = null;
+  const endDrop = (cardId: string, moved: boolean): void => {
+    if (dropping?.cardId === cardId) dropping = null; // not that of the next drop
+    if (!moved && !closed) renderContent();
+  };
   let offline = false;
   // What was already spoken (P2-FIX-28): the notes of the save status by their text, the banner by
   // its kind. A redraw that shows the same thing again says nothing.
@@ -590,12 +598,16 @@ export function renderBoard(
     const { cardId, startPos, pos } = picked;
     picked = null;
     const now = positionOf(session.state, cardId);
+    const move = now && !samePlace(now, pos) && { cardId, columnId: pos.columnId, after: positionToAfter(session.state, cardId, pos) };
+    if (move) dropping = move;
     renderContent(); // removes the preview
     if (!now) return;
     const title = session.state.cards[cardId]?.title ?? "";
-    if (!samePlace(now, pos)) {
-      if (pos.columnId !== startPos.columnId && !(await mayMove(session, cardId, pos.columnId, columnTitleOf(pos.columnId)))) return;
-      await save(T_CARD_MOVED, { cardId, columnId: pos.columnId, after: positionToAfter(session.state, cardId, pos) });
+    if (move) {
+      if (pos.columnId !== startPos.columnId && !(await mayMove(session, cardId, pos.columnId, columnTitleOf(pos.columnId)))) return endDrop(cardId, false);
+      const moved = await save(T_CARD_MOVED, move);
+      endDrop(cardId, moved);
+      if (!moved) return; // the save status says why
     }
     announce(`Dropped “${title}” in ${placeText(pos, cardId)}`);
   };
@@ -1039,13 +1051,16 @@ export function renderBoard(
     const visible = visibleCards(session.state, filterState.filter, filterState.sort, today);
     // The pick-up preview (P2-16): while a card is picked up, it is shown at the preview position —
     // locally only, nothing is sent until the drop.
-    if (picked) {
-      for (const ids of Object.values(visible)) {
-        const j = ids.indexOf(picked.cardId);
-        if (j >= 0) ids.splice(j, 1);
+    // So is a card that was dropped, unless it or the column is gone by now.
+    // It stands after the same card as in the move, also when somebody changed the column meanwhile.
+    const moving = picked ? { cardId: picked.cardId, columnId: picked.pos.columnId, after: positionToAfter(session.state, picked.cardId, picked.pos) } : dropping;
+    if (moving) {
+      const { cardId, columnId, after } = moving;
+      const from = Object.values(visible).find((ids) => ids.includes(cardId));
+      if (from && visible[columnId]) {
+        from.splice(from.indexOf(cardId), 1);
+        visible[columnId] = insertAfter(visible[columnId], cardId, after);
       }
-      const dest = visible[picked.pos.columnId] ?? [];
-      dest.splice(Math.min(picked.pos.index, dest.length), 0, picked.cardId);
     }
     for (const col of session.state.columns) {
       main.append(renderColumn(ctx, col, visible[col.columnId]));
@@ -1321,8 +1336,8 @@ export function renderBoard(
   let inDrag = drawn;
   const dropCard = async (cardId: string, columnId: string, after: string | null): Promise<void> => {
     const title = columnTitleOf(columnId, inDrag);
-    if (saysOtherColumn(session, columnId, title) || !(await confirmColumnLimit(session.state, columnId, cardId))) return;
-    if (!saysOtherColumn(session, columnId, title)) await save(T_CARD_MOVED, { cardId, columnId, after });
+    const refused = (): boolean => saysOtherColumn(session, columnId, title);
+    endDrop(cardId, !refused() && (await confirmColumnLimit(session.state, columnId, cardId)) && !refused() && (await save(T_CARD_MOVED, { cardId, columnId, after })));
   };
   stops.push(enableDrag(main, {
     canEdit: () => canEdit(session) && !offline && filterState.sort === "manual",
@@ -1335,10 +1350,10 @@ export function renderBoard(
         const end = endOfColumn(session.state, cardId, columnId);
         if (!end) {
           saysOtherColumn(session, columnId, columnTitleOf(columnId, inDrag));
-          return;
+          return endDrop(cardId, false);
         }
         const from = positionOf(session.state, cardId);
-        if (from && samePlace(from, end)) return;
+        if (from && samePlace(from, end)) return endDrop(cardId, true);
         void dropCard(cardId, columnId, positionToAfter(session.state, cardId, end));
       },
     },
@@ -1349,6 +1364,7 @@ export function renderBoard(
       dragActive = on;
       inDrag = drawn;
       dropped = at;
+      dropping = at?.pos ? { cardId: at.cardId, ...at.pos } : null;
       contentHold.release(PRESS); // the drag holds the board now
       if (!on) renderContent();
     },

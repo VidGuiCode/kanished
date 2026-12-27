@@ -5,7 +5,7 @@
 import { expect, test } from "@playwright/test";
 import { b64u } from "../src/crypto/b64u";
 import { parseAiToken } from "../src/crypto/ai";
-import { collectRequests, connectAiApp, createRoom, createToken, deliveryMs, joinRoom, linksOf, mark, roomMenu } from "./helpers";
+import { backToBoard, collectRequests, connectAiApp, createRoom, createToken, deliveryMs, joinRoom, linksOf, mark, onLayer, roomMenu } from "./helpers";
 
 test.describe("API tokens page (P3-02)", () => {
   test("an AI app: its token shown once, badge in every browser, the lasting note after the revoke", async ({ page, browser }) => {
@@ -84,7 +84,7 @@ test.describe("API tokens page (P3-02)", () => {
     const question = memberPage.locator(".dialog", { hasText: `Disconnect the AI app “${name}”?` });
     await expect(question.locator(".dialog-body")).toContainText("The AI app can't open this board any more.");
     await question.locator(".dialog-cancel").click();
-    await memberPage.click(".tokens-back");
+    await backToBoard(memberPage);
 
     // Done hides it for good: not on the page, not in the storage, not after a reload. Here the app stands once, among
     // the connected ones (P3-FIX-10).
@@ -129,7 +129,7 @@ test.describe("API tokens page (P3-02)", () => {
     await expect(memberPage.locator(".badge-ai-used")).toContainText("AI connector was used since");
 
     // Back to board returns to the board with the focus on the button that opened the page.
-    await page.click(".tokens-back");
+    await backToBoard(page);
     await expect(page.locator("main.board")).toBeVisible();
     await expect(page.locator(".room-menu-button")).toBeFocused();
 
@@ -215,8 +215,8 @@ test.describe("API tokens page (P3-02)", () => {
     await createToken(page, ownName);
     await page.click(".token-done");
     await expect(page.locator(".token-row")).toHaveCount(2);
-    await page.click(".tokens-back");
 
+    // Share stands over the page here, so its list is seen when the token goes (P5-FIX-06).
     // Share → Reset link on the join row: the dialog names the member's token only.
     await page.click(".share-button");
     await page.locator('.share-row[data-role="edit"] .share-reset').click();
@@ -228,10 +228,12 @@ test.describe("API tokens page (P3-02)", () => {
     await expect(page.locator('.share-row[data-role="edit"] .share-reset-note')).toContainText("New link — the old one no longer works.");
     await page.locator(".share-close").click();
 
-    // The member's token is gone at once; the owner's own token stays.
-    await roomMenu(page, "tokens");
+    // The member's token is gone at once, also from the page that was open all the time; the owner's own token stays.
     await expect(page.locator(".token-row")).toHaveCount(1);
     await expect(page.locator(".token-row .token-row-name")).toHaveText(ownName);
+    await onLayer(page, 0);
+    await page.reload(); // the server says so too
+    await expect(page.locator(".token-row .token-row-name")).toHaveText([ownName]);
 
     await memberPage.close();
     await memberCtx.close();

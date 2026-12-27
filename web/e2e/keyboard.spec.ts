@@ -166,6 +166,7 @@ test.describe("keyboard moves (P2-16)", () => {
 
     const title = `Write ${mark()}`;
     const inColumn = (name: string): Locator => page.locator("section.column", { hasText: name }).first();
+    await waitForStoredChanges(page);
     await open(inColumn("To do").locator(".add-card"));
     await keyboard.type(title);
     await keyboard.press("Enter");
@@ -173,12 +174,14 @@ test.describe("keyboard moves (P2-16)", () => {
     await expect(tile).toBeVisible();
     await keyboard.press("Escape");
 
+    await waitForStoredChanges(page);
     await open(tile);
     const panel = page.locator(".card-panel");
     await tabTo(page, panel.locator(".checklist-add-input"));
     await keyboard.type(`First step ${mark()}`);
     await keyboard.press("Enter");
     await expect(panel.locator(".checklist-item")).toHaveCount(1);
+    await waitForStoredChanges(page);
     await tabTo(page, panel.locator(".comment-add-input"));
     await keyboard.type(`Done soon ${mark()}`);
     await open(panel.locator(".comment-add-button"));
@@ -234,6 +237,7 @@ test.describe("keyboard moves (P2-16)", () => {
         await page.keyboard.press("Enter");
         await expect(page.locator(".checklist-item")).toHaveCount(i + 1);
       }
+      await waitForStoredChanges(page);
       expect(await walk(page), "card").toEqual([]);
       // The controls of the bar and of the row at the lower edge are in view already: the card does not move when they
       // take the focus. With very large text on a phone the row is the end of the card.
@@ -250,6 +254,7 @@ test.describe("keyboard moves (P2-16)", () => {
       await createToken(page, `Laptop ${mark()}`);
       await page.click(".token-done");
       await expect(page.locator(".token-row")).toHaveCount(1);
+      await waitForStoredChanges(page);
       expect(await walk(page), "API tokens").toEqual([]);
       const bar = await page.locator(".board-header").locator("a, button").filter({ visible: true }).all();
       expect(bar.length).toBeGreaterThan(2);

@@ -353,6 +353,7 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
   // ---- The list --------------------------------------------------------------------------------
   let listRun = 0;
   let rows: { info: TokenInfo; name: string }[] = [];
+  const active = ({ info }: { info: TokenInfo }): boolean => !session.isRevoked(`tok_${info.tokenId}`);
   let listShown = false; // rows or the empty line are on the page (a refresh keeps them meanwhile)
   // Revoke and its error line, by token id. A refresh makes the rows new but keeps these two: the question may be
   // open or the request on its way, and its failure has to show in the row that is on the page (P3-REVIEW).
@@ -372,7 +373,7 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
       const k = await key();
       const read = await Promise.all(tokens.map(async (info) => ({ info, name: await tokenName(k, session.roomId, info.nameBlob) })));
       if (closed || run !== listRun) return;
-      rows = read;
+      rows = read.filter(active); // the answer can be older than a revoke
     } catch (err) {
       if (closed || run !== listRun) return;
       listShown = false;
@@ -413,7 +414,11 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
         message: isApp ? "The AI app can't open this board any more." : "AI apps that use it stop working at once.",
         confirmLabel: word,
         danger: true,
-      }).then((yes) => (yes && !closed ? doRevoke() : undefined));
+      }).then((yes) => {
+        if (closed) return;
+        if (yes) void doRevoke();
+        else if (!revoke.isConnected) title.focus(); // the row went while the question was open
+      });
     }, undefined, `${word} ${what}`);
     const problem = h("span", "token-row-error");
     const doRevoke = async (): Promise<void> => {
@@ -437,7 +442,7 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
           return;
         }
       }
-      void session.checkTokens(); // the agent of this token is "(revoked)" from now on (P2-FIX-36)
+      session.tokenRevoked(info.tokenId); // the agent of this token is "(revoked)" from now on (P2-FIX-36)
       if (closed) return;
       actions.delete(info.tokenId);
       // The row goes with the refresh; the heading takes the focus its button had.
@@ -478,6 +483,14 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
     );
   }
 
+  // A token can be revoked while the page is open, but not by it: in the Share dialog over the page, together with a
+  // link. When the session knows of a revoke, the row goes (P5-FIX-06).
+  const unsubscribe = session.subscribe(() => {
+    if (rows.every(active)) return;
+    rows = rows.filter(active);
+    drawList();
+  });
+
   void loadList(true);
   // The page replaced the board: its heading takes the focus, so a screen reader says where it is.
   queueMicrotask(() => {
@@ -486,6 +499,7 @@ export function renderTokensView(root: HTMLElement, session: RoomSession, api: A
 
   const cleanup = (): void => {
     closed = true;
+    unsubscribe();
     once?.wipe();
     once = null;
     ai.close();

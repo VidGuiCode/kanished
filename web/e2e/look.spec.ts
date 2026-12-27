@@ -3,7 +3,7 @@
 // stays where it is.
 import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
-import { addCard, boxOf, card, createRoom, largeText, onLayer, openAndJoin, openRoomMenu, openWay, ringOutside, roomMenu, waitForStoredChanges, withConnectorNote } from "./helpers";
+import { addCard, backToBoard, boxOf, card, createRoom, largeText, onLayer, openAndJoin, openRoomMenu, openWay, ringOutside, roomMenu, waitForStoredChanges, withConnectorNote } from "./helpers";
 
 const LONG = "w".repeat(150);
 
@@ -60,6 +60,7 @@ test("a column keeps its colour, whatever happens to it and to the others", asyn
   await column(page, "Waiting").locator(".column-menu").click();
   await page.locator(".menu .menu-item", { hasText: "Move left" }).click();
   await expect(page.locator(".column-title")).toHaveText(["To do", "Doing", "Done", "Waiting", "Review"]);
+  await waitForStoredChanges(page);
   expect(await papers(page)).toEqual(before);
 
   // Five open columns share four papers. The green one is for finished cards: a column that is ticked as
@@ -74,6 +75,7 @@ test("a column keeps its colour, whatever happens to it and to the others", asyn
   await column(page, "Waiting").locator(".column-menu").click();
   await page.locator(".menu .menu-item", { hasText: "Delete" }).click();
   await expect(column(page, "Waiting")).toHaveCount(0);
+  await waitForStoredChanges(page);
   expect({ ...(await papers(page)), Waiting: five.Waiting }).toEqual({ ...five, Doing: before.Done });
 });
 
@@ -106,6 +108,7 @@ for (const [name, viewport] of [["a desktop", { width: 1280, height: 800 }], ["a
     await panel.getByRole("button", { name: "Add blocker" }).click();
     await panel.locator(".dep-option").first().click();
     await expect(panel.locator(".dep-item")).toHaveCount(1);
+    await waitForStoredChanges(page);
     expect(await tooWide(panel)).toEqual([]);
     expect(await panel.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
   });
@@ -249,6 +252,7 @@ test("a card that is picked up with the keyboard shows the keys, and stays in vi
   await page.locator(".menu .menu-item", { hasText: "Archive" }).click();
   const toast = page.locator(".toast", { hasText: "Card archived" });
   await expect(toast).toBeVisible();
+  await waitForStoredChanges(page);
   await card(page, "Move me").focus();
   await page.keyboard.press("Space");
   const line = await boxOf(hint);
@@ -361,7 +365,7 @@ test("the note about an AI app stands inside the top bar, and the Room menu show
     await page.locator(".token-create").click();
     await page.locator(".token-done").click();
   }
-  await page.locator(".tokens-back").click();
+  await backToBoard(page);
   await waitForStoredChanges(page);
   const menu = await openRoomMenu(page);
   const state = menu.locator(".menu-tokens .menu-meta");

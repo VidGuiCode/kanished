@@ -96,14 +96,15 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
     opts.onDragStateChange?.(on, dropped);
   };
 
-  const cleanupDrag = () => {
+  // pos is the new place of a card that was dropped there.
+  const cleanupDrag = (pos: DroppedCard["pos"] = null) => {
     clearTimeout(longPressTimer);
     cancelAnimationFrame(raf);
     cancelAnimationFrame(scrollRaf);
     raf = scrollRaf = 0;
     setTargetTab(undefined);
     const at = ghost?.getBoundingClientRect();
-    const dropped = at && source?.cardId ? { cardId: source.cardId, left: at.left, top: at.top } : null;
+    const dropped = at && source?.cardId ? { cardId: source.cardId, left: at.left, top: at.top, pos } : null;
     ghost?.remove();
     ghost = null;
     source?.el.classList.remove("dragging");
@@ -293,6 +294,7 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
     const src = source;
     let send: (() => void) | undefined;
     let show = "";
+    let pos: DroppedCard["pos"] = null;
     if (drop && active && src) {
       const { cardId, columnId: from } = src;
       const to = targetColumnId;
@@ -305,15 +307,19 @@ export function enableDrag(board: HTMLElement, opts: DragOptions): () => void {
         // decides whether that changes anything.
         const tab = columnIdOf(targetTab);
         send = () => opts.columnTabs?.onCardDrop(cardId, tab);
+        pos = { columnId: tab, after: "" }; // at the end
       } else {
         const after = afterFor(othersIn(to).map((c) => cardIdOf(c.el)), targetIndex);
         // isNoop needs the source list WITH the dragged id to find its current predecessor.
         const sourceIds = cards.filter((c) => c.id === from).map((c) => cardIdOf(c.el));
-        if (!isNoop(sourceIds, cardId, to === from, after)) send = () => opts.onCardDrop(cardId, to, after);
+        if (!isNoop(sourceIds, cardId, to === from, after)) {
+          send = () => opts.onCardDrop(cardId, to, after);
+          pos = { columnId: to, after };
+        }
         if (paged) show = to;
       }
     }
-    cleanupDrag();
+    cleanupDrag(pos);
     // On a paged board the screen shows where the card went, instead of the column snapping is nearest to. The
     // end of the drag builds the board again, so the column is looked up only now.
     const column = columnEl(show);

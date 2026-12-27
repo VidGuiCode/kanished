@@ -71,7 +71,8 @@ describe("enableDrag", () => {
   it("mouse drag of a card to another column calls onCardDrop with cardId, columnId, after", async () => {
     const { board, card1 } = buildBoard();
     const onCardDrop = vi.fn();
-    const cleanup = enableDrag(board, { canEdit: () => true, onCardDrop, onColumnDrop: vi.fn() });
+    const onDragStateChange = vi.fn();
+    const cleanup = enableDrag(board, { canEdit: () => true, onCardDrop, onColumnDrop: vi.fn(), onDragStateChange });
     card1.dispatchEvent(pe("pointerdown", 10, 120));
     board.dispatchEvent(pe("pointermove", 400, 120)); // > 5 px → drag starts; x=400 → colB
     await wait(30); // let rAF run
@@ -81,6 +82,8 @@ describe("enableDrag", () => {
     expect(onCardDrop).toHaveBeenCalledTimes(1);
     // colB's other cards: card3 (midpoint 120). pointer y=130 → index 1 → after card3.
     expect(onCardDrop).toHaveBeenCalledWith("card1", "colB", "card3");
+    // The board hears of the same place, and shows the card there until the move is saved (P5-FIX-06).
+    expect(onDragStateChange).toHaveBeenLastCalledWith(false, expect.objectContaining({ cardId: "card1", pos: { columnId: "colB", after: "card3" } }));
     expect(document.querySelector(".drag-ghost")).toBeNull();
     expect(document.querySelector(".drop-placeholder")).toBeNull();
     cleanup();

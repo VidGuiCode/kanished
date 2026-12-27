@@ -206,7 +206,7 @@ describe("playBoard", () => {
 
   it("starts a dropped card where the pointer let it go", () => {
     const from = captureBoard(board({ a: ["one"], b: [] }));
-    playBoard(board({ a: ["one"], b: [] }), from, { cardId: "one", left: 420, top: 60 });
+    playBoard(board({ a: ["one"], b: [] }), from, { cardId: "one", left: 420, top: 60, pos: { columnId: "b", after: null } });
     expect(moved("one")?.frames[0]?.transform).toBe("translate(420px, 60px)");
   });
 

@@ -33,6 +33,7 @@ test("a full room refuses a comment and a description: both texts come back, and
   await page.locator(".card-panel-desc-input").fill(desc);
   await page.locator(".card-panel-save").click();
   await expect(page.locator(".card-panel-desc-input")).toHaveCount(0, { timeout: T });
+  await waitForStoredChanges(page); // refused too: until then the message is the one about the comment
   await toast.getByRole("button", { name: "Show text" }).click();
   await expect(page.locator(".card-panel-desc-input")).toHaveValue(desc);
 

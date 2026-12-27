@@ -208,6 +208,7 @@ test.describe("card panel consistency (P2-FIX-35)", () => {
     await expect(banner).toContainText("This card is archived.");
     await expect(panel.locator(".card-panel-column")).toHaveText("Was in To do");
     // The notice is above the title and the Edit title button.
+    await waitForStoredChanges(page);
     const bannerBox = await boxOf(banner);
     expect(bannerBox.y + bannerBox.height).toBeLessThanOrEqual((await boxOf(panel.locator(".card-panel-title"))).y + 1);
     expect(bannerBox.y + bannerBox.height).toBeLessThanOrEqual((await boxOf(panel.locator(".card-panel-edit-title"))).y + 1);

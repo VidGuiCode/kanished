@@ -5,7 +5,7 @@
 //   Share primary vs quiet secondary actions, distinct keyboard focus) loads cleanly with zero CSP
 //   errors, and 2-line card titles + badges never clip or overlap the card actions button.
 import { expect, test, type Page } from "@playwright/test";
-import { addCard, baseUrl, checklistMenu, createRoom, mark, roomMenu, roomMenuLabels } from "./helpers";
+import { addCard, baseUrl, checklistMenu, createRoom, mark, roomMenu, roomMenuLabels, waitForStoredChanges } from "./helpers";
 
 type Fit = { page: number; inner: number; board: number; boardClient: number; app: number };
 
@@ -292,6 +292,7 @@ test.describe("panel layout polish (P2-FIX-24)", () => {
     await roomMenu(page, "people");
     const own = page.locator(".members-panel .member-name").first();
     await expect(own).toHaveText(`${displayName} (you)`);
+    await waitForStoredChanges(page);
     const oneLine = await own.evaluate((el) => {
       const probe = document.createElement("span");
       probe.textContent = "x";
@@ -326,6 +327,7 @@ test.describe("panel layout polish (P2-FIX-24)", () => {
     await page.click(".checklist-edit-save");
     await expect(page.locator(".checklist-item .field-error")).toHaveText("Enter some text.");
 
+    await waitForStoredChanges(page);
     const layout = await page.evaluate(() => {
       const box = (sel: string): DOMRect => {
         const el = document.querySelector(sel);

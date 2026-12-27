@@ -303,6 +303,7 @@ test.describe("phone touch layout (P2-19b)", () => {
     await page.fill(".labels-panel .label-name-input", touchLabel);
     await page.click(".labels-panel .label-create");
     await expect(page.locator(".labels-panel .label-chip", { hasText: touchLabel })).toBeVisible();
+    await waitForStoredChanges(page);
     expect(await measure()).toEqual([]);
     await page.keyboard.press("Escape");
     await expect(page.locator(".labels-panel")).toHaveCount(0);
@@ -312,6 +313,7 @@ test.describe("phone touch layout (P2-19b)", () => {
     await expect(page.locator(".card-panel")).toBeVisible();
     await page.click('[data-focus-key="labels:toggle"]');
     await expect(page.locator(".label-option").first()).toBeVisible();
+    await waitForStoredChanges(page);
     expect(await measure()).toEqual([]);
     await page.click(".card-panel-close");
     await expect(page.locator(".card-panel")).toHaveCount(0);
@@ -497,6 +499,7 @@ test.describe("phone long-press drag (P2-FIX-19)", () => {
     await touch("pointerup", hold);
     await expect(column("Doing").locator(".card", { hasText: edge })).toHaveCount(1);
     await expect(column("To do").locator(".card", { hasText: edge })).toHaveCount(0);
+    await waitForStoredChanges(page);
     expect(await snapType()).toContain("mandatory"); // snapping is back after the drop
     // The screen shows Doing, the column that took the card, and its tab is the current one.
     await expect
@@ -628,6 +631,7 @@ test.describe("phone long-press drag (P2-FIX-19)", () => {
     await page.locator(".dialog-confirm").tap();
     const toast = page.locator(".toast");
     await expect(toast.locator(".toast-text")).toHaveText("Moved to Doing");
+    await waitForStoredChanges(page);
     expect((await boxOf(toast.locator(".toast-action"))).height).toBeGreaterThanOrEqual(44);
     await toast.locator(".toast-action").tap();
     await expect(page.locator(".column-tab", { hasText: "Doing" })).toHaveAttribute("aria-current", "true");
@@ -657,6 +661,7 @@ test.describe("phone long-press drag (P2-FIX-19)", () => {
     await page.locator(".dialog-select").first().selectOption({ label: "Doing" });
     await page.locator(".dialog-confirm").tap();
     await expect(page.locator(".toast-text")).toHaveText("Moved to Doing");
+    await waitForStoredChanges(page);
     const toast = await boxOf(page.locator(".toast"));
     expect(toast.y + toast.height).toBeLessThanOrEqual((await boxOf(footer)).y);
   });
@@ -854,6 +859,7 @@ test.describe("phone layout polish (P2-FIX-24)", () => {
       [0, 0, 0],
     ]);
     // The buttons stand under each other at the right edge.
+    await waitForStoredChanges(page);
     const buttons = await page.locator(".label-menu-button").evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().right)));
     expect(buttons).toEqual([348, 348]);
     // Nothing reaches past the panel.
@@ -919,6 +925,7 @@ test.describe("consistency leftovers (P2-FIX-27)", () => {
     await expect(page.locator(".labels-panel .label-chip", { hasText: name })).toBeVisible();
     await labelMenu(page, name, "Rename");
     await expect(page.locator(".dialog .dialog-label")).toBeVisible();
+    await waitForStoredChanges(page);
     expect(await styleOf(page, ".dialog .dialog-label", "font-size")).toBe("13.6px");
     expect(await styleOf(page, ".dialog .dialog-label", "font-weight")).toBe("600");
     expect(await styleOf(page, ".dialog .dialog-label", "display")).toBe("block");
@@ -1338,6 +1345,7 @@ test.describe("phone card sheet and fields fit (P2-FIX-33)", () => {
     // Each item is one row (P2-FIX-40): the tick box, the text and one button that opens the
     // item's menu, a 44 px target at the right edge of the sheet. The text has all the room
     // between the two, so a short text is one line and a long one breaks between its words.
+    await waitForStoredChanges(page);
     const items = await page.evaluate(() =>
       Array.from(document.querySelectorAll<HTMLElement>(".card-panel .checklist-item")).map((li) => {
         const text = li.querySelector<HTMLElement>(".checklist-text")!.getBoundingClientRect();
@@ -1374,6 +1382,7 @@ test.describe("phone card sheet and fields fit (P2-FIX-33)", () => {
     await more.tap();
     const menu = page.getByRole("menu", { name: `Actions for: ${long}`, exact: true });
     await expect(menu).toBeVisible();
+    await waitForStoredChanges(page);
     await expectOnTop(menu.getByRole("menuitem", { name: "Edit", exact: true }));
     const menuBox = await boxOf(menu);
     expect(menuBox.x).toBeGreaterThanOrEqual(0);
@@ -1469,6 +1478,7 @@ test.describe("phone card sheet and fields fit (P2-FIX-33)", () => {
     await page.touchscreen.tap(again.x + 42, again.y + 22);
     await expect(tick).not.toBeChecked();
     // The drawn box is 20 px in the middle of the area, at the left edge of the section.
+    await waitForStoredChanges(page);
     const drawn = await tick.evaluate((el) => {
       const cs = getComputedStyle(el);
       const r = el.getBoundingClientRect();
@@ -1539,6 +1549,7 @@ test.describe("phone card sheet and fields fit (P2-FIX-33)", () => {
     await page.fill(".labels-panel .label-name-input", `Legal ${mark()}`);
     await page.click(".labels-panel .label-create");
     await expect(page.locator(".labels-panel .label-menu-button")).toBeVisible();
+    await waitForStoredChanges(page);
     expect(await smallText(page)).toEqual([]);
     await page.click(".labels-close");
     await expect(page.locator(".labels-panel")).toHaveCount(0);
@@ -1558,6 +1569,7 @@ test.describe("phone card sheet and fields fit (P2-FIX-33)", () => {
     // The whole name is the tab's text and its accessible name; only the picture of it is cut.
     await expect(tab).toHaveText(`${LONG_COLUMN} (0)`);
     await expect(page.getByRole("button", { name: `${LONG_COLUMN} (0)` })).toBeVisible();
+    await waitForStoredChanges(page);
     const box = await boxOf(tab);
     expect(box.width).toBeLessThanOrEqual(360 * 0.7 + 0.5);
     expect(box.height).toBeGreaterThanOrEqual(44);
@@ -1615,6 +1627,7 @@ test.describe("a card on a phone (P2-FIX-50)", () => {
 
     const touch = await finger(page);
     // A short pull puts the sheet back, a long one closes it.
+    await waitForStoredChanges(page);
     await pull(page, touch, ".card-panel-top", 60);
     await expect(panel).toBeVisible();
     await expect.poll(async () => (await boxOf(panel)).y).toBe(0);
@@ -1933,6 +1946,7 @@ test.describe("a card on a phone (P2-FIX-50)", () => {
     await page.keyboard.press("Enter");
     await expect(panel.locator(".checklist-item")).toHaveCount(1);
     await expect(panel.locator(".link-delete")).toBeVisible();
+    await waitForStoredChanges(page);
     expect(await cut(panel)).toEqual([]);
     for (const field of ["#card-start-date", ".checklist-add-input", ".comment-add-input"]) await expect(panel.locator(field)).toHaveCSS("font-size", "32px");
     // The whole date can be read: "Clear" is not over it.
@@ -1948,6 +1962,7 @@ test.describe("a card on a phone (P2-FIX-50)", () => {
     await page.locator(".menu .menu-item", { hasText: "Archive" }).click();
     await roomMenu(page, "archived");
     await expect(page.locator(".archived-row")).toHaveCount(1);
+    await waitForStoredChanges(page);
     expect(await cut(page.locator(".archived-panel"))).toEqual([]);
   });
 
@@ -2058,6 +2073,7 @@ test.describe("a card on a phone (P2-FIX-50)", () => {
     await expect(page.locator(".link-title-input")).toBeFocused({ timeout: 20_000 });
     await expect(page.locator(".link-title-input")).toHaveValue("X");
     await page.locator(".link-title-input").press("Enter");
+    await waitForStoredChanges(page);
     const link = await boxOf(page.locator(".link-anchor"));
     expect(link.width).toBeGreaterThanOrEqual(44);
     expect(link.height).toBeGreaterThanOrEqual(44);
@@ -2117,6 +2133,7 @@ test.describe("panels and lists on a phone (P2-FIX-36)", () => {
     await roomMenu(page, "archived");
     const rows = page.locator(".archived-panel .archived-row");
     await expect(rows).toHaveCount(2);
+    await waitForStoredChanges(page);
     const xs: number[][] = [];
     for (const row of [rows.nth(0), rows.nth(1)]) {
       const title = await boxOf(row.locator(".archived-card"));
@@ -2144,6 +2161,7 @@ test.describe("panels and lists on a phone (P2-FIX-36)", () => {
     await labelMenu(page, name, "Colour");
     const dots = panel.locator(".label-row-colours .label-swatch");
     await expect(dots).toHaveCount(9);
+    await waitForStoredChanges(page);
     const boxes = await dots.evaluateAll((els) => els.map((el) => el.getBoundingClientRect()).map((r) => ({ w: r.width, h: r.height, right: r.right })));
     for (const b of boxes) {
       expect(b.w).toBeGreaterThanOrEqual(44);
@@ -2156,6 +2174,7 @@ test.describe("panels and lists on a phone (P2-FIX-36)", () => {
     await panel.locator(".label-row-colours .label-swatch:has(.swatch-blue)").click();
     await expect(panel.locator(".label-row .label-chip")).toHaveAttribute("data-color", "blue");
     await expect(panel.locator(".label-row-colours .label-colour-name")).toHaveText("Blue");
+    await waitForStoredChanges(page);
     await fits(page);
     await waitForStoredChanges(page);
   });
@@ -2239,6 +2258,7 @@ test.describe("the start page, Share and the error pages on a phone (P2-FIX-37)"
       await panel.locator(".label-create").click();
       await expect(panel.locator(".label-chip", { hasText: name })).toBeVisible();
     }
+    await waitForStoredChanges(page);
     const top = await panel.evaluate((el) => {
       el.scrollTop = el.scrollHeight;
       return el.scrollTop;
@@ -2370,6 +2390,7 @@ test.describe("connecting an AI agent on a phone (P3-FIX-03)", () => {
     await expect(page.locator(".token-once-title")).toHaveText("Copy your token now");
     const token = await page.locator(".token-value").inputValue();
     await expect(page.locator(".token-once .token-snippet")).toHaveCount(1);
+    await waitForStoredChanges(page);
     for (const box of await page.locator(".token-once .token-snippet-text").all()) await inside(box);
     await fits();
     // The token's line of the JSON config wraps under its own start, not at the edge of the box.
@@ -2586,6 +2607,7 @@ test.describe("filters, sort and the way back (P2-FIX-53)", () => {
       await expect(page.locator(".labels-panel .label-row")).toHaveCount(i);
     }
     await page.setViewportSize({ width: 360, height: 360 });
+    await waitForStoredChanges(page);
     expect(await movedByFocus(page, ".side-panel", 90, page.locator(".labels-close"))).toBeLessThan(1);
     await page.locator(".labels-close").tap();
     await roomMenu(page, "filters");
@@ -2624,7 +2646,7 @@ test.describe("filters, sort and the way back (P2-FIX-53)", () => {
 
     // A change that the server does not answer: a step over the sheet to the start page asks.
     await page.route(/\/events/, (route) => (route.request().method() === "POST" ? undefined : route.continue()));
-    await addCard(page, "To do", `Held ${mark()}`);
+    await addCard(page, "To do", `Held ${mark()}`, "without waiting");
     await roomMenu(page, "filters");
     await backOverLayers(page, 1);
     const question = page.locator(".dialog", { hasText: "Leave this room?" });
@@ -2802,6 +2824,7 @@ test.describe("what a phone shows stays true and stays in place (P3-FIX-09)", ()
       await page.touchscreen.tap(at.x + 20, at.y + at.height / 2);
       await expect(page.locator(".assignee-name", { hasText: name })).toHaveCount(1);
     }
+    await waitForStoredChanges(page);
     expect(await boxOf(page.locator(".assignee-picker"))).toEqual(picker);
     await expect(page.locator(".assignee-name")).toHaveCount(3);
   });

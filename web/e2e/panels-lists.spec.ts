@@ -8,7 +8,7 @@ import { b64u } from "../src/crypto/b64u";
 import { parseLink } from "../src/crypto/link";
 import { newId } from "../src/crypto/secrets";
 import { encryptPayload } from "../src/model/codec";
-import { addCard, baseUrl, boxOf, card, createRoom, expectOnTop, labelMenu, mark, openWay, ownerLinkFromDevice, roomMenu, waitForStoredChanges } from "./helpers";
+import { addCard, backToBoard, baseUrl, boxOf, card, createRoom, expectOnTop, labelMenu, mark, openWay, ownerLinkFromDevice, roomMenu, waitForStoredChanges } from "./helpers";
 
 const T = 10_000;
 
@@ -45,7 +45,7 @@ test.describe("panels and lists (P2-FIX-36)", () => {
     await page.click(".token-create");
     await page.click(".token-done");
     await expect(page.locator(".token-row", { hasText: agent })).toBeVisible({ timeout: T });
-    await page.click(".tokens-back");
+    await backToBoard(page);
 
     // While its token is active the agent can be assigned.
     await card(page, title).click();
@@ -63,7 +63,7 @@ test.describe("panels and lists (P2-FIX-36)", () => {
     await row.locator(".token-revoke").click();
     await page.locator(".dialog-confirm").click();
     await expect(row).toHaveCount(0, { timeout: T });
-    await page.click(".tokens-back");
+    await backToBoard(page);
 
     // People: still listed, marked, in muted text.
     await roomMenu(page, "people");
@@ -119,6 +119,7 @@ test.describe("panels and lists (P2-FIX-36)", () => {
       const inner = await row.evaluate((el) => el.clientHeight);
       return { r, inner, title, where, restore, del };
     };
+    await waitForStoredChanges(page);
     const a = await shape(rows.nth(0));
     const b = await shape(rows.nth(1));
     for (const s of [a, b]) {

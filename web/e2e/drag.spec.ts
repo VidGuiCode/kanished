@@ -75,6 +75,7 @@ test.describe("drag and drop", () => {
     await page.locator(".dialog-input").fill("1");
     await page.locator(".dialog-confirm").click();
     await expect(col.locator(".column-count")).toHaveText("2 / 1");
+    await waitForStoredChanges(page);
     await dragMouse(page, col.locator(".card", { hasText: "Lower" }), col.locator(".card", { hasText: "Upper" }));
     await expect(col.locator(".card .card-title")).toHaveText(["Lower", "Upper"]);
     await expect(page.locator(".dialog")).toHaveCount(0);
@@ -120,6 +121,7 @@ test.describe("drag and drop", () => {
     await page.mouse.up();
     const landed = doing.locator(".card", { hasText: mover });
     await expect(landed).toBeVisible();
+    await waitForStoredChanges(page);
     const after = await boxOf(landed);
     expect(Math.abs(after.y + after.height / 2 - y)).toBeLessThan(200);
     const titles = await doing.locator(".card-title").allTextContents();

@@ -82,10 +82,12 @@ test.describe("board clarity (P2-FIX-34)", () => {
     const item = column(page, "To do").locator(".card-item", { hasText: title });
     await item.locator(".card-actions").click();
     await page.locator(".menu .menu-item", { hasText: "Archive" }).click();
+    await expect(item).toHaveCount(0); // the menu counts what is archived when it opens
     const menu = await openRoomMenu(page);
     await expect(menu.locator(".menu-archived .menu-meta")).toHaveText("1");
     await page.keyboard.press("Escape");
     await expect(menu).toHaveCount(0);
+    await waitForStoredChanges(page);
     expect(await lefts()).toEqual(before);
 
     const toast = page.locator(".toast");
@@ -127,6 +129,7 @@ test.describe("board clarity (P2-FIX-34)", () => {
     await expect(badge).toHaveText("1");
     await expect(badge).toHaveAttribute("aria-label", "1 comment");
     await expect(badge.locator("svg.icon")).toBeVisible();
+    await waitForStoredChanges(page);
     const sizes = await page.evaluate(() =>
       [".card-comment-badge", ".column-count", ".filter-status"].map((s) => {
         const el = document.querySelector(s);

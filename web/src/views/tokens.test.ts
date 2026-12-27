@@ -634,15 +634,65 @@ describe("renderTokensView: the list", () => {
       tokens.splice(0, 1);
     });
     const s = session();
-    const check = (s as unknown as { checkTokens: ReturnType<typeof vi.fn> }).checkTokens;
     mount(s, api);
     await waitUntil(() => document.querySelectorAll(".token-row").length === 1, "one row");
-    expect(check).not.toHaveBeenCalled();
+    expect(s.tokenRevoked).not.toHaveBeenCalled();
     need(".token-revoke").click();
     await waitUntil(() => q(".dialog") !== null, "the confirm dialog");
     need(".dialog-confirm").click();
     await waitUntil(() => document.querySelectorAll(".token-row").length === 0, "no row left");
-    expect(check).toHaveBeenCalledTimes(1);
+    expect(s.tokenRevoked.mock.calls).toEqual([[TOKEN_ID]]);
+  });
+
+  it("an answer that is older than the revoke does not bring the token back (P5-FIX-06)", async () => {
+    const { api, listTokens } = fakeApi();
+    let answer: (tokens: TokenInfo[]) => void = () => {};
+    listTokens.mockImplementationOnce(() => new Promise((done) => (answer = done)));
+    const s = session();
+    mount(s, api);
+    s.tokenRevoked(TOKEN_ID);
+    answer([await row("Agent A"), await row("Agent B", { tokenId: "tokenid0002" })]);
+    await waitUntil(() => q(".token-row") !== null, "the list");
+    expect(texts(".token-row-name")).toEqual(["Agent B"]);
+  });
+
+  it("Cancel leaves the focus on the page when the token went while its question was open (P5-FIX-06)", async () => {
+    const { api, revokeToken } = fakeApi([await row("Agent A")]);
+    const s = session();
+    mount(s, api);
+    await waitUntil(() => q(".token-row") !== null, "the row");
+    await askRevoke();
+    s.tokenRevoked(TOKEN_ID);
+    expect(q(".token-row")).toBeNull();
+    need(".dialog-cancel").click();
+    await waitUntil(() => document.activeElement === need(".tokens-title"), "the focus on the heading");
+    expect(revokeToken).not.toHaveBeenCalled();
+  });
+
+  it("a token that was revoked elsewhere leaves the open page, and a closed page listens no more (P5-FIX-06)", async () => {
+    const { api, listTokens } = fakeApi([await row("Agent A"), await row("Agent B", { tokenId: "tokenid0002" })]);
+    const s = session();
+    const { cleanup } = mount(s, api);
+    await waitUntil(() => document.querySelectorAll(".token-row").length === 2, "two rows");
+    const kept = need('[data-token-id="tokenid0002"] .token-revoke');
+    kept.focus();
+    s.notify(); // any other change of the board leaves the rows as they are
+    expect(texts(".token-row-name")).toEqual(["Agent A", "Agent B"]);
+
+    s.revokedIds.add(`tok_${TOKEN_ID}`);
+    s.notify();
+    expect(texts(".token-row-name")).toEqual(["Agent B"]);
+    expect(document.activeElement).toBe(kept);
+
+    s.revokedIds.add("tok_tokenid0002");
+    s.notify();
+    expect(need(".tokens-list-slot .state-empty").textContent).toBe("No API tokens yet.");
+    expect(document.activeElement).toBe(need(".tokens-title")); // the button that had the focus is gone
+    expect(listTokens).toHaveBeenCalledTimes(1);
+
+    cleanup();
+    s.notify();
+    expect(q(".tokens-list-slot")).toBeNull();
   });
 
   it("Cancel in the confirm revokes nothing", async () => {

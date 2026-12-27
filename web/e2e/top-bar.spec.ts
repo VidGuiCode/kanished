@@ -5,7 +5,7 @@
 // people in multi-user.spec.ts and the chip's × in share.spec.ts.
 import type { Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
-import { addCard, boxOf, createRoom, mark, waitForStoredChanges } from "./helpers";
+import { addCard, backToBoard, boxOf, createRoom, mark, waitForStoredChanges } from "./helpers";
 
 const OWNER_ITEMS = ["People", "Labels", "Archived", "Activity", "API tokens", "Rename room", "Save owner key", "Keep this room…", "Export…", "Move to a fresh room…", "Burn room…"];
 
@@ -168,7 +168,7 @@ test.describe("the top bar and the Room menu (P2-FIX-39)", () => {
     await page.keyboard.press("Escape");
 
     // Share and Rooms are buttons of the bar; the avatar stack opens People.
-    await page.click(".tokens-back");
+    await backToBoard(page);
     await expect(page.locator("main.board")).toBeVisible();
     await page.getByRole("button", { name: /^People: 1 member, 1 online: / }).click();
     await expect(page.locator(".members-panel")).toBeVisible();

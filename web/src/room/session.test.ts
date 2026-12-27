@@ -3067,6 +3067,22 @@ describe("P2-FIX-36 — agents whose API token was revoked", () => {
     expect(seen).toEqual(["state"]);
   });
 
+  it("a revoke of this page marks the agent at once, whatever a check that is on its way answers (P5-FIX-06)", async () => {
+    const { s, listTokens } = await roomWithAgents("edit", ["CCCCCCCCCCC"]);
+    let answer = (): void => {};
+    listTokens.mockImplementationOnce(() => new Promise((done) => (answer = () => done(["BBBBBBBBBBB", "CCCCCCCCCCC"].map(token)))));
+    const seen: string[] = [];
+    s.subscribe((e) => seen.push(e.kind));
+    const check = s.checkTokens();
+    s.tokenRevoked(GONE.slice(4));
+    s.tokenRevoked("DDDDDDDDDDD"); // its agent never joined the board
+    expect(seen).toEqual(["state", "state"]);
+    await vi.waitFor(() => expect(listTokens).toHaveBeenCalledTimes(1));
+    answer();
+    await check;
+    expect([GONE, "tok_DDDDDDDDDDD", ACTIVE].map(s.isRevoked)).toEqual([true, true, false]);
+  });
+
   it("knows the token of an agent, and tells it once (P3-FIX-10)", async () => {
     const { s } = await roomWithAgents("edit", ["BBBBBBBBBBB", "CCCCCCCCCCC"]);
     const seen: string[] = [];

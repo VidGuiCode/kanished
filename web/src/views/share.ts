@@ -430,9 +430,9 @@ class LinkResets {
         }
       }
       this.#toRevoke.shift();
+      this.#session.tokenRevoked(token.tokenId); // its agent is "(revoked)" from now on (P2-FIX-36)
     }
     this.#revoking = false;
-    void this.#session.checkTokens(); // their agents are "(revoked)" from now on (P2-FIX-36)
     const text = this.#allListed
       ? "The API tokens of the old link were revoked."
       : "The listed API tokens were revoked. Look at the API tokens page for others.";

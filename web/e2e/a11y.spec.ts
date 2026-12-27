@@ -6,7 +6,7 @@ import type { Browser, Locator, Page } from "@playwright/test";
 import { parseLink } from "../src/crypto/link";
 import { newId } from "../src/crypto/secrets";
 import { check } from "./a11y";
-import { addCard, aiRow, baseUrl, card, createRoom, createToken, devices, isPhone, joinRoom, mark, newApp, openAndJoin, openRoomMenu, openViewer, openWay, posterOf, roomMenu, SAVE_CODE, shownCode, waitForStoredChanges, withConnectorNote } from "./helpers";
+import { addCard, aiRow, baseUrl, card, createRoom, createToken, devices, isPhone, joinRoom, mark, newApp, onLayer, openAndJoin, openRoomMenu, openViewer, openWay, posterOf, roomMenu, SAVE_CODE, shownCode, waitForStoredChanges, withConnectorNote } from "./helpers";
 import type { RoomLinks } from "./helpers";
 
 const DAY = 86_400_000;
@@ -331,6 +331,7 @@ for (const { name: screen, ...device } of SCREENS) {
       await openWay(page, "Private");
       await check(page, "new token");
       await createToken(page, `Laptop ${mark()}`);
+      await waitForStoredChanges(page);
       await check(page, "token shown once");
       await page.click(isPhone(page) ? ".all-rooms-button" : ".tokens-back");
       await expect(dialogOf(page).locator("h2")).toHaveText("Did you copy the token?");
@@ -344,6 +345,7 @@ for (const { name: screen, ...device } of SCREENS) {
       await closeDialog(page);
 
       const { url } = await newApp("https://claude.ai/api/mcp/auth_callback", `Claude ${mark()}`);
+      await onLayer(page, 0); // the step back of the dialog would end the way to the next page
       await page.goto(url);
       await expect(page.locator(".ai-form")).toBeVisible();
       await check(page, "sign-in");

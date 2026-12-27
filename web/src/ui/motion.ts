@@ -249,8 +249,8 @@ function enter(el: HTMLElement): Animation {
   return play(el, [{ opacity: 0, transform: "translateY(-6px) scale(0.98)" }, { opacity: 1, transform: "none" }], ENTER_MS, EASE_OUT);
 }
 
-// DroppedCard is where the card of a drag was let go (ui/drag.ts).
-export type DroppedCard = { cardId: string; left: number; top: number };
+// DroppedCard is where the card of a drag was let go (ui/drag.ts), and its new place, or null when it stays.
+export type DroppedCard = { cardId: string; left: number; top: number; pos: { columnId: string; after: string | null } | null };
 
 // Exit is how an element leaves: it fades, or it slides out over the edge it came from.
 export type Exit = "fade" | "right" | "down" | "shrink";

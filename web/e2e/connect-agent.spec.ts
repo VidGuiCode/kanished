@@ -9,6 +9,7 @@ import { b64u } from "../src/crypto/b64u";
 import { parseToken } from "../src/crypto/token";
 import {
   back,
+  backToBoard,
   baseUrl,
   boxOf,
   collectRequests,
@@ -149,7 +150,7 @@ test.describe("connecting an AI agent (P3-FIX-03)", () => {
     await expect(page.locator(".tokens-list-slot .state-empty")).toHaveText("No API tokens yet.", { timeout: T });
 
     // Back to board and Escape both leave the page.
-    await page.click(".tokens-back");
+    await backToBoard(page);
     await expect(page).toHaveURL(boardUrl);
     await expect(page.locator("main.board")).toBeVisible();
     await roomMenu(page, "tokens");
@@ -190,7 +191,7 @@ test.describe("connecting an AI agent (P3-FIX-03)", () => {
     await member.goto(withPage(edit));
     await expect(member.locator(".tokens-title")).toHaveText("Connect an AI app", { timeout: T });
     await expect(member).toHaveURL(tokensUrl);
-    await member.click(".tokens-back");
+    await backToBoard(member);
     await expect(member).toHaveURL(boardUrl);
     await expect(member.locator("main.board")).toBeVisible();
 
@@ -242,6 +243,7 @@ test.describe("connecting an AI agent (P3-FIX-03)", () => {
     await stillThere();
 
     // The browser's Back button: the page and its address stay, and the question comes.
+    await waitForStoredChanges(page);
     await back(page, 0);
     await expect(dialog).toBeVisible({ timeout: T });
     await expect(page).toHaveURL(tokensUrl);
@@ -276,7 +278,7 @@ test.describe("connecting an AI agent (P3-FIX-03)", () => {
     await expect(page.locator(".ai-access input:checked")).toHaveCount(0);
     await expect(page.locator(".token-row")).toHaveCount(1, { timeout: T });
     // Without a token on screen the page leaves at once.
-    await page.click(".tokens-back");
+    await backToBoard(page);
     await expect(page.locator("main.board")).toBeVisible();
     await expect(page.locator(".dialog")).toHaveCount(0);
   });
@@ -352,6 +354,7 @@ test.describe("connecting an AI agent (P3-FIX-03)", () => {
     // Another program gets a JSON config: the text is the config, and the token's line wraps under its own start.
     await page.click(".token-done");
     const other = await createToken(page, `Other ${mark()}`, "other");
+    await waitForStoredChanges(page);
     const json = await once.locator(".token-snippet-text").evaluate((el) => el.textContent ?? "");
     expect(JSON.parse(json)).toEqual({ mcpServers: { kanished: { command: "kanished", args: ["mcp"], env: { KANISHED_TOKEN: other } } } });
     const line = await wrappedLine(page, other);

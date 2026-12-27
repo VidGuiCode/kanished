@@ -6,7 +6,7 @@ import { expect, test } from "@playwright/test";
 import type { Browser, BrowserContext, Page } from "@playwright/test";
 import { b64u } from "../src/crypto/b64u";
 import { parseToken } from "../src/crypto/token";
-import { addCard, baseUrl, boxOf, card, checklistMenu, createRoom, linksOf, mark, onLayer, openAndJoin, openBoard, openWay, recordSecrets, roomMenu, waitForStoredChanges } from "./helpers";
+import { addCard, backToBoard, baseUrl, boxOf, card, checklistMenu, createRoom, linksOf, mark, onLayer, openAndJoin, openBoard, openWay, recordSecrets, roomMenu, waitForStoredChanges } from "./helpers";
 
 const T = 5000;
 const NOT_KEPT = "This browser does not keep this room. Save the owner key now, or you can lose the room.";
@@ -316,7 +316,7 @@ test("Activity says who added an AI agent, and not that the person joined again"
   const token = await page.locator(".token-value").inputValue();
   if (file !== undefined && file !== "") await appendFile(file, `${token}\n${b64u(parseToken(token).secret)}\n`);
   await page.click(".token-done");
-  await page.locator(".tokens-back").click();
+  await backToBoard(page);
   await waitForStoredChanges(page);
   await roomMenu(page, "activity");
   const lines = page.locator(".activity-panel .activity-line");

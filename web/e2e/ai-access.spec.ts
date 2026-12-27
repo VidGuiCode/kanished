@@ -9,7 +9,7 @@ import type { Page } from "@playwright/test";
 import { b64u } from "../src/crypto/b64u";
 import { parseAiToken } from "../src/crypto/ai";
 import { check } from "./a11y";
-import { addCard, aiRow, baseUrl, boxOf, collectRequests, connectAiApp, createRoom, mark, newAiToken, onLayer, openAndJoin, openWay, roomMenu, waitForStoredChanges } from "./helpers";
+import { addCard, aiRow, backToBoard, baseUrl, boxOf, collectRequests, connectAiApp, createRoom, mark, newAiToken, onLayer, openAndJoin, openWay, roomMenu, waitForStoredChanges } from "./helpers";
 
 const T = 10_000;
 
@@ -254,7 +254,7 @@ test.describe("AI apps (P3-19)", () => {
     const name = `Claude ${mark()}`;
     await connectAiApp(page, name, { "This board": "read" });
     await page.click(".token-done");
-    await page.click(".tokens-back");
+    await backToBoard(page);
     await page.click(".share-button");
     await page.locator('.share-row[data-role="edit"] .share-reset').click();
     const dialog = page.locator(".dialog", { hasText: "Reset the join link?" });

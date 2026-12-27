@@ -33,7 +33,7 @@ test("“Rooms” and Back ask while a change is waiting, and Stay keeps the cha
     });
   });
   const title = `Waiting card ${mark()}`;
-  await addCard(page, "To do", title);
+  await addCard(page, "To do", title, "without waiting");
   await expect(page.locator(".banner-sync")).toBeVisible({ timeout: T });
 
   await page.locator(".all-rooms-button").click();
@@ -81,7 +81,7 @@ test("a save that is refused after the click on “Rooms” or Back: the room st
 
   let posted = nextPost();
   const refused = `Refused card ${mark()}`;
-  await addCard(page, "To do", refused);
+  await addCard(page, "To do", refused, "without waiting");
   await posted;
   await page.locator(".all-rooms-button").click();
   refuse();
@@ -119,6 +119,7 @@ test("a reload asks while a description is not saved, and asks nothing without o
   await expect(page.locator("main.board")).toBeVisible({ timeout: T });
   expect(asked).toEqual([]);
   await typeDescription(page, title, `Typed ${mark()}`);
+  await onLayer(page, 1);
   await page.reload();
   await expect(page.locator("main.board")).toBeVisible({ timeout: T });
   expect(asked).toEqual(["beforeunload"]);
@@ -266,6 +267,7 @@ test("a typed date asks before a reload and before Back, and Stay keeps it", asy
   };
   await type("12", "25", "2027");
   await expect(due).toHaveValue("2027-12-25");
+  await onLayer(page, 1);
   await page.reload();
   await expect(page.locator("main.board")).toBeVisible({ timeout: T });
   expect(asked).toEqual(["beforeunload"]);

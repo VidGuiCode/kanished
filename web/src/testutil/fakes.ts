@@ -141,6 +141,10 @@ export function makeFakeSession(state: BoardState, role: "owner" | "edit" | "vie
     revokedIds: new Set<string>(),
     isRevoked: (id: string): boolean => session.revokedIds.has(id),
     checkTokens: vi.fn(async () => {}),
+    tokenRevoked: vi.fn((tokenId: string) => {
+      session.revokedIds.add(`tok_${tokenId}`);
+      session.notify();
+    }),
     // The timer (P4-02): a used room with its 30 days, on the clock of the test.
     isUnused: false,
     expiresAt: Date.now() + 30 * DAY_MS,
@@ -168,6 +172,7 @@ export function makeFakeSession(state: BoardState, role: "owner" | "edit" | "vie
     readPresence: (blob: string) => Promise<PresencePayload | null>;
     revokedIds: Set<string>;
     checkTokens: ReturnType<typeof vi.fn>;
+    tokenRevoked: ReturnType<typeof vi.fn>;
     isUnused: boolean;
     expiresAt: number;
     refreshInfo: ReturnType<typeof vi.fn>;

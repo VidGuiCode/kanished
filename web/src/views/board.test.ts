@@ -1379,6 +1379,67 @@ describe("renderBoard keyboard moves (P2-16)", () => {
     expect(session.send).not.toHaveBeenCalled();
   });
 
+  it("a card that is dropped waits at its new place for its move, and goes back when that is refused (P5-FIX-06)", async () => {
+    const { root, session, btn } = mount();
+    const columnsWith = (id: string): (string | undefined)[] => Array.from(root.querySelectorAll<HTMLElement>(`.card-open[data-card-id="${id}"]`), (el) => el.closest<HTMLElement>("[data-column-id]")?.dataset.columnId);
+    let answer: (r: { ok: false; code: string; message: string }) => void = () => {};
+    session.send.mockImplementation(() => new Promise((done) => (answer = done)));
+    const drop = async (): Promise<void> => {
+      key(btn("cardA2"), " ");
+      key(btn("cardA2"), "ArrowRight");
+      key(btn("cardA2"), " ");
+      await flush();
+    };
+    await drop();
+    expect(session.send).toHaveBeenCalledTimes(1);
+    expect(columnsWith("cardA2")).toEqual(["colB"]);
+    session.notify(); // another change comes meanwhile
+    expect(columnsWith("cardA2")).toEqual(["colB"]);
+    answer({ ok: false, code: "ignored", message: "No." });
+    await vi.waitFor(() => expect(columnsWith("cardA2")).toEqual(["colA"]));
+    expect(region()).not.toContain("Dropped");
+
+    // Somebody deletes the column, and then the card, while the move is on its way.
+    await drop();
+    const columns = session.state.columns;
+    session.state.columns = columns.filter((c) => c.columnId !== "colB");
+    session.notify();
+    expect(columnsWith("cardA2")).toEqual(["colA"]);
+    session.state.columns = columns.map((c) => ({ ...c, cards: c.cards.filter((id) => id !== "cardA2") }));
+    delete session.state.cards.cardA2;
+    session.notify();
+    expect(columnsWith("cardA2")).toEqual([]);
+    answer({ ok: false, code: "ignored", message: "No." });
+    await flush();
+    expect(columnsWith("cardA2")).toEqual([]);
+  });
+
+  it("a dropped card stands after the card of its move, also when somebody adds one above, and is sent once (P5-FIX-06)", async () => {
+    const { root, session, btn } = mount();
+    let answer = (): void => {};
+    session.send.mockImplementation(() => new Promise((done) => (answer = () => done({ ok: true, id: "x" }))));
+    key(btn("cardC1"), " ");
+    key(btn("cardC1"), "ArrowLeft");
+    key(btn("cardC1"), "ArrowLeft"); // colA, at the top
+    key(btn("cardC1"), "ArrowDown");
+    key(btn("cardC1"), " ");
+    await flush();
+    const order = (): (string | undefined)[] => Array.from(root.querySelectorAll<HTMLElement>('[data-column-id="colA"] .card-open'), (el) => el.dataset.cardId);
+    expect(order()).toEqual(["cardA1", "cardC1", "cardA2"]);
+    session.state.cards.cardNew = makeCard({ title: "New" });
+    session.state.columns[0]!.cards.unshift("cardNew");
+    session.notify();
+    expect(order()).toEqual(["cardNew", "cardA1", "cardC1", "cardA2"]);
+    // The next card is picked up and put down where it was, before the first move is saved: nothing more is sent.
+    key(btn("cardA2"), " ");
+    key(btn("cardA2"), " ");
+    await flush();
+    expect(session.send.mock.calls.map((c) => c[1])).toEqual([{ cardId: "cardC1", columnId: "colA", after: "cardA1" }]);
+    answer();
+    await flush();
+    expect(region()).toContain("Dropped");
+  });
+
   it("a drop into a full column that gets another name during the question moves nothing (P2-FIX-50)", async () => {
     const { btn, session } = mount();
     session.state.columns[1]!.limit = 0;

@@ -195,14 +195,46 @@ describe("renderColumnTabs", () => {
     expect(activeText(tabs.el)).toBe("Done (0)");
     expect(tabs.heading()).toBe("colB");
     show("colA", 0);
-    show("colB", 0.9); // there
-    expect(tabs.heading()).toBeNull();
+    show("colB", 0.9); // in view, and the last part of the way is still to come (P5-FIX-06)
+    expect(tabs.heading()).toBe("colB");
     show("colB", 0);
     show("colA", 0.9); // from now on the scroll position counts again
     expect(activeText(tabs.el)).toBe("To do (2)");
+    expect(tabs.heading()).toBeNull();
+
+    // The board stands still: a change that comes now moves it no more. The end of a scroll before this one says nothing.
+    show("colA", 0.2);
+    tabs.headFor("colB");
+    container.dispatchEvent(new Event("scrollend"));
+    expect(tabs.heading()).toBe("colB");
+    show("colA", 0);
+    show("colB", 0.9);
+    expect(tabs.heading()).toBe("colB");
+    container.dispatchEvent(new Event("scrollend"));
+    expect(tabs.heading()).toBeNull();
+    show("colB", 0);
+    show("colA", 0.9);
+
+    // A browser that does not tell it: over with the time that a slide takes.
+    vi.useFakeTimers();
+    tabs.headFor("colB");
+    show("colA", 0);
+    show("colB", 0.9);
+    vi.advanceTimersByTime(1199);
+    expect(tabs.heading()).toBe("colB");
+    vi.advanceTimersByTime(1);
+    expect(tabs.heading()).toBeNull();
+    expect(activeText(tabs.el)).toBe("Done (0)");
+
+    // A finger on the board that is nearly there: it stays where the person takes it.
+    tabs.headFor("colB");
+    show("colB", 0.8);
+    container.dispatchEvent(new Event("pointerdown"));
+    expect(tabs.heading()).toBeNull();
 
     // A slide that never arrives (something else moved the board) ends by itself.
-    vi.useFakeTimers();
+    show("colB", 0);
+    show("colA", 0.9);
     tabs.headFor("colB");
     vi.advanceTimersByTime(1200);
     expect(tabs.heading()).toBeNull();

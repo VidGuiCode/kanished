@@ -219,6 +219,7 @@ test.describe("the card drawer (P2-FIX-40)", () => {
     // A done item steps back: muted and struck through.
     await panel.locator('.checklist-toggle[aria-label="one"]').check();
     const done = rows.nth(0).locator(".checklist-text");
+    await waitForStoredChanges(page);
     await expect.poll(() => done.evaluate((el) => getComputedStyle(el).textDecorationLine)).toBe("line-through");
     expect(await done.evaluate((el) => getComputedStyle(el).color)).toBe(await tokenColour(page, "--muted"));
     await waitForStoredChanges(page);

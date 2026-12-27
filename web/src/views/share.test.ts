@@ -17,8 +17,8 @@ const HOST = "http://localhost:8080";
 const KEY = new Uint8Array(32).fill(1);
 const OWNER = new Uint8Array(32).fill(2);
 
-// checkTokens of every fake session: asked after the old link's tokens were revoked (P2-FIX-36).
-const checkTokens = vi.fn(async () => {});
+// tokenRevoked of every fake session: told about each token of the old link that was revoked (P2-FIX-36).
+const tokenRevoked = vi.fn<(tokenId: string) => void>();
 
 // The subscribers of the fake sessions: tell gives them what the stream says.
 const listeners = new Set<(e: SessionEvent) => void>();
@@ -46,7 +46,7 @@ function fakeSession(role: "owner" | "edit" | "view", secret: Uint8Array = OWNER
       session.info = { ...session.info, linkVersions: v };
     },
     send: vi.fn(async () => ({ ok: true as const, id: "x" })),
-    checkTokens,
+    tokenRevoked,
     subscribe: (fn: (e: SessionEvent) => void) => {
       listeners.add(fn);
       return () => listeners.delete(fn);
@@ -697,7 +697,7 @@ describe("openShareDialog reset link (P2-18)", () => {
   });
 
   it("Reset and revoke these: one reset, then one revoke per listed token and no other", async () => {
-    checkTokens.mockClear();
+    tokenRevoked.mockClear();
     const { calls, api } = tokenApi([
       await tokenRow("tokenid0001", "Agent A", { role: "edit", linkVersion: 1 }),
       await tokenRow("tokenid0002", "Owner made", { role: "owner", linkVersion: 1 }),
@@ -711,7 +711,7 @@ describe("openShareDialog reset link (P2-18)", () => {
     expect(resets(calls)[0]?.url).toBe(`/api/v1/rooms/${TEST_ROOM}/links/edit`);
     expect(revoked(calls)).toEqual(["tokenid0001", "tokenid0003"]);
     // Their agents are marked as revoked from now on: the session is told (P2-FIX-36).
-    expect(checkTokens).toHaveBeenCalled();
+    expect(tokenRevoked.mock.calls).toEqual(revoked(calls).map((id) => [id]));
     // The link is reset first; the tokens go after it.
     const resetAt = calls.findIndex((c) => c.url.includes("/links/"));
     const firstRevokeAt = calls.findIndex((c) => c.init.method === "DELETE");
@@ -758,6 +758,7 @@ describe("openShareDialog reset link (P2-18)", () => {
           tokenId === "tokenid0002" && failB ? jsonResponse(500, { error: { code: "internal", message: "x" } }) : null,
       },
     );
+    tokenRevoked.mockClear();
     const row = await openOwnerShare(api, { view: 1, edit: 1 });
     await confirmOpen(row);
     (resetDialog().querySelector(".dialog-confirm") as HTMLElement).click();
@@ -765,6 +766,7 @@ describe("openShareDialog reset link (P2-18)", () => {
     expect(revokeStatus().querySelector(".state-error-inline")?.textContent).toBe("Could not revoke Agent B.");
     expect(revokeStatus().querySelector(".retry-button")?.textContent).toBe("Try again");
     expect(revoked(calls)).toEqual(["tokenid0001", "tokenid0002"]);
+    expect(tokenRevoked.mock.calls).toEqual([["tokenid0001"]]); // the page knows of the one that is gone
     // The link was reset all the same: the new link shows.
     expect(document.querySelector(".share-reset-note")).not.toBeNull();
 

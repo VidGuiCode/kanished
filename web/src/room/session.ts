@@ -556,6 +556,13 @@ export class RoomSession {
   // as this session knows (checkTokens). An arrow property: views hand it on as a lookup.
   readonly isRevoked = (memberId: string): boolean => this.#revoked.has(memberId);
 
+  // tokenRevoked marks the agent of a token that this page revoked, without a request: the answer of a check that is
+  // on its way can be older, and checkTokens judges only agents that joined the board (P5-FIX-06).
+  tokenRevoked(tokenId: string): void {
+    this.#revoked.add(`tok_${tokenId}`);
+    this.#emit({ kind: "state" });
+  }
+
   // checkTokens asks the server for the room's active API tokens and marks every agent member
   // whose token is not among them as revoked. Subscribers get a "state" event when a mark was
   // added or a token got known, so every open view shows it. It runs on a "room" message (one comes when the stream opens) and

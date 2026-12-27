@@ -1,7 +1,7 @@
 // board.spec.ts (P1-13): columns and cards through the real UI — add / rename / move / delete, the
 // card panel with safe Markdown, confirms, and persistence across a reload.
 import { expect, test, type Page } from "@playwright/test";
-import { addCard, createRoom, mark, openBoard, waitForStoredChanges } from "./helpers";
+import { addCard, card, createRoom, mark, onLayer, openBoard, waitForStoredChanges } from "./helpers";
 
 async function setup(page: Page): Promise<void> {
   await createRoom(page);
@@ -95,13 +95,35 @@ test.describe("board", () => {
     // two seconds only and can hide a newer queued change, so it does not say this. With a change
     // still unsent the board asks before the page unloads (P2-FIX-03b), and the dialog listener
     // above never answers that question, so the reload would hang (P2-FIX-14).
-    await waitForStoredChanges(page);
     await expect(page.locator("section.column")).toHaveCount(2);
+    await waitForStoredChanges(page);
+    await onLayer(page, 0);
     expect(await columnTitles(page)).toEqual([backlog, "Done"]);
 
     // Reload: the columns come back in the same order.
     await page.reload();
     await page.waitForSelector("main.board");
     expect(await columnTitles(page)).toEqual([backlog, "Done"]);
+  });
+
+  test("cards that are added one after another, before the server has answered, all stay and keep their order (P5-FIX-06)", async ({ page }) => {
+    await createRoom(page);
+    // No answer comes before every card is there, so each one is typed while the ones before are still on their way.
+    let answer = (): void => {};
+    const allTyped = new Promise<void>((done) => (answer = done));
+    await page.route("**/api/v1/rooms/*/events", async (route) => {
+      if (route.request().method() === "POST") await allTyped;
+      await route.continue();
+    });
+    const titles = ["One", "Two", "Three", "Four"];
+    for (const title of titles) await addCard(page, "To do", title, "without waiting");
+    await expect(page.locator("main.board")).toHaveAttribute("data-pending", "4");
+    answer();
+    await waitForStoredChanges(page);
+    for (const title of titles) await expect(card(page, title)).toHaveCount(1);
+    const order = page.locator("section.column").first().locator(".card-open .card-title");
+    await expect(order).toHaveText(titles);
+    await page.reload();
+    await expect(order).toHaveText(titles);
   });
 });

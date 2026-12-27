@@ -132,6 +132,7 @@ export async function createRoom(
   await page.fill("#display-name", displayName);
   await page.click('button[type="submit"]');
   await page.waitForSelector("main.board"); // the board opens at once (P2-03)
+  await waitForStoredChanges(page);
   const links = await linksOf(await ownerLinkFromDevice(page));
   return { ...links, roomName, displayName };
 }
@@ -146,11 +147,13 @@ export async function joinRoom(page: Page, displayName: string): Promise<void> {
   await page.fill("#join-name", displayName);
   await page.click('button[type="submit"]');
   await page.waitForSelector("main.board");
+  await waitForStoredChanges(page);
 }
 
 // addCard adds a card to the column with the given title. The add-card form stays open after an
-// add, so the button only exists when the form is closed.
-export async function addCard(page: Page, columnTitle: string, title: string): Promise<void> {
+// add, so the button only exists when the form is closed. It waits for the server's answer, which builds the
+// board again: what a test finds before it can be gone when the test measures it. A test in which no answer comes, or that wants to be quick, says so.
+export async function addCard(page: Page, columnTitle: string, title: string, withoutWaiting?: "without waiting"): Promise<void> {
   const col = page.locator("section.column", { has: page.locator(".column-title", { hasText: columnTitle }) }).first();
   if ((await col.locator(".add-card-input").count()) === 0) {
     await col.locator(".add-card").click();
@@ -158,6 +161,7 @@ export async function addCard(page: Page, columnTitle: string, title: string): P
   await col.locator(".add-card-input").fill(title);
   await col.locator(".add-card-submit").click();
   await expectVisible(col.locator(".card", { hasText: title }).first());
+  if (!withoutWaiting) await waitForStoredChanges(page);
 }
 
 // waitForStoredChanges waits until this tab has no change waiting for the server: the board root
@@ -165,7 +169,27 @@ export async function addCard(page: Page, columnTitle: string, title: string): P
 // (web/src/views/board.ts). The header's "Saved" lasts two seconds and can hide a newer queued
 // change, so it cannot be used before a reload: with a change still unsent the board asks before
 // the page unloads (P2-FIX-03b) and the reload hangs, or the change is lost (P2-FIX-14).
+//
+// A change counts only when it is encrypted, a moment after the click. So the page encrypts something too before the
+// count is read: that ends after the small change that was asked for just before (P5-FIX-06). The browser does not promise this order.
+// After several changes at once, wait first for what the last one shows.
 export async function waitForStoredChanges(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    // Not setTimeout, which a test can stop with page.clock.
+    const task = (): Promise<void> =>
+      new Promise((done) => {
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = () => {
+          port1.close();
+          done();
+        };
+        port2.postMessage(0);
+      });
+    await task(); // what the click started has asked for its encryption
+    const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt"]);
+    await crypto.subtle.encrypt({ name: "AES-GCM", iv: new Uint8Array(12) }, key, new Uint8Array(65_536));
+    await task(); // and it is counted
+  });
   await page.locator('main.board[data-pending="0"]').waitFor({ state: "attached" });
 }
 
@@ -175,6 +199,15 @@ export async function waitForStoredChanges(page: Page): Promise<void> {
 // was open before a reload, leaves its entry for a moment: wait for 0 before the next layer opens and Back is pressed.
 export async function onLayer(page: Page, n: number): Promise<void> {
   await expect.poll(() => page.evaluate(() => (history.state as { kanishedLayer?: number } | null)?.kanishedLayer ?? 0)).toBe(n);
+}
+
+// backToBoard leaves the API tokens page by its button and waits until the board is there: the button takes a step
+// back in the history, which ends later. Before that a click opens its layer on the page that goes.
+export async function backToBoard(page: Page): Promise<void> {
+  await page.locator(".tokens-back").click();
+  await expect(page.locator(".tokens-title")).toHaveCount(0);
+  await expect(page.locator("main.board")).toBeVisible();
+  await onLayer(page, 0);
 }
 
 // back presses the browser's Back button while n layers are open. It closes the one on top; with 0 it leaves the page.
