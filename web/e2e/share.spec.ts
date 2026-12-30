@@ -43,6 +43,8 @@ test.describe("header, share and owner key (P2-04)", () => {
     await expect(page.locator(".dialog h2")).toContainText("Share");
     const rows = page.locator(".share-row");
     await expect(rows).toHaveCount(2);
+    await expect(rows.nth(0).locator(".share-copy")).toHaveAccessibleName("Copy edit link");
+    await expect(rows.nth(1).locator(".share-copy")).toHaveAccessibleName("Copy view-only link");
     const { edit, view } = await linksOf(owner);
     await expect(rows.nth(0).locator("h3")).toHaveText("Join link — can edit");
     await expect(rows.nth(0).locator(".share-link")).toHaveValue(edit);
@@ -122,7 +124,7 @@ test.describe("header, share and owner key (P2-04)", () => {
     await page2.goto(edit);
     await joinRoom(page2, `Mem ${mark()}`); // P2-05: the join prompt comes first
     await expect(page2.locator(".role-badge")).toHaveText("Can edit");
-    expect(await roomMenuLabels(page2)).toEqual(["People", "Labels", "Archived", "API tokens", "Export…"]); // no Rename room
+    expect(await roomMenuLabels(page2)).toEqual(["People", "Labels", "Archived", "AI connections", "Export…"]); // no Rename room
     await expect(page2.locator(".key-chip")).toHaveCount(0);
     await page2.click(".share-button");
     await expect(page2.locator(".share-row")).toHaveCount(1);

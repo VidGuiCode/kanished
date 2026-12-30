@@ -137,6 +137,8 @@ describe("renderStartView", () => {
     expect(root.querySelector(".start-brand svg.brand-mark")).not.toBeNull();
     expect(root.querySelector("h1")?.textContent).toBe("Kanished");
     expect(root.querySelector("p")?.textContent).toContain("encrypted in your browser");
+    expect(root.querySelector("p")?.textContent).toContain("Each room has one kanban board");
+    expect(root.querySelector("p")?.textContent).toContain("The server can read it while a connected web AI app works on it");
     expect(root.querySelector("form.start-form")).not.toBeNull();
     expect(root.querySelector("button[type=submit]")?.textContent).toBe("Create room");
     expect(root.querySelector(".hint")?.textContent).toBe("Shown to people you share the room with.");

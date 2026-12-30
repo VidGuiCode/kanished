@@ -485,10 +485,10 @@ async function closeSidePanel(page: Page, panel: string, n: number, phone: boole
 // take turns. Every check is an expect that waits for the final state; nothing sleeps.
 export async function expectOneSidePanelPerPair(page: Page, phone: boolean): Promise<void> {
   expect(isPhone(page)).toBe(phone);
-  // No side panel is missing from the list: the owner's menu has these four, then "API tokens",
+  // No side panel is missing from the list: the owner's menu has these four, then "AI connections",
   // which is a page, and what follows opens no panel.
   const labels = await roomMenuLabels(page);
-  expect(labels.slice(0, SIDE_PANELS.length + 1)).toEqual([...SIDE_PANELS.map((p) => p.name), "API tokens"]);
+  expect(labels.slice(0, SIDE_PANELS.length + 1)).toEqual([...SIDE_PANELS.map((p) => p.name), "AI connections"]);
   const opener = page.locator(roomMenuButton(page));
   let n = 0;
   // No panel opens the keyboard of a phone (P2-FIX-54).

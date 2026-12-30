@@ -4558,6 +4558,7 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
 /* When the room is deleted (P4-02): only in the part of the bar that the name leaves free, and only as a whole. A line
    that does not fit wraps under the empty first item and is cut off with the box. The Room menu always says it. The
    negative margin takes the gap back, so the name has the width it has without the line. */
+.mobile-key,
 .room-timer {
   display: none;
 }
@@ -5006,6 +5007,19 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
     margin-bottom: 0.375rem;
   }
 
+  main:not([hidden]) + .mobile-key:not([hidden]) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.375rem;
+  }
+
+  .mobile-key .room-timer {
+    display: block;
+    flex: 1 0 7rem;
+    font-size: var(--text-xs);
+  }
+
   .board-header-left,
   .board-header-right {
     display: contents;
@@ -5354,10 +5368,10 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
   }
 }
 
-/* A turned phone: wide enough for the columns side by side, and very low (P2-FIX-50). The bars
+/* A short window: wide enough for the columns side by side, and very low (P2-FIX-50). The bars
    scroll away with the page, the columns are as long as their cards, and a field that is being
    typed in has the whole drawer. */
-@media (min-width: 641px) and (max-height: 500px) and (pointer: coarse) {
+@media (min-width: 641px) and (max-height: 500px) and ((max-width: 77.5em) or (pointer: coarse)) {
   html:has(.board-header) {
     --bar: 0px;
   }
@@ -5376,29 +5390,15 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
     max-height: none;
   }
 
-  .board-header {
+  .board-header:has(~ main:not([hidden])) {
     position: static;
     min-height: 0;
     padding-block: 0.25rem;
     margin-bottom: 0.375rem;
   }
 
-  /* The reminder about the owner key is the dot alone, as on a phone held upright (P3-FIX-13). The
-     name of the room gives it the place, so the bar gets no second row. */
   .board-name {
     flex: 1 1 6rem;
-  }
-
-  .board-header .key-chip-open {
-    gap: 2rem; /* the words lie outside the button */
-    width: 44px;
-    padding: 0 18px;
-    margin: 0 -9px; /* 44 px for a finger, and a round chip */
-    overflow: hidden;
-  }
-
-  .key-chip-dismiss {
-    display: none;
   }
 
   /* The filters take one line, which scrolls sideways when it must. */
@@ -5448,6 +5448,22 @@ body:has(> .menu-scrim:not(.is-leaving)) .toast {
     top: 0.25rem;
     right: 0.25rem;
     bottom: 0.25rem;
+  }
+}
+
+@media (min-width: 641px) and (max-height: 500px) and (pointer: coarse) {
+  /* The reminder about the owner key is the dot alone, as on a phone held upright (P3-FIX-13). The
+     name of the room gives it the place, so the bar gets no second row. */
+  .board-header .key-chip-open {
+    gap: 2rem; /* the words lie outside the button */
+    width: 44px;
+    padding: 0 18px;
+    margin: 0 -9px; /* 44 px for a finger, and a round chip */
+    overflow: hidden;
+  }
+
+  .key-chip-dismiss {
+    display: none;
   }
 }
 

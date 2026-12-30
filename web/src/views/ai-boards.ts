@@ -17,7 +17,7 @@ import { formatDate, formatRelative } from "../ui/time";
 
 // The trade-off stands on the page before anything is connected (FR-TOKEN-05).
 export const AI_TRADE_OFF =
-  "While an AI app works on a board, the server can read that board. It keeps no readable copy, but whoever runs the server could change that.";
+  "With the private bridge, your key stays on your computer. With sign-in or a web token, the server can read the boards you select while the app works. It keeps no readable copy, but whoever runs the server could change that.";
 export const AI_OWNER_ONLY = "Only the owner can allow this";
 export const AI_MIX_WARNING =
   "Text on one board can lead the AI app to copy things from your other boards into a board it can edit.";

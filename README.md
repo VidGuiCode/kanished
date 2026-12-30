@@ -25,7 +25,7 @@ cannot read your boards — unless the owner opens a room to a web AI app, and t
 - **End-to-end encrypted, always.** The room key lives only in the link (after the `#`), so it
   never reaches the server. The server stores and relays only encrypted data. Whoever runs it
   cannot read your boards — unless the owner opens a room to a web AI app, and then the room shows it.
-- **AI-native via MCP.** Two ways: a **local token** (in any room under **API tokens**) for the small
+- **AI-native via MCP.** Two ways: a **local token** (in any room under **AI connections**) for the small
   bridge that runs next to your agent (stays fully encrypted), or an **AI connection** for web AI apps:
   claude.ai signs in on a page of Kanished, other apps get one address and one token. You choose the
   boards (the server decrypts in memory while it answers; the room shows "AI connector active"). Agents
@@ -389,7 +389,7 @@ docker compose start kanished
 
 ## Connect an AI agent
 
-In the room, open **Room → API tokens** and answer which AI app you want to connect. The page then shows the steps for
+In the room, open **Room → AI connections** and answer which AI app you want to connect. The page then shows the steps for
 that app, with your address in them. There are three ways:
 
 | Way | For | Can the server read the board? |

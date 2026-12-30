@@ -29,10 +29,10 @@ export function copyHint(what: "link" | "code" = "link"): string {
 
 // showCopied turns the button into a tick and "Copied" (done: another word) for two seconds, then back into
 // label. A second copy meanwhile starts the two seconds again.
-export function showCopied(button: HTMLElement, label: string, done = "Copied"): void {
+export function showCopied(button: HTMLElement, label: string, done = "Copied", access = ""): void {
   clearTimeout(timers.get(button));
   button.replaceChildren(renderIcon("check"), done);
-  announce(`${done}.`);
+  announce(access ? `${done} ${access}.` : `${done}.`);
   timers.set(
     button,
     setTimeout(() => {

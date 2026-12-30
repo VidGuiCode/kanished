@@ -59,7 +59,7 @@ export const AI_REMOVE =
   "This ends its access only to the boards that this browser knows of. It may go on working if another browser manages it now.";
 export const AI_END_HERE = "End it here, or open that board and disconnect the app under “Active tokens”.";
 export const AI_END_THERE =
-  "This browser can't end it: open that board with its join link or owner link, then API tokens, and disconnect the app under “Active tokens”.";
+  "This browser can't end it: open that board with its join link or owner link, then AI connections, and disconnect the app under “Active tokens”.";
 export const AI_NOT_ENDED = "That did not work. Try again, or disconnect the app on that board.";
 // True while the app is still fetching its tokens, when it never did, and when its sign-in has ended.
 export const AI_NOT_SIGNED_IN = "Nobody is signed in now. If you just connected it, wait a minute. Otherwise start again in the AI app, or disconnect it here.";

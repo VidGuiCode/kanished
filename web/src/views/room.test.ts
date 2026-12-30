@@ -871,7 +871,7 @@ describe("leaveRoom and a cancelled open (P2-FIX-05)", () => {
 
 // P3-FIX-03: the API tokens page has its own address inside the room. A step in the browser's
 // history that stays in the room changes the page; the room is not opened a second time.
-// openTokensFromMenu presses "API tokens" in the header's Room menu (P2-FIX-39).
+// openTokensFromMenu presses "AI connections" in the header's Room menu (P2-FIX-39).
 function openTokensFromMenu(root: HTMLElement): void {
   (root.querySelector(".room-menu-button") as HTMLElement).click();
   (document.querySelector(".menu .menu-tokens") as HTMLElement).click();
@@ -1065,7 +1065,7 @@ describe("renderRoomView: the page inside the room (P3-FIX-03)", () => {
     expect(root.querySelector(".tokens-page")).toBeNull();
     expect((root.querySelector(".board") as HTMLElement).hidden).toBe(false);
     expect(location.pathname).toBe(`/r/${TEST_ROOM}`);
-    // Its Room menu has no "API tokens" (P2-FIX-39).
+    // Its Room menu has no "AI connections" (P2-FIX-39).
     (root.querySelector(".room-menu-button") as HTMLElement).click();
     expect(document.querySelector(".menu .menu-people")).not.toBeNull();
     expect(document.querySelector(".menu .menu-tokens")).toBeNull();

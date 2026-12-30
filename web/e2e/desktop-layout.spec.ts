@@ -214,7 +214,7 @@ test.describe("desktop board layout", () => {
     await expect(editPage.locator("main.board")).toBeVisible();
     await expect(editPage.locator(".role-badge")).toHaveText("Can edit");
     // No Rename room, no Activity and no owner key for an edit link.
-    expect(await roomMenuLabels(editPage)).toEqual(["People", "Labels", "Archived", "API tokens", "Export…"]);
+    expect(await roomMenuLabels(editPage)).toEqual(["People", "Labels", "Archived", "AI connections", "Export…"]);
     await expect(editPage.locator(".key-chip")).toHaveCount(0);
     await editCtx.close();
 
@@ -411,5 +411,17 @@ test("the start page pairs the introduction with the form and stacks them on pho
       expect(lead.y + lead.height).toBeLessThan(form.y);
     }
     expect((await fits(page)).page).toBe(width);
+  }
+});
+
+test("short windows keep two cards in view and let the toolbar scroll away", async ({ page }) => {
+  await createRoom(page, { roomName: `Website launch and customer onboarding ${mark()}` });
+  await addCard(page, "To do", `Review ${mark()}`);
+  await addCard(page, "To do", `Publish ${mark()}`);
+  await page.locator(".add-card-cancel").click();
+  for (const width of [640, 641, 740, 844]) {
+    await page.setViewportSize({ width, height: 360 });
+    await expect(page.locator(".card").nth(1)).toBeInViewport({ ratio: 1 });
+    if (width > 640) await expect(page.locator(".board-header")).toHaveCSS("position", "static");
   }
 });

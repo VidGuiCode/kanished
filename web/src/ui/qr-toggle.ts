@@ -9,7 +9,7 @@ export function qrToggle(
   className: string,
   text: string | (() => Promise<string>),
   label: string,
-  o: { note?: string; shown?(): void } = {},
+  o: { access?: string; note?: string; shown?(): void } = {},
 ): { button: HTMLButtonElement; box: HTMLElement } {
   const box = h("div", "share-qr");
   box.style.display = "none";
@@ -18,6 +18,7 @@ export function qrToggle(
     box.replaceChildren();
     box.style.display = show ? "" : "none";
     button.textContent = show ? "Hide QR code" : "Show QR code";
+    name();
     if (!show) return;
     const now = typeof text === "string" ? text : await text();
     // Hidden again, or shown by a second press, while the text was on its way.
@@ -30,5 +31,9 @@ export function qrToggle(
     box.scrollIntoView?.({ block: "nearest" });
     o.shown?.();
   });
+  function name(): void {
+    if (o.access) button.setAttribute("aria-label", `${button.textContent} for ${o.access}`);
+  }
+  name();
   return { button, box };
 }

@@ -97,8 +97,8 @@ export function oldTokensLine(names: string[]): string {
 // aiAppsLine names the AI apps that a reset does not disconnect (P3-19).
 export function aiAppsLine(names: string[]): string {
   return names.length === 1
-    ? `The AI app ${names[0]} stays connected. You can disconnect it on the API tokens page.`
-    : `These AI apps stay connected: ${names.join(", ")}. You can disconnect them on the API tokens page.`;
+    ? `The AI app ${names[0]} stays connected. You can disconnect it under AI connections.`
+    : `These AI apps stay connected: ${names.join(", ")}. You can disconnect them under AI connections.`;
 }
 
 // askReset opens the reset dialog. Without tokens of the old link it is the plain question (Reset /
@@ -435,7 +435,7 @@ class LinkResets {
     this.#revoking = false;
     const text = this.#allListed
       ? "The API tokens of the old link were revoked."
-      : "The listed API tokens were revoked. Look at the API tokens page for others.";
+      : "The listed API tokens were revoked. Check AI connections for others.";
     this.#allListed = true;
     this.notice = { look: "share-revoke-done", text };
     this.view?.patch();
@@ -775,7 +775,7 @@ export async function openShareDialog(
     const key = (name: string): string => `share:${role}:${name}`;
     const row = h(
       "div",
-      { class: "share-row", "data-role": role },
+      { class: "share-row", "data-role": role, role: "group", "aria-label": what },
       h("h3", {}, role === "edit" ? "Join link — can edit" : "View link — view only"),
       justReset && h("p", { class: "share-reset-note", role: "status" }, NEW_LINK),
       ...(link === null
@@ -804,6 +804,7 @@ export function linkControls(what: string, link: string, o: { key?: (name: strin
   const input = h("input", { type: "text", readonly: true, class: "share-link", "data-focus-key": key("link"), "aria-label": capital(what) });
   input.value = link;
   input.addEventListener("focus", () => input.select());
+  const access = what.replace("join", "edit").replace("view", "view-only");
   const now = (): string | Promise<string> => fresh?.() ?? link;
   const say = (text: string): void => {
     const note = part("share-copy-note");
@@ -814,11 +815,11 @@ export function linkControls(what: string, link: string, o: { key?: (name: strin
       const button = part("share-copy");
       if (!button) return;
       if (button !== copy) button.focus();
-      showCopied(button, "Copy");
+      showCopied(button, "Copy", "Copied", access);
       say("");
     };
     copyText(now(), copied, byHand);
-  }, key("copy"));
+  }, key("copy"), `Copy ${access}`);
   const note = h("span", { class: "share-copy-note", role: "status" });
   const byHand = (): void => {
     part("share-link")?.focus(); // which selects it
@@ -835,14 +836,14 @@ export function linkControls(what: string, link: string, o: { key?: (name: strin
         // AbortError: the person closed the sheet. InvalidStateError: a second tap while it opens.
         if (!(err instanceof DOMException && ["AbortError", "InvalidStateError"].includes(err.name))) say("Sharing did not work. Use Copy.");
       }
-    }, key("native"));
+    }, key("native"), `Share link: ${access}`);
   }
   const forQr = async (): Promise<string> => {
     const text = await now();
     if (!input.isConnected) part("share-qr-toggle")?.click();
     return text;
   };
-  const qr = qrToggle("share-qr-toggle", fresh ? forQr : link, `QR code of the ${what}`);
+  const qr = qrToggle("share-qr-toggle", fresh ? forQr : link, `QR code of the ${what}`, { access });
   qr.button.dataset.focusKey = key("qr");
   return [input, h("div", "share-actions", native, copy, qr.button, note), qr.box];
 }

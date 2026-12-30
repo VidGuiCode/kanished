@@ -316,7 +316,7 @@ for (const { name: screen, ...device } of SCREENS) {
       await waitForStoredChanges(page);
       await roomMenu(page, "tokens");
       await expect(page.locator(".ai-access")).toBeVisible();
-      await check(page, "API tokens");
+      await check(page, "AI connections");
       await page.locator('.ai-access input[value="web"]').check();
       await check(page, "API tokens, claude.ai");
       await openWay(page, "With a token", "codex");

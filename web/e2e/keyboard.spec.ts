@@ -197,7 +197,7 @@ test.describe("keyboard moves (P2-16)", () => {
     await expect(inColumn("Doing").locator(".card-open", { hasText: title })).toBeFocused();
     await waitForStoredChanges(page);
 
-    await roomMenu("API tokens");
+    await roomMenu("AI connections");
     await expect(page.locator(".tokens-page")).toBeVisible();
     await open(named("Back to board"));
     await expect(tile).toBeVisible();
@@ -255,7 +255,7 @@ test.describe("keyboard moves (P2-16)", () => {
       await page.click(".token-done");
       await expect(page.locator(".token-row")).toHaveCount(1);
       await waitForStoredChanges(page);
-      expect(await walk(page), "API tokens").toEqual([]);
+      expect(await walk(page), "AI connections").toEqual([]);
       const bar = await page.locator(".board-header").locator("a, button").filter({ visible: true }).all();
       expect(bar.length).toBeGreaterThan(2);
       for (const control of bar) expect(await movedByFocus(page, "html", 120, control), await control.evaluate((el) => el.className)).toBeLessThan(1);

@@ -246,7 +246,7 @@ export function renderBoard(
   // returns to the board; the room key stays in the fragment and the session.
   const tokensSlot = h("div", "tokens-slot");
   tokensSlot.hidden = true;
-  root.append(skipLink, bannerSlot, timer.banner, msgSlot, boardHeader.el, filterSlot, noteSlot, pickupHint, main, tokensSlot);
+  root.append(skipLink, bannerSlot, timer.banner, msgSlot, boardHeader.el, filterSlot, noteSlot, pickupHint, main, boardHeader.reminder, tokensSlot);
 
   // While the tokens page is open the board's own parts are hidden, not removed: the board keeps
   // following the room, so "Back to board" shows the current state at once.

@@ -99,7 +99,7 @@ test.describe("phone layout", () => {
     await createRoom(page);
     await expect(page.locator(".board-header")).toBeVisible();
     await expect(page.getByRole("button", { name: "Rooms", exact: true })).toBeVisible();
-    // The reminder takes no room of the screen on a phone (P2-FIX-39): the bar has no "Key not
+    // The reminder takes no room in the header on a phone (P2-FIX-39): the bar has no "Key not
     // saved" chip here, the ember dot on the menu button stands for it, the button's name says it
     // in words, and the first card is that much higher.
     await expect(page.locator(".key-chip")).toBeHidden();
@@ -282,7 +282,7 @@ test.describe("phone touch layout (P2-19b)", () => {
       "Labels",
       "Archived",
       "Activity",
-      "API tokens",
+      "AI connections",
       "Filters",
       "Sort",
       "Rename room",
@@ -990,7 +990,7 @@ test.describe("the same rules everywhere (P2-FIX-28)", () => {
       "Labels",
       "Archived",
       "Activity",
-      "API tokens",
+      "AI connections",
       "Filters",
       "Sort",
       "Rename room",
@@ -2353,7 +2353,7 @@ test.describe("the start page, Share and the error pages on a phone (P2-FIX-37)"
 });
 
 test.describe("connecting an AI agent on a phone (P3-FIX-03)", () => {
-  test("“API tokens” is in the menu, and the tokens page, its question and a wrapped JSON line fit at 360 px", async ({ page }) => {
+  test("“AI connections” is in the menu, and the tokens page, its question and a wrapped JSON line fit at 360 px", async ({ page }) => {
     await createRoom(page, { roomName: `Phone agent ${mark()}` });
     const fits = async (): Promise<void> => {
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
@@ -2365,13 +2365,13 @@ test.describe("connecting an AI agent on a phone (P3-FIX-03)", () => {
       return b;
     };
 
-    // The way to the page is "API tokens" in the menu (P2-FIX-39): the board has no row of its
+    // The way to the page is "AI connections" in the menu (P2-FIX-39): the board has no row of its
     // own for it any more, so the cards start higher. The item is as wide as the sheet and a
     // touch target.
     await expect(page.locator(".connect-agent")).toHaveCount(0);
     const sheet = await openRoomMenu(page);
     const connect = sheet.locator(".menu-tokens");
-    await expect(connect.locator(".menu-label")).toHaveText("API tokens");
+    await expect(connect.locator(".menu-label")).toHaveText("AI connections");
     const button = await inside(connect);
     expect(button.height).toBeGreaterThanOrEqual(44);
     expect(button.width).toBeGreaterThanOrEqual(300);
@@ -2857,4 +2857,21 @@ test("the page behind the last column has its own tab, “+”, and a new column
   // The new tab pushes "+" on. It is still the marked one, so it stays in sight (P3-FIX-13).
   await expect(add).toHaveAttribute("aria-current", "true");
   await expect(add).toBeInViewport({ ratio: 1 });
+});
+
+test("owner recovery stays in reach below the board and follows the live timer", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await createRoom(page, { roomName: `Website launch and customer onboarding ${mark()}` });
+  const notice = page.locator(".mobile-key");
+  await expect(notice).toBeInViewport({ ratio: 1 });
+  await expect(notice).toContainText("Deleted in 24 hours if unused");
+  await addCard(page, "To do", mark());
+  await expect(notice).toContainText("Deleted in 30 days if unused");
+  await notice.getByText("Save owner key").tap();
+  await expect(page.locator(".owner-key-download")).toBeVisible();
+  await page.locator(".dialog-cancel").tap();
+  await notice.getByText("Not now").tap();
+  await expect(notice).toBeHidden();
+  await expect(page.locator(".header-menu-button")).toBeFocused();
+  await expect((await openRoomMenu(page)).locator(".menu-owner-key")).toBeVisible();
 });

@@ -57,7 +57,7 @@ export function openExportDialog(session: RoomSession, o: { now?: () => number; 
   const body = h(
     "div",
     "dialog-body",
-    h("p", {}, "The export is made in this browser and saved on this device. It contains everything on the board in readable form — keep it safe."),
+    h("p", {}, "Keep this readable copy safe. Kanished cannot open it as a board again."),
     radioLabel(archived, "Include archived cards in the Markdown file"),
     h("div", "export-actions", markdown, button("Download JSON", "json")),
     error,

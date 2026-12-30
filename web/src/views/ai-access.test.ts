@@ -182,7 +182,7 @@ describe("before anything is connected", () => {
     mount();
     expect(Array.from(need(".ai-access").children)[0]).toBe(need(".ai-trade-off"));
     expect(need(".ai-trade-off").textContent).toBe(AI_TRADE_OFF);
-    expect(AI_TRADE_OFF).toContain("the server can read that board");
+    expect(AI_TRADE_OFF).toContain("the server can read the boards you select");
     expect(AI_TRADE_OFF).toContain("whoever runs the server could change that");
     expect(need(".ai-access legend").textContent).toBe(WAYS_QUESTION);
     expect(document.querySelectorAll(".ai-access input:checked")).toHaveLength(0);

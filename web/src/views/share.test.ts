@@ -167,16 +167,20 @@ describe("openShareDialog", () => {
     // The heading is no label: each field has its own name for a screen reader (P2-FIX-37).
     expect(rows.map((r) => r.querySelector(".share-link")?.getAttribute("aria-label"))).toEqual(["Join link", "View link"]);
     expect(document.querySelector(".share-dialog")?.textContent).toContain("Anyone with a link can open this room.");
+    expect(rows.map((r) => r.querySelector(".share-copy")?.getAttribute("aria-label"))).toEqual(["Copy edit link", "Copy view-only link"]);
+    expect(rows[1]?.querySelector(".share-qr-toggle")?.getAttribute("aria-label")).toBe("Show QR code for view-only link");
     const link0 = (rows[0]?.querySelector(".share-link") as HTMLInputElement).value;
     expect(b64u(parseLink(link0).secret)).toBe(b64u(await deriveLinkSecret(OWNER, "edit", 1)));
 
     (rows[0]?.querySelector(".share-copy") as HTMLElement).click();
     await waitUntil(() => rows[0]?.querySelector(".share-copy")?.textContent === "Copied", "the Copied text");
+    await waitUntil(() => document.querySelector("[aria-live]")?.textContent === "Copied edit link.", "the edit link announcement");
     expect(rows[0]?.querySelector(".share-native")).toBeNull(); // no phone: Copy is the way (P2-FIX-54)
     expect((navigator.clipboard.writeText as ReturnType<typeof vi.fn>)).toHaveBeenCalledWith(link0);
 
     (rows[0]?.querySelector(".share-qr-toggle") as HTMLElement).click();
     await waitUntil(() => rows[0]?.querySelector(".share-qr svg") !== null, "the first QR code");
+    expect(rows[0]?.querySelector(".share-qr-toggle")?.getAttribute("aria-label")).toBe("Hide QR code for edit link");
     (rows[1]?.querySelector(".share-qr-toggle") as HTMLElement).click();
     await waitUntil(() => rows[1]?.querySelector(".share-qr svg") !== null, "the second QR code");
     expect(rows.map((r) => r.querySelector(".share-qr svg")?.getAttribute("aria-label"))).toEqual(["QR code of the join link", "QR code of the view link"]);
@@ -241,6 +245,7 @@ describe("openShareDialog", () => {
     const row = await openOnPhone({ share });
     const button = row.querySelector(".share-native") as HTMLElement;
     expect(button.textContent).toBe("Share link");
+    expect(row.querySelector(".share-native")?.getAttribute("aria-label")).toBe("Share link: edit link");
     expect(Array.from(row.querySelectorAll(".share-actions button")).map((b) => b.textContent)).toEqual(["Share link", "Copy", "Show QR code"]);
     button.click();
     await waitUntil(() => share.mock.calls.length === 1, "the share sheet");
@@ -637,7 +642,7 @@ describe("openShareDialog reset link (P2-18)", () => {
   });
 
   it("names the AI apps that stay connected, whoever's link is reset, and never revokes them (P3-19)", async () => {
-    expect(aiAppsLine(["Claude"])).toBe("The AI app Claude stays connected. You can disconnect it on the API tokens page.");
+    expect(aiAppsLine(["Claude"])).toBe("The AI app Claude stays connected. You can disconnect it under AI connections.");
     const web = async (id: string, name: string) => ({ ...(await tokenRow(id, name, { role: "owner", linkVersion: 1 })), kind: "web" as const });
     const { calls, api } = tokenApi([
       await tokenRow("tokenid0001", "Agent A", { role: "edit", linkVersion: 1 }),
@@ -648,7 +653,7 @@ describe("openShareDialog reset link (P2-18)", () => {
     const row = await openOwnerShare(api, { view: 1, edit: 1 });
     const text = await confirmOpen(row);
     expect(resetDialog().querySelector(".share-reset-apps")?.textContent).toBe(
-      "These AI apps stay connected: Claude, Cursor. You can disconnect them on the API tokens page.",
+      "These AI apps stay connected: Claude, Cursor. You can disconnect them under AI connections.",
     );
     expect(resetDialog().querySelector(".share-reset-tokens")?.textContent).toBe("1 API token was created with the old link: Agent A.");
     // "Reset and revoke these" means the tokens, so their line is the last one (P3-FIX-13).
@@ -887,7 +892,7 @@ describe("openShareDialog reset link (P2-18)", () => {
   it("when the list cannot be read after the reset, the named tokens are revoked and the line says to look for others", async () => {
     const calls = await resetWithLateToken(() => jsonResponse(500, { error: { code: "internal", message: "x" } }));
     expect(revoked(calls)).toEqual(["tokenid0001"]);
-    expect(revokeStatus().textContent).toBe("The listed API tokens were revoked. Look at the API tokens page for others.");
+    expect(revokeStatus().textContent).toBe("The listed API tokens were revoked. Check AI connections for others.");
   });
 
   // ---- A reset from an old page, and a reset whose answer got lost ----
@@ -1027,7 +1032,7 @@ describe("openShareDialog reset link (P2-18)", () => {
       name: "Reset only",
       button: ".share-reset-only",
       named: true,
-      done: "The listed API tokens were revoked. Look at the API tokens page for others.",
+      done: "The listed API tokens were revoked. Check AI connections for others.",
     },
   ])("after '$name' a token made while the question was open is named and can be revoked", async (c) => {
     const known = c.named ? [await tokenRow("tokenid0001", "Agent A", { role: "edit", linkVersion: 1 })] : [];

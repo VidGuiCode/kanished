@@ -44,6 +44,7 @@ for (const phone of [false, true]) {
     await roomMenu(viewer, "export");
     const dialog = exportDialog(viewer);
     await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText("Kanished cannot open it as a board again.");
     await expect(dialog.getByRole("checkbox")).toBeChecked();
     if (phone) for (const el of await dialog.locator("label, button").all()) expect((await boxOf(el)).height).toBeGreaterThanOrEqual(44);
 

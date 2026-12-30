@@ -19,7 +19,7 @@ export const WAYS_QUESTION = "Which AI app do you want to connect?";
 export const WAY_SIGN_IN = "Sign in, without a token";
 export const WAY_PRIVATE = "Private: the server never reads the board";
 export const WAY_TOKEN = "With a token";
-export const PRIVATE_TEXT = "A small program on your computer, the bridge, opens this board alone for the AI app. The key stays on your computer.";
+export const PRIVATE_TEXT = "The bridge opens this board alone on your computer.";
 // The README has the downloads, the Docker line and how to build it (FR-MCP-08).
 export const PROGRAM_NOTE = "Download it first: see “The kanished program” in the README.";
 const README = "https://github.com/VidGuiCode/kanished#the-kanished-program";

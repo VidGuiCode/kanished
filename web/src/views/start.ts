@@ -24,7 +24,7 @@ export function renderStartView(root: HTMLElement): void {
     h(
       "p",
       "start-lead",
-      "A kanban board for one project, shared with people and AI agents. Everything on the board is encrypted in your browser — the server cannot read it.",
+      "Each room has one kanban board, encrypted in your browser. The server can read it while a connected web AI app works on it.",
     ),
   );
 

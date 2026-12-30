@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Fixed
+- Clarified board privacy, AI connections, sharing permissions and export limits. Mobile owners see the key reminder and expiry, and short windows leave more room for cards (P5-FIX-07).
 ### Added
 - The licence texts of Go, SQLite and all other parts of the program: in the image, next to the programs on the releases page, and with `kanished licenses` (P5-FIX-01)
 - Restoring a backup can no longer lose data: the README's commands unpack the backup first, keep the data from before until you delete it, and Kanished does not start on a half restored folder. A backup has the time in its name, gets that name only when it is complete, and fails when there is nothing to save (P5-04)

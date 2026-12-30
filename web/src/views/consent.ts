@@ -37,13 +37,13 @@ export const CONSENT_NO_BOARDS =
   "Start again in the browser where you use them, for example claude.ai on your computer. The connection then also works in the app on your phone.";
 export const CONSENT_OPEN = "You can also open your boards here first. Then start again in the AI app.";
 export const CONSENT_NOT_OWNER = "Only the owner of a board can connect an AI app to it. You own none of the boards in this browser.";
-export const CONSENT_FULL = "Open one of your boards, then API tokens, to disconnect one.";
+export const CONSENT_FULL = "Open one of your boards, then AI connections, to disconnect one.";
 // The address of a local program does not say which one it is, so its earlier connection is named and never offered.
 // True also for one whose sign-in was never finished.
 export const consentTwin = (name: string, when: string): string => `“${name}” is on your list of connected apps already, since ${when}. This adds one more. ${CONSENT_FULL}`;
 export const CONSENT_ENDED = "The earlier sign-in of this app has ended.";
 export const CONSENT_MAYBE_ENDED = "The earlier sign-in of this app may have ended.";
-export const CONSENT_NOT_ENDED = "The app may still have access. Open one of your boards, then API tokens, to end it.";
+export const CONSENT_NOT_ENDED = "The app may still have access. Open one of your boards, then AI connections, to end it.";
 
 const SYNC_MS = 3000; // the longest that the person waits for the list of their boards
 

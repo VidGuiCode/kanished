@@ -80,6 +80,7 @@ export interface BoardHeader {
   // does not move when the words come and go; a longer text grows into the free space on its left.
   // On a phone it is the line under the room name.
   saveSlot: HTMLElement;
+  reminder: HTMLElement; // Below the board on phones so the tabs and cards keep their positions.
   // The second row of the bar on a phone: the board puts the column tabs here.
   tabsSlot: HTMLElement;
   // menuButton is the button that opens the Room menu in the current layout. A panel or a page
@@ -133,18 +134,23 @@ export function renderBoardHeader(
   const chip = h("span", "key-chip");
   const chipHelp = h("span", "sr-only");
   const chipOpen = h("button", { class: "key-chip-open", on: { click: () => ownerKey?.open() } }, renderDot("ember"), "Key not saved", chipHelp);
+  const reminder = h("div", "mobile-key");
   if (ownerKey) {
     const hide = "Hide this reminder on this device";
-    const dismiss = textButton("×", "key-chip-dismiss", () => {
+    const hideReminder = (): void => {
       ownerKey.dismiss();
       // The chip is gone: the focus goes to the menu, where "Save owner key" still is.
       menuButton().focus();
-    }, undefined, hide);
+    };
+    const dismiss = textButton("×", "key-chip-dismiss", hideReminder, undefined, hide);
     dismiss.title = hide;
+    reminder.append(
+      textButton("Save owner key", "secondary-button", ownerKey.open),
+      textButton("Not now", "quiet-button", hideReminder),
+    );
     chip.append(chipOpen, dismiss);
     left.append(chip);
   }
-  if (o.timer) left.append(o.timer);
 
   const right = h("div", "board-header-right");
   const saveSlot = h("span", "header-save");
@@ -234,8 +240,8 @@ export function renderBoardHeader(
       // The item has the name of the page it opens (FR-TOKEN-01); the text at its end says what the
       // page is for. An agent is connected when it joined with an API token that still works.
       const agents = Object.entries(state.members).filter(([id, m]) => m.kind === "agent" && !session.isRevoked(id)).length;
-      add("tokens", "agent", "API tokens", tokens, {
-        meta: agents === 0 ? "For AI agents" : `${countWords(agents, "agent")} connected`,
+      add("tokens", "agent", "AI connections", tokens, {
+        meta: agents === 0 ? "API tokens" : `${countWords(agents, "agent")} connected`,
         dot: agents > 0 ? "live" : undefined,
         current: o.actions.tokensOpen?.(),
       });
@@ -315,13 +321,14 @@ export function renderBoardHeader(
     const help = ownerKey?.unkept() ? NOT_KEPT : OWNER_KEY_HELP;
     chipHelp.textContent = `. ${help}`;
     chipOpen.title = help;
-    chip.hidden = phoneDot.hidden = !remind;
+    reminder.hidden = chip.hidden = phoneDot.hidden = !remind;
     // The dot alone says nothing to a screen reader: the button's name says it in words.
     phoneButton.setAttribute("aria-label", remind ? "Menu. Owner key not saved." : "Menu");
     renderBack();
   };
   const relayout = (): void => {
     const phone = isPhoneLayout();
+    if (o.timer) (phone ? reminder : left).append(o.timer);
     const focused = document.activeElement === menuButton();
     phoneButton.hidden = !phone;
     roomButton.hidden = phone;
@@ -335,6 +342,7 @@ export function renderBoardHeader(
   return {
     el,
     saveSlot,
+    reminder,
     tabsSlot,
     menuButton,
     update(state: BoardState): void {

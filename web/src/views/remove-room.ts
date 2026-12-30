@@ -34,7 +34,7 @@ export async function askRemoveRoom(r: DeviceRoom, isHere: () => boolean, gone =
   const apps = appsOn(r.roomId).map((app) => `“${app}”`);
   if (apps.length > 0 && !gone) {
     const [word, their] = apps.length === 1 ? ["app", "its"] : ["apps", "their"];
-    message += ` The AI ${word} ${apps.join(", ")} can still open this board. End ${their} access first under API tokens.`;
+    message += ` The AI ${word} ${apps.join(", ")} can still open this board. End ${their} access first under AI connections.`;
   }
   const title = here ? "Remove from this device?" : "Remove from all your devices?";
   const answer = await askDialog({

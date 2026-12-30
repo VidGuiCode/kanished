@@ -63,7 +63,7 @@ test.describe("AI apps (P3-19)", () => {
 
     // Before anything is connected the page says what the server can read.
     await expect(page.locator(".ai-trade-off")).toHaveText(
-      "While an AI app works on a board, the server can read that board. It keeps no readable copy, but whoever runs the server could change that.",
+      "With the private bridge, your key stays on your computer. With sign-in or a web token, the server can read the boards you select while the app works. It keeps no readable copy, but whoever runs the server could change that.",
     );
     await expect(page.locator(".ai-access .state-empty")).toHaveText("No AI app is connected in this browser.");
 
@@ -258,7 +258,7 @@ test.describe("AI apps (P3-19)", () => {
     await page.click(".share-button");
     await page.locator('.share-row[data-role="edit"] .share-reset').click();
     const dialog = page.locator(".dialog", { hasText: "Reset the join link?" });
-    await expect(dialog.locator(".share-reset-apps")).toHaveText(`The AI app ${name} stays connected. You can disconnect it on the API tokens page.`);
+    await expect(dialog.locator(".share-reset-apps")).toHaveText(`The AI app ${name} stays connected. You can disconnect it under AI connections.`);
     await expect(dialog.locator(".share-reset-tokens")).toHaveCount(0);
     await dialog.locator(".dialog-cancel").click();
 
@@ -266,7 +266,7 @@ test.describe("AI apps (P3-19)", () => {
     await onLayer(page, 1); // Share is still open
     await page.goto(baseUrl());
     await page.locator(".device-rooms-remove").click();
-    await expect(page.locator(".dialog")).toContainText(`The AI app “${name}” can still open this board. End its access first under API tokens.`);
+    await expect(page.locator(".dialog")).toContainText(`The AI app “${name}” can still open this board. End its access first under AI connections.`);
     await page.locator(".dialog-cancel").click();
   });
 

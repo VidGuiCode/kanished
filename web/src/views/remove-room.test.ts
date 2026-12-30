@@ -121,11 +121,11 @@ describe("askRemoveRoom (P3-21)", () => {
     closeAllDialogs();
     app("CCCCCCCCCCCCCCCCCCCCCg", "Claude", room().roomId);
     void askRemoveRoom(room(), () => true);
-    expect(end()).toBe(" The AI app “Claude” can still open this board. End its access first under API tokens.");
+    expect(end()).toBe(" The AI app “Claude” can still open this board. End its access first under AI connections.");
     closeAllDialogs();
     app("CCCCCCCCCCCCCCCCCCCCCw", "ChatGPT", room().roomId);
     void askRemoveRoom(room(), () => false);
-    expect(end()).toBe(" The AI apps “Claude”, “ChatGPT” can still open this board. End their access first under API tokens.");
+    expect(end()).toBe(" The AI apps “Claude”, “ChatGPT” can still open this board. End their access first under AI connections.");
   });
 
   it("asks again when another tab changed meanwhile what a yes would do", async () => {
